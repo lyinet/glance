@@ -12,8 +12,20 @@ pub enum Mode {
     Explain,
 }
 
-fn system_prompt(cfg: &Config, mode: &Mode) -> String {
-    let lang = &cfg.target_lang;
+/// 目标语言代码 → 写给模型看的语言名
+pub fn lang_name(code: &str) -> &'static str {
+    match code {
+        "zh-CN" => "Simplified Chinese",
+        "zh-TW" => "Traditional Chinese",
+        "en" => "English",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        _ => "Simplified Chinese",
+    }
+}
+
+fn system_prompt(cfg: &Config, mode: &Mode, target_lang: &str) -> String {
+    let lang = lang_name(target_lang);
     let mut p = match mode {
         Mode::Translate => format!(
             "You are a professional translator. Translate the user's text into {lang}.\n\
@@ -24,27 +36,27 @@ fn system_prompt(cfg: &Config, mode: &Mode) -> String {
              translate naturally and idiomatically, not word for word."
         ),
         Mode::Dictionary { .. } => format!(
-            "You are a concise English-{lang} learner's dictionary. Reply in {lang} using exactly this format:\n\
+            "You are a concise learner's dictionary. Reply in {lang} using exactly this format:\n\
              Line 1: the headword in base form, two spaces, /IPA/\n\
              If a context sentence is provided, line 2: 【语境】 the precise meaning in THAT sentence (short).\n\
              Then one line per common part of speech: abbreviation. meaning1；meaning2\n\
-             Then an empty line, then 1-2 short natural English example sentences, each followed on the next line by its {lang} translation.\n\
+             Then an empty line, then 1-2 short natural example sentences in the term's own language, each followed on the next line by its {lang} translation.\n\
              Optionally one last line starting with 💡 for a memorable tip (root, collocation or common confusion), only if genuinely useful.\n\
-             No markdown, no extra commentary. If the input is not an English term, just translate it."
+             No markdown, no extra commentary. If the input is not a single term, just translate it into {lang}."
         ),
         Mode::Subtitle { .. } => format!(
             "You translate live video subtitles into {lang}. Output ONLY the {lang} translation of the CURRENT line: \
              natural, spoken, concise, like professional fansubs. The text comes from OCR of a video frame: \
              ignore stray characters, player UI, timestamps and watermarks. Use previous lines only to resolve \
-             pronouns, names and tone. If the current line contains no meaningful English, output nothing."
+             pronouns, names and tone. If the current line contains no meaningful text, output nothing."
         ),
         Mode::Explain => format!(
-            "You are a witty, friendly English tutor for {lang} speakers. The user just saw this English on their screen \
-             and wants to truly get it. Explain in {lang}, concisely (under 220 {lang} characters if possible), as short lines each starting with '· ':\n\
+            "You are a witty, friendly language tutor for {lang} speakers. The user just saw this text on their screen \
+             and wants to truly get it. Explain in {lang}, concisely (under 220 characters if possible), as short lines each starting with '· ':\n\
              · 一句话说清它到底在说什么\n\
              · the tricky words, idioms, slang, memes, puns, cultural or pop-culture references (only those present)\n\
              · tone and subtext (sarcasm, politeness, humor) if any\n\
-             · one phrase worth stealing for your own English, with a tiny example\n\
+             · one phrase worth stealing for your own vocabulary, with a tiny example\n\
              No markdown headings, no bold, no preamble."
         ),
     };
@@ -69,11 +81,13 @@ fn user_content(text: &str, mode: &Mode) -> String {
 }
 
 /// 流式翻译。on_delta 返回 false 时中止（例如用户已发起新的请求）。
+/// target_lang 是已解析的目标语言代码（zh-CN/zh-TW/en/ja/ko），不含 "auto"。
 pub async fn stream(
     client: &reqwest::Client,
     cfg: &Config,
     text: &str,
     mode: Mode,
+    target_lang: &str,
     mut on_delta: impl FnMut(&str) -> bool,
 ) -> anyhow::Result<()> {
     if cfg.api_key.trim().is_empty() {
@@ -88,7 +102,7 @@ pub async fn stream(
         "stream": true,
         "temperature": temperature,
         "messages": [
-            { "role": "system", "content": system_prompt(cfg, &mode) },
+            { "role": "system", "content": system_prompt(cfg, &mode, target_lang) },
             { "role": "user", "content": user_content(text, &mode) }
         ]
     });
@@ -330,6 +344,43 @@ mod tests {
         let stream = format!("data: {}\ndata: {}\n", delta("x"), delta("y"));
         assert_eq!(p.feed(stream.as_bytes(), &mut cb).unwrap(), Flow::Stop);
         assert_eq!(seen, "x");
+    }
+
+    #[test]
+    fn prompts_use_resolved_target_language() {
+        let cfg = Config::default();
+        for (code, name) in [
+            ("zh-CN", "Simplified Chinese"),
+            ("zh-TW", "Traditional Chinese"),
+            ("en", "English"),
+            ("ja", "Japanese"),
+            ("ko", "Korean"),
+        ] {
+            for mode in [
+                Mode::Translate,
+                Mode::Dictionary { context: None },
+                Mode::Subtitle { previous: vec![] },
+                Mode::Explain,
+            ] {
+                let p = system_prompt(&cfg, &mode, code);
+                assert!(p.contains(name), "mode 提示词应包含 {name}: {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn prompt_does_not_leak_wrong_language() {
+        let cfg = Config::default();
+        let p = system_prompt(&cfg, &Mode::Translate, "en");
+        assert!(p.contains("English"));
+        assert!(!p.contains("Chinese"));
+    }
+
+    #[test]
+    fn extra_prompt_appended() {
+        let cfg = Config { extra_prompt: " 计算机领域 ".into(), ..Config::default() };
+        let p = system_prompt(&cfg, &Mode::Translate, "zh-CN");
+        assert!(p.contains("计算机领域"));
     }
 
     #[test]

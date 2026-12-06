@@ -115,8 +115,12 @@ button.icon.round svg { width: 15px; height: 15px; }
 .source-actions { display: flex; gap: 4px; align-items: center; justify-content: flex-end; margin-top: 6px; opacity: 0; transition: opacity .15s; }
 .result:hover .source-actions, .source-actions:focus-within, #source:not([hidden]) ~ .source-actions { opacity: 1; }
 .source-actions .hint { flex: 1; font-size: 12px; color: var(--fg-3); }
-textarea, input { font: inherit; color: var(--fg); background: var(--field); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 12px; padding: 8px 12px; width: 100%; outline: none; user-select: text; transition: box-shadow .15s, background .15s; }
-textarea:focus, input:focus { box-shadow: inset 0 0 0 1.5px var(--ink); background: var(--chip-2); }
+textarea, input, select { font: inherit; color: var(--fg); background: var(--field); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 12px; padding: 8px 12px; width: 100%; outline: none; user-select: text; transition: box-shadow .15s, background .15s; }
+textarea:focus, input:focus, select:focus { box-shadow: inset 0 0 0 1.5px var(--ink); background: var(--chip-2); }
+select { appearance: none; -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--fg-3) 50%), linear-gradient(135deg, var(--fg-3) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 55%, calc(100% - 12px) 55%; background-size: 6px 6px; background-repeat: no-repeat; }
+select option { color: var(--fg); background: var(--chip-2); }
 #source { margin-top: 8px; resize: vertical; font-size: 13.5px; line-height: 1.55; color: var(--fg); }
 
 /* 遇见的词：胶囊 + 计数圆点，遇见 ≥3 次的点亮珊瑚红 */
@@ -158,7 +162,7 @@ button.solid:hover { filter: brightness(1.15); }
 .settings h3:first-child { margin-top: 6px; }
 .settings h3 small, .settings label small { font-weight: 400; color: var(--fg-3); margin-left: 6px; }
 .settings label { display: block; font-size: 12.5px; color: var(--fg-2); margin-bottom: 10px; }
-.settings label > input, .settings label > textarea, .settings .pw { margin-top: 5px; }
+.settings label > input, .settings label > textarea, .settings label > select, .settings .pw { margin-top: 5px; }
 .settings .row { display: flex; gap: 8px; }
 .settings .row label { flex: 1; min-width: 0; }
 .settings .row label.narrow { flex: 0 0 80px; }

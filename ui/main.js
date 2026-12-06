@@ -4,6 +4,7 @@ const $ = (s) => document.querySelector(s);
 const {
   wordTokens, isKnownWord, sentenceAt, wordRangeIn, cloze: clozeOf,
   ago, todayStr, joinStatus, parseTemperature, escapeHtml, validateSettings,
+  isValidOcrLanguage, normalizeTargetLang,
 } = window.GlanceHelpers;
 
 const el = {
@@ -567,7 +568,8 @@ async function openSettings() {
   for (const [k, v] of Object.entries(cfg)) {
     const input = el.form.elements[k];
     if (!input) continue;
-    if (input.type === 'checkbox') input.checked = !!v; else input.value = v;
+    if (input.type === 'checkbox') input.checked = !!v;
+    else input.value = Array.isArray(v) ? (v[0] ?? '') : v;
   }
   el.msg.textContent = '';
   el.msg.className = 'msg';
@@ -602,7 +604,8 @@ function readForm() {
     base_url: f.base_url.value.trim(),
     api_key: f.api_key.value.trim(),
     model: f.model.value.trim(),
-    target_lang: f.target_lang.value.trim() || '简体中文',
+    target_lang: normalizeTargetLang(f.target_lang.value),
+    ocr_languages: [isValidOcrLanguage(f.ocr_languages.value) ? f.ocr_languages.value : 'auto'],
     temperature: parseTemperature(f.temperature.value),
     hotkey_capture: f.hotkey_capture.value.trim(),
     hotkey_clipboard: f.hotkey_clipboard.value.trim(),

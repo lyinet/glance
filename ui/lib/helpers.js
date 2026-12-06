@@ -91,6 +91,38 @@
   const todayStr = (d = new Date()) =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+  // ---------- 语言选项（与后端 config.rs 口径一致） ----------
+  const OCR_LANGUAGE_CODES = ['auto', 'en-US', 'ja-JP', 'ko-KR', 'zh-Hans', 'zh-Hant', 'fr-FR', 'de-DE', 'es-ES'];
+  const TARGET_LANGUAGE_CODES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'auto'];
+
+  const isValidOcrLanguage = (c) => OCR_LANGUAGE_CODES.includes(String(c || '').trim());
+  const isValidTargetLang = (c) => TARGET_LANGUAGE_CODES.includes(String(c || '').trim());
+
+  // OCR 语言表规范化：去空/去非法/去重；含 auto 或结果为空 → ['auto']
+  function normalizeOcrLanguages(list) {
+    const arr = Array.isArray(list) ? list : [list];
+    const clean = arr.map((s) => String(s || '').trim()).filter((s) => s && isValidOcrLanguage(s));
+    if (clean.includes('auto')) return ['auto'];
+    return clean.length ? [...new Set(clean)] : ['auto'];
+  }
+
+  // 旧版/别名显示名 → 语言代码
+  const TARGET_LANG_ALIASES = {
+    '简体中文': 'zh-CN', 'zh': 'zh-CN', 'zh-hans': 'zh-CN', 'cn': 'zh-CN',
+    '繁體中文': 'zh-TW', '繁体中文': 'zh-TW', '正體中文': 'zh-TW', 'zh-hant': 'zh-TW', 'zh-hk': 'zh-TW', 'zh-mo': 'zh-TW',
+    'english': 'en', '英语': 'en', '英文': 'en', 'en-us': 'en', 'en-gb': 'en',
+    '日本語': 'ja', '日语': 'ja', '日文': 'ja', 'japanese': 'ja', 'ja-jp': 'ja',
+    '한국어': 'ko', '韩语': 'ko', '韩文': 'ko', 'korean': 'ko', 'ko-kr': 'ko',
+    '中英自动互译': 'auto', '中英互译': 'auto', '自动互译': 'auto',
+  };
+
+  // 目标语言规范化：合法代码原样；显示名/别名映射；无法识别回退 zh-CN
+  function normalizeTargetLang(code) {
+    const t = String(code || '').trim();
+    if (isValidTargetLang(t)) return t;
+    return TARGET_LANG_ALIASES[t] || TARGET_LANG_ALIASES[t.toLowerCase()] || 'zh-CN';
+  }
+
   // ---------- 设置校验（与后端口径一致，出错时给中文提示） ----------
   function isValidEndpoint(url) {
     const u = String(url || '').trim();
@@ -143,6 +175,8 @@
     WORD_RE, wordTokens, lemmas, isKnownWord, sentenceAt, wordRangeIn, cloze,
     ago, todayStr,
     isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, validateSettings,
+    OCR_LANGUAGE_CODES, TARGET_LANGUAGE_CODES,
+    isValidOcrLanguage, isValidTargetLang, normalizeOcrLanguages, normalizeTargetLang,
   };
   root.GlanceHelpers = GlanceHelpers;
   if (typeof module !== 'undefined' && module.exports) module.exports = GlanceHelpers;

@@ -117,8 +117,9 @@ fn focus_main(app: &AppHandle) {
     }
 }
 
-pub fn cache_key(cfg: &Config, text: &str, mode: &str) -> String {
-    format!("{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}", cfg.model, cfg.target_lang, cfg.extra_prompt, mode, text)
+/// 缓存键包含已解析的目标语言：切换目标语言后不会命中旧语言的缓存
+pub fn cache_key(cfg: &Config, target_lang: &str, text: &str, mode: &str) -> String {
+    format!("{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}", cfg.model, target_lang, cfg.extra_prompt, mode, text)
 }
 
 fn remember_front_app(app: &AppHandle) {
@@ -165,9 +166,13 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         let started = Instant::now();
         // 只记模式与长度，原文和用户隐私文本不进日志
         log::info!("翻译开始 mode={mode} 字符数={}", text.chars().count());
+        // "auto" 时按原文文字体系解析出具体目标语言
+        let target_lang = textproc::resolve_target_lang(&text, &cfg.target_lang);
         let key = match &context {
-            Some(c) if mode == "dict" => cache_key(&cfg, &format!("{text}\u{2}{c}"), mode),
-            _ => cache_key(&cfg, &text, mode),
+            Some(c) if mode == "dict" => {
+                cache_key(&cfg, target_lang, &format!("{text}\u{2}{c}"), mode)
+            }
+            _ => cache_key(&cfg, target_lang, &text, mode),
         };
 
         let finish = |full: &str| {
@@ -207,7 +212,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             _ => translate::Mode::Translate,
         };
         let mut full = String::new();
-        let res = translate::stream(&state.http, &cfg, &text, tmode, |d| {
+        let res = translate::stream(&state.http, &cfg, &text, tmode, target_lang, |d| {
             if state.generation.load(Ordering::SeqCst) != id {
                 return false;
             }
@@ -289,7 +294,9 @@ fn start_capture(app: &AppHandle) {
 
         let t0 = Instant::now();
         let p2 = path.clone();
-        let lines = tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p2)).await;
+        let ocr_langs = state.config.lock().ocr_languages.clone();
+        let lines =
+            tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p2, &ocr_langs)).await;
         let _ = std::fs::remove_file(&path);
         let ocr_ms = t0.elapsed().as_millis() as u64;
         logging::record_ocr_ms(ocr_ms);
@@ -427,8 +434,9 @@ fn get_config(state: State<AppState>) -> Config {
 }
 
 #[tauri::command]
-fn save_config(app: AppHandle, state: State<AppState>, config: Config) -> Result<(), String> {
-    // 先确认快捷键能注册上，失败就不把坏配置写进磁盘/内存
+fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Result<(), String> {
+    // 语言字段统一收敛成代码；快捷键先确认能注册上，失败就不把坏配置写进磁盘/内存
+    config.normalize();
     register_hotkeys(&app, &config)?;
     config.save().map_err(|e| e.to_string())?;
     logging::register_secret(&config.api_key);
@@ -481,7 +489,8 @@ fn set_pinned(state: State<AppState>, pinned: bool) {
 async fn test_connection(state: State<'_, AppState>, config: Config) -> Result<String, String> {
     let t = Instant::now();
     let mut out = String::new();
-    translate::stream(&state.http, &config, "Hello, world!", translate::Mode::Translate, |d| {
+    let lang = textproc::resolve_target_lang("Hello, world!", &config.target_lang);
+    translate::stream(&state.http, &config, "Hello, world!", translate::Mode::Translate, lang, |d| {
         out.push_str(d);
         true
     })
@@ -857,6 +866,25 @@ mod tests {
             ..Config::default()
         };
         assert!(plan_hotkeys(&cfg).is_err());
+    }
+
+    #[test]
+    fn cache_key_differs_by_resolved_target_lang() {
+        let cfg = Config::default();
+        // 同一原文不同目标语言绝不能共用缓存
+        let zh = cache_key(&cfg, "zh-CN", "hello", "translate");
+        let en = cache_key(&cfg, "en", "hello", "translate");
+        let ja = cache_key(&cfg, "ja", "hello", "translate");
+        assert_ne!(zh, en);
+        assert_ne!(zh, ja);
+        assert_ne!(en, ja);
+        // 同一目标语言命中同一条缓存
+        assert_eq!(zh, cache_key(&cfg, "zh-CN", "hello", "translate"));
+        // 原文、模式、附加要求也参与键值
+        assert_ne!(zh, cache_key(&cfg, "zh-CN", "hello", "dict"));
+        assert_ne!(zh, cache_key(&cfg, "zh-CN", "bye", "translate"));
+        let cfg2 = Config { extra_prompt: "口语化".into(), ..cfg.clone() };
+        assert_ne!(zh, cache_key(&cfg2, "zh-CN", "hello", "translate"));
     }
 
     #[test]

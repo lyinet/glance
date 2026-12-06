@@ -289,7 +289,8 @@ async fn run_loop(app: AppHandle, session: u64, region: Rect) {
         last_hash = hash;
 
         let p = path.clone();
-        let lines = match tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p)).await {
+        let ocr_langs = st.config.lock().ocr_languages.clone();
+        let lines = match tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p, &ocr_langs)).await {
             Ok(Ok(l)) => l,
             Ok(Err(e)) => {
                 log::debug!("字幕镜 OCR 失败: {e}");
@@ -349,7 +350,9 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
     tauri::async_runtime::spawn(async move {
         let st = app.state::<AppState>();
         let cfg = st.config.lock().clone();
-        let key = crate::cache_key(&cfg, &text, "subtitle");
+        // "auto" 时按这句字幕的文字体系解析目标语言，并计入缓存键
+        let target_lang = textproc::resolve_target_lang(&text, &cfg.target_lang);
+        let key = crate::cache_key(&cfg, target_lang, &text, "subtitle");
         if let Some(hit) = st.cache.lock().get(&key) {
             logging::record_translate_ms(0);
             emit(&app, LensEvent::Delta { id, text: hit });
@@ -359,7 +362,7 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         let alive = || st.lens.line.load(Ordering::SeqCst) == id && st.lens.session.load(Ordering::SeqCst) == session;
         let started = std::time::Instant::now();
         let mut full = String::new();
-        let res = translate::stream(&st.http, &cfg, &text, translate::Mode::Subtitle { previous }, |d| {
+        let res = translate::stream(&st.http, &cfg, &text, translate::Mode::Subtitle { previous }, target_lang, |d| {
             if !alive() {
                 return false;
             }

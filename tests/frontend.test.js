@@ -158,6 +158,54 @@ test('validateSettings 整表校验', () => {
   assert.match(H.validateSettings({ ...ok, hotkeys: ['Cmd+1', 'cmd+1'] }), /重复/);
 });
 
+test('语言选项清单：OCR 9 项、目标语言 6 项且都含 auto', () => {
+  assert.equal(H.OCR_LANGUAGE_CODES.length, 9);
+  assert.equal(H.TARGET_LANGUAGE_CODES.length, 6);
+  assert.ok(H.OCR_LANGUAGE_CODES.includes('auto'));
+  assert.ok(H.TARGET_LANGUAGE_CODES.includes('auto'));
+});
+
+test('isValidOcrLanguage / isValidTargetLang', () => {
+  for (const c of ['auto', 'en-US', 'ja-JP', 'ko-KR', 'zh-Hans', 'zh-Hant', 'fr-FR', 'de-DE', 'es-ES']) {
+    assert.ok(H.isValidOcrLanguage(c), c);
+  }
+  assert.ok(!H.isValidOcrLanguage('zh-CN'));   // 目标语言代码不是 OCR 代码
+  assert.ok(!H.isValidOcrLanguage('xx-XX'));
+  assert.ok(!H.isValidOcrLanguage(''));
+  for (const c of ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'auto']) {
+    assert.ok(H.isValidTargetLang(c), c);
+  }
+  assert.ok(!H.isValidTargetLang('en-US'));
+  assert.ok(!H.isValidTargetLang(''));
+});
+
+test('normalizeOcrLanguages 过滤、去重、auto 收敛', () => {
+  assert.deepEqual(H.normalizeOcrLanguages(['ja-JP', 'en-US', 'ja-JP']), ['ja-JP', 'en-US']);
+  assert.deepEqual(H.normalizeOcrLanguages(['en-US', 'auto']), ['auto']);
+  assert.deepEqual(H.normalizeOcrLanguages([]), ['auto']);
+  assert.deepEqual(H.normalizeOcrLanguages(['xx', '  ']), ['auto']);
+  assert.deepEqual(H.normalizeOcrLanguages('fr-FR'), ['fr-FR']);  // 单个字符串也接受
+  assert.deepEqual(H.normalizeOcrLanguages(null), ['auto']);
+});
+
+test('normalizeTargetLang 代码透传 + 旧版显示名归一', () => {
+  assert.equal(H.normalizeTargetLang('zh-CN'), 'zh-CN');
+  assert.equal(H.normalizeTargetLang('zh-TW'), 'zh-TW');
+  assert.equal(H.normalizeTargetLang('en'), 'en');
+  assert.equal(H.normalizeTargetLang('ja'), 'ja');
+  assert.equal(H.normalizeTargetLang('ko'), 'ko');
+  assert.equal(H.normalizeTargetLang('auto'), 'auto');
+  // 旧版 config.json 里的中文显示名
+  assert.equal(H.normalizeTargetLang('简体中文'), 'zh-CN');
+  assert.equal(H.normalizeTargetLang('繁體中文'), 'zh-TW');
+  assert.equal(H.normalizeTargetLang('日本語'), 'ja');
+  assert.equal(H.normalizeTargetLang('English'), 'en');
+  assert.equal(H.normalizeTargetLang('中英自动互译'), 'auto');
+  // 无法识别回退 zh-CN
+  assert.equal(H.normalizeTargetLang(''), 'zh-CN');
+  assert.equal(H.normalizeTargetLang('klingon'), 'zh-CN');
+});
+
 // ---------- CSP / HTML 静态检查（script-src 'self'） ----------
 const htmlFiles = fs.readdirSync(UI).filter((f) => f.endsWith('.html'));
 assert.ok(htmlFiles.length > 0, 'ui/ 下应该有 html 文件');
