@@ -20,7 +20,7 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
 .hit .n { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--hot); font-size: 10.5px; font-weight: 700; display: grid; place-items: center; }
 @keyframes pop { from { transform: scale(.7); opacity: 0; } }
 .ctrl { display: flex; gap: 4px; opacity: 0; transition: opacity .2s; }
-.bar:hover .ctrl { opacity: 1; }
+.bar:hover .ctrl, .ctrl:focus-within { opacity: 1; }
 .ctrl button { font: 600 11px -apple-system, sans-serif; color: rgba(255,255,255,.85); background: rgba(255,255,255,.12); border: 0; border-radius: 12px;
   height: 24px; min-width: 28px; padding: 0 8px; }
 .ctrl button:hover { background: rgba(255,255,255,.26); color: #fff; }
@@ -36,3 +36,16 @@ html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
   overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .tr.stale { opacity: .45; }
 .tr.hint { font-size: 14px; font-weight: 400; color: rgba(255,255,255,.65); }
+
+/* 键盘焦点：珊瑚色描边 */
+button:focus-visible { outline: 2px solid var(--hot); outline-offset: 1px; }
+.ctrl button:focus-visible { opacity: 1; }
+
+/* 减少动态：关掉所有非必要过渡与动画 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}

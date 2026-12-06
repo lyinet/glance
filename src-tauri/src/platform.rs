@@ -1,5 +1,52 @@
-//! macOS 原生细节：前台应用名、悬浮窗口层级、防截屏
+//! macOS 原生细节：前台应用名、悬浮窗口层级、防截屏、贴边安全区定位
 use tauri::WebviewWindow;
+
+// ---------------- 窗口定位：纯几何，保证浮窗永远落在可用工作区内 ----------------
+
+/// 显示器的可用工作区（物理像素）。macOS 的 visibleFrame 口径：
+/// 已排除菜单栏、刘海（notch）安全区和任意边缘的 Dock。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkArea {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// 光标与浮窗之间的间距（物理像素）
+const CURSOR_GAP: i32 = 16;
+
+/// 在鼠标附近放窗口的几何计算：
+/// 默认放在光标右下方；右缘放不下就翻到光标左侧，下缘放不下就翻到光标上方；
+/// 最终严格夹进 work_area 留出 margin 内边距——浮窗绝不躲到菜单栏/刘海/Dock 底下。
+/// 副屏负原点、Retina 物理坐标、窗口比工作区还大（钉在内边距左上角）都安全。
+pub fn place_near_cursor(cursor: (i32, i32), win_size: (i32, i32), work: WorkArea, margin: i32) -> (i32, i32) {
+    let (cx, cy) = cursor;
+    let (ww, wh) = win_size;
+    let min_x = work.x + margin;
+    let min_y = work.y + margin;
+    // 允许 max < min（窗口比工作区大）：clamp 时统一钉在 min 上，绝不会 panic
+    let max_x = work.x + work.w - ww - margin;
+    let max_y = work.y + work.h - wh - margin;
+
+    // 首选右下；放不下就翻向另一侧；两边都放不下交给 clamp
+    let x = if cx + CURSOR_GAP <= max_x {
+        cx + CURSOR_GAP
+    } else if cx - CURSOR_GAP - ww >= min_x {
+        cx - CURSOR_GAP - ww
+    } else {
+        cx + CURSOR_GAP
+    };
+    let y = if cy + CURSOR_GAP <= max_y {
+        cy + CURSOR_GAP
+    } else if cy - CURSOR_GAP - wh >= min_y {
+        cy - CURSOR_GAP - wh
+    } else {
+        cy + CURSOR_GAP
+    };
+
+    (x.clamp(min_x, max_x.max(min_x)), y.clamp(min_y, max_y.max(min_y)))
+}
 
 #[derive(Clone, Copy)]
 pub enum Level {
@@ -134,6 +181,107 @@ pub fn clipboard_write_text(_text: &str) -> anyhow::Result<()> {
 #[cfg(not(target_os = "macos"))]
 pub fn clipboard_write_png(_png_bytes: &[u8]) -> anyhow::Result<()> {
     anyhow::bail!("剪贴板写入仅支持 macOS")
+}
+
+// ---------------- place_near_cursor 几何单测（纯函数，全平台可跑） ----------------
+
+#[cfg(test)]
+mod geom_tests {
+    use super::*;
+
+    /// 1440×900 的 Retina 主屏（2x 物理像素）：菜单栏占顶部 48px，Dock 占底部 100px
+    const WA: WorkArea = WorkArea { x: 0, y: 48, w: 2880, h: 1600 };
+    const M: i32 = 24; // 12pt @ 2x
+    const WIN: (i32, i32) = (920, 840); // 460×420 @2x
+
+    /// 断言窗口完整落在工作区 margin 之内
+    fn inside(p: (i32, i32), win: (i32, i32), wa: WorkArea, m: i32) {
+        assert!(p.0 >= wa.x + m, "左缘出界 x={}", p.0);
+        assert!(p.1 >= wa.y + m, "上缘出界 y={}", p.1);
+        assert!(p.0 + win.0 <= wa.x + wa.w - m, "右缘出界 x={}", p.0);
+        assert!(p.1 + win.1 <= wa.y + wa.h - m, "下缘出界 y={}", p.1);
+    }
+
+    #[test]
+    fn center_prefers_below_right() {
+        let p = place_near_cursor((1440, 400), WIN, WA, M);
+        assert_eq!(p, (1456, 416));
+        inside(p, WIN, WA, M);
+    }
+
+    #[test]
+    fn top_edge_stays_below_notch() {
+        // 光标贴着刘海/菜单栏下缘：窗口往下放，顶缘仍留出 margin
+        let p = place_near_cursor((300, 48), WIN, WA, M);
+        assert!(p.1 >= WA.y + M);
+        inside(p, WIN, WA, M);
+    }
+
+    #[test]
+    fn bottom_edge_flips_above_dock() {
+        // 光标贴近 Dock：下方放不下 → 翻到光标上方
+        let p = place_near_cursor((1000, 1640), WIN, WA, M);
+        assert_eq!(p.1, 1640 - 16 - WIN.1);
+        assert!(p.1 + WIN.1 <= WA.y + WA.h - M);
+        inside(p, WIN, WA, M);
+    }
+
+    #[test]
+    fn right_edge_flips_left() {
+        let p = place_near_cursor((2860, 400), WIN, WA, M);
+        assert_eq!(p.0, 2860 - 16 - WIN.0);
+        inside(p, WIN, WA, M);
+    }
+
+    #[test]
+    fn left_edge_clamps_inside() {
+        // 光标贴着工作区左缘：右侧放得下就留在右下，左侧绝不越界
+        let p = place_near_cursor((WA.x + M, 500), WIN, WA, M);
+        assert_eq!(p.0, WA.x + M + 16);
+        inside(p, WIN, WA, M);
+        // 极端：光标本身在边界外一点，依然夹回区内
+        let p2 = place_near_cursor((WA.x - 50, 500), WIN, WA, M);
+        assert_eq!(p2.0, WA.x + M);
+        inside(p2, WIN, WA, M);
+    }
+
+    #[test]
+    fn negative_origin_secondary_monitor() {
+        // 主屏左边的竖屏副屏：负原点 + 左侧 Dock
+        let wa = WorkArea { x: -2200, y: -300, w: 1200, h: 1600 };
+        let p = place_near_cursor((-2150, -250), WIN, wa, M);
+        inside(p, WIN, wa, M);
+        // 副屏右缘贴边 → 往左翻
+        let p2 = place_near_cursor((wa.x + wa.w - 30, 200), WIN, wa, M);
+        assert_eq!(p2.0, wa.x + wa.w - 30 - 16 - WIN.0);
+        inside(p2, WIN, wa, M);
+    }
+
+    #[test]
+    fn tiny_work_area_pins_to_margin() {
+        // 窗口比工作区还大：钉在内边距左上角，绝不 panic
+        let wa = WorkArea { x: 100, y: 100, w: 300, h: 200 };
+        let p = place_near_cursor((220, 180), WIN, wa, M);
+        assert_eq!(p, (wa.x + M, wa.y + M));
+        // 反向：工作区正常、窗口超高也一样
+        let p2 = place_near_cursor((500, 500), (400, 4000), WA, M);
+        assert_eq!(p2.1, WA.y + M);
+        inside(p2, (400, 300), WA, M); // 顶部对齐后宽高内是安全的
+    }
+
+    #[test]
+    fn corner_cursor_flip_both_axes() {
+        // 右下角：两轴都翻
+        let p = place_near_cursor((WA.x + WA.w - 10, WA.y + WA.h - 10), WIN, WA, M);
+        assert_eq!(p, (WA.x + WA.w - 10 - 16 - WIN.0, WA.y + WA.h - 10 - 16 - WIN.1));
+        inside(p, WIN, WA, M);
+    }
+
+    #[test]
+    fn zero_margin_still_inside() {
+        let p = place_near_cursor((1440, 800), WIN, WA, 0);
+        inside(p, WIN, WA, 0);
+    }
 }
 
 #[cfg(all(test, target_os = "macos"))]

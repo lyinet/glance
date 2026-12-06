@@ -557,3 +557,105 @@ test('Cargo.toml 与 tauri.conf.json 版本一致', () => {
   const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)[1];
   assert.equal(tauri.version, cargoVersion);
 });
+
+// ---------- v0.7.2：分层 Esc 与键盘优先 ----------
+
+test('resolveEscAction 分层解析：一次只退一步', () => {
+  // 行内编辑器开着 → 先关编辑器
+  assert.equal(H.resolveEscAction({ editorOpen: true, view: 'main' }), 'close-overlay');
+  // 弹层（恢复备份条）开着 → 先关弹层
+  assert.equal(H.resolveEscAction({ modalOpen: true, view: 'lexicon' }), 'close-overlay');
+  // 周报预览是一层 → 先关预览
+  assert.equal(H.resolveEscAction({ view: 'report' }), 'close-overlay');
+  // 点词下钻 → 返回整句
+  assert.equal(H.resolveEscAction({ drilledDown: true, view: 'main' }), 'back-to-sentence');
+  // 二级视图 → 回主视图
+  for (const v of ['settings', 'lexicon', 'review']) {
+    assert.equal(H.resolveEscAction({ view: v }), 'back-to-main', v);
+  }
+  // 主视图无事可做 → 隐藏窗口
+  assert.equal(H.resolveEscAction({ view: 'main' }), 'hide-window');
+  assert.equal(H.resolveEscAction({}), 'hide-window');
+  assert.equal(H.resolveEscAction(null), 'hide-window');
+  // 优先级：编辑器 > 弹层 > 下钻 > 视图 > 隐藏
+  assert.equal(H.resolveEscAction({ editorOpen: true, drilledDown: true, view: 'lexicon' }), 'close-overlay');
+  assert.equal(H.resolveEscAction({ drilledDown: true, view: 'settings' }), 'back-to-sentence');
+  assert.ok(H.ESC_ACTIONS.includes(H.resolveEscAction({ view: 'main' })));
+});
+
+test('isEditableTarget / shouldSuppressShortcut 输入控件让位', () => {
+  for (const t of ['input', 'TEXTAREA', 'Select']) assert.ok(H.isEditableTarget(t), t);
+  for (const t of ['BUTTON', 'DIV', undefined, null]) assert.ok(!H.isEditableTarget(t));
+  // 输入框里：普通键、⌘C、⌘B、⌘1 全部让位
+  assert.ok(H.shouldSuppressShortcut('INPUT', 'c', true));
+  assert.ok(H.shouldSuppressShortcut('TEXTAREA', '1', true));
+  assert.ok(H.shouldSuppressShortcut('SELECT', ' ', false));
+  assert.ok(H.shouldSuppressShortcut('INPUT', 'r', true));
+  // 但 Esc 和 ⌘↩ 永远生效（关编辑器 / 重新翻译）
+  assert.ok(!H.shouldSuppressShortcut('TEXTAREA', 'Escape', false));
+  assert.ok(!H.shouldSuppressShortcut('INPUT', 'Enter', true));
+  // 非输入控件：什么都不拦
+  assert.ok(!H.shouldSuppressShortcut('DIV', 'c', true));
+  assert.ok(!H.shouldSuppressShortcut('BODY', '1', true));
+});
+
+test('viewForShortcut ⌘1-4 视图路由', () => {
+  assert.equal(H.viewForShortcut('1'), 'main');      // 翻译结果
+  assert.equal(H.viewForShortcut('2'), 'lexicon');   // 遇见本
+  assert.equal(H.viewForShortcut('3'), 'review');    // 回响复习
+  assert.equal(H.viewForShortcut('4'), 'history');   // 历史记录
+  assert.equal(H.viewForShortcut('5'), null);
+  assert.equal(H.viewForShortcut('b'), null);
+  assert.equal(H.viewForShortcut(''), null);
+});
+
+test('hotkeyGlyphs 把快捷键渲染成按键序列', () => {
+  assert.deepEqual(H.hotkeyGlyphs('CommandOrControl+Shift+1'), ['⌘', '⇧', '1']);
+  assert.deepEqual(H.hotkeyGlyphs('Alt+Space'), ['⌥', '␣']);
+  assert.deepEqual(H.hotkeyGlyphs('CmdOrCtrl+Shift+2'), ['⌘', '⇧', '2']);
+  assert.deepEqual(H.hotkeyGlyphs('shift+cmdorcontrol+digit1'.replace('digit', '')), ['⇧', '⌘', '1']);
+  assert.deepEqual(H.hotkeyGlyphs(''), []);
+  assert.deepEqual(H.hotkeyGlyphs(null), []);
+  // 未知键名保留原名（如 F5、Digit9 不会被吃掉）
+  assert.deepEqual(H.hotkeyGlyphs('CommandOrControl+F5'), ['⌘', 'F5']);
+});
+
+// ---------- v0.7.2：可访问性静态门禁 ----------
+
+test('无可见文字的 <button> 必须有 aria-label', () => {
+  const btnRe = /<button\b([^>]*)>([\s\S]*?)<\/button>/gi;
+  for (const f of htmlFiles) {
+    const html = fs.readFileSync(path.join(UI, f), 'utf8');
+    for (const m of html.matchAll(btnRe)) {
+      const [full, attrs, inner] = m;
+      const text = inner.replace(/<[^>]+>/g, '').replace(/&[a-z#0-9]+;/gi, '').trim();
+      if (!text) {
+        assert.match(attrs, /\baria-label\s*=\s*["'][^"']+["']/i, `${f}: 无文字按钮缺 aria-label → ${full.slice(0, 80)}`);
+      }
+    }
+  }
+});
+
+test('style.css 与 lens.css 都声明 prefers-reduced-motion', () => {
+  for (const f of ['style.css', 'lens.css']) {
+    const css = fs.readFileSync(path.join(UI, f), 'utf8');
+    assert.match(css, /@media[^{]*prefers-reduced-motion\s*:\s*reduce/i, `${f} 缺少 prefers-reduced-motion`);
+  }
+});
+
+test('动态区域有 aria-live / role，图标按钮有 aria-label', () => {
+  const html = fs.readFileSync(path.join(UI, 'index.html'), 'utf8');
+  // 流式译文、状态行、错误框、遇见提示、老朋友命中都是动态区
+  for (const id of ['translation', 'status', 'collected', 'hits']) {
+    const re = new RegExp(`id="${id}"[^>]*aria-live`, 'i');
+    assert.match(html, re, `#${id} 缺 aria-live`);
+  }
+  assert.match(html, /id="error"[^>]*role="alert"/i);
+  const lens = fs.readFileSync(path.join(UI, 'lens.html'), 'utf8');
+  assert.match(lens, /id="tr"[^>]*aria-live/i);
+});
+
+test('键盘焦点样式存在（:focus-visible）', () => {
+  const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
+  assert.match(css, /:focus-visible/);
+});

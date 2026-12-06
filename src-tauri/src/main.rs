@@ -66,7 +66,9 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("main")
 }
 
-/// 在鼠标附近弹出窗口，并保证不超出屏幕
+/// 在鼠标附近弹出窗口。用光标所在显示器的真实 work_area 定位——
+/// macOS 上它已排除菜单栏、刘海安全区和任意边缘的 Dock，
+/// 浮窗永远不会藏到系统 UI 底下（几何计算见 platform::place_near_cursor）。
 fn show_near_cursor(app: &AppHandle) {
     let Some(win) = main_window(app) else { return };
     if let (Ok(cursor), Ok(size)) = (app.cursor_position(), win.outer_size()) {
@@ -82,12 +84,19 @@ fn show_near_cursor(app: &AppHandle) {
         });
         let (mut x, mut y) = (cursor.x as i32 + 16, cursor.y as i32 + 16);
         if let Some(m) = monitor {
-            let p = m.position();
-            let s = m.size();
-            let (w, h) = (size.width as i32, size.height as i32);
+            let wa = m.work_area();
             let pad = (12.0 * m.scale_factor()) as i32;
-            x = x.clamp(p.x + pad, (p.x + s.width as i32 - w - pad).max(p.x + pad));
-            y = y.clamp(p.y + pad * 3, (p.y + s.height as i32 - h - pad).max(p.y + pad));
+            (x, y) = platform::place_near_cursor(
+                (cursor.x as i32, cursor.y as i32),
+                (size.width as i32, size.height as i32),
+                platform::WorkArea {
+                    x: wa.position.x,
+                    y: wa.position.y,
+                    w: wa.size.width as i32,
+                    h: wa.size.height as i32,
+                },
+                pad,
+            );
         }
         let _ = win.set_position(PhysicalPosition::new(x, y));
     }

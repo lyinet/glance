@@ -9,6 +9,7 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
   previewIntervals, formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
+  resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs,
 } = window.GlanceHelpers;
 
 const el = {
@@ -23,6 +24,7 @@ const el = {
   lexList: $('#lex-list'), lexStats: $('#lex-stats'), lexEmpty: $('#lex-empty'), lexSearch: $('#lex-search'),
   lexBar: $('#lex-bar'), lexData: $('#lex-data'), lexTag: $('#lex-tag'), lexSort: $('#lex-sort'),
   restoreBar: $('#restore-bar'), restoreFile: $('#restore-file'),
+  emptyDefault: $('#empty-default'), onboarding: $('#onboarding'), onbHotkey: $('#onb-hotkey'),
 };
 
 let current = 0;          // 当前请求编号
@@ -39,6 +41,9 @@ let known = new Set();    // 遇见本里的词
 let sourceText = '';
 let sourceApp = '';
 let backState = null;     // 点词查询前的整句结果，用于「返回整句」
+let curView = 'main';     // 当前视图：main | settings | lexicon | review | report
+let needsSetup = false;   // 接口还没配好（无 Key 且非本机端点）→ 空态显示两步引导
+let captureHotkey = 'CommandOrControl+Shift+1'; // 当前生效的框选快捷键（引导卡片要显示）
 
 const MODE_LABEL = { translate: '翻译', dict: '词典', explain: '讲讲' };
 
@@ -293,8 +298,14 @@ function togglePin() {
 }
 
 // ---------- 快捷键 ----------
+// 焦点在 input/textarea/select 里时，除 Esc 与 ⌘↩ 外快捷键全部让位（不抢输入语义）；
+// Esc 走分层解析：弹层/编辑器 → 返回整句 → 回主视图 → 隐藏窗口，一层只退一步。
 document.addEventListener('keydown', (e) => {
-  if (!el.review.hidden && !e.metaKey && !e.ctrlKey) {
+  const meta = e.metaKey || e.ctrlKey;
+  const k = e.key.toLowerCase();
+  if (shouldSuppressShortcut(document.activeElement?.tagName, e.key, meta)) return;
+  // 回响视图内的单键操作：空格揭晓 / ←→ 翻遇见记录 / 1-4 评分
+  if (curView === 'review' && !meta) {
     if (e.key === ' ' && !rvRevealed) { e.preventDefault(); reveal(); return; }
     if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && rvMode === 'cloze' && rvSights.length > 1) {
       e.preventDefault(); cycleSight(e.key === 'ArrowRight' ? 1 : -1); return;
@@ -304,33 +315,93 @@ document.addEventListener('keydown', (e) => {
       if (g) { e.preventDefault(); grade(g.id); return; }
     }
   }
-  const meta = e.metaKey || e.ctrlKey;
-  const k = e.key.toLowerCase();
-  const inField = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
   if (e.key === 'Escape') {
     e.preventDefault();
-    if (!el.src.hidden) toggleEdit(false);
-    else if (!el.review.hidden || !el.report.hidden) openLexicon();
-    else if (el.main.hidden) showView('main'); else invoke('hide_window');
-  } else if (meta && e.key === 'Enter' && document.activeElement === el.src) {
-    e.preventDefault(); toggleEdit(false); retranslate();
-  } else if (meta && k === 'r') { e.preventDefault(); invoke('capture_now'); }
-  else if (meta && k === 'p') { e.preventDefault(); togglePin(); }
-  else if (meta && k === 'b') { e.preventDefault(); el.lexicon.hidden ? openLexicon() : showView('main'); }
-  else if (meta && k === 'e') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
-  else if (meta && e.key === ',') { e.preventDefault(); openSettings(); }
-  else if (meta && k === 'c') {
+    switch (resolveEscAction({
+      editorOpen: !el.src.hidden,
+      modalOpen: !el.restoreBar.hidden,
+      view: curView,
+      drilledDown: curView === 'main' && !!backState,
+    })) {
+      case 'close-overlay':
+        if (!el.restoreBar.hidden) { pendingRestore = null; el.restoreBar.hidden = true; }
+        else if (curView === 'report') openLexicon();
+        else toggleEdit(false);
+        break;
+      case 'back-to-sentence': el.back.click(); break;
+      case 'back-to-main': showView('main'); break;
+      default: invoke('hide_window');
+    }
+    return;
+  }
+  // 遇见本/历史列表：↑↓ 在条目间移动焦点，Enter 展开/收起
+  if (curView === 'lexicon' && !meta && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    const items = [...el.lexList.querySelectorAll('.lex-item')];
+    if (items.length) {
+      e.preventDefault();
+      const i = items.indexOf(document.activeElement);
+      const next = i < 0
+        ? (e.key === 'ArrowDown' ? 0 : items.length - 1)
+        : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[next].focus();
+    }
+    return;
+  }
+  if (curView === 'lexicon' && !meta && e.key === 'Enter' && document.activeElement?.classList?.contains('lex-item')) {
+    e.preventDefault();
+    document.activeElement.classList.toggle('open');
+    return;
+  }
+  if (meta && e.key === 'Enter' && document.activeElement === el.src) {
+    e.preventDefault(); toggleEdit(false); retranslate(); return;
+  }
+  if (!meta) return;
+  // ⌘1 翻译结果 / ⌘2 遇见本 / ⌘3 回响复习 / ⌘4 历史记录
+  const v = viewForShortcut(k);
+  if (v) { e.preventDefault(); goView(v); return; }
+  if (k === 'r') { e.preventDefault(); invoke('capture_now'); }
+  else if (k === 'p') { e.preventDefault(); togglePin(); }
+  else if (k === 'b') { e.preventDefault(); curView === 'lexicon' ? showView('main') : openLexicon(); }
+  else if (k === 'e') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
+  else if (e.key === ',') { e.preventDefault(); openSettings(); }
+  else if (k === 'c') {
     // 没有选中文字时，⌘C 直接复制整段译文
     const sel = window.getSelection()?.toString();
-    if (!sel && !inField && !el.copy.disabled) { e.preventDefault(); copyText(el.tr.textContent.trim(), el.copy); }
-  } else if (meta && k === 'f' && !el.lexicon.hidden) { e.preventDefault(); el.lexSearch.focus(); }
+    if (!sel && !el.copy.disabled) { e.preventDefault(); copyText(el.tr.textContent.trim(), el.copy); }
+  } else if (k === 'f' && curView === 'lexicon') { e.preventDefault(); el.lexSearch.focus(); }
 });
 
 // ---------- 视图 ----------
 function showView(v) {
+  curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
   $('#btn-book').classList.toggle('on', v === 'lexicon');
 }
+
+// ⌘1-4 / ⌘, 直达视图：⌘2 遇见本词条、⌘4 直达历史页签
+function goView(v) {
+  if (v === 'lexicon') { setLexTab('words'); openLexicon(); }
+  else if (v === 'history') { setLexTab('history'); openLexicon(); }
+  else if (v === 'review') openReview();
+  else if (v === 'settings') openSettings();
+  else showView('main');
+}
+
+// ---------- 首次运行引导 ----------
+// 没配 Key 且不是本机端点 → 还没准备好翻译；结果区空着时亮出两步卡
+function renderEmpty() {
+  const showOnb = needsSetup && el.result.hidden;
+  el.onboarding.hidden = !showOnb;
+  el.emptyDefault.hidden = showOnb;
+}
+
+// 把 "CommandOrControl+Shift+1" 画成一排 kbd
+function renderOnbHotkey() {
+  el.onbHotkey.textContent = '';
+  for (const g of hotkeyGlyphs(captureHotkey)) el.onbHotkey.append(elem('kbd', '', g));
+}
+
+$('#onb-settings').onclick = () => openSettings();
 
 // ---------- 遇见本 ----------
 let lexEntries = [];
@@ -345,12 +416,16 @@ function highlight(sentence, word) {
 
 let lexTab = 'words', histEntries = [];
 let lexFilter = 'all', lexTag = '', lexSort = 'recent', lexReopen = null, pendingRestore = null;
-document.querySelectorAll('.seg button').forEach((b) => (b.onclick = async () => {
-  lexTab = b.dataset.tab;
-  document.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x === b));
-  if (lexTab === 'history') histEntries = await invoke('history_list');
-  renderLexicon();
-}));
+// 切换 遇见本/历史 页签；render=true 时顺带重取历史并重绘（⌘4 直达历史走这里）
+async function setLexTab(tab, { render = false } = {}) {
+  lexTab = tab;
+  document.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x.dataset.tab === tab));
+  if (render) {
+    if (lexTab === 'history') histEntries = await invoke('history_list');
+    renderLexicon();
+  }
+}
+document.querySelectorAll('.seg button').forEach((b) => (b.onclick = () => setLexTab(b.dataset.tab, { render: true })));
 
 // 筛选胶囊 / 标签下拉 / 排序下拉
 document.querySelectorAll('#lex-filters .fpill').forEach((b) => (b.onclick = () => {
@@ -381,6 +456,7 @@ function renderHistory() {
   for (const h of list) {
     const item = document.createElement('div');
     item.className = 'lex-item hist-item';
+    item.tabIndex = 0; // ↑↓ 键盘导航可落焦
     item.append(
       elem('div', 'src', h.source),
       elem('div', 'res', h.result),
@@ -436,6 +512,7 @@ function renderLexicon() {
   for (const e of list) {
     const item = document.createElement('div');
     item.className = 'lex-item' + (e.archived ? ' archived' : '');
+    item.tabIndex = 0; // ↑↓ 键盘导航可落焦，Enter 展开
     item.dataset.word = e.word;
     // 词条卡片结构（等价原 innerHTML 模板）：全部用 DOM 构造，杜绝注入面
     {
@@ -465,6 +542,7 @@ function renderLexicon() {
       edit.append(glossLabel, noteLabel, tagsLabel, actions);
       const del = elem('button', 'del', '✕');
       del.title = '移出遇见本';
+      del.setAttribute('aria-label', `把 ${e.word} 移出遇见本`);
       item.append(row1, elem('div', 'tagrow'), elem('div', 'ctx'), elem('div', 'def'), elem('div', 'sightings'), edit, del);
     }
     const starEl = item.querySelector('.star');
@@ -988,6 +1066,12 @@ async function persistConfig() {
     await invoke('save_config', { config: cfg });
     model = cfg.model;
     profileName = activeProfile()?.name || '';
+    // 表单空 Key 可能已被后端用钥匙串旧值回填：以 get_config 的实际状态判定引导卡
+    const fresh = await invoke('get_config');
+    needsSetup = !fresh.api_key && !isLocalEndpoint(fresh.base_url);
+    captureHotkey = fresh.hotkey_capture || captureHotkey;
+    renderOnbHotkey();
+    renderEmpty();
     return true;
   } catch (err) {
     say(String(err), 'err');
@@ -1147,6 +1231,11 @@ el.form.elements.base_url.oninput = updateKeyHint;
 invoke('get_config').then((c) => {
   model = c.model;
   profileName = (c.profiles || []).find((p) => p.id === c.active_profile_id)?.name || '';
+  // 首次运行：没配 Key 且不是本机端点 → 空态亮出两步引导卡
+  needsSetup = !c.api_key && !isLocalEndpoint(c.base_url);
+  captureHotkey = c.hotkey_capture || captureHotkey;
+  renderOnbHotkey();
+  renderEmpty();
 });
 refreshKnown();
 invoke('review_count').then(setDue);

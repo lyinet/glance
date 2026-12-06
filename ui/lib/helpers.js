@@ -369,6 +369,58 @@
     return null;
   }
 
+  // ---------- 键盘优先：分层 Esc 与快捷键路由 ----------
+  // 分层 Esc 的动作枚举：关弹层 → 回整句 → 回主视图 → 隐藏窗口，一层只退一步
+  const ESC_ACTIONS = ['close-overlay', 'back-to-sentence', 'back-to-main', 'hide-window'];
+
+  // 决定这一次 Esc 做什么（纯函数，main.js 把 UI 状态传进来）：
+  // state = { editorOpen, modalOpen, view, drilledDown }
+  //  · 行内编辑器/弹层（含周报预览 view==='report'）→ close-overlay 先关最上层
+  //  · 点词下钻中（可以返回整句）→ back-to-sentence
+  //  · 二级视图（settings/lexicon/history/review）→ back-to-main
+  //  · 主视图 → hide-window
+  function resolveEscAction(state) {
+    const s = state || {};
+    if (s.editorOpen || s.modalOpen || s.view === 'report') return 'close-overlay';
+    if (s.drilledDown) return 'back-to-sentence';
+    if (s.view && s.view !== 'main') return 'back-to-main';
+    return 'hide-window';
+  }
+
+  // 焦点落在输入控件里时快捷键全部让位（Esc 与 ⌘↩ 除外），
+  // 不然在输入框里按 ⌘C/⌘B/⌘1 会抢走系统/编辑语义
+  const EDITABLE_TAGS = ['INPUT', 'TEXTAREA', 'SELECT'];
+  const isEditableTarget = (tagName) => EDITABLE_TAGS.includes(String(tagName || '').toUpperCase());
+  function shouldSuppressShortcut(tagName, key, meta) {
+    if (!isEditableTarget(tagName)) return false;
+    if (key === 'Escape') return false;
+    if (meta && key === 'Enter') return false;
+    return true;
+  }
+
+  // ⌘+数字 视图切换：⌘1 翻译结果 / ⌘2 遇见本 / ⌘3 回响复习 / ⌘4 历史记录
+  const VIEW_SHORTCUTS = { '1': 'main', '2': 'lexicon', '3': 'review', '4': 'history' };
+  const viewForShortcut = (key) => VIEW_SHORTCUTS[String(key || '').toLowerCase()] || null;
+
+  // 把 "CommandOrControl+Shift+1" 渲染成 ['⌘','⇧','1'] 这样的按键序列，
+  // 给空状态/新手引导里展示「当前真实配置的快捷键」用
+  const HOTKEY_GLYPHS = {
+    commandorcontrol: '⌘', cmdorctrl: '⌘', cmdorcontrol: '⌘', command: '⌘', cmd: '⌘', super: '⌘', meta: '⌘',
+    control: '⌃', ctrl: '⌃', shift: '⇧', alt: '⌥', option: '⌥',
+    enter: '↩', return: '↩', space: '␣', tab: '⇥', escape: '⎋', esc: '⎋',
+    up: '↑', down: '↓', left: '←', right: '→', backspace: '⌫', delete: '⌦',
+    capslock: '⇪', minus: '-', equal: '=', comma: ',', period: '.', slash: '/',
+  };
+  function hotkeyGlyphs(accel) {
+    const s = String(accel || '').trim();
+    if (!s) return [];
+    return s.split('+').map((t) => {
+      const k = t.trim();
+      if (!k) return '';
+      return HOTKEY_GLYPHS[k.toLowerCase()] || (k.length === 1 ? k.toUpperCase() : k);
+    }).filter(Boolean);
+  }
+
   const GlanceHelpers = {
     clamp, parseNumber, parseTemperature, escapeHtml, joinStatus,
     WORD_RE, wordTokens, lemmas, isKnownWord, sentenceAt, wordRangeIn, cloze,
@@ -385,6 +437,8 @@
     SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,
     previewIntervals, formatIntervalDays,
     ECHO_MODES, ECHO_MODE_LABELS, ECHO_GRADES, isEchoMode, echoModeLabel, nextEchoMode,
+    ESC_ACTIONS, resolveEscAction, EDITABLE_TAGS, isEditableTarget, shouldSuppressShortcut,
+    VIEW_SHORTCUTS, viewForShortcut, HOTKEY_GLYPHS, hotkeyGlyphs,
   };
   root.GlanceHelpers = GlanceHelpers;
   if (typeof module !== 'undefined' && module.exports) module.exports = GlanceHelpers;

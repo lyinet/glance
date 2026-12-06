@@ -5,20 +5,20 @@
 <body>
 <div class="bar" id="bar" data-tauri-drag-region>
   <div class="top" data-tauri-drag-region>
-    <span class="live" id="live" data-tauri-drag-region><i></i><em id="live-text">正在听字幕</em></span>
-    <span class="hits" id="hits"></span>
+    <span class="live" id="live" data-tauri-drag-region><i></i><em id="live-text" role="status" aria-live="polite">正在听字幕</em></span>
+    <span class="hits" id="hits" aria-live="polite"></span>
     <span class="ctrl">
-      <button id="b-src" title="显示/隐藏原文">EN</button>
-      <button id="b-smaller" title="字号 -">A−</button>
-      <button id="b-bigger" title="字号 +">A+</button>
-      <button id="b-op" title="透明度">90%</button>
-      <button id="b-resel" title="重新框选区域">重框</button>
-      <button id="b-pause" title="暂停">❚❚</button>
-      <button id="b-close" title="关闭字幕镜">✕</button>
+      <button id="b-src" title="显示/隐藏原文" aria-label="显示或隐藏原文">EN</button>
+      <button id="b-smaller" title="字号 -" aria-label="减小字号">A−</button>
+      <button id="b-bigger" title="字号 +" aria-label="增大字号">A+</button>
+      <button id="b-op" title="透明度" aria-label="切换透明度">90%</button>
+      <button id="b-resel" title="重新框选区域" aria-label="重新框选区域">重框</button>
+      <button id="b-pause" title="暂停" aria-label="暂停字幕镜">❚❚</button>
+      <button id="b-close" title="关闭字幕镜" aria-label="关闭字幕镜">✕</button>
     </span>
   </div>
   <div class="src" id="src" data-tauri-drag-region></div>
-  <div class="tr" id="tr" data-tauri-drag-region></div>
+  <div class="tr" id="tr" data-tauri-drag-region role="status" aria-live="polite" aria-label="字幕翻译"></div>
 </div>
 <script src="lib/helpers.js"></script>
 <script src="lens.js"></script>

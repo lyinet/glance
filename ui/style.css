@@ -46,6 +46,23 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: def
 svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 kbd { font: 500 12px -apple-system, "PingFang SC", sans-serif; opacity: .55; }
 
+/* ---------- 键盘焦点：珊瑚色描边，只在 :focus-visible（键盘）时出现 ---------- */
+:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+.lex-item:focus-visible, .hit:focus-visible, .tagchip:focus-visible { outline-offset: -2px; border-radius: 14px; }
+textarea:focus-visible, input:focus-visible, select:focus-visible { outline: none;
+  box-shadow: inset 0 0 0 2px var(--hot); background: var(--chip-2); }
+button:focus:not(:focus-visible) { outline: none; }
+
+/* 减少动态：关掉所有非必要过渡与动画 */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* ---------- 顶部：一枚悬浮胶囊 ---------- */
 header { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 12px 4px 14px; }
 .capsule { display: flex; align-items: center; gap: 2px; height: 40px; padding: 0 4px 0 14px; border-radius: 20px;
@@ -79,6 +96,19 @@ button.icon.round svg { width: 15px; height: 15px; }
   background: var(--chip-2); box-shadow: inset 0 0 0 1px var(--rim), 0 6px 18px -8px rgba(242,84,45,.5); animation: pop .4s ease; }
 .due-banner b { color: var(--hot); font-weight: 700; }
 .due-banner:hover { transform: translateY(-1px); }
+
+/* 空态分两层：常规空态 / 首次运行两步引导 */
+.empty-inner, .onboarding { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; }
+.onboarding { text-align: center; }
+.onb-steps { list-style: none; margin: 10px 0 4px; padding: 0; display: flex; flex-direction: column; gap: 10px; max-width: 300px; }
+.onb-steps li { display: flex; align-items: center; gap: 10px; font-size: 13.5px; color: var(--fg); text-align: left;
+  padding: 10px 14px; border-radius: 14px; background: var(--chip); box-shadow: inset 0 0 0 1px var(--rim); }
+.onb-steps .n { flex: none; width: 22px; height: 22px; border-radius: 11px; display: grid; place-items: center;
+  font-size: 12px; font-weight: 700; color: var(--on-ink); background: var(--ink); }
+.onb-steps .step-txt { flex: 1; min-width: 0; line-height: 1.5; }
+.onb-keys { display: inline-flex; gap: 3px; vertical-align: 1px; }
+.onb-keys kbd { font: 600 11.5px -apple-system, sans-serif; padding: 1px 6px; border-radius: 6px; opacity: 1;
+  background: var(--chip-2); color: var(--fg); box-shadow: inset 0 0 0 1px var(--rim); }
 
 /* ---------- 结果：译文第一，原文退后一步 ---------- */
 .result { flex: 1; min-height: 0; overflow-y: auto; padding: 8px 22px 12px; }
@@ -328,4 +358,18 @@ button.solid:hover { filter: brightness(1.15); }
   .pill kbd { display: none; }
   .result { padding: 6px 16px 10px; }
   footer { padding: 8px 10px 12px 16px; }
+  /* 320px 窄窗：五个视图里所有横排都允许换行或收缩，绝不溢出 */
+  .lexicon { padding-left: 12px; padding-right: 12px; }
+  .lex-tabs, .lex-bar, .rv-top, .rv-actions { flex-wrap: wrap; }
+  .rv-grades { flex-wrap: nowrap; }
+  .rv-grade { font-size: 12px; padding: 6px 2px 5px; }
+  .rv-grade kbd { display: none; }
+  .review, .report { padding-left: 12px; padding-right: 12px; }
+  .settings { padding-left: 14px; padding-right: 14px; }
+  .settings .row { flex-wrap: wrap; }
+  .settings .row label, .settings .row label.narrow { flex: 1 1 100%; }
+  .settings .profiles-bar .ghost { padding: 0 8px; font-size: 12px; }
+  .lex-item { padding: 10px 8px; }
+  .lex-item .row1 { flex-wrap: wrap; }
+  .onb-steps li { flex-wrap: wrap; }
 }
