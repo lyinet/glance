@@ -80,6 +80,9 @@ pub struct Config {
     pub lens_opacity: f32,
     /// 显式允许非本机 http:// 接口（默认关：明文 HTTP 会暴露 API Key）
     pub allow_insecure_http: bool,
+    /// 历史记录保留条数（50..=1000；固定的记录不占淘汰名额）
+    #[serde(default = "default_history_limit")]
+    pub history_limit: usize,
 }
 
 impl Default for Config {
@@ -109,8 +112,18 @@ impl Default for Config {
             lens_show_src: true,
             lens_opacity: LENS_OPACITY_DEFAULT,
             allow_insecure_http: false,
+            history_limit: HISTORY_LIMIT_DEFAULT,
         }
     }
+}
+
+/// 历史记录保留条数范围（与 history.rs 口径一致）
+pub const HISTORY_LIMIT_MIN: usize = 50;
+pub const HISTORY_LIMIT_MAX: usize = 1000;
+pub const HISTORY_LIMIT_DEFAULT: usize = 200;
+
+fn default_history_limit() -> usize {
+    HISTORY_LIMIT_DEFAULT
 }
 
 /// 字幕镜偏好取值范围（前后端共用口径，加载/保存都收敛到这里）
@@ -347,6 +360,7 @@ impl Config {
         self.translation_style = normalize_translation_style(&self.translation_style).to_string();
         self.custom_prompt = sanitize_custom_prompt(&self.custom_prompt);
         self.clamp_lens_prefs();
+        self.history_limit = self.history_limit.clamp(HISTORY_LIMIT_MIN, HISTORY_LIMIT_MAX);
         for (i, p) in self.profiles.iter_mut().enumerate() {
             p.id = p.id.trim().to_string();
             if p.name.trim().is_empty() {
@@ -1085,5 +1099,24 @@ mod tests {
         assert!(validate_endpoint_url("https://[::1", false).is_err());
         assert!(validate_endpoint_url("https://x.com:notaport/v1", false).is_err());
         assert!(validate_endpoint_url("https://x.com:99999/v1", false).is_err());
+    }
+
+    // ---------- v0.7.3：历史上限 ----------
+
+    #[test]
+    fn history_limit_defaults_and_clamps() {
+        // 旧配置文件缺该字段 → 默认 200
+        let c: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(c.history_limit, HISTORY_LIMIT_DEFAULT);
+        // normalize 收敛到 50..=1000
+        let mut c = Config { history_limit: 1, ..Config::default() };
+        c.normalize();
+        assert_eq!(c.history_limit, HISTORY_LIMIT_MIN);
+        let mut c = Config { history_limit: 99_999, ..Config::default() };
+        c.normalize();
+        assert_eq!(c.history_limit, HISTORY_LIMIT_MAX);
+        let mut c = Config { history_limit: 500, ..Config::default() };
+        c.normalize();
+        assert_eq!(c.history_limit, 500);
     }
 }

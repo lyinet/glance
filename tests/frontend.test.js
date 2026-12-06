@@ -659,3 +659,65 @@ test('键盘焦点样式存在（:focus-visible）', () => {
   const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
   assert.match(css, /:focus-visible/);
 });
+
+// ---------- v0.7.3：历史 v2 筛选 + 朗读语言猜测 ----------
+
+test('filterHistory 搜索覆盖原文/译文/来源应用', () => {
+  const entries = [
+    { id: 1, source: 'hello world', result: '你好世界', mode: 'translate', app: 'Safari', pinned: false, ts: 1 },
+    { id: 2, source: 'ubiquitous', result: '无处不在的', mode: 'dict', app: 'Books', pinned: true, ts: 2 },
+    { id: 3, source: 'take off', result: '起飞', mode: 'dict', app: 'Safari', pinned: false, ts: 3 },
+    { id: 4, source: 'good morning', result: '早上好', mode: 'translate', app: 'Chrome', pinned: false, ts: 4 },
+  ];
+  const ids = (l) => l.map((h) => h.id);
+  // 搜原文 / 译文 / 应用名（大小写不敏感）
+  assert.deepEqual(ids(H.filterHistory(entries, { query: 'hello' })), [1]);
+  assert.deepEqual(ids(H.filterHistory(entries, { query: '起飞' })), [3]);
+  assert.deepEqual(ids(H.filterHistory(entries, { query: 'safari' })).sort(), [1, 3]);
+  assert.deepEqual(ids(H.filterHistory(entries, { query: '  ' })), [1, 2, 3, 4]);
+  // 查词 / 句译 / 已固定 / 全部
+  assert.deepEqual(ids(H.filterHistory(entries, { filter: 'dict' })).sort(), [2, 3]);
+  assert.deepEqual(ids(H.filterHistory(entries, { filter: 'translate' })).sort(), [1, 4]);
+  assert.deepEqual(ids(H.filterHistory(entries, { filter: 'pinned' })), [2]);
+  assert.deepEqual(ids(H.filterHistory(entries, { filter: 'all' })), [1, 2, 3, 4]);
+  // 组合：筛选 + 搜索
+  assert.deepEqual(ids(H.filterHistory(entries, { filter: 'dict', query: 'safari' })), [3]);
+  assert.deepEqual(ids(H.filterHistory(entries, { filter: 'pinned', query: 'zzz' })), []);
+  // 非法筛选值回退 all；空入参不炸
+  assert.deepEqual(ids(H.filterHistory(entries, { filter: 'nonsense' })), [1, 2, 3, 4]);
+  assert.deepEqual(H.filterHistory(null), []);
+  assert.deepEqual(H.filterHistory([], { query: 'x' }), []);
+});
+
+test('isHistoryFilter 与 HISTORY_FILTERS 一致', () => {
+  assert.deepEqual(H.HISTORY_FILTERS, ['all', 'pinned', 'dict', 'translate']);
+  for (const f of H.HISTORY_FILTERS) assert.ok(H.isHistoryFilter(f), f);
+  assert.ok(!H.isHistoryFilter('words'));
+  assert.ok(!H.isHistoryFilter(''));
+});
+
+test('guessSpeechLang 按文字体系猜发音语言', () => {
+  assert.equal(H.guessSpeechLang('hello world'), 'en-US');
+  assert.equal(H.guessSpeechLang('the quick brown fox'), 'en-US');
+  assert.equal(H.guessSpeechLang('こんにちは'), 'ja-JP');
+  assert.equal(H.guessSpeechLang('今日は世界'), 'ja-JP'); // 汉字+假名 → 日文优先
+  assert.equal(H.guessSpeechLang('안녕하세요'), 'ko-KR');
+  assert.equal(H.guessSpeechLang('你好世界'), 'zh-CN');
+  assert.equal(H.guessSpeechLang(''), 'en-US');
+  assert.equal(H.guessSpeechLang(null), 'en-US');
+});
+
+// ---------- v0.7.3：新 UI 元素静态门禁 ----------
+
+test('历史页签有筛选胶囊与两段确认清空按钮', () => {
+  const html = fs.readFileSync(path.join(UI, 'index.html'), 'utf8');
+  for (const f of ['all', 'pinned', 'dict', 'translate']) {
+    assert.match(html, new RegExp(`data-hfilter="${f}"`), `缺 ${f} 筛选胶囊`);
+  }
+  assert.match(html, /id="hist-clear"[^>]*aria-label|id="hist-clear"/);
+  // 结果页朗读按钮（图标级控件，必须有 aria-label）与收词按钮
+  assert.match(html, /id="btn-speak"[^>]*aria-label="朗读原文"/);
+  assert.match(html, /id="btn-collect"/);
+  // 方案快切下拉
+  assert.match(html, /id="profile-quick"[^>]*aria-label/);
+});

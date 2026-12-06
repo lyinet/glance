@@ -239,6 +239,41 @@
     return list;
   }
 
+  // ---------- 历史 v2：搜索 / 固定 / 模式筛选（v0.7.3） ----------
+  const HISTORY_FILTERS = ['all', 'pinned', 'dict', 'translate'];
+  const isHistoryFilter = (f) => HISTORY_FILTERS.includes(f);
+
+  // 历史条目过滤：filter = all | pinned | dict(查词) | translate(句译)；
+  // query 搜 原文/译文/来源应用（大小写不敏感）
+  function filterHistory(entries, { query = '', filter = 'all' } = {}) {
+    const q = String(query || '').trim().toLowerCase();
+    const f = isHistoryFilter(filter) ? filter : 'all';
+    return (entries || []).filter((h) => {
+      if (f === 'pinned' && !h.pinned) return false;
+      if (f === 'dict' && h.mode !== 'dict') return false;
+      if (f === 'translate' && h.mode === 'dict') return false;
+      if (!q) return true;
+      return (
+        String(h.source || '').toLowerCase().includes(q) ||
+        String(h.result || '').toLowerCase().includes(q) ||
+        String(h.app || '').toLowerCase().includes(q)
+      );
+    });
+  }
+
+  // 朗读发音的语言猜测：按文字体系给 speechSynthesis 选语言。
+  // 日文的假名、韩文的谚文先于汉字判断（日文里也含汉字）。
+  const JA_RE = /[぀-ヿ]/;
+  const KO_RE = /[가-힯]/;
+  const ZH_RE = /[一-鿿]/;
+  function guessSpeechLang(text) {
+    const t = String(text || '');
+    if (JA_RE.test(t)) return 'ja-JP';
+    if (KO_RE.test(t)) return 'ko-KR';
+    if (ZH_RE.test(t)) return 'zh-CN';
+    return 'en-US';
+  }
+
   // ---------- 回响 v2：SM-2 预览与出题模式（与后端 lexicon.rs 口径一致） ----------
   const SRS_EASE = { min: 1.3, max: 3.0, def: 2.5 };
   // 旧版 stage 是这张表的下标（stage 3 = 正在等 7 天）；interval_days 缺失时按它播种
@@ -434,6 +469,7 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
     lexiconFilterEntries, lexiconSortEntries,
+    HISTORY_FILTERS, isHistoryFilter, filterHistory, guessSpeechLang,
     SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,
     previewIntervals, formatIntervalDays,
     ECHO_MODES, ECHO_MODE_LABELS, ECHO_GRADES, isEchoMode, echoModeLabel, nextEchoMode,

@@ -656,6 +656,55 @@ impl Lexicon {
         Some(out)
     }
 
+    /// 手动收词（v0.7.3）：结果页「收词」按钮——划词选中的短语或短原文直接进遇见本。
+    /// 校验：词剥掉控制字符与首尾空白后非空、≤80 字符；已存在的词条更新释义并记一条遇见。
+    /// 返回更新后的词条。
+    pub fn add_manual(&mut self, word: &str, gloss: &str, sentence: &str, app: &str) -> Result<Entry, String> {
+        let w: String = word.chars().filter(|c| !c.is_control()).collect();
+        let w = w.trim();
+        if w.is_empty() {
+            return Err("要收的词不能为空".to_string());
+        }
+        if w.chars().count() > 80 {
+            return Err("要收的词不能超过 80 个字符".to_string());
+        }
+        let k = key(w);
+        if k.is_empty() {
+            return Err("要收的词不能为空".to_string());
+        }
+        let t = now();
+        let is_new = !self.entries.contains_key(&k);
+        let e = self.entries.entry(k.clone()).or_insert_with(|| Entry {
+            word: k.clone(),
+            added: t,
+            due: t + interval(0),
+            ease: DEFAULT_EASE,
+            ..Default::default()
+        });
+        e.encounters += 1;
+        e.last_seen = t;
+        // 释义剥掉控制字符再裁剪；词条还没有完整释义时顺手补一条
+        let g: String = gloss.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+        let g = g.trim();
+        if !g.is_empty() {
+            e.gloss = truncate(g, 60);
+            if e.definition.trim().is_empty() {
+                e.definition = truncate(g, 500);
+            }
+        }
+        let s = sentence.trim();
+        if !s.is_empty() && key(s) != k {
+            push_sighting(e, truncate(s, 220), app, t);
+        }
+        let out = e.clone();
+        if is_new {
+            self.index_add(&k);
+        }
+        self.mark_dirty();
+        self.flush_now();
+        Ok(out)
+    }
+
     /// 在一段屏幕文字里找「老朋友」，每个词每次扫描最多 +1
     pub fn scan(&mut self, text: &str, app: &str) -> Vec<Hit> {
         if self.entries.is_empty() {
@@ -1356,6 +1405,56 @@ mod tests {
     fn lemmas() {
         assert!(candidates("running").contains(&"run".to_string()));
         assert!(candidates("hoped").contains(&"hope".to_string()));
+    }
+
+    // ---------- v0.7.3：手动收词 ----------
+
+    #[test]
+    fn add_manual_validates_word() {
+        let mut l = lex();
+        // 空词 / 只有空白 / 剥完控制字符为空 → 拒
+        assert!(l.add_manual("", "释义", "s", "Safari").is_err());
+        assert!(l.add_manual("   ", "释义", "s", "Safari").is_err());
+        assert!(l.add_manual("\x07\x01", "释义", "s", "Safari").is_err());
+        // 超过 80 字符 → 拒；恰好 80 → 收
+        assert!(l.add_manual(&"w".repeat(81), "释义", "s", "Safari").is_err());
+        assert!(l.add_manual(&"w".repeat(80), "释义", "s", "Safari").is_ok());
+    }
+
+    #[test]
+    fn add_manual_trims_and_stores_sighting() {
+        let mut l = lex();
+        let e = l
+            .add_manual("  Take Off  ", "起飞；脱下", "The plane will take off soon.", "Safari")
+            .unwrap();
+        // 规范化进遇见本：小写、压缩空白
+        assert_eq!(e.word, "take off");
+        assert_eq!(e.gloss, "起飞；脱下");
+        assert_eq!(e.encounters, 1);
+        assert_eq!(e.sightings.len(), 1);
+        assert_eq!(e.sightings[0].sentence, "The plane will take off soon.");
+        assert_eq!(e.sightings[0].app, "Safari");
+        // 没给完整释义的词条用一句话释义兜底 definition
+        assert_eq!(e.definition, "起飞；脱下");
+        // 再收一次：更新释义、遇见 +1、不新增词条、追一条遇见记录
+        let e2 = l.add_manual("take off", "新释义", "It took off again.", "Books").unwrap();
+        assert_eq!(e2.encounters, 2);
+        assert_eq!(e2.gloss, "新释义");
+        assert_eq!(e2.sightings.len(), 2);
+        assert_eq!(l.entries.len(), 1);
+        // 句子与词本身相同（单词直收）时不记遇见记录
+        let e3 = l.add_manual("hello", "你好", "hello", "Safari").unwrap();
+        assert!(e3.sightings.is_empty());
+    }
+
+    #[test]
+    fn add_manual_phrase_updates_phrase_index() {
+        let mut l = lex();
+        l.add_manual("take off", "起飞", "The plane will take off.", "Safari").unwrap();
+        // 短语进了首词索引：屏幕上再次出现时能被认出来
+        let hits = l.scan("watch it take off now", "YouTube");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].word, "take off");
     }
 
     fn tmp_csv(name: &str) -> PathBuf {

@@ -10,6 +10,7 @@ const {
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
   previewIntervals, formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs,
+  filterHistory, guessSpeechLang,
 } = window.GlanceHelpers;
 
 const el = {
@@ -17,12 +18,14 @@ const el = {
   tr: $('#translation'), err: $('#error'), src: $('#source'), srcView: $('#source-view'), srcApp: $('#src-app'),
   chip: $('#chip'), status: $('#status'), copy: $('#btn-copy'), explain: $('#btn-explain'), pin: $('#btn-pin'),
   mode: $('#btn-mode'), edit: $('#btn-edit'), retr: $('#btn-retranslate'), back: $('#btn-back'),
+  speak: $('#btn-speak'), collect: $('#btn-collect'), profileQuick: $('#profile-quick'),
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   review: $('#view-review'), report: $('#view-report'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   lexList: $('#lex-list'), lexStats: $('#lex-stats'), lexEmpty: $('#lex-empty'), lexSearch: $('#lex-search'),
   lexBar: $('#lex-bar'), lexData: $('#lex-data'), lexTag: $('#lex-tag'), lexSort: $('#lex-sort'),
+  histBar: $('#hist-bar'), histClear: $('#hist-clear'),
   restoreBar: $('#restore-bar'), restoreFile: $('#restore-file'),
   emptyDefault: $('#empty-default'), onboarding: $('#onboarding'), onbHotkey: $('#onb-hotkey'),
 };
@@ -147,6 +150,7 @@ listen('glance', ({ payload: e }) => {
   switch (e.kind) {
     case 'recognizing':
       current = e.id; backState = null; el.back.hidden = true;
+      stopSpeaking();
       showView('main');
       resetResult();
       el.skeleton.hidden = false;
@@ -155,6 +159,7 @@ listen('glance', ({ payload: e }) => {
       break;
     case 'source':
       current = e.id;
+      stopSpeaking();
       showView('main');
       backState = null; el.back.hidden = true;
       resetResult();
@@ -276,9 +281,109 @@ function toggleEdit(on = el.src.hidden) {
   if (on) el.src.focus(); else setSource(el.src.value);
 }
 
+// ---------- 朗读：macOS 原生 speechSynthesis ----------
+let speaking = false;
+function syncSpeakBtn() {
+  el.speak.classList.toggle('on', speaking);
+  el.speak.textContent = speaking ? '停止' : '朗读';
+  el.speak.setAttribute('aria-label', speaking ? '停止朗读' : '朗读原文');
+}
+function stopSpeaking() {
+  if (window.speechSynthesis) window.speechSynthesis.cancel();
+  speaking = false;
+  syncSpeakBtn();
+}
+function speakSource() {
+  if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+    el.status.textContent = '这台设备不支持朗读';
+    return;
+  }
+  if (speaking) { stopSpeaking(); return; }
+  const text = (el.src.hidden ? sourceText : el.src.value).trim();
+  if (!text) { el.status.textContent = '没有可朗读的原文'; return; }
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = guessSpeechLang(text);
+  const off = () => { speaking = false; syncSpeakBtn(); };
+  u.onend = off; u.onerror = off;
+  window.speechSynthesis.cancel();
+  window.speechSynthesis.speak(u);
+  speaking = true;
+  syncSpeakBtn();
+}
+el.speak.onclick = speakSource;
+
+// ---------- 手动收词：划词短语 / 短原文直接进遇见本 ----------
+el.collect.onclick = async () => {
+  const sel = window.getSelection();
+  let word = '';
+  // 只有真正划在原文区里的选词才算数
+  if (sel && !sel.isCollapsed && el.srcView.hidden === false) {
+    const t = sel.toString().trim();
+    if (t) {
+      for (let i = 0; i < sel.rangeCount; i++) {
+        if (el.srcView.contains(sel.getRangeAt(i).commonAncestorContainer)) { word = t; break; }
+      }
+    }
+  }
+  // 没划词：词典模式或短原文（≤4 词）整条收
+  if (!word && (mode === 'dict' || sourceText.trim().split(/\s+/).filter(Boolean).length <= 4)) {
+    word = sourceText.trim();
+  }
+  if (!word) {
+    el.status.textContent = '先在原文里划出要收的词，或查一个单词/短语再收';
+    return;
+  }
+  try {
+    const e = await invoke('lexicon_add_manual', {
+      word,
+      gloss: el.tr.textContent.trim(),
+      sentence: sourceText.trim(),
+      app: sourceApp,
+    });
+    known.add(e.word);
+    renderSource();
+    el.collected.textContent = '已加入遇见本';
+    el.collected.classList.remove('hot');
+    el.collected.hidden = false;
+  } catch (err) {
+    el.status.textContent = String(err);
+  }
+};
+
+const hideWindow = () => { stopSpeaking(); invoke('hide_window'); };
+
+// ---------- 快捷方案切换：>1 个模型方案时出现在底栏 ----------
+function renderProfileQuick() {
+  el.profileQuick.hidden = profiles.length <= 1;
+  el.profileQuick.textContent = '';
+  for (const p of profiles) {
+    const o = document.createElement('option');
+    o.value = p.id;
+    o.textContent = p.name || p.id;
+    el.profileQuick.append(o);
+  }
+  el.profileQuick.value = activeProfileId;
+}
+el.profileQuick.onchange = async () => {
+  const id = el.profileQuick.value;
+  if (id === activeProfileId) return;
+  try {
+    const cfg = await invoke('switch_profile', { id });
+    syncProfilesFromConfig(cfg);
+    model = cfg.model;
+    el.status.textContent = `已切换「${profileName}」`;
+    el.status.title = [profileName, model].filter(Boolean).join(' · ');
+    // 一键重译：切换方案后当前原文立刻用新方案再翻一遍
+    if (sourceText.trim()) retranslate();
+  } catch (err) {
+    el.status.textContent = String(err);
+    el.profileQuick.value = activeProfileId;
+  }
+};
+
 // ---------- 按钮 ----------
 $('#btn-capture').onclick = () => invoke('capture_now');
-$('#btn-close').onclick = () => invoke('hide_window');
+$('#btn-close').onclick = hideWindow;
 $('#btn-lens').onclick = () => invoke('lens_toggle');
 $('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('main'));
 el.pin.onclick = togglePin;
@@ -330,7 +435,7 @@ document.addEventListener('keydown', (e) => {
         break;
       case 'back-to-sentence': el.back.click(); break;
       case 'back-to-main': showView('main'); break;
-      default: invoke('hide_window');
+      default: hideWindow();
     }
     return;
   }
@@ -363,6 +468,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'p') { e.preventDefault(); togglePin(); }
   else if (k === 'b') { e.preventDefault(); curView === 'lexicon' ? showView('main') : openLexicon(); }
   else if (k === 'e') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
+  else if (k === 's') { e.preventDefault(); if (curView === 'main') speakSource(); }
   else if (e.key === ',') { e.preventDefault(); openSettings(); }
   else if (k === 'c') {
     // 没有选中文字时，⌘C 直接复制整段译文
@@ -416,6 +522,8 @@ function highlight(sentence, word) {
 
 let lexTab = 'words', histEntries = [];
 let lexFilter = 'all', lexTag = '', lexSort = 'recent', lexReopen = null, pendingRestore = null;
+let histFilter = 'all';   // 历史筛选：all | pinned | dict(查词) | translate(句译)
+let histClearTimer = 0;   // 「清空未固定历史」两段确认：非 0 = 已第一次点击待确认
 // 切换 遇见本/历史 页签；render=true 时顺带重取历史并重绘（⌘4 直达历史走这里）
 async function setLexTab(tab, { render = false } = {}) {
   lexTab = tab;
@@ -446,21 +554,78 @@ function rebuildTagFilter() {
   if (!tags.includes(lexTag)) lexTag = '';
 }
 
+// 历史筛选胶囊
+document.querySelectorAll('#hist-filters .fpill').forEach((b) => (b.onclick = () => {
+  histFilter = b.dataset.hfilter;
+  document.querySelectorAll('#hist-filters .fpill').forEach((x) => x.classList.toggle('on', x === b));
+  renderHistory();
+}));
+
+// 「清空未固定历史」两段确认：第一次点变「确认清空？」，4 秒不点就恢复原样
+function disarmHistClear() {
+  if (histClearTimer) { clearTimeout(histClearTimer); histClearTimer = 0; }
+  el.histClear.textContent = '清空未固定历史';
+  el.histClear.classList.remove('arm');
+  el.histClear.setAttribute('aria-label', '清空未固定的历史记录');
+}
+el.histClear.onclick = async () => {
+  if (!histClearTimer) {
+    el.histClear.textContent = '确认清空？';
+    el.histClear.classList.add('arm');
+    el.histClear.setAttribute('aria-label', '确认清空未固定的历史记录');
+    histClearTimer = setTimeout(disarmHistClear, 4000);
+    return;
+  }
+  disarmHistClear();
+  try {
+    const removed = await invoke('history_clear', { keepPinned: true });
+    histEntries = await invoke('history_list');
+    renderHistory();
+    el.lexStats.textContent = `已清空 ${removed} 条未固定记录`;
+  } catch (err) { el.lexStats.textContent = String(err); }
+};
+
 function renderHistory() {
-  const q = el.lexSearch.value.trim().toLowerCase();
-  const list = q ? histEntries.filter((h) => h.source.toLowerCase().includes(q) || h.result.includes(q)) : histEntries;
-  el.lexStats.textContent = histEntries.length ? `最近 ${histEntries.length} 条 · 只保存在本机` : '';
+  const list = filterHistory(histEntries, { query: el.lexSearch.value, filter: histFilter });
   el.lexEmpty.hidden = true;
   el.lexList.textContent = '';
   if (!histEntries.length) { el.lexStats.textContent = '还没有翻译记录'; return; }
+  const pinnedN = histEntries.filter((h) => h.pinned).length;
+  el.lexStats.textContent = `最近 ${histEntries.length} 条 · 只保存在本机` + (pinnedN ? ` · ${pinnedN} 条固定` : '');
+  if (!list.length) { el.lexStats.textContent = '没有匹配的记录'; return; }
   for (const h of list) {
     const item = document.createElement('div');
-    item.className = 'lex-item hist-item';
+    item.className = 'lex-item hist-item' + (h.pinned ? ' pinned' : '');
     item.tabIndex = 0; // ↑↓ 键盘导航可落焦
+    const meta = elem('div', 'meta');
+    const metaTxt = elem('span', 'txt', joinStatus(MODE_LABEL[h.mode] || h.mode, h.app, ago(h.ts)));
+    const acts = elem('span', 'h-acts');
+    const pinBtn = elem('button', 'h-act', h.pinned ? '取消固定' : '固定');
+    pinBtn.setAttribute('aria-label', h.pinned ? '取消固定这条记录' : '固定这条记录');
+    pinBtn.onclick = async (ev) => {
+      ev.stopPropagation();
+      try {
+        h.pinned = await invoke('history_toggle_pin', { id: h.id });
+        histEntries = await invoke('history_list'); // 固定后顺序可能变化
+        renderHistory();
+      } catch (err) { el.lexStats.textContent = String(err); }
+    };
+    const delBtn = elem('button', 'h-act', '删除');
+    delBtn.setAttribute('aria-label', '删除这条记录');
+    delBtn.onclick = async (ev) => {
+      ev.stopPropagation();
+      try {
+        await invoke('history_delete', { id: h.id });
+        histEntries = histEntries.filter((x) => x.id !== h.id);
+        renderHistory();
+      } catch (err) { el.lexStats.textContent = String(err); }
+    };
+    acts.append(pinBtn, delBtn);
+    meta.append(metaTxt, acts);
     item.append(
       elem('div', 'src', h.source),
       elem('div', 'res', h.result),
-      elem('div', 'meta', joinStatus(MODE_LABEL[h.mode] || h.mode, h.app, ago(h.ts))),
+      meta,
     );
     item.onclick = () => item.classList.toggle('open');
     item.ondblclick = () => { showView('main'); resetResult(); setSource(h.source, h.app); setMode(h.mode === 'subtitle' ? 'translate' : h.mode);
@@ -481,10 +646,13 @@ function renderLexicon() {
     el.lexBar.hidden = true;
     el.lexData.hidden = true;
     el.restoreBar.hidden = true;
+    el.histBar.hidden = false;
     return renderHistory();
   }
   el.lexBar.hidden = false;
   el.lexData.hidden = false;
+  el.histBar.hidden = true;
+  disarmHistClear();
   rebuildTagFilter();
   const list = lexiconSortEntries(
     lexiconFilterEntries(lexEntries, {
@@ -1036,6 +1204,7 @@ function syncProfilesFromConfig(cfg, { keepLocalEdits = false } = {}) {
   if (act) act.api_key = cfg.api_key || '';
   profileName = act?.name || '';
   rebuildProfileSelect();
+  renderProfileQuick();
 }
 
 // 表单里编辑的是激活方案：切换/新建/保存前先把当前表单值收进内存方案
@@ -1199,6 +1368,7 @@ function readForm() {
     hide_on_blur: f.hide_on_blur.checked,
     extra_prompt: f.extra_prompt.value,
     lens_interval_ms: parseInt(f.lens_interval_ms.value, 10) || 700,
+    history_limit: parseInt(f.history_limit.value, 10) || 200,
     launch_at_login: f.launch_at_login.checked,
     allow_insecure_http: f.allow_insecure_http.checked,
   };
@@ -1230,6 +1400,7 @@ el.form.elements.base_url.oninput = updateKeyHint;
 
 invoke('get_config').then((c) => {
   model = c.model;
+  syncProfilesFromConfig(c);
   profileName = (c.profiles || []).find((p) => p.id === c.active_profile_id)?.name || '';
   // 首次运行：没配 Key 且不是本机端点 → 空态亮出两步引导卡
   needsSetup = !c.api_key && !isLocalEndpoint(c.base_url);

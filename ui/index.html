@@ -77,6 +77,8 @@
         <textarea id="source" spellcheck="false" rows="4" hidden></textarea>
         <div class="source-actions">
           <span class="hint">点原文里的词，按这句话解释</span>
+          <button id="btn-speak" class="ghost" title="朗读原文 ⌘S" aria-label="朗读原文">朗读</button>
+          <button id="btn-collect" class="ghost" title="划出原文里的词/短语收进遇见本；或直接收当前词">收词</button>
           <button id="btn-edit" class="ghost">编辑</button>
           <button id="btn-mode" class="ghost">切换为词典</button>
           <button id="btn-copy-src" class="ghost">复制原文</button>
@@ -90,6 +92,7 @@
     <footer>
       <span id="status" class="status" role="status" aria-live="polite"></span>
       <span class="foot-actions">
+      <select id="profile-quick" title="切换模型方案并重新翻译" aria-label="切换模型方案" hidden></select>
       <button id="btn-explain" class="pill" disabled title="俚语、梗、言外之意 ⌘E">
         <span>讲讲</span><kbd>⌘E</kbd>
       </button>
@@ -121,6 +124,15 @@
         <option value="frequent">遇见最多</option>
         <option value="alpha">字母序</option>
       </select>
+    </div>
+    <div class="lex-bar" id="hist-bar" hidden>
+      <div class="fpills" id="hist-filters">
+        <button class="fpill on" data-hfilter="all">全部</button>
+        <button class="fpill" data-hfilter="pinned">已固定</button>
+        <button class="fpill" data-hfilter="dict">查词</button>
+        <button class="fpill" data-hfilter="translate">句译</button>
+      </div>
+      <button id="hist-clear" class="ghost" title="清空未固定的历史记录（固定的会留下）">清空未固定历史</button>
     </div>
     <div class="lex-head">
       <input id="lex-search" placeholder="搜索" spellcheck="false" aria-label="搜索遇见本与历史" />
@@ -276,6 +288,7 @@
       <label class="check"><input type="checkbox" name="allow_insecure_http" /> 允许非本机 HTTP 接口（不推荐，明文传输会暴露 API Key）</label>
 
       <label>字幕镜采样间隔 <small>毫秒，越小越跟手、越大越省电</small><input name="lens_interval_ms" type="number" min="250" max="5000" step="50" /></label>
+      <label>历史记录上限 <small>保留最近 N 条（50–1000），固定的记录不占名额</small><input name="history_limit" type="number" min="50" max="1000" step="10" /></label>
 
       <h3>诊断与日志 <small>日志只存本机，内容已脱敏</small></h3>
       <div class="diag">

@@ -205,6 +205,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                 mode: mode.to_string(),
                 app: app_name.clone(),
                 ts: lexicon::now(),
+                ..Default::default()
             });
             if mode == "dict" && cfg.auto_collect {
                 let added = state.lexicon.lock().add(&text, full, context.as_deref(), &app_name);
@@ -488,6 +489,7 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
         logging::register_secret(&p.api_key);
     }
     apply_autostart(&app, config.launch_at_login);
+    state.history.lock().set_limit(config.history_limit);
     *state.config.lock() = config;
     Ok(())
 }
@@ -766,9 +768,46 @@ fn history_list(state: State<AppState>) -> Vec<history::Record> {
     state.history.lock().list()
 }
 
+/// 固定/取消固定一条历史，返回新的固定状态
 #[tauri::command]
-fn history_clear(state: State<AppState>) {
-    state.history.lock().clear();
+fn history_toggle_pin(state: State<AppState>, id: u64) -> Result<bool, String> {
+    state
+        .history
+        .lock()
+        .toggle_pin(id)
+        .ok_or_else(|| "这条记录不存在".to_string())
+}
+
+/// 按 id 删除一条历史
+#[tauri::command]
+fn history_delete(state: State<AppState>, id: u64) -> Result<(), String> {
+    if state.history.lock().delete(id) {
+        Ok(())
+    } else {
+        Err("这条记录不存在".to_string())
+    }
+}
+
+/// 清空历史；默认保留固定记录，返回删除条数
+#[tauri::command]
+fn history_clear(state: State<AppState>, keep_pinned: Option<bool>) -> Result<usize, String> {
+    Ok(state.history.lock().clear(keep_pinned.unwrap_or(true)))
+}
+
+/// 手动收词：结果页「收词」按钮——划词选中的短语或整条短原文直接进遇见本
+#[tauri::command]
+fn lexicon_add_manual(
+    handle: AppHandle,
+    state: State<AppState>,
+    word: String,
+    gloss: String,
+    sentence: String,
+    app: String,
+) -> Result<lexicon::Entry, String> {
+    let e = state.lexicon.lock().add_manual(&word, &gloss, &sentence, &app)?;
+    refresh_review_badge(&handle);
+    log::info!("手动收词已入遇见本");
+    Ok(e)
 }
 
 /// 「遇见周报」保存结果：copied 告诉前端图片是否真的进了剪贴板，别对用户撒谎
@@ -956,7 +995,7 @@ fn main() {
             lexicon: Mutex::new(lexicon::Lexicon::load()),
             last_app: Mutex::new(String::new()),
             lens: lens::LensState::default(),
-            history: Mutex::new(history::History::load()),
+            history: Mutex::new(history::History::load_with_limit(config.history_limit)),
             review_item: Mutex::new(None),
             active_hotkeys: Mutex::new(Vec::new()),
         })
@@ -1002,7 +1041,10 @@ fn main() {
             weekly_stats,
             review_count,
             history_list,
+            history_toggle_pin,
+            history_delete,
             history_clear,
+            lexicon_add_manual,
             save_report,
             get_diagnostics,
             open_log_dir,
