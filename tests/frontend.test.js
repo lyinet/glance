@@ -372,6 +372,81 @@ test('lexiconSortEntries 三种排序且不改原数组', () => {
   assert.deepEqual(words(entries), ['alpha', 'beta', 'gamma', 'delta']);
 });
 
+// ---------- 回响 v2：SM-2 预览与出题模式 ----------
+test('entryIntervalDays 透传与旧 stage 播种', () => {
+  assert.equal(H.entryIntervalDays({ interval_days: 7 }), 7);
+  // interval_days 缺失 → 按旧 stage 从间隔表播种（stage 3 = INTERVALS[3] = 7）
+  assert.equal(H.entryIntervalDays({ interval_days: 0, stage: 3 }), 7);
+  assert.equal(H.entryIntervalDays({ stage: 8 }), 120);  // 毕业词播 120
+  assert.equal(H.entryIntervalDays({ stage: 0 }), 0);    // 新词不播种
+  assert.equal(H.entryIntervalDays({}), 0);
+  assert.equal(H.entryIntervalDays(null), 0);
+});
+
+test('entryEase 缺失回退 2.5、收敛 1.3..=3.0', () => {
+  assert.equal(H.entryEase({}), 2.5);
+  assert.equal(H.entryEase({ ease: 0 }), 2.5);
+  assert.equal(H.entryEase({ ease: 1.0 }), 1.3);
+  assert.equal(H.entryEase({ ease: 9.9 }), 3.0);
+  assert.equal(H.entryEase({ ease: 2.35 }), 2.35);
+  assert.equal(H.entryEase(null), 2.5);
+});
+
+test('previewIntervals 与后端 SM-2 口径一致', () => {
+  // 新词：again→1 / hard→1.2 / good→1 / easy→4
+  const fresh = H.previewIntervals({ reviews: 0, interval_days: 0, ease: 2.5 });
+  assert.equal(fresh.again, 1);
+  assert.equal(fresh.hard, 1.2);
+  assert.equal(fresh.good, 1);
+  assert.equal(fresh.easy, 4);
+  // 第二次 good → 3 天
+  assert.equal(H.previewIntervals({ reviews: 1, interval_days: 1, ease: 2.5 }).good, 3);
+  // 之后 prev*ease（与 prev+1 取大）：10*2.5=25，easy 10*2.5*1.3=32.5，hard 12
+  const e = { reviews: 3, interval_days: 10, ease: 2.5 };
+  const p = H.previewIntervals(e);
+  assert.equal(p.hard, 12);
+  assert.equal(p.good, 25);
+  assert.ok(Math.abs(p.easy - 32.5) < 1e-4);
+  // ease 低时 prev+1 保底：prev=3、ease=1.3 → 3.9 < 4 → 4
+  assert.equal(H.previewIntervals({ reviews: 9, interval_days: 3, ease: 1.3 }).good, 4);
+  // 间隔封顶 365
+  const capped = H.previewIntervals({ reviews: 9, interval_days: 300, ease: 2.5 });
+  assert.equal(capped.good, 365);
+  assert.equal(capped.easy, 365);
+  // 旧词条播种：stage 3、无 interval → prev 7，hard = 7*1.2
+  assert.ok(Math.abs(H.previewIntervals({ reviews: 5, stage: 3 }).hard - 8.4) < 1e-4);
+});
+
+test('formatIntervalDays 取整与边界', () => {
+  assert.equal(H.formatIntervalDays(1), '1天');
+  assert.equal(H.formatIntervalDays(2.4), '2天');
+  assert.equal(H.formatIntervalDays(7.5), '8天');
+  assert.equal(H.formatIntervalDays(0.4), '1天');
+  assert.equal(H.formatIntervalDays(0), '当天');
+  assert.equal(H.formatIntervalDays(-3), '当天');
+  assert.equal(H.formatIntervalDays(365), '365天');
+  assert.equal(H.formatIntervalDays(999), '365天');
+  assert.equal(H.formatIntervalDays('abc'), '当天');
+  assert.equal(H.formatIntervalDays(null), '当天');
+});
+
+test('echo 出题模式 helpers', () => {
+  assert.deepEqual(H.ECHO_MODES, ['cloze', 'recall']);
+  assert.equal(H.echoModeLabel('cloze'), '原句挖空');
+  assert.equal(H.echoModeLabel('recall'), '看释义想词');
+  assert.equal(H.echoModeLabel('weird'), '原句挖空');
+  assert.equal(H.nextEchoMode('cloze'), 'recall');
+  assert.equal(H.nextEchoMode('recall'), 'cloze');
+  assert.ok(H.isEchoMode('cloze') && H.isEchoMode('recall'));
+  assert.ok(!H.isEchoMode('other'));
+});
+
+test('ECHO_GRADES 四档：id、中文标签、快捷键', () => {
+  assert.deepEqual(H.ECHO_GRADES.map((g) => g.id), ['again', 'hard', 'good', 'easy']);
+  assert.deepEqual(H.ECHO_GRADES.map((g) => g.key), ['1', '2', '3', '4']);
+  assert.deepEqual(H.ECHO_GRADES.map((g) => g.label), ['忘了', '模糊', '记得', '很简单']);
+});
+
 // ---------- CSP / HTML 静态检查（script-src 'self'） ----------
 const htmlFiles = fs.readdirSync(UI).filter((f) => f.endsWith('.html'));
 assert.ok(htmlFiles.length > 0, 'ui/ 下应该有 html 文件');

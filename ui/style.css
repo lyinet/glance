@@ -259,8 +259,20 @@ button.solid:hover { filter: brightness(1.15); }
 
 /* ---------- 回响 ---------- */
 .review, .report { padding: 4px 18px 16px; gap: 12px; }
-.rv-top { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--fg-3); padding: 0 4px; }
+.rv-top { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-3); padding: 0 4px; }
 .rv-top b { font-size: 15px; color: var(--fg); }
+.rv-progress { flex: 1; min-width: 0; text-align: left; }
+.rv-pill { padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--fg);
+  background: var(--chip); box-shadow: inset 0 0 0 1px var(--rim); white-space: nowrap; }
+.rv-pill:hover { background: var(--chip-2); }
+.rv-pill b { color: var(--hot); }
+.rv-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; margin: -4px 4px 0; }
+.rv-bar i { display: block; height: 100%; width: 0; border-radius: 2px; background: var(--hot); transition: width .25s ease; }
+.rv-where-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 20px; }
+.rv-nav { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.rv-step { font-size: 11.5px; color: var(--fg-3); padding: 2px 6px; border-radius: 9px; }
+.rv-step:hover { background: var(--chip-2); color: var(--fg); }
+.rv-pos { font-size: 11.5px; color: var(--fg-3); min-width: 26px; text-align: center; }
 .dots { flex: 1; display: flex; gap: 4px; justify-content: center; }
 .dots i { width: 16px; height: 4px; border-radius: 2px; background: var(--line); }
 .dots i.on { background: var(--fg); }
@@ -278,6 +290,20 @@ button.solid:hover { filter: brightness(1.15); }
 .rv-word span { color: var(--fg-2); }
 .rv-def { white-space: pre-wrap; font-size: 13px; color: var(--fg-2); margin-top: 6px; line-height: 1.6; }
 .rv-actions { display: flex; gap: 8px; }
+/* 四档评分：占了整行动作区 */
+.rv-grades { display: flex; gap: 8px; flex: 1; }
+.rv-grade { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 1px; padding: 7px 4px 6px;
+  border-radius: 16px; background: var(--chip); box-shadow: inset 0 0 0 1px var(--rim);
+  font-size: 13px; transition: background .15s, transform .1s; position: relative; }
+.rv-grade:hover { background: var(--chip-2); }
+.rv-grade:active { transform: scale(.96); }
+.rv-grade b { font-weight: 600; }
+.rv-grade small { font-size: 11px; color: var(--fg-3); }
+.rv-grade kbd { position: absolute; top: 4px; right: 8px; font-size: 10px; opacity: .45; }
+.rv-grade[data-grade="again"] b { color: var(--danger); }
+.rv-grade[data-grade="easy"] b { color: var(--ok); }
+/* 看释义想词：题干是释义，答案才是词 */
+.rv-prompt .meaning { font-size: 17px; font-weight: 500; line-height: 1.65; color: var(--fg); }
 #rv-done .big { font-size: 44px; font-weight: 700; color: var(--fg); line-height: 1.1; }
 #rv-done .big small { font-size: 20px; color: var(--fg-3); }
 #rv-done p:nth-child(2) { font-size: 16px; font-weight: 600; color: var(--fg); }

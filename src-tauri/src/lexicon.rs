@@ -50,20 +50,271 @@ pub struct Entry {
     pub starred: bool,
     /// 已归档（掌握/搁置）：退出回响队列，屏幕上仍会被认出
     pub archived: bool,
+    /// SM-2 难度系数（v0.6.4+，旧文件缺省 2.5，收敛 1.3..=3.0）
+    #[serde(default = "default_ease")]
+    pub ease: f32,
+    /// 当前复习间隔（天）。0 且旧版 stage > 0 时载入后按旧间隔表播种
+    #[serde(default)]
+    pub interval_days: f32,
+    /// 彻底遗忘（Again）次数（v0.6.4+）
+    #[serde(default)]
+    pub lapses: u32,
 }
 
-/// 回响间隔（天）：1, 2, 4, 7, 15, 30, 60, 120
+/// 回响间隔（天）：1, 2, 4, 7, 15, 30, 60, 120——旧版 stage 即该表下标，
+/// 现在只用于新旧数据换算与自然遇见的轻量进阶
 const INTERVALS: [u64; 8] = [1, 2, 4, 7, 15, 30, 60, 120];
 const DAY: u64 = 86_400;
+/// SM-2 难度系数上下限与默认值
+const EASE_MIN: f32 = 1.3;
+const EASE_MAX: f32 = 3.0;
+const DEFAULT_EASE: f32 = 2.5;
+/// 复习间隔上限（天）
+const INTERVAL_CAP: f32 = 365.0;
+/// 每日复习目标：默认 15，收敛 5..=100
+const DEFAULT_GOAL: u32 = 15;
+const GOAL_MIN: u32 = 5;
+const GOAL_MAX: u32 = 100;
+/// daily_counts 只保留最近这些天的记录
+const KEEP_DAYS: i64 = 120;
+
+fn default_ease() -> f32 {
+    DEFAULT_EASE
+}
 
 fn interval(stage: u8) -> u64 {
     INTERVALS[(stage as usize).min(INTERVALS.len() - 1)] * DAY
+}
+
+fn clamp_ease(ease: f32) -> f32 {
+    ease.clamp(EASE_MIN, EASE_MAX)
+}
+
+/// 词条里存储的难度系数：缺失/非法值回退 2.5，再收敛到 1.3..=3.0
+fn effective_ease(e: &Entry) -> f32 {
+    if e.ease <= 0.0 {
+        DEFAULT_EASE
+    } else {
+        clamp_ease(e.ease)
+    }
+}
+
+/// 词条当前间隔（天）：新字段缺失时按旧版 stage 从间隔表播种
+/// （stage 是 INTERVALS 下标：stage 2 = 正在等 4 天）
+fn effective_interval(e: &Entry) -> f32 {
+    if e.interval_days > 0.0 {
+        e.interval_days
+    } else if e.stage > 0 {
+        INTERVALS[(e.stage as usize).min(INTERVALS.len() - 1)] as f32
+    } else {
+        0.0
+    }
+}
+
+/// 间隔天数 → 旧版 stage（仅作进度展示与掌握门槛：间隔 ≥120 天即毕业）
+fn stage_from_interval(days: f32) -> u8 {
+    INTERVALS.iter().filter(|&&i| (i as f32) <= days).count() as u8
 }
 
 impl Entry {
     pub fn mastered(&self) -> bool {
         self.stage as usize >= INTERVALS.len()
     }
+
+    /// 旧数据入场修正：ease 缺失补 2.5、收敛范围；
+    /// interval_days 为 0 且旧版 stage>0 时按旧间隔表播种
+    fn migrate_schedule(&mut self) {
+        self.ease = effective_ease(self);
+        self.interval_days = effective_interval(self);
+    }
+}
+
+/// 回响四档评分：忘了 / 模糊 / 记得 / 很简单
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewGrade {
+    Again,
+    Hard,
+    Good,
+    Easy,
+}
+
+impl ReviewGrade {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "again" => Some(Self::Again),
+            "hard" => Some(Self::Hard),
+            "good" => Some(Self::Good),
+            "easy" => Some(Self::Easy),
+            _ => None,
+        }
+    }
+}
+
+/// SM-2 纯排程：给定词条当前状态与评分，返回 (新 ease, 新间隔天数)。
+/// 不读写词条——lapses、stage、due 的落库由调用方负责。
+pub fn next_schedule(e: &Entry, grade: ReviewGrade) -> (f32, f32) {
+    let ease = effective_ease(e);
+    let prev = effective_interval(e);
+    match grade {
+        ReviewGrade::Again => (clamp_ease(ease - 0.20), 1.0),
+        ReviewGrade::Hard => (clamp_ease(ease - 0.15), (prev.max(1.0) * 1.2).max(1.0)),
+        ReviewGrade::Good => {
+            let iv = if e.reviews == 0 {
+                1.0
+            } else if e.reviews == 1 {
+                3.0
+            } else {
+                (prev * ease).max(prev + 1.0).min(INTERVAL_CAP)
+            };
+            (ease, iv)
+        }
+        ReviewGrade::Easy => {
+            let iv = if e.reviews == 0 {
+                4.0
+            } else {
+                (prev * ease * 1.3).max(prev + 2.0).min(INTERVAL_CAP)
+            };
+            (clamp_ease(ease + 0.15), iv)
+        }
+    }
+}
+
+/// 四档评分各自的下次间隔（天，取整），给复习按钮做下标
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct IntervalPreview {
+    pub again: f32,
+    pub hard: f32,
+    pub good: f32,
+    pub easy: f32,
+}
+
+pub fn preview_intervals(e: &Entry) -> IntervalPreview {
+    IntervalPreview {
+        again: next_schedule(e, ReviewGrade::Again).1.round(),
+        hard: next_schedule(e, ReviewGrade::Hard).1.round(),
+        good: next_schedule(e, ReviewGrade::Good).1.round(),
+        easy: next_schedule(e, ReviewGrade::Easy).1.round(),
+    }
+}
+
+/// 回响复习的学习统计（顶栏胶囊 / 周报共用）
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct EchoStats {
+    pub due_count: usize,
+    /// 今天已完成的复习数
+    pub today_reviewed: u32,
+    /// 每日复习目标（5..=100）
+    pub daily_goal: u32,
+    /// 当前连续复习天数（今天没复习时从昨天算起）
+    pub current_streak: u32,
+    /// 历史最长连续天数
+    pub best_streak: u32,
+    /// 掌握分布（已归档不计入 total_active）：interval ≥120 天
+    pub mastered_count: usize,
+    /// 复习过（含自然遇见）但还没毕业
+    pub learning_count: usize,
+    /// 收进来后一次都没复习过
+    pub new_count: usize,
+    /// 未归档词条总数
+    pub total_active: usize,
+}
+
+/// 周报里的来源应用计数
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportApp {
+    pub app: String,
+    pub count: u32,
+}
+
+/// 周报里的高频词卡片
+#[derive(Debug, Clone, Serialize)]
+pub struct ReportWord {
+    pub word: String,
+    pub gloss: String,
+    /// 本周遇见次数（含新收的第一次）
+    pub encounters: u32,
+    /// 本周最近一次遇见的句子与来源
+    pub sentence: String,
+    pub app: String,
+}
+
+/// 「遇见周报」v2 数据（weekly_stats 命令的返回体）
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct WeeklyReport {
+    /// 本周遇见过的不同词条数
+    pub week_words: usize,
+    /// 本周总遇见次数（含新词收进来的第一次）
+    pub encounters: u32,
+    /// 本周新收进遇见本的词数
+    pub fresh: usize,
+    /// 重逢 = 总遇见 - 新词首见
+    pub reunions: u32,
+    /// 本周主动复习次数（daily_counts 近 7 天）
+    pub reviews_week: u32,
+    pub current_streak: u32,
+    pub best_streak: u32,
+    /// 掌握分布：已掌握 / 学习中 / 新遇见
+    pub mastered: usize,
+    pub learning: usize,
+    #[serde(rename = "new")]
+    pub new_count: usize,
+    /// 本周遇见最多的来源应用 Top 3
+    pub top_apps: Vec<ReportApp>,
+    /// 本周最常遇见的词 Top 5（带遇见时的句子）
+    pub top_words: Vec<ReportWord>,
+}
+
+/// Unix 秒 → UTC `YYYY-MM-DD`（与 timestamp_utc 同源，不引入 chrono）
+pub fn day_key(ts: u64) -> String {
+    let (y, m, d) = civil_from_days((ts / DAY) as i64);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// `YYYY-MM-DD` → 自 1970-01-01 起的天数；格式不对返回 None
+fn day_num(k: &str) -> Option<i64> {
+    let (y, rest) = k.split_once('-')?;
+    let (m, d) = rest.split_once('-')?;
+    if d.contains('-') {
+        return None;
+    }
+    Some(days_from_civil(
+        y.parse().ok()?,
+        m.parse().ok()?,
+        d.parse().ok()?,
+    ))
+}
+
+/// 天数 → UTC `YYYY-MM-DD`（streak 往前翻页用）
+fn key_of_day_num(n: i64) -> String {
+    let (y, m, d) = civil_from_days(n);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// Howard Hinnant：天数（1970-01-01 = 0）→ 公历 (y, m, d)
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let mut y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
+    if m <= 2 {
+        y += 1;
+    }
+    (y, m, d)
+}
+
+/// Howard Hinnant：公历 (y, m, d) → 天数
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) as u64 + 2) / 5 + d as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -75,7 +326,44 @@ pub struct Hit {
     pub echoed: bool,
 }
 
-#[derive(Default)]
+/// lexicon.json 的落盘内容：词条表 + 学习统计（v0.6.4 起）。
+/// 旧文件是纯词条数组，靠下面的 LexiconFile untagged 自动识别升级。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+struct LexiconData {
+    entries: Vec<Entry>,
+    daily_goal: u32,
+    /// UTC `YYYY-MM-DD` -> 当天完成的复习数（只留最近 120 天）
+    daily_counts: HashMap<String, u32>,
+    /// 历史最长连续复习天数（高水位线，断了也不降）
+    best_streak: u32,
+}
+
+impl Default for LexiconData {
+    fn default() -> Self {
+        Self {
+            entries: vec![],
+            daily_goal: DEFAULT_GOAL,
+            daily_counts: HashMap::new(),
+            best_streak: 0,
+        }
+    }
+}
+
+/// 兼容两种落盘格式：新版对象 / 旧版纯词条数组
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum LexiconFile {
+    V2(LexiconData),
+    V1(Vec<Entry>),
+}
+
+impl Default for LexiconFile {
+    fn default() -> Self {
+        Self::V2(LexiconData::default())
+    }
+}
+
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
     path: PathBuf,
@@ -84,6 +372,27 @@ pub struct Lexicon {
     dirty: bool,
     /// 上次真正写盘的时刻；None 表示启动后还没写过
     last_flushed: Option<Instant>,
+    /// 每日复习目标（5..=100）
+    daily_goal: u32,
+    /// UTC `YYYY-MM-DD` -> 当天完成的复习数
+    daily_counts: HashMap<String, u32>,
+    /// 历史最长连续复习天数
+    best_streak: u32,
+}
+
+impl Default for Lexicon {
+    fn default() -> Self {
+        Self {
+            entries: HashMap::new(),
+            path: PathBuf::new(),
+            persist: false,
+            dirty: false,
+            last_flushed: None,
+            daily_goal: DEFAULT_GOAL,
+            daily_counts: HashMap::new(),
+            best_streak: 0,
+        }
+    }
 }
 
 pub fn now() -> u64 {
@@ -178,18 +487,39 @@ impl Lexicon {
     }
 
     fn load_at(p: PathBuf) -> Self {
-        // 损坏文件改名留档后从空遇见本重新开始
-        let (list, _backup) = crate::storage::load_json_or_backup::<Vec<Entry>>(&p);
-        let entries = list.into_iter().map(|e| (key(&e.word), e)).collect();
-        Self { entries, path: p, persist: true, dirty: false, last_flushed: None }
+        // 损坏文件改名留档后从空遇见本重新开始；旧版纯数组文件自动升级
+        let (file, _backup) = crate::storage::load_json_or_backup::<LexiconFile>(&p);
+        let mut data = match file {
+            LexiconFile::V2(d) => d,
+            LexiconFile::V1(entries) => LexiconData { entries, ..Default::default() },
+        };
+        for e in &mut data.entries {
+            e.migrate_schedule();
+        }
+        let entries = data.entries.into_iter().map(|e| (key(&e.word), e)).collect();
+        Self {
+            entries,
+            path: p,
+            persist: true,
+            dirty: false,
+            last_flushed: None,
+            daily_goal: if data.daily_goal == 0 { DEFAULT_GOAL } else { data.daily_goal.clamp(GOAL_MIN, GOAL_MAX) },
+            daily_counts: data.daily_counts,
+            best_streak: data.best_streak,
+        }
     }
 
     fn save(&self) {
         if !self.persist {
             return;
         }
-        let list: Vec<&Entry> = self.entries.values().collect();
-        if let Ok(json) = serde_json::to_vec(&list) {
+        let data = LexiconData {
+            entries: self.entries.values().cloned().collect(),
+            daily_goal: self.daily_goal,
+            daily_counts: self.daily_counts.clone(),
+            best_streak: self.best_streak,
+        };
+        if let Ok(json) = serde_json::to_vec(&data) {
             let _ = crate::storage::atomic_write(&self.path, &json, true);
         }
     }
@@ -255,6 +585,7 @@ impl Lexicon {
             encounters: 1,
             added: t,
             due: t + interval(0),
+            ease: DEFAULT_EASE,
             ..Default::default()
         });
         e.definition = definition.trim().to_string();
@@ -309,6 +640,8 @@ impl Lexicon {
                     e.stage += 1;
                     e.echoes += 1;
                     e.due = t + interval(e.stage);
+                    // 同步 SM-2 间隔，免得下次手动复习从 0 重排
+                    e.interval_days = effective_interval(e);
                 }
                 let s = sentence_with(text, &surface);
                 if key(&s) != k {
@@ -338,22 +671,162 @@ impl Lexicon {
         self.entries.values().filter(|e| !e.archived && !e.mastered() && e.due <= t).count()
     }
 
-    /// 回响打分：记得 → 升一级；忘了 → 退回第 0 级，10 分钟后再来
-    pub fn review(&mut self, word: &str, remembered: bool) -> Option<Entry> {
+    /// 回响评分（SM-2）：更新 ease/间隔/due/stage，记录今日复习与连续天数，
+    /// 原子落盘后返回最新学习统计。词不在遇见本返回 None。
+    pub fn review_grade(&mut self, word: &str, grade: ReviewGrade) -> Option<EchoStats> {
         let t = now();
         let e = self.entries.get_mut(&key(word))?;
+        let (ease, iv) = next_schedule(e, grade);
         e.reviews += 1;
-        if remembered {
-            e.stage = (e.stage + 1).min(INTERVALS.len() as u8);
-            e.due = t + interval(e.stage);
-        } else {
-            e.stage = 0;
-            e.due = t + 600;
+        e.ease = ease;
+        e.interval_days = iv;
+        e.due = t + (iv * DAY as f32) as u64;
+        e.stage = stage_from_interval(iv);
+        if grade == ReviewGrade::Again {
+            e.lapses += 1;
         }
-        let out = e.clone();
+        self.record_review_at(t);
         self.mark_dirty();
         self.flush_now();
-        Some(out)
+        Some(self.echo_stats())
+    }
+
+    /// 旧版二值打分：记得 → Good，忘了 → Again（行为等价，保持兼容）
+    pub fn review(&mut self, word: &str, remembered: bool) -> Option<EchoStats> {
+        self.review_grade(word, if remembered { ReviewGrade::Good } else { ReviewGrade::Again })
+    }
+
+    /// 记录一次复习到当天计数（UTC 日），顺手裁剪 120 天前的记录、刷新 best_streak。
+    /// 拆出时间参数是为了让测试能伪造历史日期。
+    fn record_review_at(&mut self, ts: u64) {
+        let today_key = day_key(ts);
+        let today_num = day_num(&today_key).unwrap_or(0);
+        *self.daily_counts.entry(today_key).or_insert(0) += 1;
+        self.daily_counts
+            .retain(|k, _| day_num(k).is_some_and(|n| n > today_num - KEEP_DAYS));
+        self.best_streak = self.best_streak.max(self.streak_ending(today_num));
+    }
+
+    /// 连续复习天数：今天还没复习时从昨天往前数，给今天留缓冲
+    fn streak_ending(&self, today_num: i64) -> u32 {
+        let mut d = today_num;
+        if self.daily_counts.get(&key_of_day_num(d)).copied().unwrap_or(0) == 0 {
+            d -= 1;
+        }
+        let mut n = 0;
+        while self.daily_counts.get(&key_of_day_num(d)).copied().unwrap_or(0) > 0 {
+            n += 1;
+            d -= 1;
+        }
+        n
+    }
+
+    /// 设置每日复习目标（收敛 5..=100），原子落盘后返回最新统计
+    pub fn set_goal(&mut self, goal: u32) -> EchoStats {
+        self.daily_goal = goal.clamp(GOAL_MIN, GOAL_MAX);
+        self.mark_dirty();
+        self.flush_now();
+        self.echo_stats()
+    }
+
+    /// 词条四档评分的下次间隔预览；词不在遇见本返回 None
+    pub fn preview(&self, word: &str) -> Option<IntervalPreview> {
+        self.entries.get(&key(word)).map(preview_intervals)
+    }
+
+    /// 回响复习的完整学习统计
+    pub fn echo_stats(&self) -> EchoStats {
+        let t = now();
+        let today = day_key(t);
+        let mut s = EchoStats {
+            due_count: self.due_count(),
+            today_reviewed: self.daily_counts.get(&today).copied().unwrap_or(0),
+            daily_goal: self.daily_goal,
+            current_streak: self.streak_ending(day_num(&today).unwrap_or(0)),
+            best_streak: self.best_streak,
+            ..Default::default()
+        };
+        for e in self.entries.values() {
+            if e.archived {
+                continue;
+            }
+            s.total_active += 1;
+            if e.mastered() {
+                s.mastered_count += 1;
+            } else if e.reviews + e.echoes == 0 {
+                s.new_count += 1;
+            } else {
+                s.learning_count += 1;
+            }
+        }
+        s
+    }
+
+    /// 遇见周报数据：本周遇见/重逢、连续天数、掌握分布、来源应用与高频词
+    pub fn weekly_stats(&self) -> WeeklyReport {
+        let t = now();
+        let week_ago = t - 7 * DAY;
+        let stats = self.echo_stats();
+        let mut r = WeeklyReport {
+            current_streak: stats.current_streak,
+            best_streak: stats.best_streak,
+            mastered: stats.mastered_count,
+            learning: stats.learning_count,
+            new_count: stats.new_count,
+            ..Default::default()
+        };
+        let mut apps: HashMap<&str, u32> = HashMap::new();
+        let mut tops: Vec<(&Entry, u32)> = vec![];
+        for e in self.entries.values() {
+            if e.last_seen < week_ago {
+                continue;
+            }
+            r.week_words += 1;
+            if e.added >= week_ago {
+                r.fresh += 1;
+            }
+            let mut week_n = u32::from(e.added >= week_ago);
+            for s in &e.sightings {
+                if s.ts >= week_ago {
+                    week_n += 1;
+                    if !s.app.is_empty() {
+                        *apps.entry(s.app.as_str()).or_insert(0) += 1;
+                    }
+                }
+            }
+            r.encounters += week_n;
+            tops.push((e, week_n));
+        }
+        r.reunions = r.encounters.saturating_sub(r.fresh as u32);
+        let today_num = day_num(&day_key(t)).unwrap_or(0);
+        for back in 0..7 {
+            if let Some(n) = self.daily_counts.get(&key_of_day_num(today_num - back)) {
+                r.reviews_week += n;
+            }
+        }
+        let mut app_list: Vec<ReportApp> = apps
+            .into_iter()
+            .map(|(app, count)| ReportApp { app: app.to_string(), count })
+            .collect();
+        app_list.sort_by(|a, b| b.count.cmp(&a.count).then(a.app.cmp(&b.app)));
+        app_list.truncate(3);
+        r.top_apps = app_list;
+        tops.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.encounters.cmp(&a.0.encounters)));
+        r.top_words = tops
+            .into_iter()
+            .take(5)
+            .map(|(e, week_n)| {
+                let s = e.sightings.iter().rev().find(|s| s.ts >= week_ago).or(e.sightings.last());
+                ReportWord {
+                    word: e.word.clone(),
+                    gloss: e.gloss.clone(),
+                    encounters: week_n,
+                    sentence: s.map(|s| s.sentence.clone()).unwrap_or_default(),
+                    app: s.map(|s| s.app.clone()).unwrap_or_default(),
+                }
+            })
+            .collect();
+        r
     }
 
     pub fn words(&self) -> Vec<String> {
@@ -417,6 +890,7 @@ impl Lexicon {
             e.word = k.clone();
             e.tags = normalize_tags(&e.tags);
             e.note = e.note.trim().to_string();
+            e.migrate_schedule();
             match self.entries.entry(k) {
                 std::collections::hash_map::Entry::Vacant(v) => {
                     v.insert(e);
@@ -536,8 +1010,13 @@ fn merge_entry(local: &mut Entry, inc: Entry) {
     local.encounters = local.encounters.max(inc.encounters);
     local.reviews = local.reviews.max(inc.reviews);
     local.echoes = local.echoes.max(inc.echoes);
+    local.lapses = local.lapses.max(inc.lapses);
     local.stage = local.stage.max(inc.stage);
     local.due = local.due.max(inc.due);
+    if inc_newer && inc.interval_days > 0.0 {
+        local.interval_days = inc.interval_days;
+        local.ease = inc.ease;
+    }
     if (inc_newer && !inc.definition.is_empty()) || local.definition.is_empty() {
         local.definition = inc.definition;
     }
@@ -590,21 +1069,8 @@ fn tsv_cell(s: &str) -> String {
 
 /// 备份文件名时间戳：YYYYMMDD-HHMMSS（UTC，不引入 chrono 依赖）
 pub fn timestamp_utc(ts: u64) -> String {
-    // Howard Hinnant 的 civil-from-days 算法
-    let days = (ts / DAY) as i64;
+    let (y, m, d) = civil_from_days((ts / DAY) as i64);
     let secs = ts % DAY;
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let mut y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    if m <= 2 {
-        y += 1;
-    }
     format!("{y:04}{m:02}{d:02}-{:02}{:02}{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
 }
 
@@ -725,11 +1191,18 @@ mod tests {
         assert!(h[0].echoed);
         assert_eq!(l.due_count(), 0);
         assert_eq!(l.entries["leverage"].stage, 1);
-        let r = l.review("leverage", false).unwrap();
-        assert_eq!(r.stage, 0);
-        let r = l.review("leverage", true).unwrap();
-        assert_eq!(r.stage, 1);
-        assert!(r.due >= now() + 2 * DAY - 5);
+        // v0.6.4：忘了 → Again（间隔回 1 天、记一次 lapse）；记得 → Good
+        let s = l.review("leverage", false).unwrap();
+        assert_eq!(s.today_reviewed, 1);
+        let e = &l.entries["leverage"];
+        assert_eq!(e.lapses, 1);
+        assert!((e.interval_days - 1.0).abs() < 1e-4);
+        let s = l.review("leverage", true).unwrap();
+        assert_eq!(s.today_reviewed, 2);
+        let e = &l.entries["leverage"];
+        // 第 2 次 Good → 3 天
+        assert!((e.interval_days - 3.0).abs() < 1e-4);
+        assert!(e.due >= now() + 3 * DAY - 5);
     }
     #[test]
     fn lemmas() {
@@ -1050,5 +1523,327 @@ mod tests {
         assert_eq!(l.entries.len(), 1);
         assert!(l.entries.contains_key("gamma"));
         let _ = std::fs::remove_file(&p);
+    }
+
+    // ---------- v0.6.4：SM-2 四档评分 / 连续天数 / 学习统计 / 周报 ----------
+
+    /// 两个浮点数近似相等
+    fn af(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-4
+    }
+
+    #[test]
+    fn legacy_entry_gets_sm2_defaults_and_seeds_interval() {
+        // v0.4–v0.6.3 的词条没有 ease/interval_days/lapses
+        let json = r#"{"word":"w","gloss":"g","definition":"d","encounters":2,
+            "added":100,"last_seen":200,"sightings":[],"stage":3,"due":300,"reviews":2,"echoes":0}"#;
+        let mut e: Entry = serde_json::from_str(json).unwrap();
+        assert_eq!(e.ease, DEFAULT_EASE);
+        assert_eq!(e.interval_days, 0.0);
+        assert_eq!(e.lapses, 0);
+        e.migrate_schedule();
+        // stage 3 = 正在等 INTERVALS[3] = 7 天
+        assert_eq!(e.interval_days, 7.0);
+        // stage 0 的新词不播种，保持 interval 0 走「第一次复习」路线
+        let mut fresh: Entry = serde_json::from_str(r#"{"word":"n","stage":0}"#).unwrap();
+        fresh.migrate_schedule();
+        assert_eq!(fresh.interval_days, 0.0);
+        // 毕业的老词（stage 8）播 120 天
+        let mut m: Entry = serde_json::from_str(r#"{"word":"m","stage":9}"#).unwrap();
+        m.migrate_schedule();
+        assert_eq!(m.interval_days, 120.0);
+    }
+
+    #[test]
+    fn legacy_array_file_upgrades_to_envelope() {
+        let (_l, p) = persisted_lex("v1file");
+        let old = r#"[{"word":"legacy","gloss":"旧","definition":"d","encounters":2,
+            "added":100,"last_seen":200,"sightings":[],"stage":3,"due":300,"reviews":2,"echoes":0}]"#;
+        std::fs::write(&p, old).unwrap();
+        let mut l = Lexicon::load_at(p.clone());
+        let e = &l.entries["legacy"];
+        assert_eq!(e.ease, 2.5);
+        assert_eq!(e.interval_days, 7.0);
+        assert_eq!(l.daily_goal, DEFAULT_GOAL);
+        // 写盘后文件升级成带统计的对象格式
+        l.set_goal(20);
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert!(v.get("entries").is_some(), "{v}");
+        assert_eq!(v["daily_goal"], 20);
+        assert_eq!(v["entries"][0]["ease"], 2.5);
+        assert_eq!(v["entries"][0]["interval_days"], 7.0);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn sm2_good_progression() {
+        let mut e = entry("w", "g", "d");
+        // 第 1 次 Good → 1 天（ease 缺失按 2.5）
+        let (ease, iv) = next_schedule(&e, ReviewGrade::Good);
+        assert!(af(ease, 2.5) && af(iv, 1.0));
+        // 第 2 次 Good → 3 天
+        e.reviews = 1;
+        e.ease = 2.5;
+        e.interval_days = 1.0;
+        assert!(af(next_schedule(&e, ReviewGrade::Good).1, 3.0));
+        // 之后 prev * ease（与 prev+1 取大）
+        e.reviews = 2;
+        e.interval_days = 3.0;
+        assert!(af(next_schedule(&e, ReviewGrade::Good).1, 7.5));
+        // prev+1 保底：ease=1.3、prev=3 时 3.9 < 4 → 4
+        e.reviews = 9;
+        e.ease = 1.3;
+        e.interval_days = 3.0;
+        assert!(af(next_schedule(&e, ReviewGrade::Good).1, 4.0));
+    }
+
+    #[test]
+    fn sm2_again_hard_easy() {
+        let mut e = entry("w", "g", "d");
+        e.reviews = 3;
+        e.interval_days = 10.0;
+        e.ease = 2.5;
+        // Again：interval 回 1，ease -0.20（lapses 由 review_grade 记）
+        let (ease, iv) = next_schedule(&e, ReviewGrade::Again);
+        assert!(af(ease, 2.3) && af(iv, 1.0));
+        // Hard：prev*1.2，ease -0.15
+        let (ease, iv) = next_schedule(&e, ReviewGrade::Hard);
+        assert!(af(ease, 2.35) && af(iv, 12.0));
+        // Hard 保底 1：新词 prev=0 → 1.2
+        e.reviews = 0;
+        e.interval_days = 0.0;
+        assert!(af(next_schedule(&e, ReviewGrade::Hard).1, 1.2));
+        // Easy 首评 → 4 天；之后 prev*ease*1.3（与 prev+2 取大），ease +0.15
+        e.reviews = 3;
+        e.interval_days = 10.0;
+        let (ease, iv) = next_schedule(&e, ReviewGrade::Easy);
+        assert!(af(ease, 2.65) && af(iv, 32.5));
+        e.reviews = 0;
+        let (ease, iv) = next_schedule(&e, ReviewGrade::Easy);
+        assert!(af(ease, 2.65) && af(iv, 4.0));
+    }
+
+    #[test]
+    fn sm2_ease_clamps_and_interval_cap() {
+        let mut e = entry("w", "g", "d");
+        e.reviews = 9;
+        e.interval_days = 5.0;
+        // ease 下限 1.3
+        e.ease = 1.35;
+        assert!(af(next_schedule(&e, ReviewGrade::Again).0, 1.3));
+        // ease 上限 3.0
+        e.ease = 2.95;
+        assert!(af(next_schedule(&e, ReviewGrade::Easy).0, 3.0));
+        e.ease = 9.9;
+        e.reviews = 2;
+        e.interval_days = 2.0;
+        assert!(af(next_schedule(&e, ReviewGrade::Good).0, 3.0));
+        // ease 缺失当 2.5
+        e.ease = 0.0;
+        assert!(af(next_schedule(&e, ReviewGrade::Good).0, 2.5));
+        // 间隔封顶 365
+        e.ease = 2.5;
+        e.reviews = 9;
+        e.interval_days = 300.0;
+        assert!(af(next_schedule(&e, ReviewGrade::Good).1, 365.0));
+        assert!(af(next_schedule(&e, ReviewGrade::Easy).1, 365.0));
+    }
+
+    #[test]
+    fn preview_intervals_matches_schedule() {
+        let mut e = entry("w", "g", "d");
+        e.reviews = 3;
+        e.ease = 2.5;
+        e.interval_days = 10.0;
+        let p = preview_intervals(&e);
+        assert_eq!(p.again, 1.0);
+        assert_eq!(p.hard, 12.0);
+        assert_eq!(p.good, 25.0); // 10*2.5
+        assert_eq!(p.easy, 33.0); // round(32.5) → 33
+        // 纯函数：不改动词条
+        assert_eq!(e.interval_days, 10.0);
+        assert_eq!(e.ease, 2.5);
+        assert_eq!(e.reviews, 3);
+        assert_eq!(e.lapses, 0);
+    }
+
+    #[test]
+    fn review_grade_updates_entry_and_stats() {
+        let mut l = lex();
+        l.add("resilient", "resilient\nadj. 有韧性的", None, "Safari").unwrap();
+        let s = l.review_grade("Resilient", ReviewGrade::Good).unwrap();
+        assert_eq!(s.today_reviewed, 1);
+        assert_eq!(s.current_streak, 1);
+        assert_eq!(s.best_streak, 1);
+        let e = &l.entries["resilient"];
+        assert_eq!(e.reviews, 1);
+        assert!(af(e.interval_days, 1.0));
+        assert!(e.due >= now() + DAY - 5);
+        assert_eq!(e.stage, 1);
+        // Again → lapse + 间隔回 1 + ease 降
+        let s = l.review_grade("resilient", ReviewGrade::Again).unwrap();
+        let e = &l.entries["resilient"];
+        assert_eq!(e.lapses, 1);
+        assert!(af(e.interval_days, 1.0));
+        assert!(af(e.ease, 2.3));
+        assert_eq!(s.today_reviewed, 2); // 同一天累加
+        // 词不存在 → None
+        assert!(l.review_grade("ghost", ReviewGrade::Good).is_none());
+        // 旧二值接口等价于 Good/Again
+        l.review("resilient", true).unwrap();
+        assert_eq!(l.entries["resilient"].reviews, 3);
+        assert_eq!(l.entries["resilient"].lapses, 1);
+        l.review("resilient", false).unwrap();
+        assert_eq!(l.entries["resilient"].lapses, 2);
+    }
+
+    #[test]
+    fn streak_current_best_gap_and_same_day() {
+        let mut l = lex();
+        let t0 = day_num(&day_key(now())).unwrap();
+        // 前天、昨天各复习过，今天还没 → 连续 2（从今天前的缓冲数）
+        l.daily_counts.insert(key_of_day_num(t0 - 1), 2);
+        l.daily_counts.insert(key_of_day_num(t0 - 2), 1);
+        assert_eq!(l.streak_ending(t0), 2);
+        // 今天复习两次：计数累加、连续 3、best 3
+        l.record_review_at(now());
+        l.record_review_at(now());
+        assert_eq!(l.daily_counts[&day_key(now())], 2);
+        assert_eq!(l.streak_ending(t0), 3);
+        assert_eq!(l.best_streak, 3);
+        // 断档：今天 + 前天（昨天空缺）→ 连续 1
+        let mut l2 = lex();
+        l2.daily_counts.insert(key_of_day_num(t0 - 2), 5);
+        l2.daily_counts.insert(key_of_day_num(t0), 1);
+        assert_eq!(l2.streak_ending(t0), 1);
+        // best_streak 是高水位线，断档后新起的小 streak 不把它拉下来
+        l2.best_streak = 3;
+        l2.record_review_at(now());
+        assert_eq!(l2.best_streak, 3);
+    }
+
+    #[test]
+    fn daily_counts_pruned_to_recent_120_days() {
+        let mut l = lex();
+        let t0 = day_num(&day_key(now())).unwrap();
+        l.daily_counts.insert(key_of_day_num(t0 - 130), 9);
+        l.daily_counts.insert(key_of_day_num(t0 - 119), 9);
+        l.record_review_at(now());
+        assert!(l.daily_counts.contains_key(&key_of_day_num(t0 - 119)));
+        assert!(!l.daily_counts.contains_key(&key_of_day_num(t0 - 130)));
+    }
+
+    #[test]
+    fn day_key_round_trip() {
+        assert_eq!(day_key(0), "1970-01-01");
+        assert_eq!(day_num("1970-01-01"), Some(0));
+        assert_eq!(day_num("bad"), None);
+        assert_eq!(key_of_day_num(0), "1970-01-01");
+        assert_eq!(day_key(1_700_000_000), "2023-11-14");
+        assert_eq!(day_num("2023-11-14"), Some(1_700_000_000 / DAY as i64));
+        // 闰日边界
+        assert_eq!(day_num("2000-02-29"), Some(day_num("2000-03-01").unwrap() - 1));
+    }
+
+    #[test]
+    fn echo_stats_classifies_mastery() {
+        let mut l = lex();
+        let mut m = entry("mature", "g", "d");
+        m.stage = 8;
+        m.reviews = 9;
+        let mut le = entry("learning", "g", "d");
+        le.reviews = 1;
+        let n = entry("fresh", "g", "d");
+        let mut a = entry("gone", "g", "d");
+        a.archived = true;
+        a.reviews = 5;
+        for e in [m, le, n, a] {
+            l.entries.insert(e.word.clone(), e);
+        }
+        let s = l.echo_stats();
+        assert_eq!(s.mastered_count, 1);
+        assert_eq!(s.learning_count, 1);
+        assert_eq!(s.new_count, 1);
+        assert_eq!(s.total_active, 3); // 归档不计入
+        assert_eq!(s.daily_goal, DEFAULT_GOAL);
+        // 自然遇见（echoes）也算「学习中」，不算新词
+        let mut e2 = entry("echoed", "g", "d");
+        e2.echoes = 2;
+        l.entries.insert("echoed".into(), e2);
+        let s = l.echo_stats();
+        assert_eq!(s.learning_count, 2);
+        assert_eq!(s.new_count, 1);
+    }
+
+    #[test]
+    fn set_goal_clamps() {
+        let mut l = lex();
+        assert_eq!(l.set_goal(20).daily_goal, 20);
+        assert_eq!(l.set_goal(0).daily_goal, GOAL_MIN);
+        assert_eq!(l.set_goal(999).daily_goal, GOAL_MAX);
+    }
+
+    #[test]
+    fn study_stats_persist_round_trip() {
+        let (mut l, p) = persisted_lex("stats");
+        l.add("gamma", "gamma\nn. 伽马", None, "Safari").unwrap();
+        l.set_goal(20);
+        l.review_grade("gamma", ReviewGrade::Good).unwrap();
+        l.review_grade("gamma", ReviewGrade::Hard).unwrap();
+        let l2 = Lexicon::load_at(p.clone());
+        assert_eq!(l2.daily_goal, 20);
+        assert_eq!(l2.daily_counts[&day_key(now())], 2);
+        assert_eq!(l2.best_streak, 1);
+        let e = &l2.entries["gamma"];
+        assert!(e.interval_days > 0.0 && e.ease > 0.0);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn weekly_stats_aggregates_apps_and_words() {
+        let mut l = lex();
+        let t = now();
+        let mut e1 = entry("alpha", "甲", "d");
+        e1.added = t - 100; // 本周新收
+        e1.last_seen = t;
+        e1.sightings = vec![
+            Sighting { sentence: "a in yt".into(), app: "YouTube".into(), ts: t - 30 },
+            Sighting { sentence: "a again safari".into(), app: "Safari".into(), ts: t - 20 },
+            Sighting { sentence: "a in safari".into(), app: "Safari".into(), ts: t - 10 },
+        ];
+        let mut e2 = entry("beta", "乙", "d");
+        e2.added = t - 30 * DAY; // 老词
+        e2.last_seen = t;
+        e2.sightings = vec![
+            Sighting { sentence: "b safari".into(), app: "Safari".into(), ts: t - 40 },
+            Sighting { sentence: "b yt".into(), app: "YouTube".into(), ts: t - 50 },
+            Sighting { sentence: "b 上个月".into(), app: "Old".into(), ts: t - 30 * DAY },
+        ];
+        let mut e3 = entry("old", "旧", "d");
+        e3.added = t - 60 * DAY;
+        e3.last_seen = t - 30 * DAY; // 本周没见过
+        for e in [e1, e2, e3] {
+            l.entries.insert(e.word.clone(), e);
+        }
+        l.daily_counts.insert(key_of_day_num(day_num(&day_key(t)).unwrap() - 1), 4);
+        let r = l.weekly_stats();
+        assert_eq!(r.week_words, 2);
+        // alpha：3 sightings + 本周新收 1 = 4；beta：2 sightings = 2
+        assert_eq!(r.encounters, 6);
+        assert_eq!(r.fresh, 1);
+        assert_eq!(r.reunions, 5);
+        assert_eq!(r.reviews_week, 4);
+        // top apps：Safari 3、YouTube 2（上周前的 Old 不算）
+        assert_eq!(r.top_apps.len(), 2);
+        assert_eq!(r.top_apps[0].app, "Safari");
+        assert_eq!(r.top_apps[0].count, 3);
+        assert_eq!(r.top_apps[1].app, "YouTube");
+        // top words：alpha 第一，带最近一句
+        assert_eq!(r.top_words[0].word, "alpha");
+        assert_eq!(r.top_words[0].encounters, 4);
+        assert_eq!(r.top_words[0].sentence, "a in safari");
+        assert_eq!(r.top_words[1].word, "beta");
+        assert_eq!(r.top_words.len(), 2);
     }
 }

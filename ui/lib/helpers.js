@@ -238,6 +238,65 @@
     return list;
   }
 
+  // ---------- 回响 v2：SM-2 预览与出题模式（与后端 lexicon.rs 口径一致） ----------
+  const SRS_EASE = { min: 1.3, max: 3.0, def: 2.5 };
+  // 旧版 stage 是这张表的下标（stage 3 = 正在等 7 天）；interval_days 缺失时按它播种
+  const SRS_INTERVALS = [1, 2, 4, 7, 15, 30, 60, 120];
+  const SRS_CAP = 365;
+
+  // 词条当前间隔（天）：与后端 effective_interval 一致——interval_days>0 用之，
+  // 否则 stage>0 按旧间隔表播种，否则 0（新词）
+  function entryIntervalDays(e) {
+    const iv = Number(e?.interval_days) || 0;
+    if (iv > 0) return iv;
+    const s = Math.min(Math.max(0, Number(e?.stage) || 0), SRS_INTERVALS.length - 1);
+    return s > 0 ? SRS_INTERVALS[s] : 0;
+  }
+
+  // 词条当前难度系数：缺失/非法值回退 2.5，收敛 1.3..=3.0（与后端 effective_ease 一致）
+  function entryEase(e) {
+    const n = Number(e?.ease);
+    return clamp(Number.isFinite(n) && n > 0 ? n : SRS_EASE.def, SRS_EASE.min, SRS_EASE.max);
+  }
+
+  // 四档评分的下次间隔预览（天）：与后端 next_schedule/preview_intervals 一致
+  function previewIntervals(e) {
+    const ease = entryEase(e);
+    const prev = entryIntervalDays(e);
+    const reviews = Number(e?.reviews) || 0;
+    const good = reviews === 0 ? 1 : reviews === 1 ? 3 : Math.min(Math.max(prev * ease, prev + 1), SRS_CAP);
+    const easy = reviews === 0 ? 4 : Math.min(Math.max(prev * ease * 1.3, prev + 2), SRS_CAP);
+    return {
+      again: 1,
+      hard: Math.max(Math.max(prev, 1) * 1.2, 1),
+      good,
+      easy,
+    };
+  }
+
+  // 评分按钮的间隔下标：<=0 当天，>=365 封顶，其余四舍五入取整天
+  function formatIntervalDays(d) {
+    const n = Number(d);
+    if (!Number.isFinite(n) || n <= 0) return '当天';
+    if (n >= SRS_CAP) return '365天';
+    return `${Math.max(1, Math.round(n))}天`;
+  }
+
+  // 出题模式：cloze 原句挖空 / recall 看释义想词
+  const ECHO_MODES = ['cloze', 'recall'];
+  const ECHO_MODE_LABELS = { cloze: '原句挖空', recall: '看释义想词' };
+  const isEchoMode = (m) => ECHO_MODES.includes(m);
+  const echoModeLabel = (m) => ECHO_MODE_LABELS[m] || ECHO_MODE_LABELS.cloze;
+  const nextEchoMode = (m) => (m === 'recall' ? 'cloze' : 'recall');
+
+  // 四档评分清单：id（后端参数）、中文标签、快捷键
+  const ECHO_GRADES = [
+    { id: 'again', label: '忘了', key: '1' },
+    { id: 'hard', label: '模糊', key: '2' },
+    { id: 'good', label: '记得', key: '3' },
+    { id: 'easy', label: '很简单', key: '4' },
+  ];
+
   // ---------- 设置校验（与后端口径一致，出错时给中文提示） ----------
   function isValidEndpoint(url) {
     const u = String(url || '').trim();
@@ -298,6 +357,9 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
     lexiconFilterEntries, lexiconSortEntries,
+    SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,
+    previewIntervals, formatIntervalDays,
+    ECHO_MODES, ECHO_MODE_LABELS, ECHO_GRADES, isEchoMode, echoModeLabel, nextEchoMode,
   };
   root.GlanceHelpers = GlanceHelpers;
   if (typeof module !== 'undefined' && module.exports) module.exports = GlanceHelpers;

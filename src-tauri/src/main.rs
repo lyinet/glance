@@ -694,10 +694,51 @@ fn lexicon_due(state: State<AppState>) -> Vec<lexicon::Entry> {
 }
 
 #[tauri::command]
-fn lexicon_review(app: AppHandle, state: State<AppState>, word: String, remembered: bool) -> Option<lexicon::Entry> {
+fn lexicon_review(app: AppHandle, state: State<AppState>, word: String, remembered: bool) -> Option<lexicon::EchoStats> {
     let r = state.lexicon.lock().review(&word, remembered);
     refresh_review_badge(&app);
     r
+}
+
+/// 回响 v2：四档评分（again/hard/good/easy）→ SM-2 排程 → 返回最新学习统计
+#[tauri::command]
+fn echo_review_grade(app: AppHandle, state: State<AppState>, word: String, grade: String) -> Result<lexicon::EchoStats, String> {
+    let g = lexicon::ReviewGrade::parse(&grade).ok_or_else(|| format!("无效的回响评分 {grade}"))?;
+    let s = state
+        .lexicon
+        .lock()
+        .review_grade(&word, g)
+        .ok_or_else(|| "这个词不在遇见本里".to_string())?;
+    refresh_review_badge(&app);
+    Ok(s)
+}
+
+/// 回响顶栏胶囊数据：今日进度 / 连续天数 / 掌握分布 / 到期数
+#[tauri::command]
+fn echo_stats(state: State<AppState>) -> lexicon::EchoStats {
+    state.lexicon.lock().echo_stats()
+}
+
+/// 四档评分各自的下次间隔预览（天），给评分按钮做下标
+#[tauri::command]
+fn echo_preview(state: State<AppState>, word: String) -> Result<lexicon::IntervalPreview, String> {
+    state
+        .lexicon
+        .lock()
+        .preview(&word)
+        .ok_or_else(|| "这个词不在遇见本里".to_string())
+}
+
+/// 每日复习目标（收敛 5..=100），返回最新学习统计
+#[tauri::command]
+fn echo_set_goal(state: State<AppState>, goal: u32) -> Result<lexicon::EchoStats, String> {
+    Ok(state.lexicon.lock().set_goal(goal))
+}
+
+/// 遇见周报 v2：遇见/重逢、连续天数、掌握分布、来源应用与高频词
+#[tauri::command]
+fn weekly_stats(state: State<AppState>) -> lexicon::WeeklyReport {
+    state.lexicon.lock().weekly_stats()
 }
 
 #[tauri::command]
@@ -946,6 +987,11 @@ fn main() {
             lens_lookup,
             lexicon_due,
             lexicon_review,
+            echo_review_grade,
+            echo_stats,
+            echo_preview,
+            echo_set_goal,
+            weekly_stats,
             review_count,
             history_list,
             history_clear,

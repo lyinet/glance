@@ -8,6 +8,7 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
+  previewIntervals, formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
 } = window.GlanceHelpers;
 
 const el = {
@@ -280,8 +281,13 @@ function togglePin() {
 document.addEventListener('keydown', (e) => {
   if (!el.review.hidden && !e.metaKey && !e.ctrlKey) {
     if (e.key === ' ' && !rvRevealed) { e.preventDefault(); reveal(); return; }
-    if (rvRevealed && (e.key === '1' || e.key === 'ArrowLeft')) { e.preventDefault(); grade(false); return; }
-    if (rvRevealed && (e.key === '2' || e.key === 'ArrowRight' || e.key === ' ')) { e.preventDefault(); grade(true); return; }
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && rvMode === 'cloze' && rvSights.length > 1) {
+      e.preventDefault(); cycleSight(e.key === 'ArrowRight' ? 1 : -1); return;
+    }
+    if (rvRevealed) {
+      const g = ECHO_GRADES.find((x) => x.key === e.key);
+      if (g) { e.preventDefault(); grade(g.id); return; }
+    }
   }
   const meta = e.metaKey || e.ctrlKey;
   const k = e.key.toLowerCase();
@@ -531,77 +537,176 @@ function setDue(n) {
 $('#due-banner').onclick = () => openReview();
 $('#lex-review').onclick = () => openReview();
 
+// ---------- 回响 v2：SM-2 四档评分 · 连续天数 · 双模式 ----------
 let rvQueue = [], rvIndex = 0, rvRevealed = false, rvStats = { ok: 0, miss: 0 }, rvCur = null;
+let rvMode = 'cloze';   // 出题方式：cloze 原句挖空 / recall 看释义想词
+let rvSights = [];      // 当前卡可用于挖空的遇见记录
+let rvSightIdx = 0;
+let rvEcho = { today_reviewed: 0, daily_goal: 15, current_streak: 0, best_streak: 0 };
+const GOAL_STEPS = [10, 15, 20, 30];
+
 async function openReview() {
   rvQueue = await invoke('lexicon_due');
+  try { rvEcho = await invoke('echo_stats'); } catch { /* 忽略统计失败 */ }
   rvIndex = 0; rvStats = { ok: 0, miss: 0 };
+  $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
   showView('review');
   nextCard();
 }
-function nextCard() {
-  const done = $('#rv-done');
-  rvRevealed = false;
-  if (rvIndex >= rvQueue.length) {
-    $('#rv-card').hidden = true; document.querySelector('.review .rv-actions').hidden = true;
-    done.hidden = false;
-    const n = rvStats.ok + rvStats.miss;
-    done.innerHTML = n
-      ? `<p class="big">${rvStats.ok}<small> / ${n}</small></p><p>这一轮回响完成</p><p class="sub">记得 ${rvStats.ok} 个 · 再练 ${rvStats.miss} 个<br/>忘掉的词 10 分钟后会再回来。在屏幕上真实遇见它们，也算一次复习。</p>`
-      : `<p class="big">0</p><p>现在没有要回响的词</p><p class="sub">新词会在 1 天、2 天、4 天、7 天……后回来找你。<br/>如果你先在屏幕上遇见它，Glance 会自动帮你记一次复习。</p>`;
-    $('#rv-progress').textContent = ''; $('#rv-dots').textContent = '';
+
+// 顶栏：进度文本 + 进度条 + 今日目标/连续天数胶囊
+function renderRvTop() {
+  const n = rvQueue.length;
+  $('#rv-progress').textContent = n ? `${Math.min(rvIndex + 1, n)} / ${n}` : '';
+  const pct = n ? Math.round(rvIndex * 100 / n) : 0;
+  $('#rv-bar').firstElementChild.style.width = `${rvIndex >= n && n ? 100 : pct}%`;
+  $('#rv-stats').textContent = `今日 ${rvEcho.today_reviewed}/${rvEcho.daily_goal} · 连续 ${rvEcho.current_streak} 天`;
+}
+
+// 只重画题干：翻页遇见记录时不动答案区（揭晓后换句也保持揭晓状态）
+function renderPrompt() {
+  const prompt = $('#rv-prompt');
+  prompt.textContent = '';
+  const nav = $('#rv-nav');
+  if (rvMode === 'recall') {
+    // 看释义想词：题干是释义，答案是词
+    const mean = document.createElement('span');
+    mean.className = 'meaning';
+    mean.textContent = rvCur.gloss || rvCur.definition.split('\n').slice(1).join(' ').slice(0, 90) || rvCur.word;
+    const hint = document.createElement('span');
+    hint.className = 'hint';
+    hint.textContent = '这是哪个词？';
+    prompt.append(mean, hint);
+    $('#rv-where').textContent = `${ago(rvCur.added)}查过 · 共遇见 ${rvCur.encounters} 次`;
+    nav.hidden = true;
     return;
   }
-  done.hidden = true; $('#rv-card').hidden = false; document.querySelector('.review .rv-actions').hidden = false;
-  rvCur = rvQueue[rvIndex];
-  $('#rv-progress').textContent = `${rvIndex + 1} / ${rvQueue.length}`;
-  const dots = $('#rv-dots'); dots.textContent = '';
-  const nd = Math.min(rvQueue.length, 12), cur = Math.floor(rvIndex * nd / rvQueue.length);
-  for (let i = 0; i < nd; i++) { const d = document.createElement('i'); if (i <= cur) d.className = 'on'; dots.append(d); }
-  const prompt = $('#rv-prompt'); prompt.textContent = '';
-  // 优先用你遇见它的那句话（挖空），没有句子就看词想意思
-  const sightings = rvCur.sightings.filter((s) => clozeOf(s.sentence, rvCur.word));
-  const s = sightings.length ? sightings[Math.floor(Math.random() * sightings.length)] : null;
+  const s = rvSights.length ? rvSights[rvSightIdx] : null;
   const parts = s && clozeOf(s.sentence, rvCur.word);
   if (parts) {
-    const blank = document.createElement('span'); blank.className = 'blank'; blank.textContent = parts[1];
-    prompt.append(parts[0], blank, parts[2]);
-    const hint = document.createElement('span'); hint.className = 'hint'; hint.textContent = `提示：${rvCur.gloss || '想想这里是哪个词'}`;
-    prompt.append(hint);
+    const blank = document.createElement('span');
+    blank.className = 'blank' + (rvRevealed ? ' filled' : '');
+    blank.textContent = parts[1];
+    const hint = document.createElement('span');
+    hint.className = 'hint';
+    hint.textContent = `提示：${rvCur.gloss || '想想这里是哪个词'}`;
+    prompt.append(parts[0], blank, parts[2], hint);
     $('#rv-where').textContent = `你${ago(s.ts)}在 ${s.app || '屏幕上'} 遇见过这句话 · 共遇见 ${rvCur.encounters} 次`;
+    nav.hidden = rvSights.length < 2;
+    $('#rv-pos').textContent = `${rvSightIdx + 1}/${rvSights.length}`;
   } else {
+    // 没有可挖空的句子：看词想意思
     prompt.innerHTML = '<b></b><span class="hint">它是什么意思？</span>';
     prompt.querySelector('b').textContent = rvCur.word;
     $('#rv-where').textContent = `${ago(rvCur.added)}查过 · 共遇见 ${rvCur.encounters} 次`;
+    nav.hidden = true;
   }
-  $('#rv-answer').hidden = true;
-  $('#rv-show').hidden = false; $('#rv-forgot').hidden = true; $('#rv-remember').hidden = true;
 }
+
+function nextCard() {
+  const done = $('#rv-done');
+  rvRevealed = false;
+  renderRvTop();
+  if (rvIndex >= rvQueue.length) {
+    $('#rv-card').hidden = true;
+    document.querySelector('.review .rv-actions').hidden = true;
+    done.hidden = false;
+    const n = rvStats.ok + rvStats.miss;
+    const pct = n ? Math.round(rvStats.ok * 100 / n) : 0;
+    done.innerHTML = n
+      ? `<p class="big">${pct}<small>%</small></p><p>这一轮回响完成</p><p class="sub">记得 ${rvStats.ok} 个 · 再练 ${rvStats.miss} 个<br/>今日 ${rvEcho.today_reviewed}/${rvEcho.daily_goal} · 连续 ${rvEcho.current_streak} 天</p>`
+      : `<p class="big">0</p><p>现在没有要回响的词</p><p class="sub">新词先等 1 天再回来，之后按「忘了 / 模糊 / 记得 / 很简单」排下次见面。<br/>在屏幕上真实遇见它们，也算一次复习。</p>`;
+    return;
+  }
+  done.hidden = true;
+  $('#rv-card').hidden = false;
+  document.querySelector('.review .rv-actions').hidden = false;
+  rvCur = rvQueue[rvIndex];
+  rvSights = (rvCur.sightings || []).filter((s) => clozeOf(s.sentence, rvCur.word));
+  rvSightIdx = Math.max(0, rvSights.length - 1); // 默认最新一句
+  $('#rv-answer').hidden = true;
+  $('#rv-show').hidden = false;
+  $('#rv-grades').hidden = true;
+  renderPrompt();
+}
+
+// 翻遇见记录：cloze 模式、多句时可用（←/→ 同效）
+function cycleSight(d) {
+  if (rvMode !== 'cloze' || rvSights.length < 2) return;
+  rvSightIdx = (rvSightIdx + d + rvSights.length) % rvSights.length;
+  renderPrompt();
+}
+
 function reveal() {
-  if (!rvCur) return;
+  if (!rvCur || rvRevealed) return;
   rvRevealed = true;
   document.querySelector('#rv-prompt .blank')?.classList.add('filled');
   $('#rv-word').textContent = rvCur.word;
   $('#rv-gloss').textContent = rvCur.gloss;
   $('#rv-def').textContent = rvCur.definition.split('\n').slice(1).join('\n').trim();
   $('#rv-answer').hidden = false;
-  $('#rv-show').hidden = true; $('#rv-forgot').hidden = false; $('#rv-remember').hidden = false;
+  $('#rv-show').hidden = true;
+  const grades = $('#rv-grades');
+  grades.hidden = false;
+  // 评分按钮下标 = 各自的下次间隔：优先后端预览，失败退回本地镜像计算
+  (async () => {
+    let pv;
+    try { pv = await invoke('echo_preview', { word: rvCur.word }); }
+    catch { pv = previewIntervals(rvCur); }
+    grades.querySelectorAll('.rv-grade').forEach((b) => {
+      b.querySelector('small').textContent = formatIntervalDays(pv?.[b.dataset.grade]);
+    });
+  })();
 }
-async function grade(ok) {
+
+async function grade(g) {
   if (!rvCur || !rvRevealed) return;
   rvRevealed = false;
-  ok ? rvStats.ok++ : rvStats.miss++;
-  await invoke('lexicon_review', { word: rvCur.word, remembered: ok });
+  g === 'again' ? rvStats.miss++ : rvStats.ok++;
+  try { rvEcho = await invoke('echo_review_grade', { word: rvCur.word, grade: g }); }
+  catch { await invoke('lexicon_review', { word: rvCur.word, remembered: g !== 'again' }).catch(() => {}); }
   rvIndex++;
   nextCard();
 }
+
 $('#rv-show').onclick = reveal;
-$('#rv-forgot').onclick = () => grade(false);
-$('#rv-remember').onclick = () => grade(true);
+$('#rv-prev').onclick = () => cycleSight(-1);
+$('#rv-next').onclick = () => cycleSight(1);
+$('#rv-mode').onclick = () => {
+  rvMode = nextEchoMode(rvMode);
+  $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
+  if (rvCur) renderPrompt();
+};
+// 点统计胶囊切换每日目标（10 → 15 → 20 → 30 循环）
+$('#rv-stats').onclick = async () => {
+  const i = GOAL_STEPS.indexOf(rvEcho.daily_goal);
+  const next = GOAL_STEPS[(i + 1) % GOAL_STEPS.length];
+  try { rvEcho = await invoke('echo_set_goal', { goal: next }); renderRvTop(); } catch { /* 忽略 */ }
+};
+document.querySelectorAll('.rv-grade').forEach((b) => (b.onclick = () => grade(b.dataset.grade)));
 $('#rv-quit').onclick = () => openLexicon();
 
-// ---------- 遇见周报：一张可以晒的图 ----------
-let reportData = '';
+// ---------- 遇见周报 v2：连续天数 / 掌握分布 / 来源应用 · 浅深双主题 ----------
+let reportData = '', reportTheme = 'dark', weeklyData = null;
 const today = todayStr;
+const REPORT_THEMES = {
+  dark: {
+    stops: ['#1A1244', '#3A1550', '#5A1E3C'],
+    glow: ['rgba(242,84,45,.38)', 'rgba(120,90,255,.34)'],
+    fg: '#fff', sub: 'rgba(255,255,255,.65)', faint: 'rgba(255,255,255,.45)',
+    card: 'rgba(255,255,255,.07)', badgeBg: 'rgba(242,84,45,.30)',
+    accent: '#FF8A6B', grad: ['#FFB199', '#FF6A3D'],
+    mastered: '#3DD68C', learning: '#FF9F6B', fresh: 'rgba(255,255,255,.35)',
+  },
+  light: {
+    stops: ['#FBF7F1', '#F3F1FA', '#FCEEE8'],
+    glow: ['rgba(242,84,45,.16)', 'rgba(120,90,255,.14)'],
+    fg: '#181A20', sub: 'rgba(16,17,20,.62)', faint: 'rgba(16,17,20,.42)',
+    card: 'rgba(255,255,255,.72)', badgeBg: 'rgba(242,84,45,.14)',
+    accent: '#F2542D', grad: ['#FF8A5A', '#F2542D'],
+    mastered: '#1E9E5A', learning: '#E2722B', fresh: 'rgba(16,17,20,.28)',
+  },
+};
 function wrapText(ctx, text, x, y, maxW, lh, maxLines) {
   let line = '', lines = 0;
   for (const ch of text) {
@@ -613,57 +718,101 @@ function wrapText(ctx, text, x, y, maxW, lh, maxLines) {
   ctx.fillText(line, x, y);
   return y + lh;
 }
-function buildReport(entries) {
+function buildReport(w, themeName) {
+  const t = REPORT_THEMES[themeName] || REPORT_THEMES.dark;
   const W = 1080, H = 1440, c = document.createElement('canvas'); c.width = W; c.height = H;
   const x = c.getContext('2d');
-  const weekAgo = Date.now() / 1000 - 7 * 86400;
-  const week = entries.filter((e) => e.last_seen >= weekAgo);
-  const meetings = week.reduce((n, e) => n + e.sightings.filter((s) => s.ts >= weekAgo).length + (e.added >= weekAgo ? 1 : 0), 0);
-  const fresh = week.filter((e) => e.added >= weekAgo).length;
-  const apps = {}; week.forEach((e) => e.sightings.filter((s) => s.ts >= weekAgo && s.app).forEach((s) => (apps[s.app] = (apps[s.app] || 0) + 1)));
-  const topApps = Object.entries(apps).sort((a, b) => b[1] - a[1]).slice(0, 3).map((a) => a[0]);
-  const top = week.slice().sort((a, b) => b.encounters - a.encounters).slice(0, 5);
-  const mastered = entries.filter((e) => e.stage >= 8).length;
-  const font = (w, s) => `${w} ${s}px -apple-system, "PingFang SC", sans-serif`;
+  const font = (wt, s) => `${wt} ${s}px -apple-system, "PingFang SC", sans-serif`;
 
-  const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#1A1244'); g.addColorStop(.55, '#3A1550'); g.addColorStop(1, '#5A1E3C');
+  const g = x.createLinearGradient(0, 0, W, H);
+  t.stops.forEach((col, i) => g.addColorStop(i * 0.55, col));
   x.fillStyle = g; x.fillRect(0, 0, W, H);
   const glow = (cx, cy, r, col) => { const rg = x.createRadialGradient(cx, cy, 0, cx, cy, r); rg.addColorStop(0, col); rg.addColorStop(1, 'transparent'); x.fillStyle = rg; x.fillRect(0, 0, W, H); };
-  glow(920, 140, 560, 'rgba(242,84,45,.38)'); glow(100, 1320, 620, 'rgba(120,90,255,.34)');
+  glow(920, 140, 560, t.glow[0]); glow(100, 1320, 620, t.glow[1]);
 
-  x.fillStyle = 'rgba(255,255,255,.6)'; x.font = font(500, 30); x.fillText(`遇见周报 · ${today()}`, 90, 140);
-  x.fillStyle = '#fff'; x.font = font(700, 76); x.fillText(`这周我在屏幕上`, 90, 260);
-  const big = `遇见了 ${week.length} 个英文词`;
-  const tg = x.createLinearGradient(90, 0, 990, 0); tg.addColorStop(0, '#FFB199'); tg.addColorStop(1, '#FF6A3D');
-  x.fillStyle = tg; x.fillText(big, 90, 360);
-  x.fillStyle = 'rgba(255,255,255,.65)'; x.font = font(400, 32);
-  x.fillText(`重逢 ${meetings} 次 · 新认识 ${fresh} 个 · 已掌握 ${mastered} 个`, 90, 430);
-  if (topApps.length) x.fillText(`大多在 ${topApps.join('、')} 里`, 90, 480);
+  x.fillStyle = t.sub; x.font = font(500, 30); x.fillText(`遇见周报 · ${today()}`, 90, 140);
+  x.fillStyle = t.fg; x.font = font(700, 76); x.fillText('这周我在屏幕上', 90, 258);
+  const tg = x.createLinearGradient(90, 0, 990, 0); tg.addColorStop(0, t.grad[0]); tg.addColorStop(1, t.grad[1]);
+  x.fillStyle = tg; x.fillText(`遇见了 ${w.week_words} 个英文词`, 90, 356);
 
-  let y = 580;
-  x.font = font(600, 30); x.fillStyle = 'rgba(255,255,255,.5)'; x.fillText('本周最常遇见', 90, y); y += 40;
-  for (const e of top) {
-    x.fillStyle = 'rgba(255,255,255,.07)'; x.beginPath(); x.roundRect(70, y, 940, 140, 28); x.fill();
-    x.fillStyle = '#fff'; x.font = font(700, 46); x.fillText(e.word, 110, y + 64);
-    const ww = x.measureText(e.word).width;
-    x.font = font(400, 30); x.fillStyle = 'rgba(255,255,255,.7)'; x.fillText(e.gloss.slice(0, 16), 130 + ww, y + 62);
-    const tag = `×${e.encounters}`; x.font = font(700, 34); x.fillStyle = '#FF8A6B'; x.fillText(tag, 1010 - 40 - x.measureText(tag).width, y + 62);
-    const s = e.sightings.at(-1);
-    if (s) { x.font = font(400, 24); x.fillStyle = 'rgba(255,255,255,.45)'; wrapText(x, `“${s.sentence}”`, 110, y + 108, 860, 30, 1); }
-    y += 160;
+  // 连续天数徽章
+  x.font = font(700, 30);
+  const streakTxt = `连续 ${w.current_streak} 天 · 最长 ${w.best_streak} 天`;
+  const sw = x.measureText(streakTxt).width;
+  x.fillStyle = t.badgeBg;
+  x.beginPath(); x.roundRect(90, 392, sw + 64, 50, 25); x.fill();
+  x.fillStyle = t.accent; x.fillText(streakTxt, 122, 426);
+
+  x.fillStyle = t.sub; x.font = font(400, 32);
+  x.fillText(`重逢 ${w.reunions} 次 · 新认识 ${w.fresh} 个 · 复习 ${w.reviews_week} 次`, 90, 494);
+  const apps = (w.top_apps || []).map((a) => a.app);
+  if (apps.length) x.fillText(`大多在 ${apps.join('、')} 里`, 90, 538);
+
+  // 掌握分布条：已掌握 / 学习中 / 新遇见
+  let y = 592;
+  x.font = font(600, 30); x.fillStyle = t.faint; x.fillText('掌握情况', 90, y); y += 18;
+  const total = Math.max(1, (w.mastered || 0) + (w.learning || 0) + (w.new || 0));
+  const seg = [[w.mastered, t.mastered], [w.learning, t.learning], [w.new, t.fresh]];
+  x.save();
+  x.beginPath(); x.roundRect(90, y, 900, 24, 12); x.clip();
+  let px = 90;
+  for (const [n, col] of seg) {
+    const wpx = 900 * (n || 0) / total;
+    x.fillStyle = col; x.fillRect(px, y, wpx, 24); px += wpx;
   }
-  if (!top.length) { x.font = font(400, 34); x.fillStyle = 'rgba(255,255,255,.6)'; x.fillText('这周还没有遇见生词，去读点英文吧', 90, y + 60); }
+  x.restore();
+  y += 50;
+  x.font = font(500, 26);
+  const legend = [[`已掌握 ${w.mastered}`, t.mastered], [`学习中 ${w.learning}`, t.learning], [`新遇见 ${w.new}`, t.fresh]];
+  let lx = 90;
+  for (const [txt, col] of legend) {
+    x.fillStyle = col; x.beginPath(); x.roundRect(lx, y - 18, 16, 16, 8); x.fill();
+    x.fillStyle = t.sub; x.fillText(txt, lx + 24, y);
+    lx += x.measureText(txt).width + 66;
+  }
 
-  x.fillStyle = 'rgba(255,255,255,.85)'; x.font = font(700, 34); x.fillText('Glance 瞥译', 90, H - 110);
-  x.fillStyle = 'rgba(255,255,255,.5)'; x.font = font(400, 26); x.fillText('看懂此刻，记住遇见 · 单词是在真实生活里重逢记住的', 90, H - 66);
+  y += 76;
+  x.font = font(600, 30); x.fillStyle = t.faint; x.fillText('本周最常遇见', 90, y); y += 34;
+  for (const e of (w.top_words || [])) {
+    x.fillStyle = t.card; x.beginPath(); x.roundRect(70, y, 940, 112, 24); x.fill();
+    x.fillStyle = t.fg; x.font = font(700, 42); x.fillText(e.word, 106, y + 52);
+    const ww = x.measureText(e.word).width;
+    x.font = font(400, 27); x.fillStyle = t.sub; x.fillText((e.gloss || '').slice(0, 16), 124 + ww, y + 50);
+    const tag = `×${e.encounters}`;
+    x.font = font(700, 32); x.fillStyle = t.accent; x.fillText(tag, 970 - x.measureText(tag).width, y + 50);
+    if (e.sentence) {
+      x.font = font(400, 22); x.fillStyle = t.faint;
+      wrapText(x, `“${e.sentence}”${e.app ? '  — ' + e.app : ''}`, 106, y + 88, 860, 28, 1);
+    }
+    y += 128;
+  }
+  if (!(w.top_words || []).length) {
+    x.font = font(400, 34); x.fillStyle = t.sub; x.fillText('这周还没有遇见生词，去读点英文吧', 90, y + 60);
+  }
+
+  x.fillStyle = themeName === 'light' ? 'rgba(16,17,20,.85)' : 'rgba(255,255,255,.85)';
+  x.font = font(700, 34); x.fillText('Glance 瞥译', 90, H - 110);
+  x.fillStyle = t.faint; x.font = font(400, 26);
+  x.fillText('看懂此刻，记住遇见 · 单词是在真实生活里重逢记住的', 90, H - 66);
   return c.toDataURL('image/png');
 }
-$('#lex-report').onclick = async () => {
-  const entries = lexEntries.length ? lexEntries : await invoke('lexicon_list');
-  reportData = buildReport(entries);
+function renderReport() {
+  if (!weeklyData) return;
+  reportData = buildReport(weeklyData, reportTheme);
   $('#report-img').src = reportData;
+}
+$('#lex-report').onclick = async () => {
+  try { weeklyData = await invoke('weekly_stats'); }
+  catch (err) { sayLex(`生成周报失败：${err}`); return; }
+  renderReport();
   $('#report-msg').textContent = '';
   showView('report');
+};
+// 浅色 / 深色：立即重绘画布，保存/复制的就是当前配色
+$('#report-theme').onclick = () => {
+  reportTheme = reportTheme === 'dark' ? 'light' : 'dark';
+  $('#report-theme').textContent = reportTheme === 'dark' ? '浅色' : '深色';
+  renderReport();
 };
 $('#report-back').onclick = () => openLexicon();
 $('#report-save').onclick = async () => {

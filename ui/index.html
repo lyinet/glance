@@ -130,9 +130,21 @@
 
   <!-- 回响复习 -->
   <section id="view-review" class="view review" hidden>
-    <div class="rv-top"><b>回响</b><span id="rv-dots" class="dots"></span><span id="rv-progress"></span><button id="rv-quit" class="ghost">结束</button></div>
+    <div class="rv-top">
+      <b>回响</b>
+      <span id="rv-progress" class="rv-progress"></span>
+      <button id="rv-stats" class="rv-pill" title="今日复习进度与连续天数 · 点击切换每日目标"></button>
+      <button id="rv-mode" class="ghost" title="切换出题方式">看释义想词</button>
+      <button id="rv-quit" class="ghost">结束</button>
+    </div>
+    <div id="rv-bar" class="rv-bar"><i></i></div>
     <div id="rv-card" class="rv-card">
-      <div id="rv-where" class="rv-where"></div>
+      <div class="rv-where-row">
+        <span id="rv-where" class="rv-where"></span>
+        <span id="rv-nav" class="rv-nav" hidden>
+          <button id="rv-prev" class="rv-step">‹ 上一句</button><span id="rv-pos" class="rv-pos">1/1</span><button id="rv-next" class="rv-step">下一句 ›</button>
+        </span>
+      </div>
       <div id="rv-prompt" class="rv-prompt"></div>
       <div id="rv-answer" class="rv-answer" hidden>
         <div class="rv-word"><b id="rv-word"></b><span id="rv-gloss"></span></div>
@@ -141,8 +153,12 @@
     </div>
     <div class="rv-actions">
       <button id="rv-show" class="pill wide primary">想一想，然后看答案 <kbd>空格</kbd></button>
-      <button id="rv-forgot" class="pill wide" hidden>忘了 <kbd>1</kbd></button>
-      <button id="rv-remember" class="pill wide primary" hidden>记得 <kbd>2</kbd></button>
+      <div id="rv-grades" class="rv-grades" hidden>
+        <button data-grade="again" class="rv-grade"><b>忘了</b><small></small><kbd>1</kbd></button>
+        <button data-grade="hard" class="rv-grade"><b>模糊</b><small></small><kbd>2</kbd></button>
+        <button data-grade="good" class="rv-grade"><b>记得</b><small></small><kbd>3</kbd></button>
+        <button data-grade="easy" class="rv-grade"><b>很简单</b><small></small><kbd>4</kbd></button>
+      </div>
     </div>
     <div id="rv-done" class="empty" hidden></div>
   </section>
@@ -152,6 +168,7 @@
     <img id="report-img" alt="遇见周报" />
     <div class="rv-actions">
       <button id="report-back" class="ghost">返回</button>
+      <button id="report-theme" class="ghost" title="切换报告配色">浅色</button>
       <button id="report-save" class="pill wide primary">保存并复制图片</button>
     </div>
     <div id="report-msg" class="lex-stats"></div>
