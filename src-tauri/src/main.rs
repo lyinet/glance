@@ -4,6 +4,7 @@ mod config;
 mod history;
 mod lens;
 mod lexicon;
+mod logging;
 mod ocr;
 mod platform;
 mod storage;
@@ -162,6 +163,8 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         let state = app.state::<AppState>();
         let cfg = state.config.lock().clone();
         let started = Instant::now();
+        // 只记模式与长度，原文和用户隐私文本不进日志
+        log::info!("翻译开始 mode={mode} 字符数={}", text.chars().count());
         let key = match &context {
             Some(c) if mode == "dict" => cache_key(&cfg, &format!("{text}\u{2}{c}"), mode),
             _ => cache_key(&cfg, &text, mode),
@@ -184,12 +187,14 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             }
             if cfg.auto_copy && mode != "explain" {
                 if let Err(e) = platform::clipboard_write_text(full) {
-                    eprintln!("自动复制到剪贴板失败：{e}");
+                    log::warn!("自动复制到剪贴板失败：{e}");
                 }
             }
         };
 
         if let Some(hit) = state.cache.lock().get(&key) {
+            log::info!("翻译命中缓存 mode={mode}");
+            logging::record_translate_ms(0);
             emit(&app, UiEvent::Delta { id, text: hit.clone() });
             emit(&app, UiEvent::Done { id, ms: 0, cached: true });
             finish(&hit);
@@ -218,13 +223,18 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         match res {
             Ok(()) => {
                 let ms = started.elapsed().as_millis() as u64;
+                logging::record_translate_ms(ms);
+                log::info!("翻译完成 mode={mode} 耗时={ms}ms");
                 if !full.trim().is_empty() {
                     state.cache.lock().put(key, full.clone());
                     finish(&full);
                 }
                 emit(&app, UiEvent::Done { id, ms, cached: false });
             }
-            Err(e) => emit(&app, UiEvent::Error { id, message: e.to_string() }),
+            Err(e) => {
+                log::error!("翻译失败 mode={mode}: {e}");
+                emit(&app, UiEvent::Error { id, message: e.to_string() });
+            }
         }
     });
 }
@@ -266,6 +276,7 @@ fn start_capture(app: &AppHandle) {
             Ok(Some(p)) => p,
             Ok(None) => return, // 用户按了 Esc
             Err(e) => {
+                log::error!("截图失败：{e}");
                 let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
                 show_on_main(&app);
                 emit(&app, UiEvent::Error { id, message: format!("截图失败：{e}") });
@@ -281,11 +292,19 @@ fn start_capture(app: &AppHandle) {
         let lines = tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p2)).await;
         let _ = std::fs::remove_file(&path);
         let ocr_ms = t0.elapsed().as_millis() as u64;
+        logging::record_ocr_ms(ocr_ms);
+        log::info!("OCR 完成 {ocr_ms} ms");
 
         let text = match lines {
             Ok(Ok(lines)) => textproc::merge(&lines),
-            Ok(Err(e)) => return emit(&app, UiEvent::Error { id, message: e.to_string() }),
-            Err(e) => return emit(&app, UiEvent::Error { id, message: e.to_string() }),
+            Ok(Err(e)) => {
+                log::warn!("OCR 识别失败: {e}");
+                return emit(&app, UiEvent::Error { id, message: e.to_string() });
+            }
+            Err(e) => {
+                log::warn!("OCR 任务失败: {e}");
+                return emit(&app, UiEvent::Error { id, message: e.to_string() });
+            }
         };
         if text.trim().is_empty() {
             emit(&app, UiEvent::Error {
@@ -308,6 +327,7 @@ fn start_clipboard(app: &AppHandle) {
         let text = match platform::clipboard_read_text() {
             Ok(t) => t,
             Err(e) => {
+                log::warn!("读取剪贴板失败：{e}");
                 emit(&app, UiEvent::Error { id, message: format!("读取剪贴板失败：{e}") });
                 return;
             }
@@ -384,12 +404,17 @@ fn register_hotkeys(app: &AppHandle, cfg: &Config) -> Result<(), String> {
             for (a, w) in &prev {
                 let _ = bind_hotkey(app, a, *w);
             }
+            log::warn!("快捷键 {accel} 注册失败（{e}），已回滚到上一套可用快捷键");
             return Err(format!(
                 "快捷键 {accel} 注册失败（可能被其他应用占用）：{e}"
             ));
         }
         registered.push((accel.clone(), *which));
     }
+    log::info!(
+        "全局快捷键注册成功：{}",
+        registered.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>().join(", ")
+    );
     *st.active_hotkeys.lock() = registered;
     Ok(())
 }
@@ -406,6 +431,7 @@ fn save_config(app: AppHandle, state: State<AppState>, config: Config) -> Result
     // 先确认快捷键能注册上，失败就不把坏配置写进磁盘/内存
     register_hotkeys(&app, &config)?;
     config.save().map_err(|e| e.to_string())?;
+    logging::register_secret(&config.api_key);
     apply_autostart(&app, config.launch_at_login);
     *state.config.lock() = config;
     Ok(())
@@ -538,6 +564,68 @@ fn save_report(png_base64: String, date: String) -> Result<SaveReportResult, Str
     Ok(SaveReportResult { path: path.to_string_lossy().into_owned(), copied })
 }
 
+/// 设置页「诊断与日志」面板的数据
+#[derive(Serialize)]
+struct DiagnosticsSummary {
+    version: &'static str,
+    log_path: String,
+    last_ocr_ms: Option<u64>,
+    last_translate_ms: Option<u64>,
+    total_translations: u64,
+    last_error: Option<String>,
+    corrupt_backups: Vec<String>,
+    /// 最近日志行（已脱敏），最新在尾部
+    recent_logs: Vec<String>,
+}
+
+#[tauri::command]
+fn get_diagnostics() -> DiagnosticsSummary {
+    let d = logging::snapshot();
+    DiagnosticsSummary {
+        version: env!("CARGO_PKG_VERSION"),
+        log_path: logging::log_path().to_string_lossy().into_owned(),
+        last_ocr_ms: d.last_ocr_ms,
+        last_translate_ms: d.last_translate_ms,
+        total_translations: d.total_translations,
+        last_error: d.last_error,
+        corrupt_backups: d.corrupt_backups,
+        recent_logs: d.lines.into_iter().collect(),
+    }
+}
+
+/// 在 Finder 里打开日志目录（不存在就先建好）
+#[tauri::command]
+fn open_log_dir() -> Result<String, String> {
+    let dir = logging::ensure_log_dir().map_err(|e| e.to_string())?;
+    std::process::Command::new("/usr/bin/open")
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// 把诊断快照 + 最近 30 行日志复制到剪贴板（内容已全部脱敏）
+#[tauri::command]
+fn copy_diagnostics() -> Result<(), String> {
+    let d = get_diagnostics();
+    let opt = |v: Option<u64>| v.map(|n| format!("{n} ms")).unwrap_or_else(|| "—".into());
+    let mut text = format!(
+        "Glance 诊断信息\n版本: v{}\n日志: {}\n最近一次识别: {}\n最近一次翻译: {}\n累计翻译: {} 次\n最近错误: {}\n损坏备份: {}\n\n最近日志:\n",
+        d.version,
+        d.log_path,
+        opt(d.last_ocr_ms),
+        opt(d.last_translate_ms),
+        d.total_translations,
+        d.last_error.as_deref().unwrap_or("无"),
+        if d.corrupt_backups.is_empty() { "无".to_string() } else { d.corrupt_backups.join(", ") },
+    );
+    for line in d.recent_logs.iter().skip(d.recent_logs.len().saturating_sub(30)) {
+        text.push_str(line);
+        text.push('\n');
+    }
+    platform::clipboard_write_text(&text).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn lens_toggle(app: AppHandle) {
     hide(&app);
@@ -575,7 +663,16 @@ fn lens_lookup(app: AppHandle, state: State<AppState>, word: String, context: St
 }
 
 fn main() {
+    let log_dir = logging::init();
     let config = Config::load();
+    // API Key 登记为逐字脱敏项，任何日志行里出现都会被抹掉
+    logging::register_secret(&config.api_key);
+    log::info!(
+        "Glance v{} 启动 · {} · 日志 {}",
+        env!("CARGO_PKG_VERSION"),
+        platform::os_version(),
+        log_dir.join("glance.log").display()
+    );
     let http = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(120))
@@ -629,7 +726,10 @@ fn main() {
             review_count,
             history_list,
             history_clear,
-            save_report
+            save_report,
+            get_diagnostics,
+            open_log_dir,
+            copy_diagnostics
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -698,7 +798,7 @@ fn main() {
             });
 
             if let Err(e) = register_hotkeys(&handle, &config) {
-                eprintln!("{e}");
+                log::error!("{e}");
             }
             // 首次运行没有 Key 时直接打开设置
             if config.api_key.is_empty() {

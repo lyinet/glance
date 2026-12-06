@@ -600,7 +600,28 @@ async function openSettings() {
   el.msg.className = 'msg';
   showView('settings');
   el.form.elements.base_url.focus();
+  invoke('get_diagnostics').then(renderDiag).catch(() => {});
 }
+
+function renderDiag(d) {
+  const stats = [`Glance v${d.version}`];
+  stats.push(`识别 ${d.last_ocr_ms != null ? d.last_ocr_ms + ' ms' : '—'}`);
+  stats.push(`翻译 ${d.last_translate_ms != null ? d.last_translate_ms + ' ms' : '—'}`);
+  stats.push(`累计翻译 ${d.total_translations} 次`);
+  $('#diag-stats').textContent = stats.join(' · ');
+  const err = $('#diag-error');
+  err.hidden = !d.last_error;
+  err.textContent = d.last_error ? `最近错误：${d.last_error}` : '';
+}
+
+$('#btn-open-logs').onclick = async () => {
+  try { await invoke('open_log_dir'); say('已在 Finder 中打开日志目录', 'ok'); }
+  catch (err) { say(String(err), 'err'); }
+};
+$('#btn-copy-diag').onclick = async () => {
+  try { await invoke('copy_diagnostics'); say('诊断信息已复制，可以直接粘贴', 'ok'); }
+  catch (err) { say(String(err), 'err'); }
+};
 
 function readForm() {
   const f = el.form.elements;

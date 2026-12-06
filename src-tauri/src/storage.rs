@@ -62,14 +62,14 @@ pub fn load_json_or_backup<T: DeserializeOwned + Default>(path: &Path) -> (T, Op
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (T::default(), None),
         Err(e) => {
-            eprintln!("[glance] 无法读取 {}：{e}", path.display());
+            log::warn!("无法读取 {}：{e}", path.display());
             return (T::default(), backup_corrupt(path));
         }
     };
     match serde_json::from_slice::<T>(&raw) {
         Ok(v) => (v, None),
         Err(e) => {
-            eprintln!("[glance] {} 解析失败：{e}", path.display());
+            log::warn!("{} 解析失败：{e}", path.display());
             (T::default(), backup_corrupt(path))
         }
     }
@@ -80,11 +80,12 @@ fn backup_corrupt(path: &Path) -> Option<PathBuf> {
     let bak = path.with_file_name(format!("{name}.corrupt.{}.bak", unix_ts()));
     match fs::rename(path, &bak) {
         Ok(()) => {
-            eprintln!("[glance] 已把损坏文件备份到 {}", bak.display());
+            log::warn!("已把损坏文件备份到 {}", bak.display());
+            crate::logging::record_corrupt_backup(&bak);
             Some(bak)
         }
         Err(e) => {
-            eprintln!("[glance] 备份损坏文件 {} 失败：{e}", path.display());
+            log::error!("备份损坏文件 {} 失败：{e}", path.display());
             None
         }
     }

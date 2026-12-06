@@ -24,6 +24,19 @@ pub fn frontmost_app() -> String {
     String::new()
 }
 
+/// 形如 "Version 15.2 (Build 24C101)" 的系统版本串，写进启动日志便于排查
+#[cfg(target_os = "macos")]
+pub fn os_version() -> String {
+    objc2_foundation::NSProcessInfo::processInfo()
+        .operatingSystemVersionString()
+        .to_string()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn os_version() -> String {
+    std::env::consts::OS.to_string()
+}
+
 #[cfg(target_os = "macos")]
 pub fn make_overlay(win: &WebviewWindow, level: Level) {
     use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior, NSWindowSharingType};

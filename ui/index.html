@@ -168,6 +168,17 @@
       <label class="check"><input type="checkbox" name="hide_on_blur" /> 点击别处自动隐藏（钉住时除外）</label>
 
       <label>字幕镜采样间隔 <small>毫秒，越小越跟手、越大越省电</small><input name="lens_interval_ms" type="number" min="250" max="5000" step="50" /></label>
+
+      <h3>诊断与日志 <small>日志只存本机，内容已脱敏</small></h3>
+      <div class="diag">
+        <div id="diag-stats" class="diag-stats"></div>
+        <div id="diag-error" class="diag-error" hidden></div>
+        <div class="diag-actions">
+          <button type="button" id="btn-open-logs" class="ghost">打开日志目录</button>
+          <button type="button" id="btn-copy-diag" class="ghost">复制诊断信息</button>
+        </div>
+      </div>
+
       <div id="settings-msg" class="msg"></div>
       <div class="settings-actions">
         <button type="button" id="btn-test" class="ghost">测试连接</button>

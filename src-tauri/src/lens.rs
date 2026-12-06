@@ -6,7 +6,7 @@
 //! - 识别结果与上一句近似相同（OCR 抖动）就跳过翻译
 //! - 连续一段时间没新字幕就自动放慢采样
 //! - 新字幕到来立刻打断旧的翻译请求；重复台词命中缓存
-use crate::{lexicon, ocr, platform, textproc, translate, AppState};
+use crate::{lexicon, logging, ocr, platform, textproc, translate, AppState};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -112,7 +112,7 @@ pub fn begin_select(app: &AppHandle) {
             platform::make_overlay(&win, platform::Level::Selector);
             let _ = win.set_focus();
         }
-        Err(e) => eprintln!("selector window: {e}"),
+        Err(e) => log::error!("字幕镜框选窗口创建失败: {e}"),
     }
 }
 
@@ -136,6 +136,13 @@ fn start(app: &AppHandle, region: Rect, monitor: Rect) {
     let session = st.lens.session.fetch_add(1, Ordering::SeqCst) + 1;
     st.lens.running.store(true, Ordering::SeqCst);
     st.lens.paused.store(false, Ordering::SeqCst);
+    log::info!(
+        "字幕镜启动 session={session} 区域={}x{} @{},{}",
+        region.w.round() as i64,
+        region.h.round() as i64,
+        region.x.round() as i64,
+        region.y.round() as i64
+    );
 
     // 译文条放在字幕区域正下方；下方放不下就放上方
     let w = region.w.clamp(420.0, 980.0).min(monitor.w - 24.0);
@@ -177,7 +184,7 @@ fn start(app: &AppHandle, region: Rect, monitor: Rect) {
     match built {
         Ok(win) => platform::make_overlay(&win, platform::Level::Floating),
         Err(e) => {
-            eprintln!("lens window: {e}");
+            log::error!("字幕镜窗口创建失败: {e}");
             st.lens.running.store(false, Ordering::SeqCst);
             return;
         }
@@ -195,6 +202,7 @@ fn start(app: &AppHandle, region: Rect, monitor: Rect) {
 
 pub fn stop(app: &AppHandle) {
     let st = app.state::<AppState>();
+    log::info!("字幕镜停止 session={}", st.lens.session.load(Ordering::SeqCst));
     st.lens.session.fetch_add(1, Ordering::SeqCst);
     st.lens.line.fetch_add(1, Ordering::SeqCst);
     st.lens.running.store(false, Ordering::SeqCst);
@@ -244,6 +252,7 @@ async fn run_loop(app: AppHandle, session: u64, region: Rect) {
             .map(|s| s.success())
             .unwrap_or(false);
         if !ok {
+            log::debug!("字幕镜截屏失败（screencapture 非 0 退出）");
             continue;
         }
         let Ok(bytes) = tokio::fs::read(&path).await else { continue };
@@ -259,7 +268,14 @@ async fn run_loop(app: AppHandle, session: u64, region: Rect) {
         let p = path.clone();
         let lines = match tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p)).await {
             Ok(Ok(l)) => l,
-            _ => continue,
+            Ok(Err(e)) => {
+                log::debug!("字幕镜 OCR 失败: {e}");
+                continue;
+            }
+            Err(e) => {
+                log::debug!("字幕镜 OCR 任务失败: {e}");
+                continue;
+            }
         };
         let text = textproc::merge(&lines).replace("\n\n", "\n");
         let norm = textproc::normalize(&text);
@@ -268,6 +284,7 @@ async fn run_loop(app: AppHandle, session: u64, region: Rect) {
             empty_ticks += 1;
             if empty_ticks == 12 && !hinted && last_line.is_empty() {
                 hinted = true;
+                log::warn!("字幕镜长时间没有看到字幕（可能缺少屏幕录制权限）");
                 emit(&app, LensEvent::Hint {
                     message: "还没看到字幕。若一直如此，请在「系统设置 → 隐私与安全性 → 屏幕录制」允许 Glance".into(),
                 });
@@ -311,11 +328,13 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         let cfg = st.config.lock().clone();
         let key = crate::cache_key(&cfg, &text, "subtitle");
         if let Some(hit) = st.cache.lock().get(&key) {
+            logging::record_translate_ms(0);
             emit(&app, LensEvent::Delta { id, text: hit });
             emit(&app, LensEvent::Done { id });
             return;
         }
         let alive = || st.lens.line.load(Ordering::SeqCst) == id && st.lens.session.load(Ordering::SeqCst) == session;
+        let started = std::time::Instant::now();
         let mut full = String::new();
         let res = translate::stream(&st.http, &cfg, &text, translate::Mode::Subtitle { previous }, |d| {
             if !alive() {
@@ -332,12 +351,16 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         }
         match res {
             Ok(()) => {
+                logging::record_translate_ms(started.elapsed().as_millis() as u64);
                 if !full.trim().is_empty() {
                     st.cache.lock().put(key, full);
                 }
                 emit(&app, LensEvent::Done { id });
             }
-            Err(e) => emit(&app, LensEvent::Error { message: e.to_string() }),
+            Err(e) => {
+                log::error!("字幕镜翻译失败: {e}");
+                emit(&app, LensEvent::Error { message: e.to_string() });
+            }
         }
     });
 }
