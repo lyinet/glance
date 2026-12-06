@@ -1,10 +1,41 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+/// 一套 OpenAI 兼容接口配置：多方案切换时存在 profiles 列表里。
+/// api_key 走 macOS 钥匙串，绝不写进 config.json。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProviderProfile {
+    /// 稳定标识："default" 是内置方案，其余由前端生成
+    pub id: String,
+    /// 显示名（如 OpenAI / DeepSeek / 本地 Ollama）
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    pub temperature: f32,
+    /// 只在内存里流转；序列化时被跳过，永远不会落到 config.json
+    #[serde(skip_serializing, default)]
+    pub api_key: String,
+}
+
+impl Default for ProviderProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            base_url: "https://api.openai.com/v1".into(),
+            model: "gpt-4o-mini".into(),
+            temperature: 0.2,
+            api_key: String::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// OpenAI 兼容接口地址，可填中转站，如 https://api.xxx.com/v1
+    /// （顶层字段始终镜像当前激活方案，保证 v0.4-v0.6.0 旧文件可读）
     pub base_url: String,
     pub api_key: String,
     pub model: String,
@@ -33,6 +64,14 @@ pub struct Config {
     pub lens_interval_ms: u64,
     /// 登录时自动启动
     pub launch_at_login: bool,
+    /// 多模型方案列表；空列表加载时自动用顶层字段造一个 "default" 方案
+    pub profiles: Vec<ProviderProfile>,
+    /// 当前激活方案的 id
+    pub active_profile_id: String,
+    /// 翻译风格：balanced 自然准确 / literal 精准直译 / casual 地道口语 / technical 学术技术 / concise 简洁字幕
+    pub translation_style: String,
+    /// 追加到翻译提示词末尾的补充指令（过滤控制字符、最多 500 字）
+    pub custom_prompt: String,
 }
 
 impl Default for Config {
@@ -54,6 +93,10 @@ impl Default for Config {
             auto_collect: true,
             lens_interval_ms: 700,
             launch_at_login: false,
+            profiles: Vec::new(),
+            active_profile_id: "default".into(),
+            translation_style: "balanced".into(),
+            custom_prompt: String::new(),
         }
     }
 }
@@ -112,6 +155,82 @@ pub fn normalize_target_lang(input: &str) -> &'static str {
     }
 }
 
+/// 全部支持的翻译风格代码
+pub fn supported_translation_styles() -> &'static [&'static str] {
+    &["balanced", "literal", "casual", "technical", "concise"]
+}
+
+/// 规范化翻译风格：合法代码原样；兼容中文显示名；无法识别回退 "balanced"
+pub fn normalize_translation_style(input: &str) -> &'static str {
+    let t = input.trim();
+    if let Some(&s) = supported_translation_styles().iter().find(|s| **s == t) {
+        return s;
+    }
+    match t {
+        "自然准确" => "balanced",
+        "精准直译" | "直译" => "literal",
+        "地道口语" | "口语" | "口语化" => "casual",
+        "学术技术" | "学术" | "技术" => "technical",
+        "简洁字幕" | "简洁" | "字幕" => "concise",
+        _ => "balanced",
+    }
+}
+
+/// 补充指令的长度上限（字符数）
+pub const CUSTOM_PROMPT_MAX: usize = 500;
+
+/// 清洗补充指令：剥掉控制字符（保留换行/制表），去首尾空白，按字符截到 500 以内。
+/// 按 char 截断，多字节字符不会被切半。
+pub fn sanitize_custom_prompt(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(CUSTOM_PROMPT_MAX)
+        .collect()
+}
+
+/// base_url 是否指向本机端点（Ollama / LM Studio 等）：这类服务可以不填 API Key。
+/// 识别 localhost、*.localhost、127.0.0.0/8 与 ::1。
+pub fn is_local_endpoint(base_url: &str) -> bool {
+    let b = base_url.trim();
+    let after_scheme = b.split("://").nth(1).unwrap_or(b);
+    let authority = after_scheme.split('/').next().unwrap_or("").trim();
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        // IPv6 字面量：[::1]:11434
+        rest.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") || host == "::1" {
+        return true;
+    }
+    // 127.0.0.0/8 整段都是 loopback
+    let octets: Vec<&str> = host.split('.').collect();
+    octets.len() == 4
+        && octets[0] == "127"
+        && octets
+            .iter()
+            .all(|o| !o.is_empty() && o.bytes().all(|b| b.is_ascii_digit()) && o.parse::<u8>().is_ok())
+}
+
+/// 方案在钥匙串里的账户名：内置 "default" 沿用旧版 "api_key" 账户，
+/// 老用户升级后钥匙串条目原样生效；其它方案用 "profile:<id>"。
+pub fn keychain_account(profile_id: &str) -> String {
+    if profile_id == "default" {
+        "api_key".to_string()
+    } else {
+        format!("profile:{profile_id}")
+    }
+}
+
+/// 删除某个方案的钥匙串条目（删除方案时调用）
+pub fn delete_profile_key(profile_id: &str) {
+    keychain::delete(&keychain_account(profile_id));
+}
+
 fn path() -> PathBuf {
     let base = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -124,30 +243,131 @@ impl Config {
         // 损坏的配置文件会被改名为 *.corrupt.<ts>.bak 留档，再回退到默认值
         let (mut c, _backup) = crate::storage::load_json_or_backup::<Config>(&path());
         c.normalize();
-        if !c.api_key.is_empty() {
-            // 旧版本明文保存的 Key：迁移进钥匙串
+        if !c.api_key.trim().is_empty() {
+            // 旧版本明文保存的 Key：save() 会把它写进钥匙串并把磁盘字段清空
             let _ = c.save();
-        } else if let Some(k) = keychain::get() {
-            c.api_key = k;
         }
+        // 每个方案各自从钥匙串取回 Key；取不到就保留内存值（非 macOS 兜底）
+        for p in &mut c.profiles {
+            if let Some(k) = keychain::get(&keychain_account(&p.id)) {
+                p.api_key = k;
+            }
+        }
+        c.sync_active_profile();
         c
     }
 
-    /// 把语言相关字段收敛成规范代码（旧版显示名 → 语言代码）
+    /// 把语言/风格/补充指令字段收敛成规范值，修剪方案列表并兜底一个 "default" 方案
     pub fn normalize(&mut self) {
         self.target_lang = normalize_target_lang(&self.target_lang).to_string();
         self.ocr_languages = normalize_ocr_languages(&self.ocr_languages);
+        self.translation_style = normalize_translation_style(&self.translation_style).to_string();
+        self.custom_prompt = sanitize_custom_prompt(&self.custom_prompt);
+        for (i, p) in self.profiles.iter_mut().enumerate() {
+            p.id = p.id.trim().to_string();
+            if p.name.trim().is_empty() {
+                p.name = format!("方案 {}", i + 1);
+            }
+            p.base_url = p.base_url.trim().to_string();
+            p.model = p.model.trim().to_string();
+            p.temperature = p.temperature.clamp(0.0, 2.0);
+        }
+        // 空 id 或重复 id 的方案丢弃（保留第一个同 id）
+        let mut seen = std::collections::HashSet::new();
+        self.profiles.retain(|p| !p.id.is_empty() && seen.insert(p.id.clone()));
+        self.bootstrap_profiles();
+    }
+
+    /// profiles 为空时用顶层字段造一个 "default" 方案（旧版 config.json 自动迁移）；
+    /// active_profile_id 缺失/失效时收敛到第一个方案
+    fn bootstrap_profiles(&mut self) {
+        if self.profiles.is_empty() {
+            self.profiles.push(ProviderProfile {
+                id: "default".into(),
+                name: "默认方案".into(),
+                base_url: self.base_url.clone(),
+                model: self.model.clone(),
+                temperature: self.temperature,
+                api_key: self.api_key.clone(),
+            });
+        }
+        if self.active_profile_id.is_empty()
+            || !self.profiles.iter().any(|p| p.id == self.active_profile_id)
+        {
+            self.active_profile_id = self.profiles[0].id.clone();
+        }
+    }
+
+    /// 让顶层 base_url/model/temperature/api_key 始终镜像当前激活方案
+    pub fn sync_active_profile(&mut self) {
+        self.bootstrap_profiles();
+        if !self.profiles.iter().any(|p| p.id == self.active_profile_id) {
+            self.active_profile_id = self.profiles[0].id.clone();
+        }
+        let Some(p) = self.profiles.iter().find(|p| p.id == self.active_profile_id) else {
+            return;
+        };
+        self.base_url = p.base_url.clone();
+        self.model = p.model.clone();
+        self.temperature = p.temperature;
+        self.api_key = p.api_key.clone();
+    }
+
+    /// 把顶层字段回写进当前激活方案（设置表单编辑的就是激活方案）
+    pub fn commit_active_profile(&mut self) {
+        self.bootstrap_profiles();
+        if !self.profiles.iter().any(|p| p.id == self.active_profile_id) {
+            self.active_profile_id = self.profiles[0].id.clone();
+        }
+        let id = self.active_profile_id.clone();
+        if let Some(p) = self.profiles.iter_mut().find(|p| p.id == id) {
+            p.base_url = self.base_url.clone();
+            p.model = self.model.clone();
+            p.temperature = self.temperature;
+            p.api_key = self.api_key.clone();
+        }
+    }
+
+    /// 切换激活方案；id 不存在返回 false
+    pub fn switch_active(&mut self, id: &str) -> bool {
+        if !self.profiles.iter().any(|p| p.id == id) {
+            return false;
+        }
+        self.active_profile_id = id.to_string();
+        self.sync_active_profile();
+        true
+    }
+
+    /// 删除方案：拒绝删到最后一个；激活方案被删时切到剩下的第一个。
+    /// 返回被删方案的 id，供调用方清理钥匙串。
+    pub fn remove_profile(&mut self, id: &str) -> Result<String, String> {
+        if self.profiles.len() <= 1 {
+            return Err("至少要保留一个模型方案".into());
+        }
+        let Some(idx) = self.profiles.iter().position(|p| p.id == id) else {
+            return Err("找不到这个模型方案".into());
+        };
+        let removed = self.profiles.remove(idx);
+        if self.active_profile_id == removed.id {
+            self.active_profile_id = self.profiles[0].id.clone();
+        }
+        self.sync_active_profile();
+        Ok(removed.id)
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
         let p = path();
-        // API Key 存进 macOS 钥匙串；钥匙串不可用时才退回写文件
         let mut on_disk = self.clone();
         on_disk.normalize();
-        if keychain::set(self.api_key.trim()) {
-            on_disk.api_key.clear();
+        // 落盘文件里顶层字段镜像激活方案，旧版本读这份文件时行为一致
+        on_disk.sync_active_profile();
+        // 每个方案的 Key 各存各的钥匙串条目；文件里永远不落 Key
+        for prof in &on_disk.profiles {
+            keychain::set(&keychain_account(&prof.id), prof.api_key.trim());
+            crate::logging::register_secret(&prof.api_key);
         }
-        // 文件里可能有明文 Key：只允许当前用户读写
+        on_disk.api_key.clear();
+        // 文件只允许当前用户读写
         crate::storage::atomic_write(&p, &serde_json::to_vec_pretty(&on_disk)?, true)?;
         Ok(())
     }
@@ -172,38 +392,45 @@ impl Config {
 
 mod keychain {
     const SERVICE: &str = "app.glance.translator";
-    const ACCOUNT: &str = "api_key";
 
     #[cfg(target_os = "macos")]
-    pub fn get() -> Option<String> {
-        security_framework::passwords::get_generic_password(SERVICE, ACCOUNT)
+    pub fn get(account: &str) -> Option<String> {
+        security_framework::passwords::get_generic_password(SERVICE, account)
             .ok()
             .and_then(|b| String::from_utf8(b).ok())
             .filter(|s| !s.is_empty())
     }
 
-    /// 返回 true 表示钥匙串里已是最新值
+    /// 返回 true 表示钥匙串里已是最新值；空 Key 等价于删除条目
     #[cfg(target_os = "macos")]
-    pub fn set(key: &str) -> bool {
+    pub fn set(account: &str, key: &str) -> bool {
         if key.is_empty() {
-            let _ = security_framework::passwords::delete_generic_password(SERVICE, ACCOUNT);
+            delete(account);
             return true;
         }
-        if get().as_deref() == Some(key) {
+        if get(account).as_deref() == Some(key) {
             return true;
         }
-        security_framework::passwords::set_generic_password(SERVICE, ACCOUNT, key.as_bytes()).is_ok()
+        security_framework::passwords::set_generic_password(SERVICE, account, key.as_bytes()).is_ok()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn delete(account: &str) {
+        let _ = security_framework::passwords::delete_generic_password(SERVICE, account);
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn get() -> Option<String> {
+    pub fn get(_account: &str) -> Option<String> {
         None
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn set(_key: &str) -> bool {
+    pub fn set(_account: &str, _key: &str) -> bool {
         false
     }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn delete(_account: &str) {}
 }
 
 #[cfg(test)]
@@ -337,5 +564,257 @@ mod tests {
         assert!(supported_ocr_languages().contains(&"auto"));
         assert!(supported_target_languages().contains(&"auto"));
         assert_eq!(supported_target_languages().len(), 6);
+    }
+
+    // ---------- 多方案 ----------
+
+    fn profile(id: &str, base: &str, model: &str) -> ProviderProfile {
+        ProviderProfile {
+            id: id.into(),
+            name: format!("方案-{id}"),
+            base_url: base.into(),
+            model: model.into(),
+            temperature: 0.3,
+            api_key: format!("key-{id}"),
+        }
+    }
+
+    #[test]
+    fn legacy_config_bootstraps_default_profile() {
+        // v0.6.0 及更早的 config.json 没有 profiles：自动迁移出一个 "default" 方案
+        let legacy = r#"{
+            "base_url": "https://api.deepseek.com/v1",
+            "model": "deepseek-chat",
+            "temperature": 0.5
+        }"#;
+        let mut c: Config = serde_json::from_str(legacy).unwrap();
+        assert!(c.profiles.is_empty());
+        c.normalize();
+        assert_eq!(c.profiles.len(), 1);
+        let p = &c.profiles[0];
+        assert_eq!(p.id, "default");
+        assert_eq!(p.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(p.model, "deepseek-chat");
+        assert_eq!(p.temperature, 0.5);
+        assert_eq!(c.active_profile_id, "default");
+        c.sync_active_profile();
+        assert_eq!(c.base_url, "https://api.deepseek.com/v1");
+    }
+
+    #[test]
+    fn switch_active_syncs_top_level() {
+        let mut c = Config {
+            profiles: vec![
+                profile("default", "https://api.openai.com/v1", "gpt-4o-mini"),
+                profile("p2", "https://api.deepseek.com/v1", "deepseek-chat"),
+            ],
+            active_profile_id: "default".into(),
+            ..Config::default()
+        };
+        c.sync_active_profile();
+        assert!(c.switch_active("p2"));
+        assert_eq!(c.active_profile_id, "p2");
+        assert_eq!(c.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(c.model, "deepseek-chat");
+        assert_eq!(c.api_key, "key-p2");
+        // 不存在的 id 切不动
+        assert!(!c.switch_active("nope"));
+        assert_eq!(c.active_profile_id, "p2");
+    }
+
+    #[test]
+    fn commit_active_profile_writes_back() {
+        // 设置表单改的是顶层字段，保存时回写进激活方案
+        let mut c = Config {
+            profiles: vec![
+                profile("default", "https://api.openai.com/v1", "gpt-4o-mini"),
+                profile("p2", "https://api.deepseek.com/v1", "deepseek-chat"),
+            ],
+            active_profile_id: "p2".into(),
+            ..Config::default()
+        };
+        c.base_url = "http://localhost:11434/v1".into();
+        c.model = "qwen2.5:7b".into();
+        c.api_key = String::new();
+        c.commit_active_profile();
+        let p2 = c.profiles.iter().find(|p| p.id == "p2").unwrap();
+        assert_eq!(p2.base_url, "http://localhost:11434/v1");
+        assert_eq!(p2.model, "qwen2.5:7b");
+        assert_eq!(p2.api_key, "");
+        // 其它方案不受影响
+        let d = c.profiles.iter().find(|p| p.id == "default").unwrap();
+        assert_eq!(d.base_url, "https://api.openai.com/v1");
+    }
+
+    #[test]
+    fn remove_profile_guards_last_one() {
+        let mut c = Config {
+            profiles: vec![profile("default", "https://a.com/v1", "m")],
+            active_profile_id: "default".into(),
+            ..Config::default()
+        };
+        let err = c.remove_profile("default").unwrap_err();
+        assert!(err.contains("至少"), "{err}");
+        assert_eq!(c.profiles.len(), 1);
+    }
+
+    #[test]
+    fn remove_profile_switches_when_active_deleted() {
+        let mut c = Config {
+            profiles: vec![
+                profile("default", "https://a.com/v1", "m1"),
+                profile("p2", "https://b.com/v1", "m2"),
+            ],
+            active_profile_id: "default".into(),
+            ..Config::default()
+        };
+        c.sync_active_profile();
+        let removed = c.remove_profile("default").unwrap();
+        assert_eq!(removed, "default");
+        assert_eq!(c.profiles.len(), 1);
+        assert_eq!(c.active_profile_id, "p2");
+        assert_eq!(c.base_url, "https://b.com/v1");
+        assert_eq!(c.api_key, "key-p2");
+        // 再删就被拒了
+        assert!(c.remove_profile("p2").is_err());
+    }
+
+    #[test]
+    fn remove_profile_keeps_active_when_other_deleted() {
+        let mut c = Config {
+            profiles: vec![
+                profile("default", "https://a.com/v1", "m1"),
+                profile("p2", "https://b.com/v1", "m2"),
+            ],
+            active_profile_id: "p2".into(),
+            ..Config::default()
+        };
+        c.sync_active_profile();
+        c.remove_profile("default").unwrap();
+        assert_eq!(c.active_profile_id, "p2");
+        assert_eq!(c.model, "m2");
+    }
+
+    #[test]
+    fn invalid_active_id_falls_back_to_first() {
+        let mut c = Config {
+            profiles: vec![
+                profile("a", "https://a.com/v1", "m1"),
+                profile("b", "https://b.com/v1", "m2"),
+            ],
+            active_profile_id: "ghost".into(),
+            ..Config::default()
+        };
+        c.sync_active_profile();
+        assert_eq!(c.active_profile_id, "a");
+        assert_eq!(c.base_url, "https://a.com/v1");
+    }
+
+    #[test]
+    fn keychain_account_naming() {
+        // 内置方案沿用旧账户名，老用户的钥匙串不丢；其它方案独立条目
+        assert_eq!(keychain_account("default"), "api_key");
+        assert_eq!(keychain_account("p123"), "profile:p123");
+        assert_eq!(keychain_account("ollama"), "profile:ollama");
+    }
+
+    #[test]
+    fn profile_api_key_never_serialized() {
+        let c = Config {
+            api_key: "sk-topsecret123".into(),
+            profiles: vec![profile("default", "https://a.com/v1", "m")],
+            ..Config::default()
+        };
+        // ProviderProfile::api_key 有 skip_serializing：JSON 里出现的一定是顶层字段
+        let v = serde_json::to_value(&c).unwrap();
+        assert!(v["profiles"][0].get("api_key").is_none());
+        assert_eq!(v["profiles"][0]["id"], "default");
+    }
+
+    #[test]
+    fn normalize_dedupes_and_names_profiles() {
+        let mut c = Config {
+            profiles: vec![
+                ProviderProfile { id: "a".into(), name: String::new(), ..profile("a", "https://a.com/v1", "m") },
+                profile("a", "https://dup.com/v1", "m2"),
+                ProviderProfile { id: "  ".into(), ..profile("x", "https://x.com/v1", "m") },
+            ],
+            active_profile_id: "a".into(),
+            ..Config::default()
+        };
+        c.normalize();
+        assert_eq!(c.profiles.len(), 1);
+        assert_eq!(c.profiles[0].id, "a");
+        assert!(!c.profiles[0].name.is_empty());
+    }
+
+    // ---------- 本地端点 ----------
+
+    #[test]
+    fn local_endpoints_detected() {
+        for u in [
+            "http://localhost:11434/v1",
+            "http://localhost/v1",
+            "http://127.0.0.1:8080/v1",
+            "http://127.15.0.9/v1",
+            "http://[::1]:11434/v1",
+            "http://my.localhost:3000/v1",
+            "localhost:11434/v1", // 漏写协议也认
+        ] {
+            assert!(is_local_endpoint(u), "{u}");
+        }
+        for u in [
+            "https://api.openai.com/v1",
+            "https://api.siliconflow.cn/v1",
+            "https://127.evil.com/v1", // 四段含非数字，不算 loopback
+            "",
+        ] {
+            assert!(!is_local_endpoint(u), "{u}");
+        }
+    }
+
+    // ---------- 翻译风格与补充指令 ----------
+
+    #[test]
+    fn translation_styles_normalize() {
+        for s in ["balanced", "literal", "casual", "technical", "concise"] {
+            assert_eq!(normalize_translation_style(s), s);
+        }
+        assert_eq!(normalize_translation_style("自然准确"), "balanced");
+        assert_eq!(normalize_translation_style("精准直译"), "literal");
+        assert_eq!(normalize_translation_style("地道口语"), "casual");
+        assert_eq!(normalize_translation_style("学术技术"), "technical");
+        assert_eq!(normalize_translation_style("简洁字幕"), "concise");
+        assert_eq!(normalize_translation_style(""), "balanced");
+        assert_eq!(normalize_translation_style("花哨"), "balanced");
+        assert_eq!(supported_translation_styles().len(), 5);
+    }
+
+    #[test]
+    fn custom_prompt_sanitized_and_capped() {
+        assert_eq!(sanitize_custom_prompt("  用武侠腔  "), "用武侠腔");
+        // 控制字符剥掉，换行保留
+        assert_eq!(sanitize_custom_prompt("a\u{0007}b\u{0001}c"), "abc");
+        assert_eq!(sanitize_custom_prompt("a\nb\tc"), "a\nb\tc");
+        // 500 字符上限：600 个汉字截到 500（按字符，不按字节）
+        let long = "汉".repeat(600);
+        let out = sanitize_custom_prompt(&long);
+        assert_eq!(out.chars().count(), 500);
+        // 多字节字符混合也不被切碎
+        let mixed = format!("{}🙂", "a".repeat(499));
+        assert_eq!(sanitize_custom_prompt(&mixed).chars().count(), 500);
+        assert_eq!(sanitize_custom_prompt(""), "");
+    }
+
+    #[test]
+    fn normalize_applies_style_and_prompt() {
+        let mut c = Config {
+            translation_style: "地道口语".into(),
+            custom_prompt: format!("  {}  ", "x".repeat(600)),
+            ..Config::default()
+        };
+        c.normalize();
+        assert_eq!(c.translation_style, "casual");
+        assert_eq!(c.custom_prompt.chars().count(), 500);
     }
 }

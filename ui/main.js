@@ -5,6 +5,8 @@ const {
   wordTokens, isKnownWord, sentenceAt, wordRangeIn, cloze: clozeOf,
   ago, todayStr, joinStatus, parseTemperature, escapeHtml, validateSettings,
   isValidOcrLanguage, normalizeTargetLang,
+  PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
+  isValidTranslationStyle, normalizeTranslationStyle,
 } = window.GlanceHelpers;
 
 const el = {
@@ -23,6 +25,9 @@ let current = 0;          // 当前请求编号
 let mode = 'translate';   // translate | dict | explain
 let ocrMs = 0;
 let model = '';
+let profileName = '';     // 当前激活模型方案名（状态栏 tooltip）
+let profiles = [];        // 设置页里编辑中的方案列表（api_key 只在本地内存）
+let activeProfileId = 'default';
 let pinned = false;
 let pending = '';         // 待渲染的增量，合并到一帧，减少重排
 let raf = 0;
@@ -168,7 +173,7 @@ listen('glance', ({ payload: e }) => {
         ocrMs ? `识别 ${ocrMs} ms` : null,
         e.cached ? '缓存命中' : `${MODE_LABEL[mode]} ${e.ms} ms`,
       );
-      el.status.title = model || '';
+      el.status.title = [profileName, model].filter(Boolean).join(' · ');
       break;
     case 'error':
       current = e.id;
@@ -563,14 +568,152 @@ $('#lex-export').onclick = async () => {
 };
 
 // ---------- 设置 ----------
-async function openSettings() {
-  const cfg = await invoke('get_config');
+function applyConfigToForm(cfg) {
   for (const [k, v] of Object.entries(cfg)) {
     const input = el.form.elements[k];
     if (!input) continue;
     if (input.type === 'checkbox') input.checked = !!v;
     else input.value = Array.isArray(v) ? (v[0] ?? '') : v;
   }
+}
+
+const activeProfile = () => profiles.find((p) => p.id === activeProfileId);
+
+function rebuildProfileSelect() {
+  const sel = $('#profile-select');
+  sel.textContent = '';
+  for (const p of profiles) {
+    const o = document.createElement('option');
+    o.value = p.id;
+    o.textContent = p.name || p.id;
+    sel.append(o);
+  }
+  sel.value = activeProfileId;
+  $('#btn-profile-del').disabled = profiles.length <= 1;
+}
+
+// 后端返回的 profiles 里没有 api_key：保留本地已知的 Key，
+// 激活方案的 Key 由顶层 api_key 字段带回来。
+// keepLocalEdits：切换/删除时保留其它方案里还没保存的编辑
+function syncProfilesFromConfig(cfg, { keepLocalEdits = false } = {}) {
+  const local = new Map(profiles.map((p) => [p.id, p]));
+  profiles = (cfg.profiles || []).map((p) => {
+    const l = local.get(p.id);
+    const api_key = (p.id === cfg.active_profile_id ? cfg.api_key : l?.api_key) || '';
+    return keepLocalEdits && l && p.id !== cfg.active_profile_id ? { ...l, api_key } : { ...p, api_key };
+  });
+  activeProfileId = cfg.active_profile_id || profiles[0]?.id || 'default';
+  const act = activeProfile();
+  if (act) act.api_key = cfg.api_key || '';
+  profileName = act?.name || '';
+  rebuildProfileSelect();
+}
+
+// 表单里编辑的是激活方案：切换/新建/保存前先把当前表单值收进内存方案
+function captureFormIntoProfile() {
+  const p = activeProfile();
+  if (!p) return;
+  const f = el.form.elements;
+  p.base_url = f.base_url.value.trim();
+  p.model = f.model.value.trim();
+  p.temperature = parseTemperature(f.temperature.value);
+  p.api_key = f.api_key.value.trim();
+}
+
+function updateKeyHint() {
+  $('#key-hint').textContent = isLocalEndpoint(el.form.elements.base_url.value)
+    ? '本机端点（Ollama 等）可留空，远程 Key 存在 macOS 钥匙串'
+    : '保存在 macOS 钥匙串';
+}
+
+async function persistConfig() {
+  const cfg = readForm();
+  const bad = validateSettings({
+    base_url: cfg.base_url, model: cfg.model, temperature: el.form.elements.temperature.value,
+    hotkeys: [cfg.hotkey_capture, cfg.hotkey_clipboard, cfg.hotkey_lens],
+  });
+  if (bad) { say(bad, 'err'); return false; }
+  try {
+    await invoke('save_config', { config: cfg });
+    model = cfg.model;
+    profileName = activeProfile()?.name || '';
+    return true;
+  } catch (err) {
+    say(String(err), 'err');
+    return false;
+  }
+}
+
+$('#profile-select').onchange = async (e) => {
+  const id = e.target.value;
+  if (id === activeProfileId) return;
+  captureFormIntoProfile(); // 未保存的编辑留给旧方案
+  try {
+    const cfg = await invoke('switch_profile', { id });
+    syncProfilesFromConfig(cfg, { keepLocalEdits: true });
+    applyConfigToForm(cfg);
+    updateKeyHint();
+    say(`已切换到「${activeProfile()?.name || id}」`, 'ok');
+  } catch (err) {
+    say(String(err), 'err');
+    rebuildProfileSelect();
+  }
+};
+
+$('#btn-profile-new').onclick = async () => {
+  captureFormIntoProfile();
+  const f = el.form.elements;
+  // 新方案默认克隆当前表单，点下方预设可一键改填
+  profiles.push({
+    id: newProfileId(),
+    name: `方案 ${profiles.length + 1}`,
+    base_url: f.base_url.value.trim(),
+    model: f.model.value.trim(),
+    temperature: parseTemperature(f.temperature.value),
+    api_key: f.api_key.value.trim(),
+  });
+  const prev = activeProfileId;
+  activeProfileId = profiles.at(-1).id;
+  if (await persistConfig()) {
+    rebuildProfileSelect();
+    say(`已新建「${activeProfile()?.name}」，点预设可快速填入接口`, 'ok');
+  } else {
+    profiles.pop();
+    activeProfileId = prev;
+    rebuildProfileSelect();
+  }
+};
+
+$('#btn-profile-del').onclick = async () => {
+  if (profiles.length <= 1) return;
+  const name = activeProfile()?.name || activeProfileId;
+  try {
+    const cfg = await invoke('delete_profile', { id: activeProfileId });
+    syncProfilesFromConfig(cfg, { keepLocalEdits: true });
+    applyConfigToForm(cfg);
+    updateKeyHint();
+    say(`已删除「${name}」`, 'ok');
+  } catch (err) {
+    say(String(err), 'err');
+  }
+};
+
+document.querySelectorAll('.preset').forEach((b) => {
+  b.onclick = () => {
+    const preset = PROFILE_PRESETS[b.dataset.preset];
+    if (!preset) return;
+    el.form.elements.base_url.value = preset.base_url;
+    el.form.elements.model.value = preset.model;
+    updateKeyHint();
+    say(`已填入 ${preset.name} 的接口与模型，保存后生效`);
+  };
+});
+
+async function openSettings() {
+  const cfg = await invoke('get_config');
+  syncProfilesFromConfig(cfg);
+  applyConfigToForm(cfg);
+  updateKeyHint();
   el.msg.textContent = '';
   el.msg.className = 'msg';
   showView('settings');
@@ -600,6 +743,7 @@ $('#btn-copy-diag').onclick = async () => {
 
 function readForm() {
   const f = el.form.elements;
+  captureFormIntoProfile();
   return {
     base_url: f.base_url.value.trim(),
     api_key: f.api_key.value.trim(),
@@ -607,6 +751,10 @@ function readForm() {
     target_lang: normalizeTargetLang(f.target_lang.value),
     ocr_languages: [isValidOcrLanguage(f.ocr_languages.value) ? f.ocr_languages.value : 'auto'],
     temperature: parseTemperature(f.temperature.value),
+    translation_style: normalizeTranslationStyle(f.translation_style.value),
+    custom_prompt: sanitizeCustomPrompt(f.custom_prompt.value),
+    profiles: profiles.map((p) => ({ ...p })),
+    active_profile_id: activeProfileId,
     hotkey_capture: f.hotkey_capture.value.trim(),
     hotkey_clipboard: f.hotkey_clipboard.value.trim(),
     hotkey_lens: f.hotkey_lens.value.trim(),
@@ -624,19 +772,9 @@ function say(text, cls = '') { el.msg.textContent = text; el.msg.className = 'ms
 
 el.form.onsubmit = async (e) => {
   e.preventDefault();
-  const cfg = readForm();
-  const bad = validateSettings({
-    base_url: cfg.base_url, model: cfg.model, temperature: el.form.elements.temperature.value,
-    hotkeys: [cfg.hotkey_capture, cfg.hotkey_clipboard, cfg.hotkey_lens],
-  });
-  if (bad) { say(bad, 'err'); return; }
-  try {
-    await invoke('save_config', { config: cfg });
-    model = cfg.model;
+  if (await persistConfig()) {
     say('已保存', 'ok');
     setTimeout(() => showView('main'), 500);
-  } catch (err) {
-    say(String(err), 'err');
   }
 };
 
@@ -652,7 +790,12 @@ $('#toggle-key').onclick = (e) => {
   e.target.textContent = i.type === 'password' ? '显示' : '隐藏';
 };
 
-invoke('get_config').then((c) => { model = c.model; });
+el.form.elements.base_url.oninput = updateKeyHint;
+
+invoke('get_config').then((c) => {
+  model = c.model;
+  profileName = (c.profiles || []).find((p) => p.id === c.active_profile_id)?.name || '';
+});
 refreshKnown();
 invoke('review_count').then(setDue);
 window.addEventListener('focus', () => { refreshKnown(); invoke('review_count').then(setDue); });

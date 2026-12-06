@@ -168,6 +168,11 @@ button.solid:hover { filter: brightness(1.15); }
 .settings .row label.narrow { flex: 0 0 80px; }
 .settings .pw { display: flex; gap: 6px; align-items: center; }
 .settings .pw button { flex: none; }
+.settings .profiles-bar { display: flex; gap: 6px; margin-top: 5px; }
+.settings .profiles-bar select { flex: 1; min-width: 0; }
+.settings .profiles-bar .ghost { flex: none; height: auto; align-self: stretch; }
+.settings .profiles-bar .ghost:disabled { opacity: .4; }
+.settings .preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 10px; }
 .settings label.check { display: flex; align-items: center; gap: 10px; color: var(--fg); font-size: 13.5px; padding: 2px 0; }
 .settings label.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--hot); box-shadow: none; }
 .settings-actions { display: flex; gap: 8px; align-items: center; margin-top: 14px; position: sticky; bottom: 0; padding: 8px 0 0; }

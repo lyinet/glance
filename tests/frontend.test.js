@@ -206,6 +206,77 @@ test('normalizeTargetLang 代码透传 + 旧版显示名归一', () => {
   assert.equal(H.normalizeTargetLang('klingon'), 'zh-CN');
 });
 
+test('PROFILE_PRESETS 预设齐全且字段合法', () => {
+  assert.deepEqual(Object.keys(H.PROFILE_PRESETS).sort(), ['deepseek', 'ollama', 'openai', 'siliconflow']);
+  for (const [key, p] of Object.entries(H.PROFILE_PRESETS)) {
+    assert.ok(p.name, `${key} 缺 name`);
+    assert.ok(H.isValidEndpoint(p.base_url), `${key} base_url 非法: ${p.base_url}`);
+    assert.ok(H.isValidModel(p.model), `${key} model 非法: ${p.model}`);
+  }
+  // Ollama 是本机端点，其余都是远程接口
+  assert.ok(H.isLocalEndpoint(H.PROFILE_PRESETS.ollama.base_url));
+  for (const key of ['openai', 'deepseek', 'siliconflow']) {
+    assert.ok(!H.isLocalEndpoint(H.PROFILE_PRESETS[key].base_url), key);
+  }
+});
+
+test('isLocalEndpoint 本机端点识别', () => {
+  for (const u of [
+    'http://localhost:11434/v1',
+    'http://127.0.0.1:8080/v1',
+    'http://127.15.0.9:1234',
+    'http://[::1]:11434/v1',
+    'http://my.localhost:3000/v1',
+    'localhost:11434/v1',
+  ]) {
+    assert.ok(H.isLocalEndpoint(u), u);
+  }
+  for (const u of ['https://api.openai.com/v1', 'https://api.siliconflow.cn/v1', '', 'https://127.evil.com']) {
+    assert.ok(!H.isLocalEndpoint(u), u);
+  }
+});
+
+test('needsApiKey 本机端点可留空', () => {
+  assert.ok(!H.needsApiKey('http://localhost:11434/v1'));
+  assert.ok(!H.needsApiKey('http://127.0.0.1:8080/v1'));
+  assert.ok(H.needsApiKey('https://api.openai.com/v1'));
+  assert.ok(H.needsApiKey('https://api.deepseek.com/v1'));
+});
+
+test('翻译风格代码与中文名归一', () => {
+  for (const s of H.TRANSLATION_STYLES) {
+    assert.ok(H.isValidTranslationStyle(s), s);
+    assert.equal(H.normalizeTranslationStyle(s), s);
+  }
+  assert.equal(H.TRANSLATION_STYLES.length, 5);
+  assert.equal(H.normalizeTranslationStyle('自然准确'), 'balanced');
+  assert.equal(H.normalizeTranslationStyle('精准直译'), 'literal');
+  assert.equal(H.normalizeTranslationStyle('地道口语'), 'casual');
+  assert.equal(H.normalizeTranslationStyle('学术技术'), 'technical');
+  assert.equal(H.normalizeTranslationStyle('简洁字幕'), 'concise');
+  // 无法识别回退 balanced
+  assert.equal(H.normalizeTranslationStyle(''), 'balanced');
+  assert.equal(H.normalizeTranslationStyle('花哨'), 'balanced');
+  assert.ok(!H.isValidTranslationStyle('flowery'));
+});
+
+test('sanitizeCustomPrompt 剥控制字符并截到 500 字', () => {
+  assert.equal(H.sanitizeCustomPrompt('  用武侠腔  '), '用武侠腔');
+  assert.equal(H.sanitizeCustomPrompt('a\x07b\x01c'), 'abc');
+  assert.equal(H.sanitizeCustomPrompt('a\nb\tc'), 'a\nb\tc');
+  assert.equal(H.sanitizeCustomPrompt('汉'.repeat(600)).length, 500);
+  assert.equal(H.sanitizeCustomPrompt(''), '');
+  assert.equal(H.sanitizeCustomPrompt(null), '');
+});
+
+test('newProfileId 生成唯一非空 id', () => {
+  const a = H.newProfileId();
+  const b = H.newProfileId();
+  assert.ok(a && b);
+  assert.notEqual(a, b);
+  assert.match(a, /^p[a-z0-9]+$/);
+});
+
 // ---------- CSP / HTML 静态检查（script-src 'self'） ----------
 const htmlFiles = fs.readdirSync(UI).filter((f) => f.endsWith('.html'));
 assert.ok(htmlFiles.length > 0, 'ui/ 下应该有 html 文件');

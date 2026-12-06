@@ -135,8 +135,21 @@
   <section id="view-settings" class="view settings" hidden>
     <form id="settings-form" autocomplete="off">
       <h3>模型接口 <small>OpenAI 兼容，支持中转站</small></h3>
+      <label>模型方案 <small>多套接口配置，一键切换</small>
+        <div class="profiles-bar">
+          <select id="profile-select" name="profile_select"></select>
+          <button type="button" id="btn-profile-new" class="ghost">新建方案</button>
+          <button type="button" id="btn-profile-del" class="ghost">删除</button>
+        </div>
+      </label>
+      <div class="preset-row">
+        <button type="button" class="ghost preset" data-preset="openai">OpenAI</button>
+        <button type="button" class="ghost preset" data-preset="deepseek">DeepSeek</button>
+        <button type="button" class="ghost preset" data-preset="siliconflow">硅基流动</button>
+        <button type="button" class="ghost preset" data-preset="ollama">Ollama</button>
+      </div>
       <label>接口地址<input name="base_url" placeholder="https://api.example.com/v1" /></label>
-      <label>API Key <small>保存在 macOS 钥匙串</small>
+      <label>API Key <small id="key-hint">保存在 macOS 钥匙串</small>
         <div class="pw"><input name="api_key" type="password" placeholder="sk-..." /><button type="button" id="toggle-key" class="ghost">显示</button></div>
       </label>
       <div class="row">
@@ -171,6 +184,18 @@
           <option value="ko">한국어</option>
           <option value="auto">中英自动互译</option>
         </select>
+      </label>
+      <label>翻译风格 <small>整句与字幕镜译文的语气</small>
+        <select name="translation_style">
+          <option value="balanced">自然准确</option>
+          <option value="literal">精准直译</option>
+          <option value="casual">地道口语</option>
+          <option value="technical">学术技术</option>
+          <option value="concise">简洁字幕</option>
+        </select>
+      </label>
+      <label>补充指令 <small>可选，追加到翻译提示词末尾，最多 500 字</small>
+        <textarea name="custom_prompt" rows="2" maxlength="500" placeholder="如「保持原文的幽默感」"></textarea>
       </label>
       <label>附加要求 <small>可选，如「计算机领域术语」「口语化」</small><textarea name="extra_prompt" rows="2"></textarea></label>
 

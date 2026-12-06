@@ -1,6 +1,10 @@
-use crate::config::Config;
+use crate::config::{is_local_endpoint, Config};
 use futures_util::StreamExt;
 use serde_json::json;
+use std::time::Duration;
+
+/// 首个增量发出前允许的重试次数（限流/5xx/网络抖动）
+const MAX_RETRIES: usize = 2;
 
 pub enum Mode {
     Translate,
@@ -22,6 +26,21 @@ pub fn lang_name(code: &str) -> &'static str {
         "ko" => "Korean",
         _ => "Simplified Chinese",
     }
+}
+
+/// 翻译风格 → 追加给模型的风格指令。
+/// 词典与讲讲模式的输出格式是固定的，不套用翻译风格。
+fn style_instruction(style: &str, mode: &Mode) -> Option<&'static str> {
+    if !matches!(mode, Mode::Translate | Mode::Subtitle { .. }) {
+        return None;
+    }
+    Some(match style {
+        "literal" => "Style: precise and literal — stay close to the source wording and sentence structure; do not paraphrase or embellish.",
+        "casual" => "Style: natural spoken language — casual, idiomatic, like how a native speaker actually talks; prefer everyday words over bookish ones.",
+        "technical" => "Style: academic and technical — use precise domain terminology, keep a formal and rigorous register, no colloquialisms.",
+        "concise" => "Style: subtitle-grade brevity — the fewest words that carry the full meaning, no filler.",
+        _ => "Style: natural and accurate — fluent, idiomatic, faithful to the meaning.",
+    })
 }
 
 fn system_prompt(cfg: &Config, mode: &Mode, target_lang: &str) -> String {
@@ -60,9 +79,17 @@ fn system_prompt(cfg: &Config, mode: &Mode, target_lang: &str) -> String {
              No markdown headings, no bold, no preamble."
         ),
     };
+    if let Some(s) = style_instruction(&cfg.translation_style, mode) {
+        p.push('\n');
+        p.push_str(s);
+    }
     if !cfg.extra_prompt.trim().is_empty() {
         p.push_str("\nAdditional requirements: ");
         p.push_str(cfg.extra_prompt.trim());
+    }
+    if !cfg.custom_prompt.trim().is_empty() {
+        p.push_str("\nCustom instructions: ");
+        p.push_str(cfg.custom_prompt.trim());
     }
     p
 }
@@ -80,7 +107,102 @@ fn user_content(text: &str, mode: &Mode) -> String {
     }
 }
 
-/// 流式翻译。on_delta 返回 false 时中止（例如用户已发起新的请求）。
+/// 值得重试的 HTTP 状态码：请求超时、限流、服务端临时故障
+pub fn is_retryable_status(status: u16) -> bool {
+    matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
+}
+
+/// 重试前等待的毫秒数：有数字型 Retry-After 头就用它（上限 5 秒），
+/// 否则指数退避——第 1 次重试 400ms，之后 1200ms。
+pub fn parse_retry_after_ms(header_val: Option<&str>, attempt: usize) -> u64 {
+    const CAP_MS: u64 = 5000;
+    if let Some(v) = header_val {
+        if let Ok(secs) = v.trim().parse::<f64>() {
+            // Retry-After 的数字单位是秒；HTTP 日期格式解析不了就回落到退避
+            return ((secs.max(0.0) * 1000.0) as u64).min(CAP_MS);
+        }
+    }
+    if attempt == 0 { 400 } else { 1200 }
+}
+
+/// 把 HTTP 错误翻译成人话：能行动的提示 + 尽量带上服务端 message（已脱敏）
+pub fn classify_http_error(status: u16, body: &str) -> String {
+    let base = match status {
+        400 => "请求被拒绝（400），可能是模型名或参数不被服务方接受".to_string(),
+        401 | 403 => format!("API Key 无效或权限不足（{status}），请检查设置里的 Key"),
+        404 => "接口地址或模型不存在（404），请检查接口地址与模型名".to_string(),
+        408 => "服务端处理超时（408），请稍后再试".to_string(),
+        429 => "请求太频繁或额度不足（429），请稍后再试，或检查账户余额".to_string(),
+        500..=599 => format!("服务端错误（{status}），通常是服务方临时故障，请稍后再试"),
+        _ => format!("接口返回 {status}"),
+    };
+    match error_message_from_body(body) {
+        Some(d) => format!("{base}：{d}"),
+        None => base,
+    }
+}
+
+/// 从响应体里抠出可读错误信息：先试 JSON 的 error.message/message 字段，
+/// 否则截取一小段文本。所有内容先过脱敏，密钥绝不进错误提示。
+fn error_message_from_body(body: &str) -> Option<String> {
+    let body = body.trim();
+    if body.is_empty() {
+        return None;
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        let raw = v["error"]["message"]
+            .as_str()
+            .or_else(|| v["error"].as_str())
+            .or_else(|| v["message"].as_str())
+            .or_else(|| v["msg"].as_str());
+        if let Some(s) = raw {
+            let s = crate::logging::redact_secrets(s);
+            let s = s.trim();
+            return (!s.is_empty()).then(|| s.chars().take(160).collect());
+        }
+    }
+    // 非 JSON 错误页：只取一小段纯文本示意
+    let snippet: String = crate::logging::redact_secrets(body).chars().take(120).collect();
+    let snippet = snippet.trim();
+    (!snippet.is_empty()).then(|| snippet.to_string())
+}
+
+/// 网络层错误分类：超时 / 连接失败 / TLS 与证书 / 其它
+pub fn classify_transport_error(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        return "连接超时：服务没有及时响应，请检查网络或稍后再试".into();
+    }
+    let msg = err.to_string();
+    let lower = msg.to_lowercase();
+    let looks_tls = lower.contains("tls") || lower.contains("certificate") || lower.contains("ssl");
+    if err.is_connect() {
+        if looks_tls {
+            return "TLS/证书校验失败：接口证书有问题，或遭遇了拦截代理".into();
+        }
+        return "无法连接到服务：请检查接口地址、网络连接或代理设置".into();
+    }
+    if looks_tls {
+        return "TLS/证书错误：HTTPS 握手失败".into();
+    }
+    format!("网络请求失败：{}", crate::logging::redact_secrets(&msg))
+}
+
+/// 把一次退避拆成 100ms 的小睡：取消信号一来就立刻停，stale 请求不白等
+async fn sleep_or_canceled(ms: u64, canceled: &mut impl FnMut() -> bool) -> bool {
+    let mut remaining = ms;
+    while remaining > 0 {
+        let step = remaining.min(100);
+        tokio::time::sleep(Duration::from_millis(step)).await;
+        if canceled() {
+            return true;
+        }
+        remaining -= step;
+    }
+    canceled()
+}
+
+/// 流式翻译。on_delta 返回 false 时中止（例如用户已发起新的请求）；
+/// canceled 返回 true 时整个请求立即作废，stale 请求不会在后台继续等。
 /// target_lang 是已解析的目标语言代码（zh-CN/zh-TW/en/ja/ko），不含 "auto"。
 pub async fn stream(
     client: &reqwest::Client,
@@ -88,9 +210,13 @@ pub async fn stream(
     text: &str,
     mode: Mode,
     target_lang: &str,
+    mut canceled: impl FnMut() -> bool,
     mut on_delta: impl FnMut(&str) -> bool,
 ) -> anyhow::Result<()> {
-    if cfg.api_key.trim().is_empty() {
+    let api_key = cfg.api_key.trim();
+    // 本机端点（Ollama / LM Studio 等）允许不填 Key，不用塞假 Key；
+    // 远程服务没有 Key 直接提示去设置
+    if api_key.is_empty() && !is_local_endpoint(&cfg.base_url) {
         anyhow::bail!("还没有设置 API Key，点右上角 ⚙ 打开设置");
     }
     let temperature = match mode {
@@ -106,17 +232,60 @@ pub async fn stream(
             { "role": "user", "content": user_content(text, &mode) }
         ]
     });
-    let resp = client
-        .post(cfg.endpoint())
-        .bearer_auth(cfg.api_key.trim())
-        .json(&body)
-        .send()
-        .await?;
-    let status = resp.status();
-    if !status.is_success() {
-        let msg = resp.text().await.unwrap_or_default();
-        anyhow::bail!("接口返回 {status}: {}", msg.chars().take(300).collect::<String>());
-    }
+    let endpoint = cfg.endpoint();
+
+    // 出第一个 token 之前允许重试：限流/5xx/网络抖动最多再试两次
+    let mut attempt = 0usize;
+    let resp = loop {
+        if canceled() {
+            anyhow::bail!("已取消");
+        }
+        let mut req = client.post(&endpoint).json(&body);
+        if !api_key.is_empty() {
+            req = req.bearer_auth(api_key);
+        }
+        match req.send().await {
+            Ok(r) => {
+                let status = r.status();
+                if status.is_success() {
+                    break r;
+                }
+                let retry_after = r
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let code = status.as_u16();
+                let body_text = r.text().await.unwrap_or_default();
+                if attempt < MAX_RETRIES && is_retryable_status(code) {
+                    let wait = parse_retry_after_ms(retry_after.as_deref(), attempt);
+                    log::warn!("接口返回 {code}，{wait}ms 后重试（{}/{MAX_RETRIES}）", attempt + 1);
+                    if sleep_or_canceled(wait, &mut canceled).await {
+                        anyhow::bail!("已取消");
+                    }
+                    attempt += 1;
+                    continue;
+                }
+                anyhow::bail!(classify_http_error(code, &body_text));
+            }
+            Err(e) => {
+                if attempt < MAX_RETRIES {
+                    let wait = parse_retry_after_ms(None, attempt);
+                    log::warn!(
+                        "请求失败（{}），{wait}ms 后重试（{}/{MAX_RETRIES}）",
+                        classify_transport_error(&e),
+                        attempt + 1
+                    );
+                    if sleep_or_canceled(wait, &mut canceled).await {
+                        anyhow::bail!("已取消");
+                    }
+                    attempt += 1;
+                    continue;
+                }
+                anyhow::bail!(classify_transport_error(&e));
+            }
+        }
+    };
 
     let is_sse = resp
         .headers()
@@ -381,6 +550,113 @@ mod tests {
         let cfg = Config { extra_prompt: " 计算机领域 ".into(), ..Config::default() };
         let p = system_prompt(&cfg, &Mode::Translate, "zh-CN");
         assert!(p.contains("计算机领域"));
+    }
+
+    // ---------- 重试与错误分类 ----------
+
+    #[test]
+    fn retryable_status_set() {
+        for s in [408, 429, 500, 502, 503, 504] {
+            assert!(is_retryable_status(s), "{s}");
+        }
+        for s in [200, 400, 401, 403, 404, 422] {
+            assert!(!is_retryable_status(s), "{s}");
+        }
+    }
+
+    #[test]
+    fn retry_after_parsed_and_capped() {
+        // 数字型 Retry-After 单位是秒
+        assert_eq!(parse_retry_after_ms(Some("2"), 0), 2000);
+        assert_eq!(parse_retry_after_ms(Some("0.5"), 0), 500);
+        assert_eq!(parse_retry_after_ms(Some(" 1 "), 1), 1000);
+        // 超过 5 秒被截断
+        assert_eq!(parse_retry_after_ms(Some("30"), 0), 5000);
+        // 非法值（HTTP 日期等）回落到退避
+        assert_eq!(parse_retry_after_ms(Some("tomorrow"), 0), 400);
+        // 没有头时的指数退避：400ms 然后 1200ms
+        assert_eq!(parse_retry_after_ms(None, 0), 400);
+        assert_eq!(parse_retry_after_ms(None, 1), 1200);
+        assert_eq!(parse_retry_after_ms(None, 9), 1200);
+    }
+
+    #[test]
+    fn http_errors_are_actionable() {
+        assert!(classify_http_error(401, "").contains("API Key"));
+        assert!(classify_http_error(403, "").contains("权限"));
+        assert!(classify_http_error(404, "").contains("接口地址"));
+        assert!(classify_http_error(429, "").contains("频繁"));
+        assert!(classify_http_error(503, "").contains("服务端"));
+        // 服务端的 message 被带上
+        let e = classify_http_error(400, r#"{"error":{"message":"model not found"}}"#);
+        assert!(e.contains("model not found"), "{e}");
+        let e = classify_http_error(500, r#"{"message":"upstream boom"}"#);
+        assert!(e.contains("upstream boom"), "{e}");
+        // 非 JSON 体也有一小段示意
+        let e = classify_http_error(502, "Bad Gateway nginx");
+        assert!(e.contains("502"));
+    }
+
+    #[test]
+    fn http_error_never_leaks_secrets() {
+        // 服务方回显了带 Key 的错误信息：提示里绝不能出现原文
+        let body = r#"{"error":{"message":"invalid key sk-abc123xyz789"}}"#;
+        let e = classify_http_error(401, body);
+        assert!(!e.contains("sk-abc123xyz789"), "{e}");
+        assert!(e.contains("[REDACTED]"), "{e}");
+    }
+
+    // ---------- 翻译风格与补充指令 ----------
+
+    #[test]
+    fn style_instruction_applies_to_translate_and_subtitle() {
+        for style in ["literal", "casual", "technical", "concise", "balanced"] {
+            let cfg = Config { translation_style: style.into(), ..Config::default() };
+            let p = system_prompt(&cfg, &Mode::Translate, "zh-CN");
+            assert!(p.contains("Style:"), "{style}: {p}");
+            let p = system_prompt(&cfg, &Mode::Subtitle { previous: vec![] }, "zh-CN");
+            assert!(p.contains("Style:"), "{style}: {p}");
+        }
+    }
+
+    #[test]
+    fn style_instruction_skips_fixed_format_modes() {
+        // 词典/讲讲输出格式固定，不套翻译风格
+        let cfg = Config { translation_style: "literal".into(), ..Config::default() };
+        assert!(!system_prompt(&cfg, &Mode::Dictionary { context: None }, "zh-CN").contains("Style:"));
+        assert!(!system_prompt(&cfg, &Mode::Explain, "zh-CN").contains("Style:"));
+    }
+
+    #[test]
+    fn different_styles_produce_different_prompts() {
+        let prompts: Vec<String> = ["balanced", "literal", "casual", "technical", "concise"]
+            .iter()
+            .map(|s| {
+                system_prompt(
+                    &Config { translation_style: s.to_string(), ..Config::default() },
+                    &Mode::Translate,
+                    "en",
+                )
+            })
+            .collect();
+        for (i, a) in prompts.iter().enumerate() {
+            for b in prompts.iter().skip(i + 1) {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn custom_prompt_appended() {
+        let cfg = Config { custom_prompt: " 用武侠腔 ".into(), ..Config::default() };
+        let p = system_prompt(&cfg, &Mode::Translate, "zh-CN");
+        assert!(p.contains("Custom instructions: 用武侠腔"), "{p}");
+        // 字幕镜模式同样带上
+        let p = system_prompt(&cfg, &Mode::Subtitle { previous: vec![] }, "zh-CN");
+        assert!(p.contains("用武侠腔"), "{p}");
+        // 空白补充指令不追加
+        let cfg2 = Config { custom_prompt: "   ".into(), ..Config::default() };
+        assert!(!system_prompt(&cfg2, &Mode::Translate, "zh-CN").contains("Custom instructions"));
     }
 
     #[test]

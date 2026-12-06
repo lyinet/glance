@@ -362,7 +362,7 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         let alive = || st.lens.line.load(Ordering::SeqCst) == id && st.lens.session.load(Ordering::SeqCst) == session;
         let started = std::time::Instant::now();
         let mut full = String::new();
-        let res = translate::stream(&st.http, &cfg, &text, translate::Mode::Subtitle { previous }, target_lang, |d| {
+        let res = translate::stream(&st.http, &cfg, &text, translate::Mode::Subtitle { previous }, target_lang, &alive, |d| {
             if !alive() {
                 return false;
             }

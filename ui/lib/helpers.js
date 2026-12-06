@@ -123,6 +123,56 @@
     return TARGET_LANG_ALIASES[t] || TARGET_LANG_ALIASES[t.toLowerCase()] || 'zh-CN';
   }
 
+  // ---------- 模型方案与翻译风格（与后端 config.rs 口径一致） ----------
+
+  // 一键预设：填接口地址 + 建议模型名
+  const PROFILE_PRESETS = {
+    openai: { name: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    deepseek: { name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    siliconflow: { name: '硅基流动', base_url: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
+    ollama: { name: 'Ollama', base_url: 'http://localhost:11434/v1', model: 'qwen2.5:7b' },
+  };
+
+  // 翻译风格代码清单（设置页下拉的 value）
+  const TRANSLATION_STYLES = ['balanced', 'literal', 'casual', 'technical', 'concise'];
+  const TRANSLATION_STYLE_ALIASES = {
+    '自然准确': 'balanced',
+    '精准直译': 'literal', '直译': 'literal',
+    '地道口语': 'casual', '口语': 'casual', '口语化': 'casual',
+    '学术技术': 'technical', '学术': 'technical', '技术': 'technical',
+    '简洁字幕': 'concise', '简洁': 'concise', '字幕': 'concise',
+  };
+
+  const isValidTranslationStyle = (s) => TRANSLATION_STYLES.includes(String(s || '').trim());
+  const normalizeTranslationStyle = (s) => {
+    const t = String(s || '').trim();
+    return isValidTranslationStyle(t) ? t : TRANSLATION_STYLE_ALIASES[t] || 'balanced';
+  };
+
+  // 本机端点（Ollama / LM Studio）不要求 API Key；与后端 is_local_endpoint 口径一致
+  function isLocalEndpoint(url) {
+    try {
+      const u = String(url || '').trim();
+      const h = new URL(u.includes('://') ? u : `http://${u}`).hostname;
+      return h === 'localhost' || h.endsWith('.localhost')
+        || h === '::1' || h === '[::1]'
+        || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+    } catch {
+      return false;
+    }
+  }
+
+  // 远程接口必须有 Key，本机端点可留空
+  const needsApiKey = (baseUrl) => !isLocalEndpoint(baseUrl);
+
+  // 补充指令：剥控制字符、去首尾、最多 500 字（与后端 sanitize_custom_prompt 一致）
+  const CUSTOM_PROMPT_MAX = 500;
+  const sanitizeCustomPrompt = (s) =>
+    String(s || '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '').trim().slice(0, CUSTOM_PROMPT_MAX);
+
+  // 新方案 id：稳定唯一，不参与显示
+  const newProfileId = () => `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+
   // ---------- 设置校验（与后端口径一致，出错时给中文提示） ----------
   function isValidEndpoint(url) {
     const u = String(url || '').trim();
@@ -177,6 +227,8 @@
     isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, validateSettings,
     OCR_LANGUAGE_CODES, TARGET_LANGUAGE_CODES,
     isValidOcrLanguage, isValidTargetLang, normalizeOcrLanguages, normalizeTargetLang,
+    PROFILE_PRESETS, TRANSLATION_STYLES, isValidTranslationStyle, normalizeTranslationStyle,
+    isLocalEndpoint, needsApiKey, CUSTOM_PROMPT_MAX, sanitizeCustomPrompt, newProfileId,
   };
   root.GlanceHelpers = GlanceHelpers;
   if (typeof module !== 'undefined' && module.exports) module.exports = GlanceHelpers;

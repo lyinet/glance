@@ -15,6 +15,8 @@ use cache::Cache;
 use config::Config;
 use parking_lot::Mutex;
 use serde::Serialize;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -117,9 +119,21 @@ fn focus_main(app: &AppHandle) {
     }
 }
 
-/// 缓存键包含已解析的目标语言：切换目标语言后不会命中旧语言的缓存
+/// 缓存键包含已解析的目标语言、模型、翻译风格与补充指令摘要：
+/// 切换语言/风格/方案后不会命中旧配置的缓存
 pub fn cache_key(cfg: &Config, target_lang: &str, text: &str, mode: &str) -> String {
-    format!("{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}", cfg.model, target_lang, cfg.extra_prompt, mode, text)
+    let mut h = DefaultHasher::new();
+    cfg.custom_prompt.hash(&mut h);
+    format!(
+        "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{:x}\u{1}{}",
+        cfg.model,
+        target_lang,
+        cfg.extra_prompt,
+        cfg.translation_style,
+        mode,
+        h.finish(),
+        text
+    )
 }
 
 fn remember_front_app(app: &AppHandle) {
@@ -212,8 +226,10 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             _ => translate::Mode::Translate,
         };
         let mut full = String::new();
-        let res = translate::stream(&state.http, &cfg, &text, tmode, target_lang, |d| {
-            if state.generation.load(Ordering::SeqCst) != id {
+        // 请求已过时（用户发起了新请求/收起窗口）就立刻停，重试也不白等
+        let stale = || state.generation.load(Ordering::SeqCst) != id;
+        let res = translate::stream(&state.http, &cfg, &text, tmode, target_lang, &stale, |d| {
+            if stale() {
                 return false;
             }
             full.push_str(d);
@@ -437,12 +453,53 @@ fn get_config(state: State<AppState>) -> Config {
 fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Result<(), String> {
     // 语言字段统一收敛成代码；快捷键先确认能注册上，失败就不把坏配置写进磁盘/内存
     config.normalize();
+    {
+        // 前端看不到非激活方案的 Key（序列化时被跳过）：提交回来的空 Key
+        // 不能当真，用内存里的旧 Key 回填；激活方案的 Key 以表单为准
+        let cur = state.config.lock();
+        for p in &mut config.profiles {
+            if p.api_key.is_empty() {
+                if let Some(old) = cur.profiles.iter().find(|o| o.id == p.id) {
+                    p.api_key = old.api_key.clone();
+                }
+            }
+        }
+    }
+    // 表单编辑的是顶层字段：回写进激活方案，再镜像回来保持一致
+    config.commit_active_profile();
+    config.sync_active_profile();
     register_hotkeys(&app, &config)?;
     config.save().map_err(|e| e.to_string())?;
-    logging::register_secret(&config.api_key);
+    for p in &config.profiles {
+        logging::register_secret(&p.api_key);
+    }
     apply_autostart(&app, config.launch_at_login);
     *state.config.lock() = config;
     Ok(())
+}
+
+/// 切换激活的模型方案，返回切换后的完整配置视图
+#[tauri::command]
+fn switch_profile(state: State<AppState>, id: String) -> Result<Config, String> {
+    let mut cfg = state.config.lock();
+    if !cfg.switch_active(&id) {
+        return Err("找不到这个模型方案".into());
+    }
+    cfg.save().map_err(|e| e.to_string())?;
+    logging::register_secret(&cfg.api_key);
+    log::info!("已切换模型方案 profile={}", cfg.active_profile_id);
+    Ok(cfg.clone())
+}
+
+/// 删除模型方案：最后一个方案不可删；返回删除后的完整配置视图
+#[tauri::command]
+fn delete_profile(state: State<AppState>, id: String) -> Result<Config, String> {
+    let mut cfg = state.config.lock();
+    let removed = cfg.remove_profile(&id)?;
+    config::delete_profile_key(&removed);
+    cfg.save().map_err(|e| e.to_string())?;
+    log::info!("已删除模型方案 profile={removed}，当前激活 {}", cfg.active_profile_id);
+    Ok(cfg.clone())
 }
 
 #[tauri::command]
@@ -490,7 +547,7 @@ async fn test_connection(state: State<'_, AppState>, config: Config) -> Result<S
     let t = Instant::now();
     let mut out = String::new();
     let lang = textproc::resolve_target_lang("Hello, world!", &config.target_lang);
-    translate::stream(&state.http, &config, "Hello, world!", translate::Mode::Translate, lang, |d| {
+    translate::stream(&state.http, &config, "Hello, world!", translate::Mode::Translate, lang, || false, |d| {
         out.push_str(d);
         true
     })
@@ -674,7 +731,10 @@ fn lens_lookup(app: AppHandle, state: State<AppState>, word: String, context: St
 fn main() {
     let log_dir = logging::init();
     let config = Config::load();
-    // API Key 登记为逐字脱敏项，任何日志行里出现都会被抹掉
+    // 所有方案的 API Key 都登记为逐字脱敏项，任何日志行里出现都会被抹掉
+    for p in &config.profiles {
+        logging::register_secret(&p.api_key);
+    }
     logging::register_secret(&config.api_key);
     log::info!(
         "Glance v{} 启动 · {} · 日志 {}",
@@ -713,6 +773,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_config,
             save_config,
+            switch_profile,
+            delete_profile,
             retranslate,
             cancel,
             capture_now,
@@ -885,6 +947,18 @@ mod tests {
         assert_ne!(zh, cache_key(&cfg, "zh-CN", "bye", "translate"));
         let cfg2 = Config { extra_prompt: "口语化".into(), ..cfg.clone() };
         assert_ne!(zh, cache_key(&cfg2, "zh-CN", "hello", "translate"));
+        // 模型、翻译风格、补充指令同样参与键值：切方案/风格不吃旧缓存
+        let cfg3 = Config { model: "deepseek-chat".into(), ..cfg.clone() };
+        assert_ne!(zh, cache_key(&cfg3, "zh-CN", "hello", "translate"));
+        let cfg4 = Config { translation_style: "literal".into(), ..cfg.clone() };
+        assert_ne!(zh, cache_key(&cfg4, "zh-CN", "hello", "translate"));
+        let cfg5 = Config { custom_prompt: "用武侠腔".into(), ..cfg.clone() };
+        assert_ne!(zh, cache_key(&cfg5, "zh-CN", "hello", "translate"));
+        // 相同配置键值稳定
+        assert_eq!(
+            cache_key(&cfg5, "zh-CN", "hello", "translate"),
+            cache_key(&Config { custom_prompt: "用武侠腔".into(), ..cfg.clone() }, "zh-CN", "hello", "translate")
+        );
     }
 
     #[test]
