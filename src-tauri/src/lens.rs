@@ -122,13 +122,52 @@ pub fn cancel_select(app: &AppHandle) {
     }
 }
 
+/// 遮罩上的框选坐标 → 屏幕逻辑坐标
+fn to_absolute(local: Rect, monitor: Rect) -> Rect {
+    Rect { x: monitor.x + local.x, y: monitor.y + local.y, w: local.w, h: local.h }
+}
+
+/// screencapture -R 的区域参数：四舍五入、宽高至少 1
+fn region_arg(r: Rect) -> String {
+    format!(
+        "{},{},{},{}",
+        r.x.round() as i64,
+        r.y.round() as i64,
+        r.w.round().max(1.0) as i64,
+        r.h.round().max(1.0) as i64
+    )
+}
+
+/// 译文条放在字幕区域正下方；下方放不下就放上方。返回 (宽, x, y)
+fn bar_geometry(region: Rect, monitor: Rect) -> (f64, f64, f64) {
+    let w = region.w.clamp(420.0, 980.0).min(monitor.w - 24.0);
+    let mut x = region.x + region.w / 2.0 - w / 2.0;
+    x = x.clamp(monitor.x + 12.0, monitor.x + monitor.w - w - 12.0);
+    let mut y = region.y + region.h + 10.0;
+    if y + 132.0 > monitor.y + monitor.h - 8.0 {
+        y = region.y - 132.0 - 10.0;
+    }
+    (w, x, y.max(monitor.y + 28.0))
+}
+
+/// 连续没有新字幕时把采样间隔放慢到 2.5 倍
+fn sample_interval(base_ms: u64, idle_ticks: u32) -> u64 {
+    if idle_ticks > 20 { base_ms * 5 / 2 } else { base_ms }
+}
+
+/// 截帧 PNG 字节哈希：画面没变就跳过 OCR
+fn frame_hash(bytes: &[u8]) -> u64 {
+    let mut h = DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
 /// 第二步：用户框好了（坐标相对遮罩窗口）
 pub fn region_selected(app: &AppHandle, local: Rect) {
     cancel_select(app);
     let st = app.state::<AppState>();
     let m = *st.lens.monitor.lock();
-    let region = Rect { x: m.x + local.x, y: m.y + local.y, w: local.w, h: local.h };
-    start(app, region, m);
+    start(app, to_absolute(local, m), m);
 }
 
 fn start(app: &AppHandle, region: Rect, monitor: Rect) {
@@ -145,15 +184,8 @@ fn start(app: &AppHandle, region: Rect, monitor: Rect) {
     );
 
     // 译文条放在字幕区域正下方；下方放不下就放上方
-    let w = region.w.clamp(420.0, 980.0).min(monitor.w - 24.0);
+    let (w, x, y) = bar_geometry(region, monitor);
     let h = 132.0;
-    let mut x = region.x + region.w / 2.0 - w / 2.0;
-    x = x.clamp(monitor.x + 12.0, monitor.x + monitor.w - w - 12.0);
-    let mut y = region.y + region.h + 10.0;
-    if y + h > monitor.y + monitor.h - 8.0 {
-        y = region.y - h - 10.0;
-    }
-    y = y.max(monitor.y + 28.0);
 
     if let Some(old) = app.get_webview_window("lens") {
         let _ = old.destroy();
@@ -218,13 +250,7 @@ pub fn set_paused(app: &AppHandle, paused: bool) {
 async fn run_loop(app: AppHandle, session: u64, region: Rect) {
     let st = app.state::<AppState>();
     let path = std::env::temp_dir().join(format!("glance-lens-{session}.png"));
-    let rarg = format!(
-        "{},{},{},{}",
-        region.x.round() as i64,
-        region.y.round() as i64,
-        region.w.round().max(1.0) as i64,
-        region.h.round().max(1.0) as i64
-    );
+    let rarg = region_arg(region);
     let mut last_hash = 0u64;
     let mut last_line = String::new();
     let mut previous: VecDeque<String> = VecDeque::new();
@@ -234,8 +260,7 @@ async fn run_loop(app: AppHandle, session: u64, region: Rect) {
 
     loop {
         let base = st.config.lock().lens_interval_ms.clamp(250, 5000);
-        // 超过 ~15 秒没有新字幕，采样放慢到 2.5 倍
-        let wait = if idle_ticks > 20 { base * 5 / 2 } else { base };
+        let wait = sample_interval(base, idle_ticks);
         tokio::time::sleep(Duration::from_millis(wait)).await;
         if st.lens.session.load(Ordering::SeqCst) != session {
             break;
@@ -256,9 +281,7 @@ async fn run_loop(app: AppHandle, session: u64, region: Rect) {
             continue;
         }
         let Ok(bytes) = tokio::fs::read(&path).await else { continue };
-        let mut h = DefaultHasher::new();
-        bytes.hash(&mut h);
-        let hash = h.finish();
+        let hash = frame_hash(&bytes);
         if hash == last_hash {
             idle_ticks += 1;
             continue;
@@ -368,5 +391,66 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
 impl LensState {
     pub fn app_name_clone(&self) -> String {
         self.app_name.lock().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(x: f64, y: f64, w: f64, h: f64) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn frame_hash_stable_and_sensitive() {
+        assert_eq!(frame_hash(b"same bytes"), frame_hash(b"same bytes"));
+        assert_ne!(frame_hash(b"frame-a"), frame_hash(b"frame-b"));
+        assert_ne!(frame_hash(b""), frame_hash(b"a"));
+    }
+
+    #[test]
+    fn region_arg_rounds_and_clamps() {
+        assert_eq!(region_arg(r(10.4, 20.6, 100.5, 30.2)), "10,21,101,30");
+        assert_eq!(region_arg(r(0.0, 0.0, 0.0, 0.0)), "0,0,1,1");
+        assert_eq!(region_arg(r(-3.6, 4.4, 0.4, 0.6)), "-4,4,1,1");
+    }
+
+    #[test]
+    fn local_region_maps_to_monitor_origin() {
+        let abs = to_absolute(r(10.0, 20.0, 100.0, 40.0), r(-1440.0, 25.0, 1440.0, 900.0));
+        assert_eq!([abs.x, abs.y, abs.w, abs.h].map(|v| v as i64), [-1430, 45, 100, 40]);
+    }
+
+    #[test]
+    fn bar_prefers_below_and_centers() {
+        let (w, x, y) = bar_geometry(r(400.0, 300.0, 500.0, 60.0), r(0.0, 0.0, 1440.0, 900.0));
+        assert_eq!(w as i64, 500);
+        assert_eq!(x as i64, 400); // 区域中点居中
+        assert_eq!(y as i64, 370); // 300 + 60 + 10，贴在区域下方
+    }
+
+    #[test]
+    fn bar_flips_above_when_no_room_below() {
+        let (_, _, y) = bar_geometry(r(400.0, 800.0, 500.0, 60.0), r(0.0, 0.0, 1440.0, 900.0));
+        assert_eq!(y as i64, 658); // 800 - 132 - 10，翻到区域上方
+    }
+
+    #[test]
+    fn bar_stays_inside_narrow_monitor() {
+        let monitor = r(100.0, 50.0, 800.0, 600.0);
+        let (w, x, y) = bar_geometry(r(100.0, 60.0, 800.0, 40.0), monitor);
+        assert_eq!(w as i64, 776); // 800 - 24 边距
+        assert!(x >= 112.0 - 1e-9);
+        assert!(x + w <= 100.0 + 800.0 - 12.0 + 1e-9);
+        assert!(y >= 50.0 + 28.0 - 1e-9);
+    }
+
+    #[test]
+    fn sampling_backs_off_when_idle() {
+        assert_eq!(sample_interval(700, 0), 700);
+        assert_eq!(sample_interval(700, 20), 700);
+        assert_eq!(sample_interval(700, 21), 1750);
+        assert_eq!(sample_interval(250, 99), 625);
     }
 }

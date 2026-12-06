@@ -1,5 +1,18 @@
 # 更新日志
 
+## v0.5.4
+
+### 新增
+
+- **前端纯函数库 `ui/lib/helpers.js`**：把 `main.js`/`lens.js` 里重复的纯逻辑收敛成零依赖模块——词形还原、原文切词（可点击单词）、句定位、挖空/高亮区间、相对时间、`YYYY-MM-DD` 日期、状态行拼接、温度解析收敛、HTML 转义与设置表单校验（接口地址、模型名、快捷键格式与重复、温度范围）。浏览器 `<script src>` 与 Node `require` 通用，CSP `script-src 'self'` 下照常工作。
+- **Node 单测 `tests/frontend.test.js`**：用内置 `node --test` + `node:assert`（零 npm 依赖）覆盖全部纯函数，并静态扫描全部 `ui/*.html`——断言无内联 `<script>` 体、无 `on*=` 事件属性、所有本地 script/link 引用真实存在、`Cargo.toml` 与 `tauri.conf.json` 版本一致。
+- **统一验证门禁 `scripts/verify.sh`**：依次跑 `cargo clippy --all-targets -- -D warnings`、`cargo test`、`node --test tests/*.test.js`，任何一步失败汇总后退出非 0。
+- 设置保存前先做前端校验，格式错误直接给出中文提示，不再等后端返回。
+
+### 其他
+
+- 字幕镜抽出可测纯函数（帧哈希、区域参数、遮罩坐标换算、译文条落位、空闲降采样），行为不变；新增 12 个 Rust 单元测试（lens 几何/降采样/哈希 + textproc 规范化、同行判定、合并边界），另有 20 个 Node 单测。
+
 ## v0.5.3
 
 ### 新增

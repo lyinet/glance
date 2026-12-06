@@ -1,0 +1,149 @@
+// Glance 纯函数工具库：不碰 DOM，浏览器里挂 window.GlanceHelpers，Node 里可 require 来跑单测。
+(function (root) {
+  'use strict';
+
+  const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+
+  // parseFloat 的安全版：解析不出来就用 fallback，绝不返回 NaN
+  function parseNumber(raw, fallback) {
+    const n = parseFloat(raw);
+    return Number.isFinite(n) ? n : fallback;
+  }
+
+  // 温度：非法/空输入回退 fallback，合法输入收敛到 0–2
+  function parseTemperature(raw, fallback = 0.2) {
+    return clamp(parseNumber(raw, fallback), 0, 2);
+  }
+
+  const ESCAPE_MAP = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ESCAPE_MAP[c]);
+
+  // 状态栏/元信息行：丢掉空段，用 · 连接
+  const joinStatus = (...parts) => parts.filter(Boolean).join(' · ');
+
+  // ---------- 单词切分与词形 ----------
+  const WORD_RE = /[A-Za-z][A-Za-z'’-]*/g;
+
+  // 把原文切成「词 / 非词」片段，保留每个片段的起始偏移（点词查句要用）
+  function wordTokens(text) {
+    const parts = [];
+    let last = 0;
+    WORD_RE.lastIndex = 0;
+    let m;
+    while ((m = WORD_RE.exec(text))) {
+      if (m.index > last) parts.push({ text: text.slice(last, m.index), word: false, start: last });
+      parts.push({ text: m[0], word: true, start: m.index });
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) parts.push({ text: text.slice(last), word: false, start: last });
+    return parts;
+  }
+
+  // 遇见本词形匹配（与后端一致）：给单词加一串可能的原形
+  function lemmas(t) {
+    const v = [t];
+    const s = (x) => (t.endsWith(x) && t.length - x.length >= 3 ? t.slice(0, -x.length) : null);
+    for (const x of ['s', 'es', 'ed', 'd', 'ing', 'ly', 'er', 'est']) { const r = s(x); if (r) v.push(r); }
+    for (const x of ['ies', 'ied']) { const r = s(x); if (r) v.push(r + 'y'); }
+    for (const x of ['ing', 'ed']) { const r = s(x); if (r) { v.push(r + 'e'); if (r.at(-1) === r.at(-2)) v.push(r.slice(0, -1)); } }
+    return v;
+  }
+
+  // known 是遇见本词表（Set）
+  const isKnownWord = (w, known) => lemmas(String(w).toLowerCase()).some((c) => known.has(c));
+
+  // 某个字符偏移落在哪一句里
+  function sentenceAt(text, offset) {
+    const re = /[^.!?\n]+[.!?]*/g;
+    let m;
+    while ((m = re.exec(text))) if (offset >= m.index && offset <= m.index + m[0].length) return m[0].trim();
+    return text.trim();
+  }
+
+  // 在句子里找单词的区间：按词干匹配，再向右吃掉完整的词形变化
+  function wordRangeIn(sentence, word) {
+    const w = String(word);
+    const stem = w.toLowerCase().slice(0, Math.max(3, w.length - 2));
+    const i = sentence.toLowerCase().indexOf(stem);
+    if (i < 0) return null;
+    let j = i;
+    while (j < sentence.length && /[A-Za-z'’-]/.test(sentence[j])) j++;
+    return [i, j];
+  }
+
+  // 回响卡片挖空：拆成 [前文, 被遮住的词, 后文]，找不到返回 null
+  function cloze(sentence, word) {
+    const r = wordRangeIn(sentence, word);
+    if (!r) return null;
+    return [sentence.slice(0, r[0]), sentence.slice(r[0], r[1]), sentence.slice(r[1])];
+  }
+
+  // ---------- 时间 ----------
+  function ago(ts, now = Date.now() / 1000) {
+    const d = now - ts;
+    if (d < 60) return '刚刚';
+    if (d < 3600) return `${Math.floor(d / 60)} 分钟前`;
+    if (d < 86400) return `${Math.floor(d / 3600)} 小时前`;
+    if (d < 86400 * 30) return `${Math.floor(d / 86400)} 天前`;
+    return new Date(ts * 1000).toLocaleDateString();
+  }
+
+  const todayStr = (d = new Date()) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+  // ---------- 设置校验（与后端口径一致，出错时给中文提示） ----------
+  function isValidEndpoint(url) {
+    const u = String(url || '').trim();
+    if (!u) return false;
+    try {
+      const p = new URL(u);
+      return (p.protocol === 'http:' || p.protocol === 'https:') && !!p.hostname;
+    } catch {
+      return false;
+    }
+  }
+
+  const isValidModel = (m) => { const v = String(m || '').trim(); return !!v && !/\s/.test(v); };
+
+  // 快捷键：必须是 Mod+Key 形式，分隔符两侧不允许空段，段内不允许空格
+  function isValidHotkey(hk) {
+    const s = String(hk || '').trim();
+    if (!s) return false;
+    return s.split('+').every((t) => /^[^\s+]+$/.test(t.trim()));
+  }
+
+  // 规范化用于去重比较：大小写不敏感、修饰键顺序不敏感
+  const normalizeHotkey = (hk) =>
+    isValidHotkey(hk) ? String(hk).split('+').map((t) => t.trim().toLowerCase()).sort().join('+') : '';
+
+  // 返回错误文案；通过则返回 null。快捷键留空合法（等于不注册）
+  function validateSettings(f) {
+    if (!isValidEndpoint(f.base_url)) return '接口地址看起来不太对：需要以 http:// 或 https:// 开头的网址';
+    if (!isValidModel(f.model)) return '模型名不能为空，也不能包含空格';
+    const t = String(f.temperature ?? '').trim();
+    if (t !== '') {
+      const n = parseFloat(t);
+      if (!Number.isFinite(n)) return '温度必须是 0–2 之间的数字';
+      if (n < 0 || n > 2) return '温度需要在 0–2 之间';
+    }
+    const seen = new Set();
+    for (const h of f.hotkeys || []) {
+      const s = String(h ?? '').trim();
+      if (!s) continue;
+      if (!isValidHotkey(s)) return `快捷键 ${s} 格式不对，参考 CommandOrControl+Shift+1`;
+      const n = normalizeHotkey(s);
+      if (seen.has(n)) return `快捷键 ${s} 被重复设置了，请给每个功能分配不同的按键`;
+      seen.add(n);
+    }
+    return null;
+  }
+
+  const GlanceHelpers = {
+    clamp, parseNumber, parseTemperature, escapeHtml, joinStatus,
+    WORD_RE, wordTokens, lemmas, isKnownWord, sentenceAt, wordRangeIn, cloze,
+    ago, todayStr,
+    isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, validateSettings,
+  };
+  root.GlanceHelpers = GlanceHelpers;
+  if (typeof module !== 'undefined' && module.exports) module.exports = GlanceHelpers;
+})(typeof globalThis !== 'undefined' ? globalThis : this);

@@ -1,35 +1,29 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (s) => document.querySelector(s);
+const { wordTokens, isKnownWord, clamp, parseNumber } = window.GlanceHelpers;
 const tr = $('#tr'), src = $('#src'), live = $('#live'), liveText = $('#live-text'), hitsEl = $('#hits');
 
 let current = 0, paused = false, showSrc = true, known = new Set();
-let size = parseFloat(localStorage.getItem('lens-size') || '22');
+let size = clamp(parseNumber(localStorage.getItem('lens-size'), 22), 13, 40);
 document.documentElement.style.setProperty('--size', size + 'px');
 if (localStorage.getItem('lens-src') === '0') { showSrc = false; src.classList.add('hidden'); $('#b-src').classList.add('off'); }
 
 invoke('lexicon_words').then((w) => (known = new Set(w)));
 
-// 与后端一致的简易词形还原
-function lemmas(t) {
-  const v = [t], s = (x) => (t.endsWith(x) && t.length - x.length >= 3 ? t.slice(0, -x.length) : null);
-  for (const x of ['s', 'es', 'ed', 'd', 'ing', 'ly', 'er', 'est']) { const r = s(x); if (r) v.push(r); }
-  for (const x of ['ies', 'ied']) { const r = s(x); if (r) v.push(r + 'y'); }
-  for (const x of ['ing', 'ed']) { const r = s(x); if (r) { v.push(r + 'e'); if (r.at(-1) === r.at(-2)) v.push(r.slice(0, -1)); } }
-  return v;
-}
-const isKnown = (w) => lemmas(w.toLowerCase()).some((c) => known.has(c));
+// 与后端一致的简易词形还原（实现在 lib/helpers.js）
+const isKnown = (w) => isKnownWord(w, known);
 
 function renderSource(text) {
   src.textContent = '';
-  text.split(/([A-Za-z][A-Za-z'’-]*)/).forEach((part, i) => {
-    if (i % 2 === 0) { src.append(part); return; }
+  for (const t of wordTokens(text)) {
+    if (!t.word) { src.append(t.text); continue; }
     const s = document.createElement('span');
-    s.className = 'w' + (isKnown(part) ? ' known' : '');
-    s.textContent = part;
-    s.onclick = (e) => { e.stopPropagation(); invoke('lens_lookup', { word: part, context: text }); };
+    s.className = 'w' + (isKnown(t.text) ? ' known' : '');
+    s.textContent = t.text;
+    s.onclick = (e) => { e.stopPropagation(); invoke('lens_lookup', { word: t.text, context: text }); };
     src.append(s);
-  });
+  }
 }
 
 let pending = '', raf = 0;
@@ -95,7 +89,7 @@ $('#b-src').onclick = () => {
   localStorage.setItem('lens-src', showSrc ? '1' : '0');
 };
 const setSize = (d) => {
-  size = Math.min(40, Math.max(13, size + d));
+  size = clamp(size + d, 13, 40);
   document.documentElement.style.setProperty('--size', size + 'px');
   localStorage.setItem('lens-size', String(size));
 };

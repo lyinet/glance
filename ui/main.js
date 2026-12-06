@@ -1,6 +1,10 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (s) => document.querySelector(s);
+const {
+  wordTokens, isKnownWord, sentenceAt, wordRangeIn, cloze: clozeOf,
+  ago, todayStr, joinStatus, parseTemperature, escapeHtml, validateSettings,
+} = window.GlanceHelpers;
 
 const el = {
   empty: $('#empty'), result: $('#result'), skeleton: $('#skeleton'),
@@ -28,36 +32,21 @@ let backState = null;     // 点词查询前的整句结果，用于「返回整
 
 const MODE_LABEL = { translate: '翻译', dict: '词典', explain: '讲讲' };
 
-// ---------- 遇见本词形匹配（与后端一致） ----------
-function lemmas(t) {
-  const v = [t], s = (x) => (t.endsWith(x) && t.length - x.length >= 3 ? t.slice(0, -x.length) : null);
-  for (const x of ['s', 'es', 'ed', 'd', 'ing', 'ly', 'er', 'est']) { const r = s(x); if (r) v.push(r); }
-  for (const x of ['ies', 'ied']) { const r = s(x); if (r) v.push(r + 'y'); }
-  for (const x of ['ing', 'ed']) { const r = s(x); if (r) { v.push(r + 'e'); if (r.at(-1) === r.at(-2)) v.push(r.slice(0, -1)); } }
-  return v;
-}
-const isKnown = (w) => lemmas(w.toLowerCase()).some((c) => known.has(c));
+// ---------- 遇见本词形匹配（与后端一致，实现在 lib/helpers.js） ----------
+const isKnown = (w) => isKnownWord(w, known);
 const refreshKnown = () => invoke('lexicon_words').then((w) => { known = new Set(w); renderSource(); });
-
-function sentenceAt(text, offset) {
-  const re = /[^.!?\n]+[.!?]*/g; let m;
-  while ((m = re.exec(text))) if (offset >= m.index && offset <= m.index + m[0].length) return m[0].trim();
-  return text.trim();
-}
 
 // 原文渲染为可点击的单词
 function renderSource() {
   el.srcView.textContent = '';
-  let offset = 0;
-  sourceText.split(/([A-Za-z][A-Za-z'’-]*)/).forEach((part, i) => {
-    const at = offset; offset += part.length;
-    if (i % 2 === 0) { el.srcView.append(part); return; }
+  for (const t of wordTokens(sourceText)) {
+    if (!t.word) { el.srcView.append(t.text); continue; }
     const s = document.createElement('span');
-    s.className = 'w' + (isKnown(part) ? ' known' : '');
-    s.textContent = part;
-    s.onclick = () => lookupWord(part.replace(/[’']s$/, ''), sentenceAt(sourceText, at));
+    s.className = 'w' + (isKnown(t.text) ? ' known' : '');
+    s.textContent = t.text;
+    s.onclick = () => lookupWord(t.text.replace(/[’']s$/, ''), sentenceAt(sourceText, t.start));
     el.srcView.append(s);
-  });
+  }
 }
 
 function setSource(text, app) {
@@ -148,7 +137,7 @@ listen('glance', ({ payload: e }) => {
       setSource(e.text, e.app);
       setMode(e.mode);
       el.skeleton.hidden = false;
-      el.status.textContent = (ocrMs ? `识别 ${ocrMs} ms · ` : '') + '翻译中…';
+      el.status.textContent = joinStatus(ocrMs ? `识别 ${ocrMs} ms` : null, '翻译中…');
       break;
     case 'hits':
       if (e.id === current) renderHits(e.hits);
@@ -156,7 +145,7 @@ listen('glance', ({ payload: e }) => {
     case 'collected':
       if (e.id !== current) return;
       known.add(e.word); renderSource();
-      el.collected.innerHTML = e.isNew ? '已收进遇见本' : `第 <b>${e.encounters}</b> 次遇见`;
+      el.collected.innerHTML = e.isNew ? '已收进遇见本' : `第 <b>${escapeHtml(e.encounters)}</b> 次遇见`;
       el.collected.classList.toggle('hot', !e.isNew && e.encounters >= 3);
       el.collected.hidden = false;
       break;
@@ -174,10 +163,10 @@ listen('glance', ({ payload: e }) => {
       if (e.cached) el.tr.classList.add('fade');
       el.copy.disabled = !el.tr.textContent.trim();
       el.explain.disabled = mode === 'explain' || !sourceText.trim();
-      el.status.textContent = [
+      el.status.textContent = joinStatus(
         ocrMs ? `识别 ${ocrMs} ms` : null,
         e.cached ? '缓存命中' : `${MODE_LABEL[mode]} ${e.ms} ms`,
-      ].filter(Boolean).join(' · ');
+      );
       el.status.title = model || '';
       break;
     case 'error':
@@ -315,21 +304,12 @@ function showView(v) {
 
 // ---------- 遇见本 ----------
 let lexEntries = [];
-function ago(ts) {
-  const d = Date.now() / 1000 - ts;
-  if (d < 60) return '刚刚';
-  if (d < 3600) return `${Math.floor(d / 60)} 分钟前`;
-  if (d < 86400) return `${Math.floor(d / 3600)} 小时前`;
-  if (d < 86400 * 30) return `${Math.floor(d / 86400)} 天前`;
-  return new Date(ts * 1000).toLocaleDateString();
-}
 function highlight(sentence, word) {
   const frag = document.createDocumentFragment();
-  const i = sentence.toLowerCase().indexOf(word.toLowerCase().slice(0, Math.max(3, word.length - 2)));
-  if (i < 0) { frag.append(sentence); return frag; }
-  let j = i; while (j < sentence.length && /[A-Za-z'’-]/.test(sentence[j])) j++;
-  const m = document.createElement('mark'); m.textContent = sentence.slice(i, j);
-  frag.append(sentence.slice(0, i), m, sentence.slice(j));
+  const r = wordRangeIn(sentence, word);
+  if (!r) { frag.append(sentence); return frag; }
+  const m = document.createElement('mark'); m.textContent = sentence.slice(r[0], r[1]);
+  frag.append(sentence.slice(0, r[0]), m, sentence.slice(r[1]));
   return frag;
 }
 
@@ -354,7 +334,7 @@ function renderHistory() {
     item.innerHTML = '<div class="src"></div><div class="res"></div><div class="meta"></div>';
     item.querySelector('.src').textContent = h.source;
     item.querySelector('.res').textContent = h.result;
-    item.querySelector('.meta').textContent = [MODE_LABEL[h.mode] || h.mode, h.app, ago(h.ts)].filter(Boolean).join(' · ');
+    item.querySelector('.meta').textContent = joinStatus(MODE_LABEL[h.mode] || h.mode, h.app, ago(h.ts));
     item.onclick = () => item.classList.toggle('open');
     item.ondblclick = () => { showView('main'); resetResult(); setSource(h.source, h.app); setMode(h.mode === 'subtitle' ? 'translate' : h.mode);
       el.tr.textContent = h.result; el.copy.disabled = false; el.explain.disabled = false; el.status.textContent = ago(h.ts); };
@@ -440,13 +420,6 @@ async function openReview() {
   showView('review');
   nextCard();
 }
-function clozeOf(sentence, word) {
-  const stem = word.toLowerCase().slice(0, Math.max(3, word.length - 2));
-  const i = sentence.toLowerCase().indexOf(stem);
-  if (i < 0) return null;
-  let j = i; while (j < sentence.length && /[A-Za-z'’-]/.test(sentence[j])) j++;
-  return [sentence.slice(0, i), sentence.slice(i, j), sentence.slice(j)];
-}
 function nextCard() {
   const done = $('#rv-done');
   rvRevealed = false;
@@ -510,7 +483,7 @@ $('#rv-quit').onclick = () => openLexicon();
 
 // ---------- 遇见周报：一张可以晒的图 ----------
 let reportData = '';
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+const today = todayStr;
 function wrapText(ctx, text, x, y, maxW, lh, maxLines) {
   let line = '', lines = 0;
   for (const ch of text) {
@@ -630,7 +603,7 @@ function readForm() {
     api_key: f.api_key.value.trim(),
     model: f.model.value.trim(),
     target_lang: f.target_lang.value.trim() || '简体中文',
-    temperature: (() => { const t = parseFloat(f.temperature.value); return Number.isFinite(t) ? Math.min(2, Math.max(0, t)) : 0.2; })(),
+    temperature: parseTemperature(f.temperature.value),
     hotkey_capture: f.hotkey_capture.value.trim(),
     hotkey_clipboard: f.hotkey_clipboard.value.trim(),
     hotkey_lens: f.hotkey_lens.value.trim(),
@@ -649,6 +622,11 @@ function say(text, cls = '') { el.msg.textContent = text; el.msg.className = 'ms
 el.form.onsubmit = async (e) => {
   e.preventDefault();
   const cfg = readForm();
+  const bad = validateSettings({
+    base_url: cfg.base_url, model: cfg.model, temperature: el.form.elements.temperature.value,
+    hotkeys: [cfg.hotkey_capture, cfg.hotkey_clipboard, cfg.hotkey_lens],
+  });
+  if (bad) { say(bad, 'err'); return; }
   try {
     await invoke('save_config', { config: cfg });
     model = cfg.model;

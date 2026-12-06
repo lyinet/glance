@@ -1,0 +1,206 @@
+// Glance 前端单测 + CSP/HTML 静态检查：node --test，零依赖。
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ROOT = path.join(__dirname, '..');
+const UI = path.join(ROOT, 'ui');
+const H = require('../ui/lib/helpers.js');
+
+// ---------- 纯函数 ----------
+test('clamp 收敛范围', () => {
+  assert.equal(H.clamp(5, 0, 2), 2);
+  assert.equal(H.clamp(-5, 0, 2), 0);
+  assert.equal(H.clamp(1, 0, 2), 1);
+});
+
+test('parseNumber 解析失败回退', () => {
+  assert.equal(H.parseNumber('1.5', 0), 1.5);
+  assert.equal(H.parseNumber('abc', 9), 9);
+  assert.equal(H.parseNumber('', 9), 9);
+  assert.equal(H.parseNumber(null, 9), 9);
+});
+
+test('parseTemperature 边界', () => {
+  assert.equal(H.parseTemperature(''), 0.2);          // 空串 → 默认
+  assert.equal(H.parseTemperature('abc'), 0.2);       // 非法 → 默认
+  assert.equal(H.parseTemperature(undefined), 0.2);   // 缺失 → 默认
+  assert.equal(H.parseTemperature('0'), 0);           // 显式 0 生效
+  assert.equal(H.parseTemperature('-1'), 0);          // 低于下限收敛
+  assert.equal(H.parseTemperature('3'), 2);           // 高于上限收敛
+  assert.equal(H.parseTemperature('0.7'), 0.7);
+  assert.equal(H.parseTemperature('1.5', 0.5), 1.5);
+});
+
+test('escapeHtml 转义 XSS 字符', () => {
+  assert.equal(H.escapeHtml('<script>alert(1)</script>'), '&lt;script&gt;alert(1)&lt;/script&gt;');
+  assert.equal(H.escapeHtml('a"b\'c&d'), 'a&quot;b&#39;c&amp;d');
+  assert.equal(H.escapeHtml('<img onerror=x>'), '&lt;img onerror=x&gt;');
+  assert.equal(H.escapeHtml('plain'), 'plain');
+  assert.equal(H.escapeHtml(5), '5');
+});
+
+test('joinStatus 丢空段并用 · 连接', () => {
+  assert.equal(H.joinStatus('识别 30 ms', null, '翻译 120 ms'), '识别 30 ms · 翻译 120 ms');
+  assert.equal(H.joinStatus(null, '', undefined), '');
+  assert.equal(H.joinStatus('a'), 'a');
+});
+
+test('wordTokens 切词：标点、连字符、撇号', () => {
+  const t = H.wordTokens('hello, world');
+  assert.deepEqual(t, [
+    { text: 'hello', word: true, start: 0 },
+    { text: ', ', word: false, start: 5 },
+    { text: 'world', word: true, start: 7 },
+  ]);
+  // 撇号与连字符留在词内
+  const c = H.wordTokens("don't well-known it’s");
+  assert.deepEqual(c.filter((x) => x.word).map((x) => x.text), ["don't", 'well-known', 'it’s']);
+  // 数字断开词边界
+  const n = H.wordTokens('abc123 def');
+  assert.deepEqual(n.map((x) => x.text), ['abc', '123 ', 'def']);
+  assert.deepEqual(H.wordTokens(''), []);
+});
+
+test('lemmas 词形还原', () => {
+  assert.ok(H.lemmas('cats').includes('cat'));
+  assert.ok(H.lemmas('running').includes('run'));   // 双写辅音
+  assert.ok(H.lemmas('studies').includes('study')); // ies → y
+  assert.ok(H.lemmas('played').includes('play'));   // ed → 去尾
+  assert.ok(H.lemmas('studied').includes('study')); // ied → y
+  assert.ok(H.lemmas('quickly').includes('quick'));
+  assert.ok(H.lemmas('cat').includes('cat'));
+  assert.ok(!H.lemmas('ab').includes('a'));         // 太短不削
+});
+
+test('isKnownWord 查遇见本', () => {
+  const known = new Set(['run', 'cat']);
+  assert.ok(H.isKnownWord('Running', known));
+  assert.ok(H.isKnownWord('Cats', known));
+  assert.ok(!H.isKnownWord('Dog', known));
+});
+
+test('sentenceAt 定位所在句', () => {
+  const text = 'First sentence here. Second one! Third? Last part';
+  assert.equal(H.sentenceAt(text, 3), 'First sentence here.');
+  assert.equal(H.sentenceAt(text, 25), 'Second one!');
+  assert.equal(H.sentenceAt(text, text.indexOf('part')), 'Last part');
+  assert.equal(H.sentenceAt('only one', 0), 'only one');
+});
+
+test('wordRangeIn / cloze 挖空不破坏标点', () => {
+  assert.deepEqual(H.cloze('I believe, truly, in you.', 'believe'),
+    ['I ', 'believe', ', truly, in you.']);
+  // 词干匹配带词形变化的词
+  assert.deepEqual(H.cloze('He was running fast.', 'run'),
+    ['He was ', 'running', ' fast.']);
+  assert.equal(H.cloze('No match here.', 'zebra'), null);
+  assert.deepEqual(H.wordRangeIn('a cat.', 'cat'), [2, 5]);
+});
+
+test('ago 相对时间', () => {
+  const now = 1_700_000_000;
+  assert.equal(H.ago(now - 10, now), '刚刚');
+  assert.equal(H.ago(now - 300, now), '5 分钟前');
+  assert.equal(H.ago(now - 7200, now), '2 小时前');
+  assert.equal(H.ago(now - 3 * 86400, now), '3 天前');
+  // 超过 30 天走本地日期格式
+  assert.equal(H.ago(0, now), new Date(0).toLocaleDateString());
+});
+
+test('todayStr 输出 YYYY-MM-DD', () => {
+  assert.equal(H.todayStr(new Date(2024, 0, 5)), '2024-01-05');
+  assert.equal(H.todayStr(new Date(2024, 11, 31)), '2024-12-31');
+});
+
+test('isValidEndpoint 接口地址合理性', () => {
+  assert.ok(H.isValidEndpoint('https://api.openai.com/v1'));
+  assert.ok(H.isValidEndpoint('http://localhost:8080/v1'));
+  assert.ok(H.isValidEndpoint('  https://x.com/v1  '));
+  assert.ok(!H.isValidEndpoint(''));
+  assert.ok(!H.isValidEndpoint('api.openai.com'));       // 缺协议
+  assert.ok(!H.isValidEndpoint('ftp://x.com'));          // 非 http(s)
+  assert.ok(!H.isValidEndpoint('javascript:alert(1)'));
+  assert.ok(!H.isValidEndpoint('https://'));             // 无主机名
+});
+
+test('isValidModel 模型名', () => {
+  assert.ok(H.isValidModel('gpt-4o-mini'));
+  assert.ok(!H.isValidModel(''));
+  assert.ok(!H.isValidModel('  '));
+  assert.ok(!H.isValidModel('has space'));
+});
+
+test('isValidHotkey / normalizeHotkey', () => {
+  assert.ok(H.isValidHotkey('CommandOrControl+Shift+1'));
+  assert.ok(H.isValidHotkey('Alt+Space'));
+  assert.ok(!H.isValidHotkey(''));
+  assert.ok(!H.isValidHotkey('Ctrl+'));        // 尾段为空
+  assert.ok(!H.isValidHotkey('+Shift'));       // 头段为空
+  assert.ok(!H.isValidHotkey('C trl+1'));      // 段内含空格
+  // 去重规范化：大小写、修饰键顺序不敏感
+  assert.equal(H.normalizeHotkey('Shift+Cmd+1'), H.normalizeHotkey('cmd+shift+1'));
+});
+
+test('validateSettings 整表校验', () => {
+  const ok = { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', temperature: '0.2', hotkeys: ['Cmd+Shift+1', 'Cmd+Shift+2', 'Cmd+Shift+3'] };
+  assert.equal(H.validateSettings(ok), null);
+  // 快捷键留空合法（不注册）
+  assert.equal(H.validateSettings({ ...ok, hotkeys: ['', '  ', 'Alt+Space'] }), null);
+  // 温度留空合法（保存时回退默认）
+  assert.equal(H.validateSettings({ ...ok, temperature: '' }), null);
+  assert.match(H.validateSettings({ ...ok, base_url: 'api.x.com' }), /接口地址/);
+  assert.match(H.validateSettings({ ...ok, model: '' }), /模型名/);
+  assert.match(H.validateSettings({ ...ok, temperature: 'abc' }), /温度/);
+  assert.match(H.validateSettings({ ...ok, temperature: '3' }), /温度/);
+  assert.match(H.validateSettings({ ...ok, hotkeys: ['Cmd++1'] }), /快捷键/);
+  assert.match(H.validateSettings({ ...ok, hotkeys: ['Cmd+1', 'cmd+1'] }), /重复/);
+});
+
+// ---------- CSP / HTML 静态检查（script-src 'self'） ----------
+const htmlFiles = fs.readdirSync(UI).filter((f) => f.endsWith('.html'));
+assert.ok(htmlFiles.length > 0, 'ui/ 下应该有 html 文件');
+
+test('所有 ui/*.html 无内联 <script> 体', () => {
+  for (const f of htmlFiles) {
+    const html = fs.readFileSync(path.join(UI, f), 'utf8');
+    const tags = html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/gi) || [];
+    for (const tag of tags) {
+      assert.match(tag, /<script\b[^>]*\bsrc\s*=/i, `${f}: <script> 必须有 src 属性`);
+      const body = tag.replace(/^<script\b[^>]*>/i, '').replace(/<\/script>$/i, '');
+      assert.equal(body.trim(), '', `${f}: <script> 不允许有内联脚本体`);
+    }
+    // 没有漏掉闭合的非成对 script 标签或缺 src 的标签
+    const stray = html.match(/<script\b(?![^>]*\bsrc\s*=)[^>]*>/gi) || [];
+    assert.deepEqual(stray, [], `${f}: 存在没有 src 的 <script> 标签`);
+  }
+});
+
+test('所有 ui/*.html 无 on*= 内联事件', () => {
+  for (const f of htmlFiles) {
+    const html = fs.readFileSync(path.join(UI, f), 'utf8');
+    const m = html.match(/\son[a-zA-Z]+\s*=/g) || [];
+    assert.deepEqual(m, [], `${f}: 存在内联事件处理器 ${m}`);
+  }
+});
+
+test('HTML 引用的本地 script/link 资源都真实存在', () => {
+  const refRe = /<(?:script|link)\b[^>]*\b(?:src|href)\s*=\s*["']([^"']+)["']/gi;
+  for (const f of htmlFiles) {
+    const html = fs.readFileSync(path.join(UI, f), 'utf8');
+    const refs = [...html.matchAll(refRe)].map((m) => m[1])
+      .filter((r) => !/^[a-z][a-z0-9+.-]*:|^\/\//i.test(r)); // 跳过外链/协议相对
+    assert.ok(refs.length > 0, `${f}: 应该至少引用一个本地资源`);
+    for (const r of refs) {
+      assert.ok(fs.existsSync(path.join(UI, r)), `${f}: 引用的 ${r} 不存在`);
+    }
+  }
+});
+
+test('Cargo.toml 与 tauri.conf.json 版本一致', () => {
+  const cargo = fs.readFileSync(path.join(ROOT, 'src-tauri', 'Cargo.toml'), 'utf8');
+  const tauri = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  const cargoVersion = cargo.match(/^version\s*=\s*"([^"]+)"/m)[1];
+  assert.equal(tauri.version, cargoVersion);
+});

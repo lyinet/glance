@@ -141,4 +141,43 @@ mod tests {
         assert!(looks_like_term("take off"));
         assert!(!looks_like_term("This is a full sentence here."));
     }
+
+    #[test]
+    fn term_detection_edges() {
+        assert!(looks_like_term("don't"));            // 撇号合法
+        assert!(!looks_like_term("word123"));         // 数字不是词
+        assert!(!looks_like_term(""));                // 空串
+        assert!(!looks_like_term("one two three four")); // 四个词太长
+    }
+
+    #[test]
+    fn normalize_strips_punct_and_case() {
+        assert_eq!(normalize("Hello, World!"), "helloworld");
+        assert_eq!(normalize("  it's-fine  "), "itsfine");
+        assert_eq!(normalize(""), "");
+    }
+
+    #[test]
+    fn same_line_edges() {
+        assert!(same_line("", ""));
+        assert!(!same_line("abc", ""));               // 一空一非空
+        assert!(!same_line("abc", "abcdefghijklmnopqrstuvwxyz")); // 长度差太大
+        assert!(same_line("helloworld", "helloxorld")); // 一个 OCR 误字仍算同行
+    }
+
+    #[test]
+    fn merge_skips_blank_and_empty_input() {
+        assert_eq!(merge(&[]), "");
+        let lines = vec![l("   ", 0.9, 0.9), l("hello", 0.84, 0.5)];
+        assert_eq!(merge(&lines), "hello");
+    }
+
+    #[test]
+    fn merge_keeps_list_items_on_own_lines() {
+        let lines = vec![
+            l("• First item", 0.9, 0.4),
+            l("• Second item", 0.84, 0.7),
+        ];
+        assert_eq!(merge(&lines), "• First item\n• Second item");
+    }
 }
