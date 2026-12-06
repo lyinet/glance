@@ -238,14 +238,17 @@ el.back.onclick = () => {
 
 function copyText(text, btn) {
   if (!text) return;
-  invoke('copy', { text });
-  if (btn) {
+  const label = btn?.querySelector('span');
+  const old = label?.textContent;
+  invoke('copy', { text }).then(() => {
+    if (!btn) return;
     btn.classList.add('done');
-    const label = btn.querySelector('span');
-    const old = label?.textContent;
     if (label) label.textContent = '已复制';
     setTimeout(() => { btn.classList.remove('done'); if (label) label.textContent = old; }, 1200);
-  }
+  }).catch(() => {
+    if (label) label.textContent = '复制失败';
+    setTimeout(() => { if (label) label.textContent = old; }, 1200);
+  });
 }
 
 function toggleEdit(on = el.src.hidden) {
@@ -574,8 +577,10 @@ $('#lex-report').onclick = async () => {
 $('#report-back').onclick = () => openLexicon();
 $('#report-save').onclick = async () => {
   try {
-    const p = await invoke('save_report', { pngBase64: reportData, date: today() });
-    $('#report-msg').textContent = `已保存到 ${p}，图片也已复制，可以直接粘贴发出去`;
+    const r = await invoke('save_report', { pngBase64: reportData, date: today() });
+    $('#report-msg').textContent = r.copied
+      ? `已保存到 ${r.path}，图片也已复制，可以直接粘贴发出去`
+      : `已保存到 ${r.path}，但复制到剪贴板失败了，可以在 Finder 里手动复制`;
   } catch (err) { $('#report-msg').textContent = String(err); }
 };
 $('#lex-export').onclick = async () => {

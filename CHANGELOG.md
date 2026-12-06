@@ -1,5 +1,16 @@
 # 更新日志
 
+## v0.5.2
+
+### 修复
+
+- **剪贴板全面原生化**：读剪贴板文本、写文本、写 PNG 图片全部改用 `objc2-app-kit` 的 `NSPasteboard`，不再 fork `pbpaste`/`pbcopy`/`osascript` 子进程——「遇见周报」写剪贴板由 `osascript «class PNGf»` 换成 `setData:forType` + `NSPasteboardTypePNG`。
+- **剪贴板错误不再被吞**：写入失败会真实上报——自动复制失败写日志、`copy` 命令向前端返回错误（按钮提示「复制失败」）、周报保存返回 `{ path, copied }` 结构化结果，文件已保存但复制失败时 UI 如实告知。
+
+### 其他
+
+- 精简 `objc2-app-kit`/`objc2-foundation` feature：移除未使用的 `NSGraphics`，为 PNG 字节新增 `NSData`；`NSResponder` 保留（`NSWindow` 依赖它）。新增 3 个单元测试：经 `NSPasteboard::pasteboardWithName` 私有命名剪贴板做文本与 PNG 往返测试（空串/中文/emoji/换行、合法 PNG 头），不碰用户系统剪贴板。
+
 ## v0.5.1
 
 ### 修复

@@ -17,23 +17,3 @@ pub async fn interactive() -> anyhow::Result<Option<PathBuf>> {
     }
     Ok(Some(path))
 }
-
-pub async fn clipboard_text() -> String {
-    match tokio::process::Command::new("/usr/bin/pbpaste").output().await {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Err(_) => String::new(),
-    }
-}
-
-pub fn copy_text(text: &str) {
-    use std::io::Write;
-    if let Ok(mut child) = std::process::Command::new("/usr/bin/pbcopy")
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-    {
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(text.as_bytes());
-        }
-        let _ = child.wait();
-    }
-}

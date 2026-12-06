@@ -1,6 +1,6 @@
 [package]
 name = "glance"
-version = "0.5.1"
+version = "0.5.2"
 description = "Glance 瞥译 - macOS screen OCR + LLM translator"
 edition = "2021"
 
@@ -24,9 +24,9 @@ tauri-plugin-single-instance = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "NSDictionary", "NSError", "NSGeometry"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSString", "NSURL", "NSDictionary", "NSError", "NSGeometry", "NSData"] }
 objc2-vision = { version = "0.3", features = ["VNRequest", "VNRecognizeTextRequest", "VNRequestHandler", "VNObservation", "VNTypes", "objc2-core-foundation"] }
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder", "NSGraphics", "NSPasteboard", "NSWorkspace", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder", "NSPasteboard", "NSWorkspace", "NSRunningApplication"] }
 objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
 security-framework = "3"
 

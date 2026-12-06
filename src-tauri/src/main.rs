@@ -183,7 +183,9 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                 }
             }
             if cfg.auto_copy && mode != "explain" {
-                capture::copy_text(full);
+                if let Err(e) = platform::clipboard_write_text(full) {
+                    eprintln!("自动复制到剪贴板失败：{e}");
+                }
             }
         };
 
@@ -301,9 +303,15 @@ fn start_clipboard(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        let text = capture::clipboard_text().await;
         let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
         show_on_main(&app);
+        let text = match platform::clipboard_read_text() {
+            Ok(t) => t,
+            Err(e) => {
+                emit(&app, UiEvent::Error { id, message: format!("读取剪贴板失败：{e}") });
+                return;
+            }
+        };
         if text.trim().is_empty() {
             emit(&app, UiEvent::Error { id, message: "剪贴板里没有文字".into() });
             return;
@@ -427,8 +435,8 @@ fn capture_now(app: AppHandle) {
 }
 
 #[tauri::command]
-fn copy(text: String) {
-    capture::copy_text(&text);
+fn copy(text: String) -> Result<(), String> {
+    platform::clipboard_write_text(&text).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -507,23 +515,27 @@ fn history_clear(state: State<AppState>) {
     state.history.lock().clear();
 }
 
+/// 「遇见周报」保存结果：copied 告诉前端图片是否真的进了剪贴板，别对用户撒谎
+#[derive(Serialize)]
+struct SaveReportResult {
+    path: String,
+    copied: bool,
+}
+
 /// 保存「遇见周报」图片到下载文件夹，并复制到剪贴板，方便直接发朋友圈/小红书
 #[tauri::command]
-fn save_report(png_base64: String, date: String) -> Result<String, String> {
+fn save_report(png_base64: String, date: String) -> Result<SaveReportResult, String> {
     use base64::Engine;
     let b64 = png_base64.split(',').next_back().unwrap_or_default();
     let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("找不到用户目录")?;
     let date: String = date.chars().filter(|c| c.is_ascii_digit() || *c == '-').take(10).collect();
     let path = home.join("Downloads").join(format!("Glance-遇见周报-{date}.png"));
-    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
-    let script = format!(
-        "set the clipboard to (read (POSIX file \"{}\") as «class PNGf»)",
-        path.to_string_lossy().replace('"', "\\\"")
-    );
-    let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).status();
+    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    // 文件已落盘；复制进剪贴板失败时如实上报，由前端提示用户
+    let copied = platform::clipboard_write_png(&bytes).is_ok();
     let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
-    Ok(path.to_string_lossy().into_owned())
+    Ok(SaveReportResult { path: path.to_string_lossy().into_owned(), copied })
 }
 
 #[tauri::command]
