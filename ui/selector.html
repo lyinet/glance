@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8" />
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; cursor: crosshair; user-select: none;
+    font: 13px -apple-system, "PingFang SC", sans-serif; }
+  #dim { position: fixed; inset: 0; background: rgba(8, 10, 20, .38); transition: background .15s; }
+  body.dragging #dim { background: transparent; }
+  #box { position: fixed; display: none; border: 1.5px solid rgba(255,255,255,.95); border-radius: 12px;
+    box-shadow: 0 0 0 9999px rgba(12, 8, 24, .40), 0 0 0 4px rgba(255,106,69,.35), 0 0 30px rgba(255,255,255,.18) inset; }
+  #size { position: absolute; right: 0; top: -24px; color: #fff; font-size: 11px; background: rgba(22,18,32,.7); padding: 2px 8px; border-radius: 9px; }
+  #hint { position: fixed; left: 50%; top: 38%; transform: translate(-50%, -50%); color: #fff; text-align: center; pointer-events: none;
+    text-shadow: 0 1px 8px rgba(0,0,0,.6); }
+  #hint b { display: block; font-size: 24px; font-weight: 700; margin-bottom: 8px; }
+  #hint span { opacity: .8; }
+  kbd { font: 600 11px -apple-system; padding: 1px 6px; border-radius: 4px; background: rgba(255,255,255,.18); }
+  body.dragging #hint { display: none; }
+</style></head>
+<body>
+<div id="dim"></div>
+<div id="box"><span id="size"></span></div>
+<div id="hint"><b>框出字幕所在的区域</b><span>只框字幕那一条，越小越省电 · <kbd>Esc</kbd> 取消</span></div>
+<script>
+  const { invoke } = window.__TAURI__.core;
+  const box = document.getElementById('box'), size = document.getElementById('size');
+  let sx = 0, sy = 0, down = false;
+  window.addEventListener('mousedown', (e) => {
+    down = true; sx = e.clientX; sy = e.clientY;
+    document.body.classList.add('dragging'); document.getElementById('dim').style.display = 'none';
+    draw(e);
+  });
+  window.addEventListener('mousemove', (e) => down && draw(e));
+  window.addEventListener('mouseup', (e) => {
+    if (!down) return; down = false;
+    const r = rect(e);
+    if (r.w < 24 || r.h < 12) { reset(); return; }
+    invoke('lens_region_selected', r);
+  });
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') invoke('lens_select_cancel'); });
+  function rect(e) {
+    return { x: Math.min(sx, e.clientX), y: Math.min(sy, e.clientY), w: Math.abs(e.clientX - sx), h: Math.abs(e.clientY - sy) };
+  }
+  function draw(e) {
+    const r = rect(e);
+    Object.assign(box.style, { display: 'block', left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
+    size.textContent = `${Math.round(r.w)} × ${Math.round(r.h)}`;
+  }
+  function reset() {
+    box.style.display = 'none'; document.body.classList.remove('dragging'); document.getElementById('dim').style.display = '';
+  }
+  window.focus();
+</script>
+</body></html>

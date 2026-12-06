@@ -1,0 +1,659 @@
+mod capture;
+mod config;
+mod history;
+mod lens;
+mod lexicon;
+mod ocr;
+mod platform;
+mod textproc;
+mod translate;
+
+use config::Config;
+use parking_lot::Mutex;
+use serde::Serialize;
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::TrayIconBuilder;
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+const CACHE_CAP: usize = 512;
+
+/// 简单 LRU：同样的文字不再花第二次 token
+#[derive(Default)]
+pub struct Cache {
+    map: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+
+impl Cache {
+    pub fn get(&self, k: &str) -> Option<String> {
+        self.map.get(k).cloned()
+    }
+    pub fn put(&mut self, k: String, v: String) {
+        if self.map.contains_key(&k) {
+            return;
+        }
+        if self.order.len() >= CACHE_CAP {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+        self.order.push_back(k.clone());
+        self.map.insert(k, v);
+    }
+}
+
+pub struct AppState {
+    pub config: Mutex<Config>,
+    /// 每次新请求 +1，旧的流式请求看到编号变了就自动停止
+    generation: AtomicU64,
+    pinned: AtomicBool,
+    busy_capture: AtomicBool,
+    pub http: reqwest::Client,
+    pub cache: Mutex<Cache>,
+    pub lexicon: Mutex<lexicon::Lexicon>,
+    /// 最近一次截图时的前台应用（遇见本记录「在哪里遇见」）
+    last_app: Mutex<String>,
+    pub lens: lens::LensState,
+    history: Mutex<history::History>,
+    review_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+enum UiEvent {
+    Recognizing { id: u64 },
+    Source { id: u64, text: String, mode: &'static str, ocr_ms: u64, app: String },
+    Delta { id: u64, text: String },
+    Done { id: u64, ms: u64, cached: bool },
+    Error { id: u64, message: String },
+    /// 屏幕上出现了遇见本里的老朋友
+    Hits { id: u64, hits: Vec<lexicon::Hit> },
+    /// 新词收进遇见本
+    Collected { id: u64, word: String, encounters: u32, is_new: bool },
+}
+
+fn emit(app: &AppHandle, ev: UiEvent) {
+    let _ = app.emit_to("main", "glance", ev);
+}
+
+fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
+    app.get_webview_window("main")
+}
+
+/// 在鼠标附近弹出窗口，并保证不超出屏幕
+fn show_near_cursor(app: &AppHandle) {
+    let Some(win) = main_window(app) else { return };
+    if let (Ok(cursor), Ok(size)) = (app.cursor_position(), win.outer_size()) {
+        let monitor = win.available_monitors().ok().and_then(|ms| {
+            ms.into_iter().find(|m| {
+                let p = m.position();
+                let s = m.size();
+                cursor.x >= p.x as f64
+                    && cursor.x < (p.x + s.width as i32) as f64
+                    && cursor.y >= p.y as f64
+                    && cursor.y < (p.y + s.height as i32) as f64
+            })
+        });
+        let (mut x, mut y) = (cursor.x as i32 + 16, cursor.y as i32 + 16);
+        if let Some(m) = monitor {
+            let p = m.position();
+            let s = m.size();
+            let (w, h) = (size.width as i32, size.height as i32);
+            let pad = (12.0 * m.scale_factor()) as i32;
+            x = x.clamp(p.x + pad, (p.x + s.width as i32 - w - pad).max(p.x + pad));
+            y = y.clamp(p.y + pad * 3, (p.y + s.height as i32 - h - pad).max(p.y + pad));
+        }
+        let _ = win.set_position(PhysicalPosition::new(x, y));
+    }
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+fn hide(app: &AppHandle) {
+    if let Some(w) = main_window(app) {
+        let _ = w.hide();
+    }
+}
+
+fn show_on_main(app: &AppHandle) {
+    let a = app.clone();
+    let _ = app.run_on_main_thread(move || show_near_cursor(&a));
+}
+
+pub fn cache_key(cfg: &Config, text: &str, mode: &str) -> String {
+    format!("{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}", cfg.model, cfg.target_lang, cfg.extra_prompt, mode, text)
+}
+
+fn remember_front_app(app: &AppHandle) {
+    let name = platform::frontmost_app();
+    if !name.is_empty() && name != "Glance" {
+        *app.state::<AppState>().last_app.lock() = name;
+    }
+}
+
+/// 菜单栏「回响复习（N）」和主窗口角标
+pub fn refresh_review_badge(app: &AppHandle) {
+    let st = app.state::<AppState>();
+    let n = st.lexicon.lock().due_count();
+    if let Some(item) = st.review_item.lock().as_ref() {
+        let _ = item.set_text(if n > 0 { format!("回响复习（{n}）") } else { "回响复习".to_string() });
+    }
+    if let Some(tray) = app.tray_by_id("tray") {
+        let tip = if n > 0 { format!("Glance 瞥译 · {n} 个词等你回响") } else { "Glance 瞥译".to_string() };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+    let _ = app.emit_to("main", "review-count", n);
+}
+
+fn apply_autostart(app: &AppHandle, on: bool) {
+    let al = app.autolaunch();
+    if al.is_enabled().unwrap_or(false) != on {
+        let _ = if on { al.enable() } else { al.disable() };
+    }
+}
+
+fn auto_mode(cfg: &Config, text: &str) -> &'static str {
+    if cfg.dictionary_mode && textproc::looks_like_term(text) {
+        "dict"
+    } else {
+        "translate"
+    }
+}
+
+/// 发起翻译（流式），结果通过事件推给前端
+fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, context: Option<String>) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let cfg = state.config.lock().clone();
+        let started = Instant::now();
+        let key = match &context {
+            Some(c) if mode == "dict" => cache_key(&cfg, &format!("{text}\u{2}{c}"), mode),
+            _ => cache_key(&cfg, &text, mode),
+        };
+
+        let finish = |full: &str| {
+            let app_name = state.last_app.lock().clone();
+            state.history.lock().push(history::Record {
+                source: text.clone(),
+                result: full.to_string(),
+                mode: mode.to_string(),
+                app: app_name.clone(),
+                ts: lexicon::now(),
+            });
+            if mode == "dict" && cfg.auto_collect {
+                let added = state.lexicon.lock().add(&text, full, context.as_deref(), &app_name);
+                if let Some((word, encounters, is_new)) = added {
+                    emit(&app, UiEvent::Collected { id, word, encounters, is_new });
+                }
+            }
+            if cfg.auto_copy && mode != "explain" {
+                capture::copy_text(full);
+            }
+        };
+
+        if let Some(hit) = state.cache.lock().get(&key) {
+            emit(&app, UiEvent::Delta { id, text: hit.clone() });
+            emit(&app, UiEvent::Done { id, ms: 0, cached: true });
+            finish(&hit);
+            return;
+        }
+
+        let tmode = match mode {
+            "dict" => translate::Mode::Dictionary { context: context.clone() },
+            "explain" => translate::Mode::Explain,
+            _ => translate::Mode::Translate,
+        };
+        let mut full = String::new();
+        let res = translate::stream(&state.http, &cfg, &text, tmode, |d| {
+            if state.generation.load(Ordering::SeqCst) != id {
+                return false;
+            }
+            full.push_str(d);
+            emit(&app, UiEvent::Delta { id, text: d.to_string() });
+            true
+        })
+        .await;
+
+        if state.generation.load(Ordering::SeqCst) != id {
+            return;
+        }
+        match res {
+            Ok(()) => {
+                let ms = started.elapsed().as_millis() as u64;
+                if !full.trim().is_empty() {
+                    state.cache.lock().put(key, full.clone());
+                    finish(&full);
+                }
+                emit(&app, UiEvent::Done { id, ms, cached: false });
+            }
+            Err(e) => emit(&app, UiEvent::Error { id, message: e.to_string() }),
+        }
+    });
+}
+
+/// 新的一段屏幕文字：通知前端 → 认出老朋友 → 翻译
+fn ingest(app: &AppHandle, id: u64, text: String, ocr_ms: u64) {
+    let state = app.state::<AppState>();
+    let mode = auto_mode(&state.config.lock(), &text);
+    let app_name = state.last_app.lock().clone();
+    emit(app, UiEvent::Source { id, text: text.clone(), mode, ocr_ms, app: app_name.clone() });
+    let hits = state.lexicon.lock().scan(&text, &app_name);
+    if !hits.is_empty() {
+        let echoed = hits.iter().any(|h| h.echoed);
+        emit(app, UiEvent::Hits { id, hits });
+        if echoed {
+            refresh_review_badge(app);
+        }
+    }
+    run_translation(app.clone(), id, text, mode, None);
+}
+
+/// 截图 → OCR → 翻译
+fn start_capture(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if state.busy_capture.swap(true, Ordering::SeqCst) {
+        return; // 已经在框选中
+    }
+    remember_front_app(app);
+    // 先把自己藏起来，免得挡住要截的内容
+    if !state.pinned.load(Ordering::SeqCst) {
+        hide(app);
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let shot = capture::interactive().await;
+        state.busy_capture.store(false, Ordering::SeqCst);
+        let path = match shot {
+            Ok(Some(p)) => p,
+            Ok(None) => return, // 用户按了 Esc
+            Err(e) => {
+                let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                show_on_main(&app);
+                emit(&app, UiEvent::Error { id, message: format!("截图失败：{e}") });
+                return;
+            }
+        };
+        let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        show_on_main(&app);
+        emit(&app, UiEvent::Recognizing { id });
+
+        let t0 = Instant::now();
+        let p2 = path.clone();
+        let lines = tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p2)).await;
+        let _ = std::fs::remove_file(&path);
+        let ocr_ms = t0.elapsed().as_millis() as u64;
+
+        let text = match lines {
+            Ok(Ok(lines)) => textproc::merge(&lines),
+            Ok(Err(e)) => return emit(&app, UiEvent::Error { id, message: e.to_string() }),
+            Err(e) => return emit(&app, UiEvent::Error { id, message: e.to_string() }),
+        };
+        if text.trim().is_empty() {
+            emit(&app, UiEvent::Error {
+                id,
+                message: "没有识别到文字。若是第一次使用，请在「系统设置 → 隐私与安全性 → 屏幕录制」中允许 Glance。".into(),
+            });
+            return;
+        }
+        ingest(&app, id, text, ocr_ms);
+    });
+}
+
+fn start_clipboard(app: &AppHandle) {
+    remember_front_app(app);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let text = capture::clipboard_text().await;
+        let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        show_on_main(&app);
+        if text.trim().is_empty() {
+            emit(&app, UiEvent::Error { id, message: "剪贴板里没有文字".into() });
+            return;
+        }
+        ingest(&app, id, text.trim().to_string(), 0);
+    });
+}
+
+fn open_lexicon(app: &AppHandle) {
+    show_near_cursor(app);
+    let _ = app.emit_to("main", "open-lexicon", ());
+}
+
+fn register_hotkeys(app: &AppHandle, cfg: &Config) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let mut errs = vec![];
+    for (accel, which) in [(&cfg.hotkey_capture, 0u8), (&cfg.hotkey_clipboard, 1u8), (&cfg.hotkey_lens, 2u8)] {
+        if accel.trim().is_empty() {
+            continue;
+        }
+        let res = gs.on_shortcut(accel.as_str(), move |app, _sc, ev| {
+            if ev.state() == ShortcutState::Pressed {
+                match which {
+                    0 => start_capture(app),
+                    1 => start_clipboard(app),
+                    _ => lens::toggle(app),
+                }
+            }
+        });
+        if let Err(e) = res {
+            errs.push(format!("{accel}: {e}"));
+        }
+    }
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("快捷键注册失败（可能被其他应用占用）：{}", errs.join("；")))
+    }
+}
+
+// ---------------- 前端调用的命令 ----------------
+
+#[tauri::command]
+fn get_config(state: State<AppState>) -> Config {
+    state.config.lock().clone()
+}
+
+#[tauri::command]
+fn save_config(app: AppHandle, state: State<AppState>, config: Config) -> Result<(), String> {
+    config.save().map_err(|e| e.to_string())?;
+    apply_autostart(&app, config.launch_at_login);
+    *state.config.lock() = config.clone();
+    register_hotkeys(&app, &config)
+}
+
+#[tauri::command]
+fn retranslate(app: AppHandle, state: State<AppState>, text: String, mode: Option<String>, context: Option<String>) -> u64 {
+    let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let mode: &'static str = match mode.as_deref() {
+        Some("dict") => "dict",
+        Some("explain") => "explain",
+        Some("translate") => "translate",
+        _ => auto_mode(&state.config.lock(), &text),
+    };
+    run_translation(app, id, text, mode, context);
+    id
+}
+
+#[tauri::command]
+fn cancel(state: State<AppState>) {
+    state.generation.fetch_add(1, Ordering::SeqCst);
+}
+
+#[tauri::command]
+fn capture_now(app: AppHandle) {
+    start_capture(&app);
+}
+
+#[tauri::command]
+fn copy(text: String) {
+    capture::copy_text(&text);
+}
+
+#[tauri::command]
+fn hide_window(app: AppHandle) {
+    hide(&app);
+}
+
+#[tauri::command]
+fn set_pinned(state: State<AppState>, pinned: bool) {
+    state.pinned.store(pinned, Ordering::SeqCst);
+}
+
+#[tauri::command]
+async fn test_connection(state: State<'_, AppState>, config: Config) -> Result<String, String> {
+    let t = Instant::now();
+    let mut out = String::new();
+    translate::stream(&state.http, &config, "Hello, world!", translate::Mode::Translate, |d| {
+        out.push_str(d);
+        true
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(format!("连接成功 · {} ms · {}", t.elapsed().as_millis(), out.trim()))
+}
+
+#[tauri::command]
+fn lexicon_list(state: State<AppState>) -> Vec<lexicon::Entry> {
+    state.lexicon.lock().list()
+}
+
+#[tauri::command]
+fn lexicon_words(state: State<AppState>) -> Vec<String> {
+    state.lexicon.lock().words()
+}
+
+#[tauri::command]
+fn lexicon_delete(state: State<AppState>, word: String) {
+    state.lexicon.lock().remove(&word);
+}
+
+#[tauri::command]
+fn lexicon_export(state: State<AppState>) -> Result<String, String> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("找不到用户目录")?;
+    let path = home.join("Downloads").join("Glance-遇见本.csv");
+    state.lexicon.lock().export_csv(&path).map_err(|e| e.to_string())?;
+    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn lexicon_due(state: State<AppState>) -> Vec<lexicon::Entry> {
+    state.lexicon.lock().due(30)
+}
+
+#[tauri::command]
+fn lexicon_review(app: AppHandle, state: State<AppState>, word: String, remembered: bool) -> Option<lexicon::Entry> {
+    let r = state.lexicon.lock().review(&word, remembered);
+    refresh_review_badge(&app);
+    r
+}
+
+#[tauri::command]
+fn review_count(state: State<AppState>) -> usize {
+    state.lexicon.lock().due_count()
+}
+
+#[tauri::command]
+fn history_list(state: State<AppState>) -> Vec<history::Record> {
+    state.history.lock().list()
+}
+
+#[tauri::command]
+fn history_clear(state: State<AppState>) {
+    state.history.lock().clear();
+}
+
+/// 保存「遇见周报」图片到下载文件夹，并复制到剪贴板，方便直接发朋友圈/小红书
+#[tauri::command]
+fn save_report(png_base64: String, date: String) -> Result<String, String> {
+    use base64::Engine;
+    let b64 = png_base64.split(',').next_back().unwrap_or_default();
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("找不到用户目录")?;
+    let date: String = date.chars().filter(|c| c.is_ascii_digit() || *c == '-').take(10).collect();
+    let path = home.join("Downloads").join(format!("Glance-遇见周报-{date}.png"));
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let script = format!(
+        "set the clipboard to (read (POSIX file \"{}\") as «class PNGf»)",
+        path.to_string_lossy().replace('"', "\\\"")
+    );
+    let _ = std::process::Command::new("/usr/bin/osascript").args(["-e", &script]).status();
+    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn lens_toggle(app: AppHandle) {
+    hide(&app);
+    lens::toggle(&app);
+}
+
+#[tauri::command]
+fn lens_region_selected(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
+    lens::region_selected(&app, lens::Rect { x, y, w, h });
+}
+
+#[tauri::command]
+fn lens_select_cancel(app: AppHandle) {
+    lens::cancel_select(&app);
+}
+
+#[tauri::command]
+fn lens_pause(app: AppHandle, paused: bool) {
+    lens::set_paused(&app, paused);
+}
+
+#[tauri::command]
+fn lens_stop(app: AppHandle) {
+    lens::stop(&app);
+}
+
+/// 字幕镜里点了某个词：在主窗口里用词典模式查它（带语境）
+#[tauri::command]
+fn lens_lookup(app: AppHandle, state: State<AppState>, word: String, context: String) {
+    let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    *state.last_app.lock() = state.lens.app_name_clone();
+    show_near_cursor(&app);
+    emit(&app, UiEvent::Source { id, text: word.clone(), mode: "dict", ocr_ms: 0, app: state.last_app.lock().clone() });
+    run_translation(app.clone(), id, word, "dict", Some(context));
+}
+
+fn main() {
+    let config = Config::load();
+    let http = reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(120))
+        .pool_idle_timeout(std::time::Duration::from_secs(90))
+        .build()
+        .expect("http client");
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .manage(AppState {
+            config: Mutex::new(config.clone()),
+            generation: AtomicU64::new(0),
+            pinned: AtomicBool::new(false),
+            busy_capture: AtomicBool::new(false),
+            http,
+            cache: Mutex::new(Cache::default()),
+            lexicon: Mutex::new(lexicon::Lexicon::load()),
+            last_app: Mutex::new(String::new()),
+            lens: lens::LensState::default(),
+            history: Mutex::new(history::History::load()),
+            review_item: Mutex::new(None),
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_config,
+            save_config,
+            retranslate,
+            cancel,
+            capture_now,
+            copy,
+            hide_window,
+            set_pinned,
+            test_connection,
+            lexicon_list,
+            lexicon_words,
+            lexicon_delete,
+            lexicon_export,
+            lens_toggle,
+            lens_region_selected,
+            lens_select_cancel,
+            lens_pause,
+            lens_stop,
+            lens_lookup,
+            lexicon_due,
+            lexicon_review,
+            review_count,
+            history_list,
+            history_clear,
+            save_report
+        ])
+        .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let handle = app.handle().clone();
+
+            // 菜单栏
+            let cap = MenuItem::with_id(app, "capture", "截图翻译", true, Some(config.hotkey_capture.as_str()))?;
+            let clip = MenuItem::with_id(app, "clipboard", "翻译剪贴板", true, Some(config.hotkey_clipboard.as_str()))?;
+            let lens_item = MenuItem::with_id(app, "lens", "字幕镜 开 / 关", true, Some(config.hotkey_lens.as_str()))?;
+            let book = MenuItem::with_id(app, "lexicon", "遇见本", true, None::<&str>)?;
+            let review = MenuItem::with_id(app, "review", "回响复习", true, None::<&str>)?;
+            let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "退出 Glance", true, Some("CmdOrCtrl+Q"))?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let menu = Menu::with_items(app, &[&cap, &clip, &lens_item, &sep, &review, &book, &settings, &sep2, &quit])?;
+            let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
+            TrayIconBuilder::with_id("tray")
+                .icon_templated(icon)
+                .tooltip("Glance 瞥译")
+                .menu(&menu)
+                .on_menu_event(|app, ev| match ev.id().as_ref() {
+                    "capture" => start_capture(app),
+                    "clipboard" => start_clipboard(app),
+                    "lens" => lens::toggle(app),
+                    "lexicon" => open_lexicon(app),
+                    "review" => {
+                        show_near_cursor(app);
+                        let _ = app.emit_to("main", "open-review", ());
+                    }
+                    "settings" => {
+                        show_near_cursor(app);
+                        let _ = app.emit_to("main", "open-settings", ());
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .build(app)?;
+
+            if let Some(win) = main_window(&handle) {
+                platform::make_overlay(&win, platform::Level::Floating);
+                let h = handle.clone();
+                win.on_window_event(move |ev| {
+                    if let WindowEvent::Focused(false) = ev {
+                        let st = h.state::<AppState>();
+                        let hide_on_blur = st.config.lock().hide_on_blur;
+                        if hide_on_blur && !st.pinned.load(Ordering::SeqCst) && !st.busy_capture.load(Ordering::SeqCst) {
+                            hide(&h);
+                        }
+                    }
+                });
+            }
+
+            *handle.state::<AppState>().review_item.lock() = Some(review.clone());
+            refresh_review_badge(&handle);
+            apply_autostart(&handle, config.launch_at_login);
+            // 每 30 分钟刷新一次待回响数量（只是数一下，几乎不耗资源）
+            let h2 = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1800)).await;
+                    refresh_review_badge(&h2);
+                }
+            });
+
+            if let Err(e) = register_hotkeys(&handle, &config) {
+                eprintln!("{e}");
+            }
+            // 首次运行没有 Key 时直接打开设置
+            if config.api_key.is_empty() {
+                show_near_cursor(&handle);
+                let _ = handle.emit_to("main", "open-settings", ());
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Glance");
+}

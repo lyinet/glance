@@ -1,0 +1,651 @@
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (s) => document.querySelector(s);
+
+const el = {
+  empty: $('#empty'), result: $('#result'), skeleton: $('#skeleton'),
+  tr: $('#translation'), err: $('#error'), src: $('#source'), srcView: $('#source-view'), srcApp: $('#src-app'),
+  chip: $('#chip'), status: $('#status'), copy: $('#btn-copy'), explain: $('#btn-explain'), pin: $('#btn-pin'),
+  mode: $('#btn-mode'), edit: $('#btn-edit'), retr: $('#btn-retranslate'), back: $('#btn-back'),
+  hits: $('#hits'), collected: $('#collected'),
+  main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
+  review: $('#view-review'), report: $('#view-report'),
+  form: $('#settings-form'), msg: $('#settings-msg'),
+  lexList: $('#lex-list'), lexStats: $('#lex-stats'), lexEmpty: $('#lex-empty'), lexSearch: $('#lex-search'),
+};
+
+let current = 0;          // 当前请求编号
+let mode = 'translate';   // translate | dict | explain
+let ocrMs = 0;
+let model = '';
+let pinned = false;
+let pending = '';         // 待渲染的增量，合并到一帧，减少重排
+let raf = 0;
+let known = new Set();    // 遇见本里的词
+let sourceText = '';
+let sourceApp = '';
+let backState = null;     // 点词查询前的整句结果，用于「返回整句」
+
+const MODE_LABEL = { translate: '翻译', dict: '词典', explain: '讲讲' };
+
+// ---------- 遇见本词形匹配（与后端一致） ----------
+function lemmas(t) {
+  const v = [t], s = (x) => (t.endsWith(x) && t.length - x.length >= 3 ? t.slice(0, -x.length) : null);
+  for (const x of ['s', 'es', 'ed', 'd', 'ing', 'ly', 'er', 'est']) { const r = s(x); if (r) v.push(r); }
+  for (const x of ['ies', 'ied']) { const r = s(x); if (r) v.push(r + 'y'); }
+  for (const x of ['ing', 'ed']) { const r = s(x); if (r) { v.push(r + 'e'); if (r.at(-1) === r.at(-2)) v.push(r.slice(0, -1)); } }
+  return v;
+}
+const isKnown = (w) => lemmas(w.toLowerCase()).some((c) => known.has(c));
+const refreshKnown = () => invoke('lexicon_words').then((w) => { known = new Set(w); renderSource(); });
+
+function sentenceAt(text, offset) {
+  const re = /[^.!?\n]+[.!?]*/g; let m;
+  while ((m = re.exec(text))) if (offset >= m.index && offset <= m.index + m[0].length) return m[0].trim();
+  return text.trim();
+}
+
+// 原文渲染为可点击的单词
+function renderSource() {
+  el.srcView.textContent = '';
+  let offset = 0;
+  sourceText.split(/([A-Za-z][A-Za-z'’-]*)/).forEach((part, i) => {
+    const at = offset; offset += part.length;
+    if (i % 2 === 0) { el.srcView.append(part); return; }
+    const s = document.createElement('span');
+    s.className = 'w' + (isKnown(part) ? ' known' : '');
+    s.textContent = part;
+    s.onclick = () => lookupWord(part.replace(/[’']s$/, ''), sentenceAt(sourceText, at));
+    el.srcView.append(s);
+  });
+}
+
+function setSource(text, app) {
+  sourceText = text; sourceApp = app ?? sourceApp;
+  el.src.value = text;
+  el.srcApp.textContent = sourceApp || '';
+  el.srcApp.hidden = !sourceApp;
+  renderSource();
+}
+
+function setMode(m) {
+  mode = m;
+  el.chip.hidden = false;
+  el.chip.textContent = MODE_LABEL[m] || '翻译';
+  el.chip.classList.toggle('dict', m !== 'translate');
+  el.mode.textContent = m === 'dict' ? '切换为整句翻译' : '切换为词典';
+  el.tr.classList.toggle('explain', m === 'explain');
+}
+
+function resetResult({ keepHits = false } = {}) {
+  el.empty.hidden = true;
+  el.result.hidden = false;
+  el.err.hidden = true;
+  el.collected.hidden = true;
+  if (!keepHits) el.hits.hidden = true;
+  el.tr.textContent = '';
+  el.tr.classList.remove('streaming', 'fade');
+  el.copy.disabled = true;
+  el.explain.disabled = true;
+  el.copy.classList.remove('done');
+  pending = '';
+}
+
+function flush() {
+  raf = 0;
+  if (!pending) return;
+  el.tr.append(pending);
+  pending = '';
+}
+
+function showError(msg) {
+  el.skeleton.hidden = true;
+  el.tr.classList.remove('streaming');
+  el.err.hidden = false;
+  el.err.textContent = msg;
+  el.status.textContent = '';
+}
+
+let lastHits = null;
+function renderHits(hits) {
+  lastHits = hits;
+  el.hits.textContent = '';
+  const chips = document.createElement('div');
+  chips.className = 'chips';
+  hits.slice(0, 8).forEach((h, i) => {
+    const c = document.createElement('span');
+    c.className = 'hit' + (h.encounters >= 3 ? ' hot' : '');
+    c.style.animationDelay = i * 50 + 'ms';
+    c.title = `第 ${h.encounters} 次遇见`;
+    c.innerHTML = `<b></b><small></small><span class="n">${h.encounters}</span>`;
+    c.querySelector('b').textContent = h.word;
+    c.querySelector('small').textContent = h.gloss;
+    if (h.echoed) { c.classList.add('echoed'); c.title += ' · 顺便复习了一次'; }
+    c.onclick = () => lookupWord(h.word, sentenceAt(sourceText, sourceText.toLowerCase().indexOf(h.word)));
+    chips.append(c);
+  });
+  el.hits.append(chips);
+  el.hits.hidden = false;
+}
+
+listen('glance', ({ payload: e }) => {
+  if (e.id < current) return; // 过期事件
+  switch (e.kind) {
+    case 'recognizing':
+      current = e.id; backState = null; el.back.hidden = true;
+      showView('main');
+      resetResult();
+      el.skeleton.hidden = false;
+      setSource('', '');
+      el.status.textContent = '正在识别…';
+      break;
+    case 'source':
+      current = e.id;
+      showView('main');
+      backState = null; el.back.hidden = true;
+      resetResult();
+      ocrMs = e.ocrMs;
+      setSource(e.text, e.app);
+      setMode(e.mode);
+      el.skeleton.hidden = false;
+      el.status.textContent = (ocrMs ? `识别 ${ocrMs} ms · ` : '') + '翻译中…';
+      break;
+    case 'hits':
+      if (e.id === current) renderHits(e.hits);
+      break;
+    case 'collected':
+      if (e.id !== current) return;
+      known.add(e.word); renderSource();
+      el.collected.innerHTML = e.isNew ? '已收进遇见本' : `第 <b>${e.encounters}</b> 次遇见`;
+      el.collected.classList.toggle('hot', !e.isNew && e.encounters >= 3);
+      el.collected.hidden = false;
+      break;
+    case 'delta':
+      if (e.id !== current) return;
+      if (!el.skeleton.hidden) { el.skeleton.hidden = true; el.tr.classList.add('streaming'); }
+      pending += e.text;
+      if (!raf) raf = requestAnimationFrame(flush);
+      break;
+    case 'done':
+      if (e.id !== current) return;
+      flush();
+      el.skeleton.hidden = true;
+      el.tr.classList.remove('streaming');
+      if (e.cached) el.tr.classList.add('fade');
+      el.copy.disabled = !el.tr.textContent.trim();
+      el.explain.disabled = mode === 'explain' || !sourceText.trim();
+      el.status.textContent = [
+        ocrMs ? `识别 ${ocrMs} ms` : null,
+        e.cached ? '缓存命中' : `${MODE_LABEL[mode]} ${e.ms} ms`,
+      ].filter(Boolean).join(' · ');
+      el.status.title = model || '';
+      break;
+    case 'error':
+      current = e.id;
+      showView('main');
+      if (el.result.hidden) resetResult();
+      showError(e.message);
+      break;
+  }
+});
+
+listen('open-settings', () => openSettings());
+listen('open-lexicon', () => openLexicon());
+listen('open-review', () => openReview());
+listen('review-count', ({ payload }) => setDue(payload));
+
+async function request(text, forceMode, context) {
+  if (!text) return;
+  resetResult({ keepHits: forceMode === 'explain' });
+  ocrMs = 0;
+  if (forceMode) setMode(forceMode);
+  el.skeleton.hidden = false;
+  el.status.textContent = `${MODE_LABEL[forceMode || mode]}中…`;
+  current = await invoke('retranslate', { text, mode: forceMode ?? mode, context: context ?? null });
+}
+
+const retranslate = (forceMode) => {
+  const text = (el.src.hidden ? sourceText : el.src.value).trim();
+  if (!el.src.hidden) setSource(text);
+  return request(text, forceMode);
+};
+
+function snapshot() {
+  return { text: sourceText, app: sourceApp, tr: el.tr.textContent, mode, hits: el.hits.hidden ? null : lastHits };
+}
+
+// 点单词：带语境查词典，可一键返回整句
+function lookupWord(word, context) {
+  if (!backState && mode !== 'dict') backState = snapshot();
+  el.back.hidden = !backState;
+  setSource(word);
+  setMode('dict');
+  request(word, 'dict', context);
+}
+
+el.back.onclick = () => {
+  if (!backState) return;
+  const b = backState; backState = null; el.back.hidden = true;
+  invoke('cancel');
+  resetResult();
+  setSource(b.text, b.app);
+  setMode(b.mode);
+  el.tr.textContent = b.tr; el.tr.classList.add('fade');
+  if (b.hits) renderHits(b.hits); // 重新绑定点击（innerHTML 会丢掉事件）
+  el.copy.disabled = !b.tr.trim(); el.explain.disabled = false;
+  el.status.textContent = '';
+};
+
+function copyText(text, btn) {
+  if (!text) return;
+  invoke('copy', { text });
+  if (btn) {
+    btn.classList.add('done');
+    const label = btn.querySelector('span');
+    const old = label?.textContent;
+    if (label) label.textContent = '已复制';
+    setTimeout(() => { btn.classList.remove('done'); if (label) label.textContent = old; }, 1200);
+  }
+}
+
+function toggleEdit(on = el.src.hidden) {
+  el.src.hidden = !on; el.srcView.hidden = on; el.retr.hidden = !on;
+  el.edit.textContent = on ? '完成' : '编辑';
+  if (on) el.src.focus(); else setSource(el.src.value);
+}
+
+// ---------- 按钮 ----------
+$('#btn-capture').onclick = () => invoke('capture_now');
+$('#btn-close').onclick = () => invoke('hide_window');
+$('#btn-lens').onclick = () => invoke('lens_toggle');
+$('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('main'));
+el.pin.onclick = togglePin;
+$('#btn-settings').onclick = () => (el.settings.hidden ? openSettings() : showView('main'));
+el.copy.onclick = () => copyText(el.tr.textContent.trim(), el.copy);
+el.explain.onclick = () => { if (!backState) backState = snapshot(); el.back.hidden = false; request(sourceText.trim(), 'explain'); };
+$('#btn-copy-src').onclick = () => copyText(sourceText.trim());
+el.retr.onclick = () => { toggleEdit(false); retranslate(); };
+el.edit.onclick = () => toggleEdit();
+el.mode.onclick = () => retranslate(mode === 'dict' ? 'translate' : 'dict');
+
+function togglePin() {
+  pinned = !pinned;
+  el.pin.classList.toggle('on', pinned);
+  el.pin.title = pinned ? '取消钉住 ⌘P' : '钉住窗口 ⌘P';
+  invoke('set_pinned', { pinned });
+}
+
+// ---------- 快捷键 ----------
+document.addEventListener('keydown', (e) => {
+  if (!el.review.hidden && !e.metaKey && !e.ctrlKey) {
+    if (e.key === ' ' && !rvRevealed) { e.preventDefault(); reveal(); return; }
+    if (rvRevealed && (e.key === '1' || e.key === 'ArrowLeft')) { e.preventDefault(); grade(false); return; }
+    if (rvRevealed && (e.key === '2' || e.key === 'ArrowRight' || e.key === ' ')) { e.preventDefault(); grade(true); return; }
+  }
+  const meta = e.metaKey || e.ctrlKey;
+  const k = e.key.toLowerCase();
+  const inField = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    if (!el.src.hidden) toggleEdit(false);
+    else if (!el.review.hidden || !el.report.hidden) openLexicon();
+    else if (el.main.hidden) showView('main'); else invoke('hide_window');
+  } else if (meta && e.key === 'Enter' && document.activeElement === el.src) {
+    e.preventDefault(); toggleEdit(false); retranslate();
+  } else if (meta && k === 'r') { e.preventDefault(); invoke('capture_now'); }
+  else if (meta && k === 'p') { e.preventDefault(); togglePin(); }
+  else if (meta && k === 'b') { e.preventDefault(); el.lexicon.hidden ? openLexicon() : showView('main'); }
+  else if (meta && k === 'e') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
+  else if (meta && e.key === ',') { e.preventDefault(); openSettings(); }
+  else if (meta && k === 'c') {
+    // 没有选中文字时，⌘C 直接复制整段译文
+    const sel = window.getSelection()?.toString();
+    if (!sel && !inField && !el.copy.disabled) { e.preventDefault(); copyText(el.tr.textContent.trim(), el.copy); }
+  } else if (meta && k === 'f' && !el.lexicon.hidden) { e.preventDefault(); el.lexSearch.focus(); }
+});
+
+// ---------- 视图 ----------
+function showView(v) {
+  for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
+  $('#btn-book').classList.toggle('on', v === 'lexicon');
+}
+
+// ---------- 遇见本 ----------
+let lexEntries = [];
+function ago(ts) {
+  const d = Date.now() / 1000 - ts;
+  if (d < 60) return '刚刚';
+  if (d < 3600) return `${Math.floor(d / 60)} 分钟前`;
+  if (d < 86400) return `${Math.floor(d / 3600)} 小时前`;
+  if (d < 86400 * 30) return `${Math.floor(d / 86400)} 天前`;
+  return new Date(ts * 1000).toLocaleDateString();
+}
+function highlight(sentence, word) {
+  const frag = document.createDocumentFragment();
+  const i = sentence.toLowerCase().indexOf(word.toLowerCase().slice(0, Math.max(3, word.length - 2)));
+  if (i < 0) { frag.append(sentence); return frag; }
+  let j = i; while (j < sentence.length && /[A-Za-z'’-]/.test(sentence[j])) j++;
+  const m = document.createElement('mark'); m.textContent = sentence.slice(i, j);
+  frag.append(sentence.slice(0, i), m, sentence.slice(j));
+  return frag;
+}
+
+let lexTab = 'words', histEntries = [];
+document.querySelectorAll('.seg button').forEach((b) => (b.onclick = async () => {
+  lexTab = b.dataset.tab;
+  document.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x === b));
+  if (lexTab === 'history') histEntries = await invoke('history_list');
+  renderLexicon();
+}));
+
+function renderHistory() {
+  const q = el.lexSearch.value.trim().toLowerCase();
+  const list = q ? histEntries.filter((h) => h.source.toLowerCase().includes(q) || h.result.includes(q)) : histEntries;
+  el.lexStats.textContent = histEntries.length ? `最近 ${histEntries.length} 条 · 只保存在本机` : '';
+  el.lexEmpty.hidden = true;
+  el.lexList.textContent = '';
+  if (!histEntries.length) { el.lexStats.textContent = '还没有翻译记录'; return; }
+  for (const h of list) {
+    const item = document.createElement('div');
+    item.className = 'lex-item hist-item';
+    item.innerHTML = '<div class="src"></div><div class="res"></div><div class="meta"></div>';
+    item.querySelector('.src').textContent = h.source;
+    item.querySelector('.res').textContent = h.result;
+    item.querySelector('.meta').textContent = [MODE_LABEL[h.mode] || h.mode, h.app, ago(h.ts)].filter(Boolean).join(' · ');
+    item.onclick = () => item.classList.toggle('open');
+    item.ondblclick = () => { showView('main'); resetResult(); setSource(h.source, h.app); setMode(h.mode === 'subtitle' ? 'translate' : h.mode);
+      el.tr.textContent = h.result; el.copy.disabled = false; el.explain.disabled = false; el.status.textContent = ago(h.ts); };
+    el.lexList.append(item);
+  }
+}
+
+function renderLexicon() {
+  if (lexTab === 'history') return renderHistory();
+  const q = el.lexSearch.value.trim().toLowerCase();
+  const list = q ? lexEntries.filter((e) => e.word.includes(q) || e.gloss.includes(q) || e.definition.toLowerCase().includes(q)) : lexEntries;
+  const total = lexEntries.length;
+  const friends = lexEntries.filter((e) => e.encounters >= 3).length;
+  const weekAgo = Date.now() / 1000 - 7 * 86400;
+  const week = lexEntries.filter((e) => e.last_seen >= weekAgo).length;
+  el.lexStats.innerHTML = total ? `<b>${total}</b> 个词 · 本周遇见 <b>${week}</b> 个 · <b>${friends}</b> 个老朋友（遇见 ≥3 次）` : '';
+  el.lexEmpty.hidden = total > 0;
+  el.lexList.textContent = '';
+  for (const e of list) {
+    const item = document.createElement('div');
+    item.className = 'lex-item';
+    item.innerHTML = `<div class="row1"><span class="word"></span><span class="gloss"></span><span class="count"></span></div>
+      <div class="ctx"></div><div class="def"></div><div class="sightings"></div><button class="del" title="移出遇见本">✕</button>`;
+    item.querySelector('.word').textContent = e.word;
+    item.querySelector('.gloss').textContent = e.gloss;
+    const c = item.querySelector('.count');
+    c.textContent = `遇见 ${e.encounters} 次 · ${ago(e.last_seen)}`;
+    if (e.encounters >= 3) c.classList.add('hot');
+    const st = document.createElement('span');
+    st.className = 'stage';
+    st.title = e.stage >= 8 ? '已掌握' : `回响进度 ${e.stage}/8`;
+    for (let i = 0; i < 8; i++) { const d = document.createElement('i'); if (i < e.stage) d.className = 'on'; st.append(d); }
+    item.querySelector('.word').after(st);
+    const last = e.sightings.at(-1);
+    if (last) {
+      const ctx = item.querySelector('.ctx');
+      ctx.append(highlight(last.sentence, e.word));
+      if (last.app) ctx.append(`  — ${last.app}`);
+    }
+    item.querySelector('.def').textContent = e.definition;
+    const sg = item.querySelector('.sightings');
+    e.sightings.slice().reverse().forEach((s) => {
+      const d = document.createElement('div');
+      d.append('“', highlight(s.sentence, e.word), `”  ${s.app ? s.app + ' · ' : ''}${ago(s.ts)}`);
+      sg.append(d);
+    });
+    item.onclick = (ev) => { if (!ev.target.closest('.del') && !window.getSelection()?.toString()) item.classList.toggle('open'); };
+    item.querySelector('.del').onclick = async () => {
+      await invoke('lexicon_delete', { word: e.word });
+      known.delete(e.word);
+      lexEntries = lexEntries.filter((x) => x.word !== e.word);
+      renderLexicon();
+    };
+    el.lexList.append(item);
+  }
+}
+
+async function openLexicon() {
+  lexEntries = await invoke('lexicon_list');
+  if (lexTab === 'history') histEntries = await invoke('history_list');
+  showView('lexicon');
+  renderLexicon();
+}
+el.lexSearch.oninput = renderLexicon;
+
+// ---------- 回响：用你亲眼见过的句子复习 ----------
+let dueCount = 0;
+function setDue(n) {
+  dueCount = n;
+  const b = $('#due-badge');
+  b.hidden = !n; b.textContent = n > 99 ? '99+' : String(n);
+  const banner = $('#due-banner');
+  banner.hidden = !n; banner.innerHTML = `<b>${n}</b> 个词在等你回响 · 约 ${Math.max(1, Math.round(n * 0.15))} 分钟`;
+  $('#lex-review').textContent = n ? `回响 ${n}` : '回响';
+}
+$('#due-banner').onclick = () => openReview();
+$('#lex-review').onclick = () => openReview();
+
+let rvQueue = [], rvIndex = 0, rvRevealed = false, rvStats = { ok: 0, miss: 0 }, rvCur = null;
+async function openReview() {
+  rvQueue = await invoke('lexicon_due');
+  rvIndex = 0; rvStats = { ok: 0, miss: 0 };
+  showView('review');
+  nextCard();
+}
+function clozeOf(sentence, word) {
+  const stem = word.toLowerCase().slice(0, Math.max(3, word.length - 2));
+  const i = sentence.toLowerCase().indexOf(stem);
+  if (i < 0) return null;
+  let j = i; while (j < sentence.length && /[A-Za-z'’-]/.test(sentence[j])) j++;
+  return [sentence.slice(0, i), sentence.slice(i, j), sentence.slice(j)];
+}
+function nextCard() {
+  const done = $('#rv-done');
+  rvRevealed = false;
+  if (rvIndex >= rvQueue.length) {
+    $('#rv-card').hidden = true; document.querySelector('.review .rv-actions').hidden = true;
+    done.hidden = false;
+    const n = rvStats.ok + rvStats.miss;
+    done.innerHTML = n
+      ? `<p class="big">${rvStats.ok}<small> / ${n}</small></p><p>这一轮回响完成</p><p class="sub">记得 ${rvStats.ok} 个 · 再练 ${rvStats.miss} 个<br/>忘掉的词 10 分钟后会再回来。在屏幕上真实遇见它们，也算一次复习。</p>`
+      : `<p class="big">0</p><p>现在没有要回响的词</p><p class="sub">新词会在 1 天、2 天、4 天、7 天……后回来找你。<br/>如果你先在屏幕上遇见它，Glance 会自动帮你记一次复习。</p>`;
+    $('#rv-progress').textContent = ''; $('#rv-dots').textContent = '';
+    return;
+  }
+  done.hidden = true; $('#rv-card').hidden = false; document.querySelector('.review .rv-actions').hidden = false;
+  rvCur = rvQueue[rvIndex];
+  $('#rv-progress').textContent = `${rvIndex + 1} / ${rvQueue.length}`;
+  const dots = $('#rv-dots'); dots.textContent = '';
+  const nd = Math.min(rvQueue.length, 12), cur = Math.floor(rvIndex * nd / rvQueue.length);
+  for (let i = 0; i < nd; i++) { const d = document.createElement('i'); if (i <= cur) d.className = 'on'; dots.append(d); }
+  const prompt = $('#rv-prompt'); prompt.textContent = '';
+  // 优先用你遇见它的那句话（挖空），没有句子就看词想意思
+  const sightings = rvCur.sightings.filter((s) => clozeOf(s.sentence, rvCur.word));
+  const s = sightings.length ? sightings[Math.floor(Math.random() * sightings.length)] : null;
+  const parts = s && clozeOf(s.sentence, rvCur.word);
+  if (parts) {
+    const blank = document.createElement('span'); blank.className = 'blank'; blank.textContent = parts[1];
+    prompt.append(parts[0], blank, parts[2]);
+    const hint = document.createElement('span'); hint.className = 'hint'; hint.textContent = `提示：${rvCur.gloss || '想想这里是哪个词'}`;
+    prompt.append(hint);
+    $('#rv-where').textContent = `你${ago(s.ts)}在 ${s.app || '屏幕上'} 遇见过这句话 · 共遇见 ${rvCur.encounters} 次`;
+  } else {
+    prompt.innerHTML = '<b></b><span class="hint">它是什么意思？</span>';
+    prompt.querySelector('b').textContent = rvCur.word;
+    $('#rv-where').textContent = `${ago(rvCur.added)}查过 · 共遇见 ${rvCur.encounters} 次`;
+  }
+  $('#rv-answer').hidden = true;
+  $('#rv-show').hidden = false; $('#rv-forgot').hidden = true; $('#rv-remember').hidden = true;
+}
+function reveal() {
+  if (!rvCur) return;
+  rvRevealed = true;
+  document.querySelector('#rv-prompt .blank')?.classList.add('filled');
+  $('#rv-word').textContent = rvCur.word;
+  $('#rv-gloss').textContent = rvCur.gloss;
+  $('#rv-def').textContent = rvCur.definition.split('\n').slice(1).join('\n').trim();
+  $('#rv-answer').hidden = false;
+  $('#rv-show').hidden = true; $('#rv-forgot').hidden = false; $('#rv-remember').hidden = false;
+}
+async function grade(ok) {
+  if (!rvCur || !rvRevealed) return;
+  rvRevealed = false;
+  ok ? rvStats.ok++ : rvStats.miss++;
+  await invoke('lexicon_review', { word: rvCur.word, remembered: ok });
+  rvIndex++;
+  nextCard();
+}
+$('#rv-show').onclick = reveal;
+$('#rv-forgot').onclick = () => grade(false);
+$('#rv-remember').onclick = () => grade(true);
+$('#rv-quit').onclick = () => openLexicon();
+
+// ---------- 遇见周报：一张可以晒的图 ----------
+let reportData = '';
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function wrapText(ctx, text, x, y, maxW, lh, maxLines) {
+  let line = '', lines = 0;
+  for (const ch of text) {
+    if (ctx.measureText(line + ch).width > maxW) {
+      if (++lines >= maxLines) { ctx.fillText(line.slice(0, -1) + '…', x, y); return y + lh; }
+      ctx.fillText(line, x, y); y += lh; line = ch;
+    } else line += ch;
+  }
+  ctx.fillText(line, x, y);
+  return y + lh;
+}
+function buildReport(entries) {
+  const W = 1080, H = 1440, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const x = c.getContext('2d');
+  const weekAgo = Date.now() / 1000 - 7 * 86400;
+  const week = entries.filter((e) => e.last_seen >= weekAgo);
+  const meetings = week.reduce((n, e) => n + e.sightings.filter((s) => s.ts >= weekAgo).length + (e.added >= weekAgo ? 1 : 0), 0);
+  const fresh = week.filter((e) => e.added >= weekAgo).length;
+  const apps = {}; week.forEach((e) => e.sightings.filter((s) => s.ts >= weekAgo && s.app).forEach((s) => (apps[s.app] = (apps[s.app] || 0) + 1)));
+  const topApps = Object.entries(apps).sort((a, b) => b[1] - a[1]).slice(0, 3).map((a) => a[0]);
+  const top = week.slice().sort((a, b) => b.encounters - a.encounters).slice(0, 5);
+  const mastered = entries.filter((e) => e.stage >= 8).length;
+  const font = (w, s) => `${w} ${s}px -apple-system, "PingFang SC", sans-serif`;
+
+  const g = x.createLinearGradient(0, 0, W, H); g.addColorStop(0, '#1A1244'); g.addColorStop(.55, '#3A1550'); g.addColorStop(1, '#5A1E3C');
+  x.fillStyle = g; x.fillRect(0, 0, W, H);
+  const glow = (cx, cy, r, col) => { const rg = x.createRadialGradient(cx, cy, 0, cx, cy, r); rg.addColorStop(0, col); rg.addColorStop(1, 'transparent'); x.fillStyle = rg; x.fillRect(0, 0, W, H); };
+  glow(920, 140, 560, 'rgba(242,84,45,.38)'); glow(100, 1320, 620, 'rgba(120,90,255,.34)');
+
+  x.fillStyle = 'rgba(255,255,255,.6)'; x.font = font(500, 30); x.fillText(`遇见周报 · ${today()}`, 90, 140);
+  x.fillStyle = '#fff'; x.font = font(700, 76); x.fillText(`这周我在屏幕上`, 90, 260);
+  const big = `遇见了 ${week.length} 个英文词`;
+  const tg = x.createLinearGradient(90, 0, 990, 0); tg.addColorStop(0, '#FFB199'); tg.addColorStop(1, '#FF6A3D');
+  x.fillStyle = tg; x.fillText(big, 90, 360);
+  x.fillStyle = 'rgba(255,255,255,.65)'; x.font = font(400, 32);
+  x.fillText(`重逢 ${meetings} 次 · 新认识 ${fresh} 个 · 已掌握 ${mastered} 个`, 90, 430);
+  if (topApps.length) x.fillText(`大多在 ${topApps.join('、')} 里`, 90, 480);
+
+  let y = 580;
+  x.font = font(600, 30); x.fillStyle = 'rgba(255,255,255,.5)'; x.fillText('本周最常遇见', 90, y); y += 40;
+  for (const e of top) {
+    x.fillStyle = 'rgba(255,255,255,.07)'; x.beginPath(); x.roundRect(70, y, 940, 140, 28); x.fill();
+    x.fillStyle = '#fff'; x.font = font(700, 46); x.fillText(e.word, 110, y + 64);
+    const ww = x.measureText(e.word).width;
+    x.font = font(400, 30); x.fillStyle = 'rgba(255,255,255,.7)'; x.fillText(e.gloss.slice(0, 16), 130 + ww, y + 62);
+    const tag = `×${e.encounters}`; x.font = font(700, 34); x.fillStyle = '#FF8A6B'; x.fillText(tag, 1010 - 40 - x.measureText(tag).width, y + 62);
+    const s = e.sightings.at(-1);
+    if (s) { x.font = font(400, 24); x.fillStyle = 'rgba(255,255,255,.45)'; wrapText(x, `“${s.sentence}”`, 110, y + 108, 860, 30, 1); }
+    y += 160;
+  }
+  if (!top.length) { x.font = font(400, 34); x.fillStyle = 'rgba(255,255,255,.6)'; x.fillText('这周还没有遇见生词，去读点英文吧', 90, y + 60); }
+
+  x.fillStyle = 'rgba(255,255,255,.85)'; x.font = font(700, 34); x.fillText('Glance 瞥译', 90, H - 110);
+  x.fillStyle = 'rgba(255,255,255,.5)'; x.font = font(400, 26); x.fillText('看懂此刻，记住遇见 · 单词是在真实生活里重逢记住的', 90, H - 66);
+  return c.toDataURL('image/png');
+}
+$('#lex-report').onclick = async () => {
+  const entries = lexEntries.length ? lexEntries : await invoke('lexicon_list');
+  reportData = buildReport(entries);
+  $('#report-img').src = reportData;
+  $('#report-msg').textContent = '';
+  showView('report');
+};
+$('#report-back').onclick = () => openLexicon();
+$('#report-save').onclick = async () => {
+  try {
+    const p = await invoke('save_report', { pngBase64: reportData, date: today() });
+    $('#report-msg').textContent = `已保存到 ${p}，图片也已复制，可以直接粘贴发出去`;
+  } catch (err) { $('#report-msg').textContent = String(err); }
+};
+$('#lex-export').onclick = async () => {
+  try { const p = await invoke('lexicon_export'); el.lexStats.textContent = `已导出到 ${p}`; }
+  catch (err) { el.lexStats.textContent = String(err); }
+};
+
+// ---------- 设置 ----------
+async function openSettings() {
+  const cfg = await invoke('get_config');
+  for (const [k, v] of Object.entries(cfg)) {
+    const input = el.form.elements[k];
+    if (!input) continue;
+    if (input.type === 'checkbox') input.checked = !!v; else input.value = v;
+  }
+  el.msg.textContent = '';
+  el.msg.className = 'msg';
+  showView('settings');
+  el.form.elements.base_url.focus();
+}
+
+function readForm() {
+  const f = el.form.elements;
+  return {
+    base_url: f.base_url.value.trim(),
+    api_key: f.api_key.value.trim(),
+    model: f.model.value.trim(),
+    target_lang: f.target_lang.value.trim() || '简体中文',
+    temperature: parseFloat(f.temperature.value) || 0,
+    hotkey_capture: f.hotkey_capture.value.trim(),
+    hotkey_clipboard: f.hotkey_clipboard.value.trim(),
+    hotkey_lens: f.hotkey_lens.value.trim(),
+    dictionary_mode: f.dictionary_mode.checked,
+    auto_collect: f.auto_collect.checked,
+    auto_copy: f.auto_copy.checked,
+    hide_on_blur: f.hide_on_blur.checked,
+    extra_prompt: f.extra_prompt.value,
+    lens_interval_ms: parseInt(f.lens_interval_ms.value, 10) || 700,
+    launch_at_login: f.launch_at_login.checked,
+  };
+}
+
+function say(text, cls = '') { el.msg.textContent = text; el.msg.className = 'msg ' + cls; }
+
+el.form.onsubmit = async (e) => {
+  e.preventDefault();
+  const cfg = readForm();
+  try {
+    await invoke('save_config', { config: cfg });
+    model = cfg.model;
+    say('已保存', 'ok');
+    setTimeout(() => showView('main'), 500);
+  } catch (err) {
+    say(String(err), 'err');
+  }
+};
+
+$('#btn-test').onclick = async () => {
+  say('正在测试…');
+  try { say(await invoke('test_connection', { config: readForm() }), 'ok'); }
+  catch (err) { say(String(err), 'err'); }
+};
+$('#btn-cancel').onclick = () => showView('main');
+$('#toggle-key').onclick = (e) => {
+  const i = el.form.elements.api_key;
+  i.type = i.type === 'password' ? 'text' : 'password';
+  e.target.textContent = i.type === 'password' ? '显示' : '隐藏';
+};
+
+invoke('get_config').then((c) => { model = c.model; });
+refreshKnown();
+invoke('review_count').then(setDue);
+window.addEventListener('focus', () => { refreshKnown(); invoke('review_count').then(setDue); });
