@@ -140,6 +140,30 @@ pub fn safe_redirect_policy() -> reqwest::redirect::Policy {
     })
 }
 
+/// 流式翻译的整请求超时：放得宽（10 分钟），慢模型长回复不被误切；
+/// 真正的「流卡死」由下面的相邻块静默超时兜底
+pub const STREAM_TIMEOUT: Duration = Duration::from_secs(600);
+/// 流式响应相邻数据块之间的最长静默：超过即判定上游挂起
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// 全进程共享的连接池 HTTP 客户端：连接复用（空闲池每主机留 4 条）、
+/// TCP keepalive 60s、连接超时 10s——不再每请求新建（省握手/DNS/TLS 开销）。
+/// 重定向沿用 v0.7.0 的同源策略，带 Authorization 的请求不会被拐走。
+pub fn shared_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .pool_idle_timeout(Duration::from_secs(90))
+            .pool_max_idle_per_host(4)
+            .tcp_keepalive(Duration::from_secs(60))
+            // 跨域重定向一律拦截：带 Authorization 的请求不许被拐到第三方主机
+            .redirect(safe_redirect_policy())
+            .build()
+            .expect("shared http client")
+    })
+}
+
 /// 重试前等待的毫秒数：有数字型 Retry-After 头就用它（上限 5 秒），
 /// 否则指数退避——第 1 次重试 400ms，之后 1200ms。
 pub fn parse_retry_after_ms(header_val: Option<&str>, attempt: usize) -> u64 {
@@ -232,12 +256,14 @@ async fn sleep_or_canceled(ms: u64, canceled: &mut impl FnMut() -> bool) -> bool
 /// 流式翻译。on_delta 返回 false 时中止（例如用户已发起新的请求）；
 /// canceled 返回 true 时整个请求立即作废，stale 请求不会在后台继续等。
 /// target_lang 是已解析的目标语言代码（zh-CN/zh-TW/en/ja/ko），不含 "auto"。
+/// req_timeout 是这次请求的整请求上限：流式调用传 STREAM_TIMEOUT（慢流不早切），
+/// 测连等一次性调用传紧一点的值（如 15s）。
 pub async fn stream(
-    client: &reqwest::Client,
     cfg: &Config,
     text: &str,
     mode: Mode,
     target_lang: &str,
+    req_timeout: Duration,
     mut canceled: impl FnMut() -> bool,
     mut on_delta: impl FnMut(&str) -> bool,
 ) -> anyhow::Result<()> {
@@ -271,7 +297,7 @@ pub async fn stream(
         if canceled() {
             anyhow::bail!("已取消");
         }
-        let mut req = client.post(&endpoint).json(&body);
+        let mut req = shared_client().post(&endpoint).json(&body).timeout(req_timeout);
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
         }
@@ -337,7 +363,11 @@ pub async fn stream(
 
     let mut parser = SseParser::new();
     let mut s = resp.bytes_stream();
-    while let Some(chunk) = s.next().await {
+    // 相邻数据块静默超时：流还在吐 token 就不算死；整请求另有 req_timeout 封顶
+    while let Some(chunk) = tokio::time::timeout(STREAM_IDLE_TIMEOUT, s.next())
+        .await
+        .map_err(|_| anyhow::anyhow!("流式响应静默超时（{STREAM_IDLE_TIMEOUT:?} 无新数据）"))?
+    {
         if parser.feed(&chunk?, &mut on_delta)? == Flow::Stop {
             return Ok(());
         }
@@ -581,6 +611,16 @@ mod tests {
         let cfg = Config { extra_prompt: " 计算机领域 ".into(), ..Config::default() };
         let p = system_prompt(&cfg, &Mode::Translate, "zh-CN");
         assert!(p.contains("计算机领域"));
+    }
+
+    // ---------- v0.7.1：共享连接池客户端 ----------
+
+    #[test]
+    fn shared_client_is_a_singleton() {
+        // 每次取到的必须是同一个 client（同一连接池）
+        let a = shared_client();
+        let b = shared_client();
+        assert!(std::ptr::eq(a, b));
     }
 
     // ---------- 重试与错误分类 ----------

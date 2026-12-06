@@ -185,6 +185,22 @@ pub fn normalize(text: &str) -> String {
         .collect()
 }
 
+/// Levenshtein 编辑距离：单行滚动数组，列方向走短边——O(min(m,n)) 空间
+fn edit_distance(a: &[char], b: &[char]) -> usize {
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let mut prev: Vec<usize> = (0..=short.len()).collect();
+    let mut cur = vec![0; short.len() + 1];
+    for i in 1..=long.len() {
+        cur[0] = i;
+        for j in 1..=short.len() {
+            let cost = usize::from(long[i - 1] != short[j - 1]);
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[short.len()]
+}
+
 /// 两行字幕是否「其实是同一句」（OCR 抖动、半透明背景变化导致的小差异）
 pub fn same_line(a: &str, b: &str) -> bool {
     if a == b {
@@ -193,22 +209,15 @@ pub fn same_line(a: &str, b: &str) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().take(300).collect(), b.chars().take(300).collect());
-    let longest = a.len().max(b.len());
-    if a.len().abs_diff(b.len()) * 5 > longest {
+    // 零分配早退：长度差已超阈值（>1/5）时相似度必然不达标，DP 根本不进
+    let (na, nb) = (a.chars().take(300).count(), b.chars().take(300).count());
+    let longest = na.max(nb);
+    if na.abs_diff(nb) * 5 > longest {
         return false;
     }
-    let mut prev: Vec<usize> = (0..=b.len()).collect();
-    let mut cur = vec![0; b.len() + 1];
-    for i in 1..=a.len() {
-        cur[0] = i;
-        for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
-            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
-        }
-        std::mem::swap(&mut prev, &mut cur);
-    }
-    prev[b.len()] * 100 <= longest * 12
+    let (av, bv): (Vec<char>, Vec<char>) =
+        (a.chars().take(300).collect(), b.chars().take(300).collect());
+    edit_distance(&av, &bv) * 100 <= longest * 12
 }
 
 #[cfg(test)]
@@ -263,6 +272,89 @@ mod tests {
         assert!(!same_line("abc", ""));               // 一空一非空
         assert!(!same_line("abc", "abcdefghijklmnopqrstuvwxyz")); // 长度差太大
         assert!(same_line("helloworld", "helloxorld")); // 一个 OCR 误字仍算同行
+    }
+
+    // ---------- v0.7.1：编辑距离与 same_line 快路径 ----------
+
+    fn chars(s: &str) -> Vec<char> {
+        s.chars().collect()
+    }
+
+    #[test]
+    fn edit_distance_exact_values() {
+        // 经典样例
+        assert_eq!(edit_distance(&chars("kitten"), &chars("sitting")), 3);
+        assert_eq!(edit_distance(&chars("flaw"), &chars("lawn")), 2);
+        assert_eq!(edit_distance(&chars("gumbo"), &chars("gambol")), 2);
+        // 空串 = 全长
+        assert_eq!(edit_distance(&chars(""), &chars("abc")), 3);
+        assert_eq!(edit_distance(&chars("abc"), &chars("")), 3);
+        // 相同串距离 0（含 Unicode/CJK/emoji）
+        assert_eq!(edit_distance(&chars("你好世界"), &chars("你好世界")), 0);
+        assert_eq!(edit_distance(&chars("🦀crab"), &chars("🦀crab")), 0);
+        // CJK/Unicode 按字符计距
+        assert_eq!(edit_distance(&chars("你好世界"), &chars("你好视界")), 1);
+        assert_eq!(edit_distance(&chars("かんじ"), &chars("かん字")), 1);
+        // 对称性（内部按短边建列，结果不该变）
+        assert_eq!(edit_distance(&chars("sitting"), &chars("kitten")), 3);
+    }
+
+    #[test]
+    fn edit_distance_matches_naive_matrix() {
+        // 教科书二维 DP 参考实现，与滚动数组逐一对拍
+        fn reference(a: &[char], b: &[char]) -> usize {
+            let mut dp = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+            for (i, row) in dp.iter_mut().enumerate() {
+                row[0] = i;
+            }
+            for (j, v) in dp[0].iter_mut().enumerate() {
+                *v = j;
+            }
+            for i in 1..=a.len() {
+                for j in 1..=b.len() {
+                    let cost = usize::from(a[i - 1] != b[j - 1]);
+                    dp[i][j] = (dp[i - 1][j] + 1)
+                        .min(dp[i][j - 1] + 1)
+                        .min(dp[i - 1][j - 1] + cost);
+                }
+            }
+            dp[a.len()][b.len()]
+        }
+        // 确定性伪随机短串对拍（拉丁/CJK/emoji 混合字母表）
+        let mut rng = 0x9E3779B97F4A7C15u64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        let alphabet: Vec<char> = "ab好世🦀".chars().collect();
+        for _ in 0..500 {
+            let la = (next() % 9) as usize;
+            let lb = (next() % 9) as usize;
+            let a: Vec<char> =
+                (0..la).map(|_| alphabet[next() as usize % alphabet.len()]).collect();
+            let b: Vec<char> =
+                (0..lb).map(|_| alphabet[next() as usize % alphabet.len()]).collect();
+            assert_eq!(edit_distance(&a, &b), reference(&a, &b), "{a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn same_line_early_exit_and_unicode() {
+        // 完全相同 → 立即 true（Unicode 也一样）
+        assert!(same_line("你好，世界！", "你好，世界！"));
+        assert!(same_line("🦀🦀🦀", "🦀🦀🦀"));
+        // 长度差 >20% → 早退 false（不靠 DP）
+        assert!(!same_line("hi", "hi there how are you doing today really"));
+        assert!(!same_line("短", "这一句明显比前一个字长太多太多"));
+        // 界内仍走 DP：一个误字仍算同行（含 CJK，差异 ≤12%）
+        assert!(same_line("helloworld", "helloworle"));
+        assert!(same_line("今天天气真不错出去走走", "今天天真不错出去走走"));
+        // 300 字截断上限内差异小 → 同行
+        let a350 = "a".repeat(350);
+        let b350 = format!("{}b", "a".repeat(349));
+        assert!(same_line(&a350, &b350));
     }
 
     #[test]

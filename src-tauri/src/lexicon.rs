@@ -366,6 +366,9 @@ impl Default for LexiconFile {
 
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
+    /// 多词短语首词 → 以它开头的词条 key 列表（长词在前）。
+    /// 纯内存索引：load/add/remove/import 时同步，scan 的 O(1) 入口，不落盘。
+    phrase_index: HashMap<String, Vec<String>>,
     path: PathBuf,
     persist: bool,
     /// 有未落盘的变更（scan 命中走节流写盘，退出/隐藏时必须兜底）
@@ -384,6 +387,7 @@ impl Default for Lexicon {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            phrase_index: HashMap::new(),
             path: PathBuf::new(),
             persist: false,
             dirty: false,
@@ -497,8 +501,9 @@ impl Lexicon {
             e.migrate_schedule();
         }
         let entries = data.entries.into_iter().map(|e| (key(&e.word), e)).collect();
-        Self {
+        let mut lex = Self {
             entries,
+            phrase_index: HashMap::new(),
             path: p,
             persist: true,
             dirty: false,
@@ -506,6 +511,50 @@ impl Lexicon {
             daily_goal: if data.daily_goal == 0 { DEFAULT_GOAL } else { data.daily_goal.clamp(GOAL_MIN, GOAL_MAX) },
             daily_counts: data.daily_counts,
             best_streak: data.best_streak,
+        };
+        lex.rebuild_index();
+        lex
+    }
+
+    /// 词条 key 是「多词短语」时返回它的规范化首词（索引键）；单词返回 None
+    fn phrase_first_word(k: &str) -> Option<&str> {
+        k.find(' ').map(|i| &k[..i])
+    }
+
+    /// 由词条表重建短语索引：多词词条按首词分桶，桶内长词在前（贪心先长后短）
+    fn rebuild_index(&mut self) {
+        let mut idx: HashMap<String, Vec<String>> = HashMap::new();
+        for k in self.entries.keys() {
+            if let Some(first) = Self::phrase_first_word(k) {
+                idx.entry(first.to_string()).or_default().push(k.clone());
+            }
+        }
+        for bucket in idx.values_mut() {
+            bucket.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        }
+        self.phrase_index = idx;
+    }
+
+    /// 增量索引：词条新增时同步（单词不占索引）
+    fn index_add(&mut self, k: &str) {
+        if let Some(first) = Self::phrase_first_word(k) {
+            let bucket = self.phrase_index.entry(first.to_string()).or_default();
+            if !bucket.iter().any(|p| p == k) {
+                bucket.push(k.to_string());
+                bucket.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+            }
+        }
+    }
+
+    /// 增量索引：词条删除时同步（桶空即删）
+    fn index_remove(&mut self, k: &str) {
+        if let Some(first) = Self::phrase_first_word(k) {
+            if let Some(bucket) = self.phrase_index.get_mut(first) {
+                bucket.retain(|p| p != k);
+                if bucket.is_empty() {
+                    self.phrase_index.remove(first);
+                }
+            }
         }
     }
 
@@ -565,7 +614,9 @@ impl Lexicon {
     }
 
     pub fn remove(&mut self, word: &str) {
-        if self.entries.remove(&key(word)).is_some() {
+        let k = key(word);
+        if self.entries.remove(&k).is_some() {
+            self.index_remove(&k);
             self.mark_dirty();
             self.flush_now();
         }
@@ -597,6 +648,9 @@ impl Lexicon {
             push_sighting(e, truncate(c, 220), app, t);
         }
         let out = (e.word.clone(), e.encounters, is_new);
+        if is_new {
+            self.index_add(&k);
+        }
         self.mark_dirty();
         self.flush_now();
         Some(out)
@@ -617,12 +671,26 @@ impl Lexicon {
                 }
             }
         }
-        // 短语（如 take off）
-        let norm = format!(" {} ", key(&text.replace(|c: char| !c.is_ascii_alphabetic() && c != '\'', " ")));
-        let phrases: HashSet<&String> = self.entries.keys().filter(|k| k.contains(' ')).collect();
-        for p in phrases {
-            if norm.contains(&format!(" {p} ")) {
-                found.entry(p.clone()).or_insert_with(|| p.clone());
+        // 多词短语（如 take off）：首词索引命中才逐词比对——
+        // 扫描成本只跟文本词数走，与遇见本总量无关
+        if !self.phrase_index.is_empty() {
+            let tokens: Vec<String> = text
+                .replace(|c: char| !c.is_ascii_alphabetic() && c != '\'', " ")
+                .split_whitespace()
+                .map(str::to_lowercase)
+                .collect();
+            for (i, first) in tokens.iter().enumerate() {
+                let Some(bucket) = self.phrase_index.get(first.as_str()) else {
+                    continue;
+                };
+                for p in bucket {
+                    let n = p.matches(' ').count() + 1;
+                    if i + n <= tokens.len()
+                        && p.split(' ').zip(tokens[i..].iter()).all(|(pw, tw)| pw == tw)
+                    {
+                        found.entry(p.clone()).or_insert_with(|| p.clone());
+                    }
+                }
             }
         }
         if found.is_empty() {
@@ -906,6 +974,8 @@ impl Lexicon {
                 }
             }
         }
+        // 覆盖式导入会先清空词条表：无论 merge/replace 统一重建索引
+        self.rebuild_index();
         self.mark_dirty();
         self.flush_now();
         (added, updated)
@@ -2000,5 +2070,110 @@ mod tests {
         assert_eq!(r.top_words[0].sentence, "a in safari");
         assert_eq!(r.top_words[1].word, "beta");
         assert_eq!(r.top_words.len(), 2);
+    }
+
+    // ---------- v0.7.1：短语索引 / O(词数) 扫描 ----------
+
+    /// 0 → a, 25 → z, 26 → aa…（测试数据生成用：纯字母、零撞名）
+    fn alpha(mut n: usize) -> String {
+        n += 1;
+        let mut s = Vec::new();
+        while n > 0 {
+            n -= 1;
+            s.push((b'a' + (n % 26) as u8) as char);
+            n /= 26;
+        }
+        s.iter().rev().collect()
+    }
+
+    #[test]
+    fn phrase_index_stays_in_sync() {
+        let mut l = lex();
+        l.add("take off", "take off\nphr. 起飞", None, "Safari").unwrap();
+        l.add("single", "single\nadj. 单个", None, "Safari").unwrap();
+        // 单词不进索引；短语按规范化首词分桶
+        assert!(!l.phrase_index.contains_key("single"));
+        assert_eq!(l.phrase_index["take"], vec!["take off".to_string()]);
+        // 删除短语 → 索引同步摘除（桶空即删）
+        l.remove("take off");
+        assert!(!l.phrase_index.contains_key("take"));
+        // 导入短语 → 索引同步补上，扫描可命中
+        l.import_entries(vec![entry("break down", "g", "d")], true);
+        assert_eq!(l.phrase_index["break"], vec!["break down".to_string()]);
+        assert_eq!(l.scan("it will break down soon", "X").len(), 1);
+        // 覆盖式导入（内部清空重建）→ 旧短语索引不残留
+        l.import_entries(vec![entry("brand new", "g", "d")], false);
+        assert!(!l.phrase_index.contains_key("break"));
+        assert_eq!(l.phrase_index["brand"], vec!["brand new".to_string()]);
+    }
+
+    #[test]
+    fn phrase_index_loads_from_disk() {
+        let (mut l, p) = persisted_lex("idxload");
+        l.add("take off", "take off\nphr. 起飞", None, "Safari").unwrap();
+        let l2 = Lexicon::load_at(p.clone());
+        assert_eq!(l2.phrase_index["take"], vec!["take off".to_string()]);
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn scan_5000_entries_correct_and_fast() {
+        let mut l = lex();
+        // 4,000 个单词 + 1,000 个多词短语（词名全字母，规模≈重度用户遇见本）
+        for i in 0..4_000usize {
+            let w = format!("w{}", alpha(i));
+            l.entries.insert(w.clone(), entry(&w, "g", "d"));
+        }
+        for i in 0..1_000usize {
+            let w = format!("p{} target", alpha(i));
+            l.entries.insert(w.clone(), entry(&w, "g", "d"));
+        }
+        l.rebuild_index();
+        assert_eq!(l.entries.len(), 5_000);
+        assert_eq!(l.phrase_index.len(), 1_000);
+
+        // 一段多句文本：埋一个单词 + 一个短语，其余全是干扰
+        // （干扰词刻意避开 w 开头：词根还原后可能撞进 wXXX 词条名）
+        let word = format!("w{}", alpha(1_234));
+        let phrase = format!("p{} target", alpha(567));
+        let text = format!(
+            "First sentence talks about {word} casually. \
+             Then the second line might {phrase} quite suddenly. \
+             A final remark closes the paragraph cleanly."
+        );
+        let t = Instant::now();
+        let hits = l.scan(&text, "Perf");
+        let elapsed = t.elapsed();
+        println!(
+            "lexicon scan with 5,000 entries took {}µs",
+            elapsed.as_micros()
+        );
+        let mut found: Vec<&str> = hits.iter().map(|h| h.word.as_str()).collect();
+        found.sort_unstable();
+        assert_eq!(found, vec![phrase.as_str(), word.as_str()]);
+        // debug 构建下也必须远低于 50ms（旧版 O(词条数×文本长) 慢几个量级）
+        assert!(elapsed < Duration::from_millis(50), "scan too slow: {elapsed:?}");
+    }
+
+    #[test]
+    fn scan_phrase_match_parity() {
+        let mut l = lex();
+        l.entries.insert(
+            "take off".into(),
+            entry("take off", "起飞", "d"),
+        );
+        l.entries.insert(
+            "take off guard".into(),
+            entry("take off guard", "措手不及", "d"),
+        );
+        l.rebuild_index();
+        // 长短语同时在桶内：两个都应命中（与旧 contains 语义一致）
+        let hits = l.scan("They take off guard duties early.", "X");
+        let mut w: Vec<&str> = hits.iter().map(|h| h.word.as_str()).collect();
+        w.sort_unstable();
+        assert_eq!(w, vec!["take off", "take off guard"]);
+        // 词边界：take 单独出现不算短语；takeoff 连写也不算
+        assert!(l.scan("take your time", "X").is_empty());
+        assert!(l.scan("a takeoff roll", "X").is_empty());
     }
 }

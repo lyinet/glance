@@ -18,7 +18,7 @@ use serde::Serialize;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
@@ -33,7 +33,6 @@ pub struct AppState {
     generation: AtomicU64,
     pinned: AtomicBool,
     busy_capture: AtomicBool,
-    pub http: reqwest::Client,
     pub cache: Mutex<Cache>,
     pub lexicon: Mutex<lexicon::Lexicon>,
     /// 最近一次截图时的前台应用（遇见本记录「在哪里遇见」）
@@ -228,7 +227,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         let mut full = String::new();
         // 请求已过时（用户发起了新请求/收起窗口）就立刻停，重试也不白等
         let stale = || state.generation.load(Ordering::SeqCst) != id;
-        let res = translate::stream(&state.http, &cfg, &text, tmode, target_lang, &stale, |d| {
+        let res = translate::stream(&cfg, &text, tmode, target_lang, translate::STREAM_TIMEOUT, &stale, |d| {
             if stale() {
                 return false;
             }
@@ -551,12 +550,12 @@ fn set_pinned(state: State<AppState>, pinned: bool) {
 }
 
 #[tauri::command]
-async fn test_connection(state: State<'_, AppState>, config: Config) -> Result<String, String> {
+async fn test_connection(_state: State<'_, AppState>, config: Config) -> Result<String, String> {
     config::validate_endpoint_url(&config.base_url, config.allow_insecure_http)?;
     let t = Instant::now();
     let mut out = String::new();
     let lang = textproc::resolve_target_lang("Hello, world!", &config.target_lang);
-    translate::stream(&state.http, &config, "Hello, world!", translate::Mode::Translate, lang, || false, |d| {
+    translate::stream(&config, "Hello, world!", translate::Mode::Translate, lang, Duration::from_secs(15), || false, |d| {
         out.push_str(d);
         true
     })
@@ -931,15 +930,7 @@ fn main() {
         platform::os_version(),
         log_dir.join("glance.log").display()
     );
-    let http = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(120))
-        .pool_idle_timeout(std::time::Duration::from_secs(90))
-        // 跨域重定向一律拦截：带 Authorization 的请求不许被拐到第三方主机
-        .redirect(translate::safe_redirect_policy())
-        .build()
-        .expect("http client");
-
+    // HTTP 客户端是进程级单例（translate::shared_client），连接池全功能共享
     let app = tauri::Builder::default()
         // 单实例：第二次启动把窗口唤出来即可，托盘/快捷键/数据文件都不必再抢一遍
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -952,7 +943,6 @@ fn main() {
             generation: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
             busy_capture: AtomicBool::new(false),
-            http,
             cache: Mutex::new(Cache::new(CACHE_CAP)),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
             last_app: Mutex::new(String::new()),

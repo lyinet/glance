@@ -13,9 +13,7 @@
 use crate::{config, lexicon, logging, ocr, platform, textproc, translate, AppState};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::hash_map::DefaultHasher;
 use std::collections::VecDeque;
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
@@ -153,16 +151,57 @@ fn bar_geometry(region: LogicalRect, monitor: LogicalRect) -> (f64, f64, f64) {
     (w, x, y.max(monitor.y + 28.0))
 }
 
-/// 连续没有新字幕时把采样间隔放慢到 2.5 倍
-fn sample_interval(base_ms: u64, idle_ticks: u32) -> u64 {
-    if idle_ticks > 20 { base_ms * 5 / 2 } else { base_ms }
+/// 连续没有新字幕时自适应放慢采样：4 帧内保持原速，之后阶梯退避，
+/// 封顶 3 秒；画面一有变化 idle 归零、立即回到 base_ms
+fn sample_interval(base_ms: u64, idle_frames: u32) -> u64 {
+    match idle_frames {
+        0..=4 => base_ms,
+        5..=11 => (base_ms * 3 / 2).min(2400),
+        12..=24 => (base_ms * 2).min(3000),
+        _ => 3000.max(base_ms),
+    }
 }
 
-/// 截帧 PNG 字节哈希：画面没变就跳过 OCR
+/// 截帧 PNG 字节哈希：画面没变就跳过 OCR。
+/// FNV-1a 64 位逐字节（字幕小裁图，确定性灵敏）；>64KB 的大缓冲改按
+/// 4096 点定距采样并把长度揉进哈希——零分配、亚微秒级
 fn frame_hash(bytes: &[u8]) -> u64 {
-    let mut h = DefaultHasher::new();
-    bytes.hash(&mut h);
-    h.finish()
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+    const SAMPLED_OVER: usize = 64 * 1024;
+    const SAMPLE_POINTS: usize = 4096;
+    let mut h = FNV_OFFSET;
+    if bytes.len() <= SAMPLED_OVER {
+        for &b in bytes {
+            h = (h ^ u64::from(b)).wrapping_mul(FNV_PRIME);
+        }
+    } else {
+        let stride = bytes.len() / SAMPLE_POINTS + 1;
+        for i in (0..bytes.len()).step_by(stride) {
+            h = (h ^ u64::from(bytes[i])).wrapping_mul(FNV_PRIME);
+        }
+        h = (h ^ bytes.len() as u64).wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+/// 会话级截帧临时文件：整个 session 反复覆写同一路径，
+/// 循环退出（停止/重开/异常返回）时随 drop 自动删除
+struct TempFrame(std::path::PathBuf);
+
+impl TempFrame {
+    fn new(session: u64) -> Self {
+        Self(std::env::temp_dir().join(format!("glance-lens-{session}.png")))
+    }
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFrame {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 // ---------------- 框选遮罩 ----------------
@@ -508,6 +547,11 @@ impl SubtitleTracker {
         self.idle = self.idle.saturating_add(1);
     }
 
+    /// 画面变了：空闲计数归零，下一轮立即按 base 频率采样
+    fn wake(&mut self) {
+        self.idle = 0;
+    }
+
     fn idle(&self) -> u32 {
         self.idle
     }
@@ -549,7 +593,8 @@ impl SubtitleTracker {
 
 async fn run_loop(app: AppHandle, session: u64) {
     let st = app.state::<AppState>();
-    let path = std::env::temp_dir().join(format!("glance-lens-{session}.png"));
+    // 整会话复用同一个临时帧文件；循环退出时 TempFrame 的 Drop 负责清掉
+    let tmp = TempFrame::new(session);
     let mut last_hash = 0u64;
     let mut tracker = SubtitleTracker::default();
     let mut empty_ticks = 0u32;
@@ -575,7 +620,7 @@ async fn run_loop(app: AppHandle, session: u64) {
         let rarg = region_arg(region);
         let ok = tokio::process::Command::new("/usr/sbin/screencapture")
             .args(["-x", "-o", "-t", "png", "-R", &rarg])
-            .arg(&path)
+            .arg(tmp.path())
             .status()
             .await
             .map(|s| s.success())
@@ -584,15 +629,16 @@ async fn run_loop(app: AppHandle, session: u64) {
             log::debug!("字幕镜截屏失败（screencapture 非 0 退出）");
             continue;
         }
-        let Ok(bytes) = tokio::fs::read(&path).await else { continue };
+        let Ok(bytes) = tokio::fs::read(tmp.path()).await else { continue };
         let hash = frame_hash(&bytes);
         if hash == last_hash {
             tracker.note_idle();
             continue;
         }
         last_hash = hash;
+        tracker.wake(); // 画面有变化：立即回到基础采样率
 
-        let p = path.clone();
+        let p = tmp.path().to_path_buf();
         let ocr_langs = st.config.lock().ocr_languages.clone();
         let lines = match tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p, &ocr_langs)).await {
             Ok(Ok(l)) => l,
@@ -637,7 +683,7 @@ async fn run_loop(app: AppHandle, session: u64) {
 
         translate_line(app.clone(), session, id, text, ctx);
     }
-    let _ = std::fs::remove_file(&path);
+    // TempFrame drop：会话结束自动删临时帧文件
 }
 
 fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous: Vec<String>) {
@@ -656,7 +702,7 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         let alive = || st.lens.line.load(Ordering::SeqCst) == id && st.lens.session.load(Ordering::SeqCst) == session;
         let started = std::time::Instant::now();
         let mut full = String::new();
-        let res = translate::stream(&st.http, &cfg, &text, translate::Mode::Subtitle { previous }, target_lang, &alive, |d| {
+        let res = translate::stream(&cfg, &text, translate::Mode::Subtitle { previous }, target_lang, translate::STREAM_TIMEOUT, &alive, |d| {
             if !alive() {
                 return false;
             }
@@ -782,10 +828,28 @@ mod tests {
     }
 
     #[test]
-    fn frame_hash_stable_and_sensitive() {
-        assert_eq!(frame_hash(b"same bytes"), frame_hash(b"same bytes"));
-        assert_ne!(frame_hash(b"frame-a"), frame_hash(b"frame-b"));
+    fn frame_hash_deterministic_and_sensitive() {
+        // 同一输入 → 同一哈希；改 1 个字节 → 不同哈希（小缓冲逐字节哈希）
+        let mut png = b"fake-png-bytes-for-subtitle-crop".to_vec();
+        let h1 = frame_hash(&png);
+        assert_eq!(h1, frame_hash(&png));
+        let i = png.len() / 2;
+        png[i] ^= 0xFF;
+        assert_ne!(h1, frame_hash(&png));
         assert_ne!(frame_hash(b""), frame_hash(b"a"));
+    }
+
+    #[test]
+    fn frame_hash_large_buffer_sampled_but_deterministic() {
+        // >64KB 走定距采样：确定性不变；落在采样点上的差异仍可辨
+        let big = vec![0xABu8; 200 * 1024];
+        assert_eq!(frame_hash(&big), frame_hash(&big));
+        let mut changed = big.clone();
+        changed[0] ^= 0xFF; // 下标 0 必在采样点里
+        assert_ne!(frame_hash(&big), frame_hash(&changed));
+        // 长度差异（采样点相同）也靠长度因子区分开
+        let longer = vec![0xABu8; 200 * 1024 + 1];
+        assert_ne!(frame_hash(&big), frame_hash(&longer));
     }
 
     #[test]
@@ -835,11 +899,35 @@ mod tests {
     }
 
     #[test]
-    fn sampling_backs_off_when_idle() {
+    fn sampling_adaptive_backoff_ladder() {
+        // 0–4 帧：原速
+        for i in 0..=4 {
+            assert_eq!(sample_interval(700, i), 700, "idle={i}");
+        }
+        // 5–11 帧：1.5x，封顶 2400
+        assert_eq!(sample_interval(700, 5), 1050);
+        assert_eq!(sample_interval(700, 11), 1050);
+        assert_eq!(sample_interval(2000, 8), 2400);
+        // 12–24 帧：2x，封顶 3000
+        assert_eq!(sample_interval(700, 12), 1400);
+        assert_eq!(sample_interval(700, 24), 1400);
+        assert_eq!(sample_interval(2000, 20), 3000);
+        // ≥25 帧：3 秒（base 已超 3000 时保持 base）
+        assert_eq!(sample_interval(700, 25), 3000);
+        assert_eq!(sample_interval(300, 999), 3000);
+        assert_eq!(sample_interval(3500, 30), 3500);
+        // 帧变化后 idle=0 → 立即回 base
         assert_eq!(sample_interval(700, 0), 700);
-        assert_eq!(sample_interval(700, 20), 700);
-        assert_eq!(sample_interval(700, 21), 1750);
-        assert_eq!(sample_interval(250, 99), 625);
+    }
+
+    #[test]
+    fn tracker_idle_resets_on_frame_change() {
+        let mut t = SubtitleTracker::default();
+        t.note_idle();
+        t.note_idle();
+        assert_eq!(t.idle(), 2);
+        t.wake();
+        assert_eq!(t.idle(), 0);
     }
 
     // ---------- SubtitleTracker ----------
