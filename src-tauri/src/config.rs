@@ -78,6 +78,8 @@ pub struct Config {
     pub lens_show_src: bool,
     /// 字幕镜悬浮条透明度（0.45–1.0）
     pub lens_opacity: f32,
+    /// 显式允许非本机 http:// 接口（默认关：明文 HTTP 会暴露 API Key）
+    pub allow_insecure_http: bool,
 }
 
 impl Default for Config {
@@ -106,6 +108,7 @@ impl Default for Config {
             lens_font_size: LENS_FONT_SIZE_DEFAULT,
             lens_show_src: true,
             lens_opacity: LENS_OPACITY_DEFAULT,
+            allow_insecure_http: false,
         }
     }
 }
@@ -243,6 +246,57 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
         && octets
             .iter()
             .all(|o| !o.is_empty() && o.bytes().all(|b| b.is_ascii_digit()) && o.parse::<u8>().is_ok())
+}
+
+/// 接口地址严格校验：拒绝空串、控制字符/空白注入、内嵌凭证与非 HTTP(S) 协议。
+/// https:// 一律放行；http:// 只允许本机端点（localhost/127.x/::1），
+/// 非本机 http:// 必须在设置里显式勾选「允许非本机 HTTP」。
+/// 成功时返回去首尾空白后的 URL。
+pub fn validate_endpoint_url(raw: &str, allow_insecure_http: bool) -> Result<String, String> {
+    // 原始输入里出现任何控制字符（含 \r\n\t）都是注入嫌疑，先挡掉再做空白容错
+    if raw.chars().any(|c| c.is_control()) {
+        return Err("接口地址里不能包含控制字符或换行".to_string());
+    }
+    let url = raw.trim();
+    if url.is_empty() {
+        return Err("接口地址不能为空".to_string());
+    }
+    if url.chars().any(char::is_whitespace) {
+        return Err("接口地址里不能包含空格".to_string());
+    }
+    let scheme_end = url
+        .find("://")
+        .ok_or_else(|| "接口地址需要以 http:// 或 https:// 开头的完整网址".to_string())?;
+    let scheme = &url[..scheme_end];
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+        return Err("接口地址只支持 http:// 或 https://".to_string());
+    }
+    let authority = url[scheme_end + 3..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("");
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err("接口地址缺少主机名".to_string());
+    }
+    // user:pass@host：内嵌凭证既会进日志又可能被转发，一律拒绝
+    if authority.contains('@') {
+        return Err("接口地址里不能包含用户名或密码（user:pass@host）".to_string());
+    }
+    if scheme.eq_ignore_ascii_case("http") && !is_local_endpoint(url) && !allow_insecure_http {
+        return Err(
+            "明文 HTTP 会暴露 API Key，请改用 HTTPS 或在设置中显式开启「允许非本机 HTTP」".to_string(),
+        );
+    }
+    // 最后过一次真正的 URL 解析器，拦住畸形端口、残缺 IPv6 等边角输入
+    if reqwest::Url::parse(url).is_err() {
+        return Err("接口地址不是合法的 URL".to_string());
+    }
+    Ok(url.to_string())
 }
 
 /// 方案在钥匙串里的账户名：内置 "default" 沿用旧版 "api_key" 账户，
@@ -941,5 +995,95 @@ mod tests {
         assert!(!v.lens_show_src);
         assert_eq!(v.lens_interval_ms, 1200);
         assert_eq!(v.lens_opacity, 0.6);
+    }
+
+    // ---------- v0.7.0：接口地址安全门 ----------
+
+    #[test]
+    fn legacy_config_defaults_allow_insecure_http_off() {
+        // 旧 config.json 没有该字段 → 默认关（严格 HTTPS）
+        let c: Config = serde_json::from_str(r#"{"model": "gpt-4o-mini"}"#).unwrap();
+        assert!(!c.allow_insecure_http);
+    }
+
+    #[test]
+    fn endpoint_validator_accepts_https_and_loopback_http() {
+        // https 永远放行
+        for u in [
+            "https://api.openai.com/v1",
+            "https://api.siliconflow.cn/v1",
+            "https://localhost:8443/v1",
+            "HTTPS://API.X.COM/V1",
+            "  https://x.com/v1  ", // 首尾空白容忍
+        ] {
+            assert!(validate_endpoint_url(u, false).is_ok(), "{u}");
+        }
+        // 本机 http 永远放行（本地 Ollama / LM Studio 开箱即用）
+        for u in [
+            "http://localhost:11434/v1",
+            "http://my.localhost:3000/v1",
+            "http://127.0.0.1:8080",
+            "http://127.15.9.3:1234",
+            "http://[::1]:11434",
+        ] {
+            assert!(validate_endpoint_url(u, false).is_ok(), "{u}");
+        }
+    }
+
+    #[test]
+    fn endpoint_validator_rejects_remote_http_unless_opted_in() {
+        let err = validate_endpoint_url("http://example.com/v1", false).unwrap_err();
+        assert!(err.contains("HTTP"), "{err}");
+        assert!(err.contains("允许非本机 HTTP"), "{err}");
+        // 显式开启后放行
+        assert_eq!(
+            validate_endpoint_url("http://example.com/v1", true).unwrap(),
+            "http://example.com/v1"
+        );
+        // 伪装成本机的域名不算 loopback
+        assert!(validate_endpoint_url("http://127.evil.com/v1", false).is_err());
+        assert!(validate_endpoint_url("http://localhost.evil.com/v1", false).is_err());
+        assert!(validate_endpoint_url("http://127.999.0.1/v1", false).is_err());
+    }
+
+    #[test]
+    fn endpoint_validator_rejects_non_http_schemes_and_injection() {
+        for u in [
+            "file:///etc/passwd",
+            "ftp://x.com/pub",
+            "javascript:alert(1)",
+            "data:text/html,<h1>x</h1>",
+            "ws://x.com",
+            "api.openai.com",
+            "https://",
+            "",
+            "   ",
+        ] {
+            assert!(validate_endpoint_url(u, false).is_err(), "{u:?}");
+        }
+    }
+
+    #[test]
+    fn endpoint_validator_rejects_credentials_and_control_chars() {
+        // 内嵌凭证（https 也一样拒）
+        for u in [
+            "https://user:pass@api.example.com/v1",
+            "http://user@localhost:11434",
+        ] {
+            assert!(validate_endpoint_url(u, false).is_err(), "{u}");
+        }
+        // 控制字符 / CRLF 注入 / 内部空白
+        for u in [
+            "https://x.com/v1\r\nHost: evil",
+            "https://x.com/\tv1",
+            "https://x.com/a b",
+            "https://evil.com\r\n",
+        ] {
+            assert!(validate_endpoint_url(u, false).is_err(), "{u:?}");
+        }
+        // 畸形 URL（残缺 IPv6 / 非法端口）被解析器兜底拦下
+        assert!(validate_endpoint_url("https://[::1", false).is_err());
+        assert!(validate_endpoint_url("https://x.com:notaport/v1", false).is_err());
+        assert!(validate_endpoint_url("https://x.com:99999/v1", false).is_err());
     }
 }

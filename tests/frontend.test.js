@@ -487,6 +487,70 @@ test('HTML 引用的本地 script/link 资源都真实存在', () => {
   }
 });
 
+// ---------- v0.7.0：结构性 XSS 门禁与接口校验 ----------
+test('ui/**/*.js 不存在 innerHTML / eval 等注入面', () => {
+  const jsFiles = [];
+  const walk = (dir) => {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) walk(p);
+      else if (f.name.endsWith('.js')) jsFiles.push(p);
+    }
+  };
+  walk(UI);
+  assert.ok(jsFiles.length > 0, 'ui/ 下应该有 js 文件');
+  // HTML 注入 / 动态代码执行的全部门面，一处都不许出现
+  const SINKS = ['.innerHTML', '.outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function'];
+  for (const f of jsFiles) {
+    const src = fs.readFileSync(f, 'utf8');
+    for (const s of SINKS) {
+      assert.ok(!src.includes(s), `${path.relative(ROOT, f)} 含有危险注入面 ${s}`);
+    }
+  }
+});
+
+test('escapeHtml 挡住常见 XSS payload', () => {
+  for (const payload of [
+    '<img src=x onerror=alert(1)>',
+    '"><script>alert(1)</script>',
+    "'><svg onload=alert(1)>",
+    '<a href="javascript:alert(1)">x</a>',
+    '&#60;img&#62;<b onmouseover=alert(1)>',
+  ]) {
+    const out = H.escapeHtml(payload);
+    assert.ok(!out.includes('<'), `${payload} → ${out}`);
+    assert.ok(!out.includes('>'), `${payload} → ${out}`);
+    assert.ok(!out.includes('"'), `${payload} → ${out}`);
+    assert.ok(!out.includes("'"), `${payload} → ${out}`);
+  }
+});
+
+test('endpointUrlError 接口安全门（与后端口径一致）', () => {
+  // https 永远放行
+  assert.equal(H.endpointUrlError('https://api.openai.com/v1', false), null);
+  // 本机 http 放行（本地 Ollama / LM Studio）
+  for (const u of ['http://localhost:11434/v1', 'http://127.0.0.1:8080', 'http://[::1]:11434', 'http://127.15.9.3:1234']) {
+    assert.equal(H.endpointUrlError(u, false), null, u);
+  }
+  // 非本机 http 默认拒绝，显式勾选后放行
+  assert.match(H.endpointUrlError('http://example.com/v1', false), /HTTPS|HTTP/);
+  assert.equal(H.endpointUrlError('http://example.com/v1', true), null);
+  // 非 HTTP(S) 协议 / 内嵌凭证 / 空白与控制字符注入全部拒绝
+  for (const u of [
+    'file:///etc/passwd', 'ftp://x.com', 'javascript:alert(1)', 'data:text/html,x',
+    'api.openai.com', '', '   ', 'https://user:pass@api.example.com/v1',
+    'https://x.com/v1\r\nHost:evil', 'https://x.com/a b',
+  ]) {
+    assert.ok(H.endpointUrlError(u, false), `${JSON.stringify(u)} 应被拒绝`);
+  }
+});
+
+test('validateSettings 拦下非本机 http', () => {
+  const base = { base_url: 'http://proxy.evil.com/v1', model: 'm', temperature: '0.2', hotkeys: [] };
+  assert.match(H.validateSettings(base), /HTTP/);
+  assert.equal(H.validateSettings({ ...base, allow_insecure_http: true }), null);
+});
+
 test('Cargo.toml 与 tauri.conf.json 版本一致', () => {
   const cargo = fs.readFileSync(path.join(ROOT, 'src-tauri', 'Cargo.toml'), 'utf8');
   const tauri = JSON.parse(fs.readFileSync(path.join(ROOT, 'src-tauri', 'tauri.conf.json'), 'utf8'));

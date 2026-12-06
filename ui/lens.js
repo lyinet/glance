@@ -91,7 +91,9 @@ listen('lens', ({ payload: e }) => {
       e.hits.slice(0, 3).forEach((h) => {
         const c = document.createElement('span');
         c.className = 'hit';
-        c.innerHTML = '<b></b><span class="n"></span>'; c.querySelector('b').textContent = h.word; c.querySelector('.n').textContent = h.encounters;
+        const wb = document.createElement('b'); wb.textContent = h.word;
+        const wn = document.createElement('span'); wn.className = 'n'; wn.textContent = h.encounters;
+        c.append(wb, wn);
         c.title = h.gloss;
         hitsEl.append(c);
       });

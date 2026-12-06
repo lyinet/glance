@@ -1095,12 +1095,90 @@ pub struct ImportReport {
     pub history_added: usize,
 }
 
-/// 解析备份文件：坏 JSON / 非 Glance 备份都干净报错，不碰任何现有数据
+/// 备份导入的硬安全上限：原始 JSON ≤20MB、词条 ≤20,000、历史 ≤5,000。
+/// 超限的备份整体拒绝（不动任何现有数据），防恶意/畸形文件撑爆内存或拖垮 UI。
+pub const MAX_BACKUP_BYTES: usize = 20 * 1024 * 1024;
+pub const MAX_IMPORT_ENTRIES: usize = 20_000;
+pub const MAX_IMPORT_HISTORY: usize = 5_000;
+
+/// 导入字段的字符数上限（含末尾省略处理）
+const IMPORT_WORD_MAX: usize = 200;
+const IMPORT_GLOSS_MAX: usize = 500;
+const IMPORT_NOTE_MAX: usize = 500;
+const IMPORT_DEF_MAX: usize = 8_000;
+const IMPORT_SENTENCE_MAX: usize = 220;
+const IMPORT_APP_MAX: usize = 100;
+const IMPORT_SOURCE_MAX: usize = 4_000;
+const IMPORT_RESULT_MAX: usize = 8_000;
+const IMPORT_MODE_MAX: usize = 50;
+
+/// 导入字符串字段安全收敛：剥掉控制字符（保留 \n\t）并按字符数截断，
+/// 恶意/畸形备份里的超长字段不会变成内存炸弹或拖垮 UI。
+fn clamp_text(s: &mut String, max_chars: usize) {
+    if s.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')) {
+        *s = s
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+    }
+    if s.chars().count() > max_chars {
+        *s = s.chars().take(max_chars).collect();
+    }
+}
+
+/// 收敛单条导入词条的全部文本字段与遇见记录
+fn clamp_imported_entry(e: &mut Entry) {
+    clamp_text(&mut e.word, IMPORT_WORD_MAX);
+    clamp_text(&mut e.gloss, IMPORT_GLOSS_MAX);
+    clamp_text(&mut e.note, IMPORT_NOTE_MAX);
+    clamp_text(&mut e.definition, IMPORT_DEF_MAX);
+    e.tags = normalize_tags(&e.tags);
+    e.sightings.truncate(MAX_SIGHTINGS);
+    for s in &mut e.sightings {
+        clamp_text(&mut s.sentence, IMPORT_SENTENCE_MAX);
+        clamp_text(&mut s.app, IMPORT_APP_MAX);
+    }
+}
+
+/// 收敛单条导入历史记录的全部文本字段
+fn clamp_imported_record(r: &mut crate::history::Record) {
+    clamp_text(&mut r.source, IMPORT_SOURCE_MAX);
+    clamp_text(&mut r.result, IMPORT_RESULT_MAX);
+    clamp_text(&mut r.mode, IMPORT_MODE_MAX);
+    clamp_text(&mut r.app, IMPORT_APP_MAX);
+}
+
+/// 解析备份文件：超大文件 / 坏 JSON / 非 Glance 备份 / 超出条目数上限，
+/// 全部干净报错，不碰任何现有数据
 pub fn parse_backup(json: &str) -> Result<BackupBundle, String> {
-    let b: BackupBundle =
+    if json.len() > MAX_BACKUP_BYTES {
+        return Err(format!(
+            "备份文件太大（超过 {} MB），已拒绝导入",
+            MAX_BACKUP_BYTES / 1024 / 1024
+        ));
+    }
+    let mut b: BackupBundle =
         serde_json::from_str(json).map_err(|e| format!("备份文件不是有效的 JSON：{e}"))?;
     if !b.app.is_empty() && b.app != "Glance" {
         return Err("这不是 Glance 的备份文件".to_string());
+    }
+    if b.lexicon.len() > MAX_IMPORT_ENTRIES {
+        return Err(format!(
+            "备份包含 {} 条词条，超过上限 {MAX_IMPORT_ENTRIES}，已拒绝导入",
+            b.lexicon.len()
+        ));
+    }
+    if b.history.len() > MAX_IMPORT_HISTORY {
+        return Err(format!(
+            "备份包含 {} 条历史，超过上限 {MAX_IMPORT_HISTORY}，已拒绝导入",
+            b.history.len()
+        ));
+    }
+    for e in &mut b.lexicon {
+        clamp_imported_entry(e);
+    }
+    for r in &mut b.history {
+        clamp_imported_record(r);
     }
     Ok(b)
 }
@@ -1490,6 +1568,83 @@ mod tests {
         assert!(parse_backup("{\"app\":\"OtherApp\"}").is_err());
         // 空 bundle（旧版只导出词条数组的包外形式）不在这里处理；{} 合法
         assert!(parse_backup("{}").is_ok());
+    }
+
+    // ---------- v0.7.0：备份导入安全边界 ----------
+
+    #[test]
+    fn import_rejects_oversized_backups_cleanly() {
+        // 原始 JSON 超 20MB：直接拒绝
+        let big = format!("{{\"app\":\"Glance\",\"pad\":\"{}\"}}", "x".repeat(MAX_BACKUP_BYTES));
+        let err = parse_backup(&big).unwrap_err();
+        assert!(err.contains("太大"), "{err}");
+        // 词条超 20,000：拒绝
+        let many = (0..=MAX_IMPORT_ENTRIES)
+            .map(|i| format!("{{\"word\":\"w{i}\"}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let err = parse_backup(&format!("{{\"app\":\"Glance\",\"lexicon\":[{many}]}}")).unwrap_err();
+        assert!(err.contains("词条"), "{err}");
+        // 历史超 5,000：拒绝
+        let many = (0..=MAX_IMPORT_HISTORY)
+            .map(|i| format!("{{\"source\":\"s{i}\",\"mode\":\"m\",\"ts\":{i}}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let err = parse_backup(&format!("{{\"app\":\"Glance\",\"history\":[{many}]}}")).unwrap_err();
+        assert!(err.contains("历史"), "{err}");
+        // 恰好在边界内：放行
+        let ok = (0..MAX_IMPORT_ENTRIES)
+            .map(|i| format!("{{\"word\":\"w{i}\"}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(parse_backup(&format!("{{\"app\":\"Glance\",\"lexicon\":[{ok}]}}")).is_ok());
+    }
+
+    #[test]
+    fn import_clamps_hostile_fields() {
+        let mut l = lex();
+        // 巨型字段 / 控制字符 / 超多 sightings / 超长标签：导入时收敛而非 OOM
+        let json = format!(
+            "{{\"app\":\"Glance\",\"lexicon\":[{{\"word\":\"{}\",\"gloss\":\"{}\",\"note\":\"{}\",\"definition\":\"{}\",\"tags\":[\"{}\"],\"sightings\":[{}]}}]}}",
+            "w".repeat(9_999),
+            "g".repeat(9_999),
+            "n\\u0007".repeat(2_000),
+            "d".repeat(100_000),
+            "t".repeat(200),
+            (0..99).map(|i| format!("{{\"sentence\":\"{}\",\"app\":\"{}\",\"ts\":{i}}}", "s".repeat(9_999), "a".repeat(9_999))).collect::<Vec<_>>().join(","),
+        );
+        let b = parse_backup(&json).unwrap();
+        let e = &b.lexicon[0];
+        assert_eq!(e.word.chars().count(), IMPORT_WORD_MAX);
+        assert_eq!(e.gloss.chars().count(), IMPORT_GLOSS_MAX);
+        assert_eq!(e.note.chars().count(), IMPORT_NOTE_MAX);
+        assert_eq!(e.definition.chars().count(), IMPORT_DEF_MAX);
+        assert_eq!(e.tags.len(), 1);
+        assert_eq!(e.tags[0].chars().count(), MAX_TAG_LEN);
+        assert_eq!(e.sightings.len(), MAX_SIGHTINGS);
+        assert_eq!(e.sightings[0].sentence.chars().count(), IMPORT_SENTENCE_MAX);
+        assert_eq!(e.sightings[0].app.chars().count(), IMPORT_APP_MAX);
+        // 控制字符已剥除
+        assert!(!e.note.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\t')));
+        // 导入现有遇见本：状态正常应用且不炸
+        let (added, _) = l.import_entries(b.lexicon, true);
+        assert_eq!(added, 1);
+        assert_eq!(l.entries.len(), 1);
+    }
+
+    #[test]
+    fn import_rejected_backup_never_mutates_state() {
+        let mut l = lex();
+        l.add("alpha", "alpha\nn. 甲", None, "Safari").unwrap();
+        let before = l.list();
+        // 超限备份解析失败 → 根本不会走到 import_entries，遇见本原样
+        let many = (0..=MAX_IMPORT_ENTRIES)
+            .map(|i| format!("{{\"word\":\"w{i}\"}}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(parse_backup(&format!("{{\"app\":\"Glance\",\"lexicon\":[{many}]}}")).is_err());
+        assert_eq!(l.list().len(), before.len());
+        assert_eq!(l.list()[0].word, "alpha");
     }
 
     #[test]

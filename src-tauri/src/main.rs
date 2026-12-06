@@ -254,7 +254,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             }
             Err(e) => {
                 log::error!("翻译失败 mode={mode}: {e}");
-                emit(&app, UiEvent::Error { id, message: e.to_string() });
+                emit(&app, UiEvent::Error { id, message: logging::redact_secrets(&e.to_string()) });
             }
         }
     });
@@ -468,6 +468,12 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
     // 表单编辑的是顶层字段：回写进激活方案，再镜像回来保持一致
     config.commit_active_profile();
     config.sync_active_profile();
+    // 接口地址安全门：所有方案（含未激活的）都要过校验，非本机明文 HTTP
+    // 必须显式勾选「允许非本机 HTTP」才放行
+    for p in &config.profiles {
+        config::validate_endpoint_url(&p.base_url, config.allow_insecure_http)?;
+    }
+    config::validate_endpoint_url(&config.base_url, config.allow_insecure_http)?;
     register_hotkeys(&app, &config)?;
     config.save().map_err(|e| e.to_string())?;
     for p in &config.profiles {
@@ -546,6 +552,7 @@ fn set_pinned(state: State<AppState>, pinned: bool) {
 
 #[tauri::command]
 async fn test_connection(state: State<'_, AppState>, config: Config) -> Result<String, String> {
+    config::validate_endpoint_url(&config.base_url, config.allow_insecure_http)?;
     let t = Instant::now();
     let mut out = String::new();
     let lang = textproc::resolve_target_lang("Hello, world!", &config.target_lang);
@@ -554,7 +561,7 @@ async fn test_connection(state: State<'_, AppState>, config: Config) -> Result<S
         true
     })
     .await
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| logging::redact_secrets(&e.to_string()))?;
     Ok(format!("连接成功 · {} ms · {}", t.elapsed().as_millis(), out.trim()))
 }
 
@@ -928,6 +935,8 @@ fn main() {
         .connect_timeout(std::time::Duration::from_secs(10))
         .timeout(std::time::Duration::from_secs(120))
         .pool_idle_timeout(std::time::Duration::from_secs(90))
+        // 跨域重定向一律拦截：带 Authorization 的请求不许被拐到第三方主机
+        .redirect(translate::safe_redirect_policy())
         .build()
         .expect("http client");
 
@@ -1144,6 +1153,60 @@ mod tests {
             ..Config::default()
         };
         assert!(plan_hotkeys(&cfg).is_err());
+    }
+
+    // ---------- v0.7.0：密钥绝不外泄的回归测试 ----------
+
+    #[test]
+    fn canary_secret_never_leaks_anywhere() {
+        const CANARY: &str = "sk-TEST-LEAK-CANARY-99999";
+        let mut cfg = Config { api_key: CANARY.into(), ..Config::default() };
+        // normalize 用顶层字段造出 "default" 方案，Key 一并带进去
+        cfg.normalize();
+        assert_eq!(cfg.profiles[0].api_key, CANARY);
+
+        // 落盘视图的 config.json：save() 会清空顶层 Key、profiles 的 Key skip_serializing
+        let mut on_disk = cfg.clone();
+        on_disk.normalize();
+        on_disk.sync_active_profile();
+        on_disk.api_key.clear();
+        let disk_json = serde_json::to_string(&on_disk).unwrap();
+        assert!(!disk_json.contains(CANARY), "config.json 泄漏密钥：{disk_json}");
+
+        // 备份文件：strip_secrets 后序列化绝不能含 canary
+        let mut settings = serde_json::to_value(&cfg).unwrap();
+        lexicon::strip_secrets(&mut settings);
+        let bundle = lexicon::BackupBundle {
+            app: "Glance".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            exported_at: 0,
+            lexicon: vec![],
+            history: vec![],
+            settings_safe: settings,
+        };
+        let bundle_json = serde_json::to_string(&bundle).unwrap();
+        assert!(!bundle_json.contains(CANARY), "备份泄漏密钥：{bundle_json}");
+
+        // 脱敏管道：sk- 形态本身就被规则抹掉，注册后更是逐字抹除
+        logging::register_secret(CANARY);
+        for s in [
+            format!("error upstream: {CANARY} tail"),
+            format!("Authorization: Bearer {CANARY}"),
+            format!("token={CANARY}&x=1"),
+            format!("x-api-key: {CANARY}"),
+        ] {
+            let out = logging::redact_secrets(&s);
+            assert!(!out.contains(CANARY), "脱敏漏了：{s} → {out}");
+        }
+
+        // 诊断快照：所有日志行/最近错误都已脱敏，不应出现 canary
+        let d = logging::snapshot();
+        for line in d.lines.iter() {
+            assert!(!line.contains(CANARY), "诊断日志泄漏：{line}");
+        }
+        if let Some(e) = d.last_error.as_deref() {
+            assert!(!e.contains(CANARY), "诊断错误泄漏：{e}");
+        }
     }
 
     #[test]

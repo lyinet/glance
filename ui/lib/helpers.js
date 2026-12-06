@@ -154,9 +154,10 @@
     try {
       const u = String(url || '').trim();
       const h = new URL(u.includes('://') ? u : `http://${u}`).hostname;
-      return h === 'localhost' || h.endsWith('.localhost')
-        || h === '::1' || h === '[::1]'
-        || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h);
+      if (h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '[::1]') return true;
+      // 127.0.0.0/8 整段 loopback：每个八位组都必须 ≤255
+      const m = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+      return !!m && m.slice(1).every((o) => +o <= 255);
     } catch {
       return false;
     }
@@ -309,6 +310,29 @@
     }
   }
 
+  // 接口地址严格校验（与后端 validate_endpoint_url 口径一致）：
+  // 空串/控制字符/空白/内嵌凭证/非 HTTP(S) 拒绝；https 放行；
+  // 非本机 http 仅在显式勾选 allowInsecureHttp 时放行。返回错误文案或 null。
+  function endpointUrlError(url, allowInsecureHttp) {
+    const u = String(url || '').trim();
+    if (!u) return '接口地址不能为空';
+    if (/[\x00-\x1F\x7F]/.test(String(url))) return '接口地址里不能包含控制字符或换行';
+    if (/\s/.test(u)) return '接口地址里不能包含空格';
+    let p;
+    try {
+      p = new URL(u);
+    } catch {
+      return '接口地址需要以 http:// 或 https:// 开头的完整网址';
+    }
+    if (p.protocol !== 'http:' && p.protocol !== 'https:') return '接口地址只支持 http:// 或 https://';
+    if (!p.hostname) return '接口地址缺少主机名';
+    if (p.username || p.password) return '接口地址里不能包含用户名或密码（user:pass@host）';
+    if (p.protocol === 'http:' && !allowInsecureHttp && !isLocalEndpoint(u)) {
+      return '明文 HTTP 会暴露 API Key，请改用 HTTPS 或勾选「允许非本机 HTTP」';
+    }
+    return null;
+  }
+
   const isValidModel = (m) => { const v = String(m || '').trim(); return !!v && !/\s/.test(v); };
 
   // 快捷键：必须是 Mod+Key 形式，分隔符两侧不允许空段，段内不允许空格
@@ -324,7 +348,8 @@
 
   // 返回错误文案；通过则返回 null。快捷键留空合法（等于不注册）
   function validateSettings(f) {
-    if (!isValidEndpoint(f.base_url)) return '接口地址看起来不太对：需要以 http:// 或 https:// 开头的网址';
+    const ep = endpointUrlError(f.base_url, !!f.allow_insecure_http);
+    if (ep) return ep;
     if (!isValidModel(f.model)) return '模型名不能为空，也不能包含空格';
     const t = String(f.temperature ?? '').trim();
     if (t !== '') {
@@ -348,7 +373,7 @@
     clamp, parseNumber, parseTemperature, escapeHtml, joinStatus,
     WORD_RE, wordTokens, lemmas, isKnownWord, sentenceAt, wordRangeIn, cloze,
     ago, todayStr,
-    isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, validateSettings,
+    isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, validateSettings, endpointUrlError,
     OCR_LANGUAGE_CODES, TARGET_LANGUAGE_CODES,
     isValidOcrLanguage, isValidTargetLang, normalizeOcrLanguages, normalizeTargetLang,
     PROFILE_PRESETS, TRANSLATION_STYLES, isValidTranslationStyle, normalizeTranslationStyle,

@@ -42,6 +42,14 @@ let backState = null;     // 点词查询前的整句结果，用于「返回整
 
 const MODE_LABEL = { translate: '翻译', dict: '词典', explain: '讲讲' };
 
+// 安全 DOM 构造：替代 innerHTML，所有文本走 textContent，杜绝注入面
+function elem(tag, cls, text) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+}
+
 // ---------- 遇见本词形匹配（与后端一致，实现在 lib/helpers.js） ----------
 const isKnown = (w) => isKnownWord(w, known);
 const refreshKnown = () => invoke('lexicon_words').then((w) => { known = new Set(w); renderSource(); });
@@ -116,9 +124,11 @@ function renderHits(hits) {
     c.className = 'hit' + (h.encounters >= 3 ? ' hot' : '');
     c.style.animationDelay = i * 50 + 'ms';
     c.title = `第 ${h.encounters} 次遇见`;
-    c.innerHTML = `<b></b><small></small><span class="n">${h.encounters}</span>`;
-    c.querySelector('b').textContent = h.word;
-    c.querySelector('small').textContent = h.gloss;
+    c.append(
+      elem('b', '', h.word),
+      elem('small', '', h.gloss),
+      elem('span', 'n', h.encounters),
+    );
     if (h.echoed) { c.classList.add('echoed'); c.title += ' · 顺便复习了一次'; }
     c.onclick = () => lookupWord(h.word, sentenceAt(sourceText, sourceText.toLowerCase().indexOf(h.word)));
     chips.append(c);
@@ -155,7 +165,12 @@ listen('glance', ({ payload: e }) => {
     case 'collected':
       if (e.id !== current) return;
       known.add(e.word); renderSource();
-      el.collected.innerHTML = e.isNew ? '已收进遇见本' : `第 <b>${escapeHtml(e.encounters)}</b> 次遇见`;
+      el.collected.textContent = '';
+      if (e.isNew) {
+        el.collected.textContent = '已收进遇见本';
+      } else {
+        el.collected.append('第 ', elem('b', '', e.encounters), ' 次遇见');
+      }
       el.collected.classList.toggle('hot', !e.isNew && e.encounters >= 3);
       el.collected.hidden = false;
       break;
@@ -366,10 +381,11 @@ function renderHistory() {
   for (const h of list) {
     const item = document.createElement('div');
     item.className = 'lex-item hist-item';
-    item.innerHTML = '<div class="src"></div><div class="res"></div><div class="meta"></div>';
-    item.querySelector('.src').textContent = h.source;
-    item.querySelector('.res').textContent = h.result;
-    item.querySelector('.meta').textContent = joinStatus(MODE_LABEL[h.mode] || h.mode, h.app, ago(h.ts));
+    item.append(
+      elem('div', 'src', h.source),
+      elem('div', 'res', h.result),
+      elem('div', 'meta', joinStatus(MODE_LABEL[h.mode] || h.mode, h.app, ago(h.ts))),
+    );
     item.onclick = () => item.classList.toggle('open');
     item.ondblclick = () => { showView('main'); resetResult(); setSource(h.source, h.app); setMode(h.mode === 'subtitle' ? 'translate' : h.mode);
       el.tr.textContent = h.result; el.copy.disabled = false; el.explain.disabled = false; el.status.textContent = ago(h.ts); };
@@ -406,31 +422,51 @@ function renderLexicon() {
   const archived = lexEntries.filter((e) => e.archived).length;
   const weekAgo = Date.now() / 1000 - 7 * 86400;
   const week = lexEntries.filter((e) => e.last_seen >= weekAgo).length;
-  el.lexStats.innerHTML = total
-    ? `<b>${total}</b> 个词 · 本周遇见 <b>${week}</b> 个 · <b>${friends}</b> 个老朋友（遇见 ≥3 次）` +
-      (starred ? ` · <b>${starred}</b> 星标` : '') + (archived ? ` · <b>${archived}</b> 已归档` : '')
-    : '';
+  el.lexStats.textContent = '';
+  if (total) {
+    const seg = (num, label) => el.lexStats.append(elem('b', '', num), label);
+    seg(total, ' 个词 · 本周遇见 ');
+    seg(week, ' 个 · ');
+    seg(friends, ' 个老朋友（遇见 ≥3 次）');
+    if (starred) { el.lexStats.append(' · '); seg(starred, ' 星标'); }
+    if (archived) { el.lexStats.append(' · '); seg(archived, ' 已归档'); }
+  }
   el.lexEmpty.hidden = total > 0;
   el.lexList.textContent = '';
   for (const e of list) {
     const item = document.createElement('div');
     item.className = 'lex-item' + (e.archived ? ' archived' : '');
     item.dataset.word = e.word;
-    item.innerHTML = `<div class="row1"><span class="star"></span><span class="word"></span><span class="gloss"></span><span class="count"></span></div>
-      <div class="tagrow"></div><div class="ctx"></div><div class="def"></div><div class="sightings"></div>
-      <div class="edit">
-        <label>释义<input class="e-gloss" maxlength="60" spellcheck="false" /></label>
-        <label>笔记<textarea class="e-note" rows="2" maxlength="500" placeholder="你的助记、联想……"></textarea></label>
-        <label>标签<input class="e-tags" placeholder="逗号分隔，最多 10 个" spellcheck="false" /></label>
-        <div class="edit-actions">
-          <button class="e-star ghost">星标</button>
-          <button class="e-arch ghost">归档</button>
-          <button class="e-del ghost">删除</button>
-          <span class="spacer"></span>
-          <button class="e-save ghost primary">保存</button>
-        </div>
-      </div>
-      <button class="del" title="移出遇见本">✕</button>`;
+    // 词条卡片结构（等价原 innerHTML 模板）：全部用 DOM 构造，杜绝注入面
+    {
+      const row1 = elem('div', 'row1');
+      row1.append(elem('span', 'star'), elem('span', 'word'), elem('span', 'gloss'), elem('span', 'count'));
+      const edit = elem('div', 'edit');
+      const glossLabel = document.createElement('label');
+      const eGloss = elem('input', 'e-gloss');
+      eGloss.maxLength = 60; eGloss.spellcheck = false;
+      glossLabel.append('释义', eGloss);
+      const noteLabel = document.createElement('label');
+      const eNote = document.createElement('textarea');
+      eNote.className = 'e-note'; eNote.rows = 2; eNote.maxLength = 500; eNote.placeholder = '你的助记、联想……';
+      noteLabel.append('笔记', eNote);
+      const tagsLabel = document.createElement('label');
+      const eTags = elem('input', 'e-tags');
+      eTags.placeholder = '逗号分隔，最多 10 个'; eTags.spellcheck = false;
+      tagsLabel.append('标签', eTags);
+      const actions = elem('div', 'edit-actions');
+      actions.append(
+        elem('button', 'e-star ghost', '星标'),
+        elem('button', 'e-arch ghost', '归档'),
+        elem('button', 'e-del ghost', '删除'),
+        elem('span', 'spacer'),
+        elem('button', 'e-save ghost primary', '保存'),
+      );
+      edit.append(glossLabel, noteLabel, tagsLabel, actions);
+      const del = elem('button', 'del', '✕');
+      del.title = '移出遇见本';
+      item.append(row1, elem('div', 'tagrow'), elem('div', 'ctx'), elem('div', 'def'), elem('div', 'sightings'), edit, del);
+    }
     const starEl = item.querySelector('.star');
     const syncFlags = () => {
       starEl.textContent = e.starred ? '★' : '';
@@ -531,7 +567,9 @@ function setDue(n) {
   const b = $('#due-badge');
   b.hidden = !n; b.textContent = n > 99 ? '99+' : String(n);
   const banner = $('#due-banner');
-  banner.hidden = !n; banner.innerHTML = `<b>${n}</b> 个词在等你回响 · 约 ${Math.max(1, Math.round(n * 0.15))} 分钟`;
+  banner.hidden = !n;
+  banner.textContent = '';
+  banner.append(elem('b', '', n), ` 个词在等你回响 · 约 ${Math.max(1, Math.round(n * 0.15))} 分钟`);
   $('#lex-review').textContent = n ? `回响 ${n}` : '回响';
 }
 $('#due-banner').onclick = () => openReview();
@@ -596,8 +634,7 @@ function renderPrompt() {
     $('#rv-pos').textContent = `${rvSightIdx + 1}/${rvSights.length}`;
   } else {
     // 没有可挖空的句子：看词想意思
-    prompt.innerHTML = '<b></b><span class="hint">它是什么意思？</span>';
-    prompt.querySelector('b').textContent = rvCur.word;
+    prompt.append(elem('b', '', rvCur.word), elem('span', 'hint', '它是什么意思？'));
     $('#rv-where').textContent = `${ago(rvCur.added)}查过 · 共遇见 ${rvCur.encounters} 次`;
     nav.hidden = true;
   }
@@ -613,9 +650,26 @@ function nextCard() {
     done.hidden = false;
     const n = rvStats.ok + rvStats.miss;
     const pct = n ? Math.round(rvStats.ok * 100 / n) : 0;
-    done.innerHTML = n
-      ? `<p class="big">${pct}<small>%</small></p><p>这一轮回响完成</p><p class="sub">记得 ${rvStats.ok} 个 · 再练 ${rvStats.miss} 个<br/>今日 ${rvEcho.today_reviewed}/${rvEcho.daily_goal} · 连续 ${rvEcho.current_streak} 天</p>`
-      : `<p class="big">0</p><p>现在没有要回响的词</p><p class="sub">新词先等 1 天再回来，之后按「忘了 / 模糊 / 记得 / 很简单」排下次见面。<br/>在屏幕上真实遇见它们，也算一次复习。</p>`;
+    done.textContent = '';
+    if (n) {
+      const big = elem('p', 'big');
+      big.append(String(pct), elem('small', '', '%'));
+      const sub = elem('p', 'sub');
+      sub.append(
+        `记得 ${rvStats.ok} 个 · 再练 ${rvStats.miss} 个`,
+        document.createElement('br'),
+        `今日 ${rvEcho.today_reviewed}/${rvEcho.daily_goal} · 连续 ${rvEcho.current_streak} 天`,
+      );
+      done.append(big, elem('p', '', '这一轮回响完成'), sub);
+    } else {
+      const sub = elem('p', 'sub');
+      sub.append(
+        '新词先等 1 天再回来，之后按「忘了 / 模糊 / 记得 / 很简单」排下次见面。',
+        document.createElement('br'),
+        '在屏幕上真实遇见它们，也算一次复习。',
+      );
+      done.append(elem('p', 'big', '0'), elem('p', '', '现在没有要回响的词'), sub);
+    }
     return;
   }
   done.hidden = true;
@@ -1062,6 +1116,7 @@ function readForm() {
     extra_prompt: f.extra_prompt.value,
     lens_interval_ms: parseInt(f.lens_interval_ms.value, 10) || 700,
     launch_at_login: f.launch_at_login.checked,
+    allow_insecure_http: f.allow_insecure_http.checked,
   };
 }
 

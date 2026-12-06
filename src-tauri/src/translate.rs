@@ -112,6 +112,34 @@ pub fn is_retryable_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500 | 502 | 503 | 504)
 }
 
+/// 两个 URL 是否同源：scheme、host、端口全部一致才算。
+/// 显式端口与协议默认端口等价（https://x.com == https://x.com:443）。
+pub fn is_same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str().zip(b.host_str()).map(|(x, y)| x.eq_ignore_ascii_case(y)).unwrap_or(false)
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// 翻译/测连 HTTP 客户端的重定向策略：
+/// - 任何改变 origin（scheme/host/port）的跳转一律拒绝——不可信或被劫持的中转站
+///   不能把带着 `Authorization: Bearer <key>` 的请求拐到第三方域名
+/// - 同源跳转最多跟 3 跳，跳数再多按死循环处理
+pub fn safe_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt
+            .previous()
+            .iter()
+            .any(|prev| !is_same_origin(prev, attempt.url()))
+        {
+            attempt.error("已拦截跨域重定向：为防止 API Key 泄露，不允许跳转到其它主机")
+        } else if attempt.previous().len() >= 3 {
+            attempt.error("重定向次数过多（同源最多 3 跳）")
+        } else {
+            attempt.follow()
+        }
+    })
+}
+
 /// 重试前等待的毫秒数：有数字型 Retry-After 头就用它（上限 5 秒），
 /// 否则指数退避——第 1 次重试 400ms，之后 1200ms。
 pub fn parse_retry_after_ms(header_val: Option<&str>, attempt: usize) -> u64 {
@@ -219,6 +247,9 @@ pub async fn stream(
     if api_key.is_empty() && !is_local_endpoint(&cfg.base_url) {
         anyhow::bail!("还没有设置 API Key，点右上角 ⚙ 打开设置");
     }
+    // 接口地址安全门：非 HTTP(S)、内嵌凭证、未授权的非本机明文 HTTP 一律拒绝
+    crate::config::validate_endpoint_url(&cfg.base_url, cfg.allow_insecure_http)
+        .map_err(|e| anyhow::anyhow!(crate::logging::redact_secrets(&e)))?;
     let temperature = match mode {
         Mode::Explain => cfg.temperature.max(0.5),
         _ => cfg.temperature,
@@ -330,7 +361,7 @@ fn check_error(v: &serde_json::Value) -> anyhow::Result<()> {
                 .or_else(|| err.as_str())
                 .map(str::to_string)
                 .unwrap_or_else(|| err.to_string());
-            anyhow::bail!("接口错误: {msg}");
+            anyhow::bail!("接口错误: {}", crate::logging::redact_secrets(&msg));
         }
     }
     Ok(())
@@ -657,6 +688,86 @@ mod tests {
         // 空白补充指令不追加
         let cfg2 = Config { custom_prompt: "   ".into(), ..Config::default() };
         assert!(!system_prompt(&cfg2, &Mode::Translate, "zh-CN").contains("Custom instructions"));
+    }
+
+    // ---------- v0.7.0：重定向跨域拦截 ----------
+
+    #[test]
+    fn same_origin_rules() {
+        let u = |s: &str| reqwest::Url::parse(s).unwrap();
+        // 完全同源（含默认端口等价、路径不同）放行
+        assert!(is_same_origin(&u("https://a.com/v1"), &u("https://a.com/v2")));
+        assert!(is_same_origin(&u("https://a.com"), &u("https://a.com:443/x")));
+        assert!(is_same_origin(&u("http://localhost:11434/v1"), &u("http://localhost:11434/v2")));
+        assert!(is_same_origin(&u("https://A.com/v1"), &u("https://a.com/v2")));
+        // scheme 降级（https → http）拦截
+        assert!(!is_same_origin(&u("https://a.com/v1"), &u("http://a.com/v1")));
+        // 换主机 / 子域 / 端口全拦
+        assert!(!is_same_origin(&u("https://a.com/v1"), &u("https://b.com/v1")));
+        assert!(!is_same_origin(&u("https://a.com/v1"), &u("https://sub.a.com/v1")));
+        assert!(!is_same_origin(&u("https://a.com:8443/v1"), &u("https://a.com:9443/v1")));
+        assert!(!is_same_origin(&u("http://a.com/v1"), &u("http://a.com:8080/v1")));
+    }
+
+    // ---------- v0.7.0：对抗性 SSE fuzz ----------
+
+    #[test]
+    fn sse_fuzz_never_panics() {
+        // 确定性伪随机字节流：随机二进制 / 半截 UTF-8 都不能炸
+        let mut rng = 0x9E3779B97F4A7C15u64;
+        let mut next = move || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+        for _ in 0..300 {
+            let len = (next() % 512) as usize;
+            let chunk: Vec<u8> = (0..len).map(|_| (next() % 256) as u8).collect();
+            let mut p = SseParser::new();
+            let _ = p.feed(&chunk, &mut |_| true);
+            let _ = p.finish(&mut |_| true);
+        }
+        // 超大垃圾行 / 空行洪水 / 深嵌套 JSON / 异常 error 形态：不 panic、不挂起
+        let huge_garbage = format!("data: {}\n", "x".repeat(2_000_000)).into_bytes();
+        let empty_flood = vec![b'\n'; 200_000];
+        let deep_json = format!("data: {}\n", "[".repeat(10_000)).into_bytes();
+        let cases: Vec<Vec<u8>> = vec![
+            huge_garbage,
+            empty_flood,
+            deep_json,
+            b"data: {\"error\": 123}\ndata: [DONE]\n".to_vec(),
+            b"data: {\"error\": null, \"choices\": []}\n".to_vec(),
+            b"data: {\"error\": false}\n".to_vec(),
+            b"data: \x00\x01\x02\xfe\xff\n".to_vec(),
+            b"data: [DONE".to_vec(),            // 没换行没收尾
+            b"data: \"unclosed\n".to_vec(),     // 非法 JSON
+            format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{}\"}}}}]}}\n", "漢".repeat(50_000)).into_bytes(),
+        ];
+        for c in cases {
+            let mut p = SseParser::new();
+            let mut out = String::new();
+            let _ = p.feed(&c, &mut |d| {
+                out.push_str(d);
+                true
+            });
+            let _ = p.finish(&mut |d| {
+                out.push_str(d);
+                true
+            });
+        }
+    }
+
+    #[test]
+    fn sse_error_weird_shapes_bail_or_pass() {
+        // error: 数字 → 报错（带脱敏后的文本）
+        let err = run(&[b"data: {\"error\": 123}\n"]).unwrap_err();
+        assert!(err.contains("123"), "{err}");
+        // error: null → 不算错
+        assert!(run(&[b"data: {\"error\": null}\n"]).is_ok());
+        // error: 数组/布尔 → 走 to_string 兜底也不 panic
+        let _ = run(&[b"data: {\"error\": [1,2,3]}\n"]);
+        let _ = run(&[b"data: {\"error\": true}\n"]);
     }
 
     #[test]

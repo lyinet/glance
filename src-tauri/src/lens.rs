@@ -679,7 +679,7 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
             }
             Err(e) => {
                 log::error!("字幕镜翻译失败: {e}");
-                emit(&app, LensEvent::Error { message: e.to_string() });
+                emit(&app, LensEvent::Error { message: logging::redact_secrets(&e.to_string()) });
             }
         }
     });

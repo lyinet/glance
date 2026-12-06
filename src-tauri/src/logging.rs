@@ -277,11 +277,14 @@ fn utc_iso(sec: u64) -> String {
 
 // ---------------- 密钥脱敏 ----------------
 
-/// 对一行日志做脱敏：Bearer / Authorization 头 / sk- 密钥 / api_key 字段 / 已注册密钥
+/// 对一行日志做脱敏：Bearer / Authorization 头（大小写不敏感）/ sk- 密钥 /
+/// api_key、x-api-key、token、secret、password 字段值 / 已注册密钥
 pub fn redact_secrets(input: &str) -> String {
     let mut s = redact_authorization(input);
     s = redact_bearer(&s);
-    s = redact_api_key(&s);
+    for key in ["api_key", "apikey", "x-api-key", "x_api_key", "token", "secret", "password"] {
+        s = redact_kv(&s, key);
+    }
     s = redact_sk(&s);
     for secret in SECRETS.lock().iter() {
         if s.contains(secret.as_str()) {
@@ -311,9 +314,9 @@ fn redact_authorization(input: &str) -> String {
     let mut rest = input;
     while let Some(i) = find_ascii_ci(rest, KEY, 0) {
         let after = i + KEY.len();
-        // 「authorization」与冒号之间只允许空白，否则不是 header
+        // 「authorization」与分隔符（: 或 =）之间只允许空白，否则不是 header/字段
         let tail = &rest[after..];
-        let Some(colon) = tail.find(':') else {
+        let Some(colon) = tail.find([':', '=']) else {
             out.push_str(&rest[..after]);
             rest = &rest[after..];
             continue;
@@ -364,13 +367,13 @@ fn redact_bearer(input: &str) -> String {
     out
 }
 
-/// `api_key=...`、`"api_key": "..."`、`api_key: ...` → 值替换为 [REDACTED]
-fn redact_api_key(input: &str) -> String {
-    const KEY: &str = "api_key";
+/// `key=...`、`"key": "..."`、`key: ...` → 值替换为 [REDACTED]
+/// 用于 api_key / apikey / x-api-key / token / secret / password 等字段名。
+fn redact_kv(input: &str, key: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(i) = find_ascii_ci(rest, KEY, 0) {
-        let after = i + KEY.len();
+    while let Some(i) = find_ascii_ci(rest, key, 0) {
+        let after = i + key.len();
         let tail = &rest[after..];
         let b = tail.as_bytes();
         let mut j = 0;
@@ -494,6 +497,44 @@ mod tests {
             "risky business, task-master",
         ] {
             assert_eq!(redact_secrets(s), s, "{s}");
+        }
+    }
+
+    #[test]
+    fn redacts_new_secret_field_shapes() {
+        // x-api-key 头（任意大小写）
+        assert_eq!(redact_secrets("x-api-key: abc123def456"), "x-api-key: [REDACTED]");
+        assert_eq!(
+            redact_secrets(r#"{"X-Api-Key": "abc123def456"}"#),
+            r#"{"X-Api-Key": "[REDACTED]"}"#
+        );
+        // token= / secret= 查询参数与 JSON 字段
+        assert_eq!(
+            redact_secrets("https://x.com?token=abc123def456&p=1"),
+            "https://x.com?token=[REDACTED]&p=1"
+        );
+        assert_eq!(
+            redact_secrets(r#"{"secret": "abc123def456"}"#),
+            r#"{"secret": "[REDACTED]"}"#
+        );
+        assert_eq!(
+            redact_secrets("secret=abc123def456 token=abc123def456"),
+            "secret=[REDACTED] token=[REDACTED]"
+        );
+        // 误伤保护： secretary/tokenizer 这类单词不是字段
+        assert_eq!(redact_secrets("secretary said hi"), "secretary said hi");
+    }
+
+    #[test]
+    fn redacts_authorization_any_case_and_separators() {
+        for s in [
+            "AUTHORIZATION: Bearer abc123def456",
+            "authorization: Bearer abc123def456",
+            "Authorization=Bearer abc123def456",
+        ] {
+            let out = redact_secrets(s);
+            assert!(out.contains("[REDACTED]"), "{s} → {out}");
+            assert!(!out.contains("abc123def456"), "{s} → {out}");
         }
     }
 

@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.7.0
+
+### 安全加固
+
+- **接口地址严格校验与 HTTPS 强制**：新增 `validate_endpoint_url` 安全门——拒绝空地址、控制字符/CRLF 注入、内嵌凭证（`user:pass@host`）与非 HTTP(S) 协议（`file://`、`javascript:`、`data:` 等）；`https://` 一律放行，`http://` 仅允许本机端点（localhost / 127.x / ::1，本地 Ollama、LM Studio 开箱即用），非本机明文 HTTP 必须在设置中显式勾选「允许非本机 HTTP 接口（不推荐）」。`save_config`、`test_connection` 与翻译请求发起前统一校验，前后端口径一致。
+- **跨域重定向隔离**：翻译/测连 HTTP 客户端启用自定义重定向策略——任何改变 origin（scheme/host/port）的跳转一律拒绝，同源跳转最多 3 跳，带 `Authorization: Bearer <key>` 的请求不可能被恶意中转站拐到第三方域名。
+- **零 innerHTML 结构性 XSS 消除**：全部 `ui/**/*.js` 文件清剿 `.innerHTML` / `.outerHTML` / `insertAdjacentHTML` / `eval` / `new Function`，改用 `createElement` + `textContent` 安全构造 DOM，单词胶囊、遇见高亮、回响挖空卡外观与交互完全保留；新增 Node 静态门禁测试，扫描全部 UI 脚本断言零注入面。
+- **备份导入安全边界**：`import_backup` 新增硬上限——原始 JSON ≤20MB、词条 ≤20,000、历史 ≤5,000；导入字段（word/gloss/note/tags/sightings）剥控制字符并按字符数截断，恶意备份无法 OOM 或拖垮 UI，超限备份整体拒绝、不碰现有数据。
+- **日志脱敏扩充**：`redact_secrets` 新增 `x-api-key` 头、`token=`、`secret=`、`password=` 字段与任意大小写 `Authorization` 值的识别；翻译链路返回给前端的所有错误字符串统一过脱敏。
+
+### 其他
+
+- 新增 Rust 单测（接口校验全规则、同源判定、对抗性 SSE fuzz——随机二进制/半截 UTF-8/巨型垃圾行/深嵌套 JSON/异常 error 形态不 panic、密钥金丝雀零泄漏、导入边界与字段收敛）与 Node 单测（注入面静态扫描、XSS payload 逃逸、端点校验镜像口径）。
+
 ## v0.6.4
 
 ### 新增
