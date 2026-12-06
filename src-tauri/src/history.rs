@@ -58,6 +58,35 @@ impl History {
         self.items.clear();
         self.save();
     }
+
+    /// 数据文件路径（导入备份前给现有数据留档用）
+    pub fn file_path(&self) -> PathBuf {
+        self.path.clone()
+    }
+
+    /// 备份恢复：merge=true 按 (source, mode, ts) 去重并入，false 整体替换。
+    /// 合并后按时间倒序截到容量上限，返回新增条数。
+    pub fn import_records(&mut self, items: Vec<Record>, merge: bool) -> usize {
+        if !merge {
+            self.items.clear();
+        }
+        let mut seen: std::collections::HashSet<(String, String, u64)> = self
+            .items
+            .iter()
+            .map(|r| (r.source.clone(), r.mode.clone(), r.ts))
+            .collect();
+        let mut added = 0usize;
+        for r in items {
+            if seen.insert((r.source.clone(), r.mode.clone(), r.ts)) {
+                self.items.push_back(r);
+                added += 1;
+            }
+        }
+        self.items.make_contiguous().sort_by_key(|r| std::cmp::Reverse(r.ts));
+        self.items.truncate(CAP);
+        self.save();
+        added
+    }
 }
 
 #[cfg(test)]
@@ -153,6 +182,26 @@ mod tests {
         assert_eq!(items[0].result, "译:beta");
         assert_eq!(items[1].source, "alpha");
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn import_records_merge_dedupes_and_replace_overwrites() {
+        let mut h = mem_history();
+        h.push(rec("hello", "translate", 1));
+        h.push(rec("world", "translate", 2));
+        // 合并：完全相同的记录去重，新的进来并按 ts 倒序
+        let added = h.import_records(vec![rec("hello", "translate", 1), rec("new", "dict", 9)], true);
+        assert_eq!(added, 1);
+        let items = h.list();
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].source, "new");
+        assert_eq!(items[0].ts, 9);
+        // 替换：整体覆盖
+        let added = h.import_records(vec![rec("only", "dict", 5)], false);
+        assert_eq!(added, 1);
+        assert_eq!(h.list().len(), 1);
+        assert_eq!(h.list()[0].source, "only");
+        let _ = std::fs::remove_file(&h.path);
     }
 
     #[test]

@@ -227,6 +227,36 @@ button.solid:hover { filter: brightness(1.15); }
 .hist-item.open .res { display: block; white-space: pre-wrap; }
 .hist-item .meta { font-size: 12px; color: var(--fg-3); margin-top: 3px; }
 
+/* ---------- 遇见本 v2：筛选 / 排序 / 数据操作 ---------- */
+.lex-bar { display: flex; align-items: center; gap: 6px; padding: 0 4px 6px; }
+.fpills { display: flex; gap: 4px; flex: 1; min-width: 0; flex-wrap: wrap; }
+.fpill { height: 24px; padding: 0 10px; border-radius: 12px; font-size: 12px; color: var(--fg-2); background: var(--chip); transition: background .12s, color .12s; }
+.fpill:hover { background: var(--chip-2); color: var(--fg); }
+.fpill.on { background: var(--ink); color: var(--on-ink); font-weight: 600; }
+.lex-bar select { width: auto; height: 24px; padding: 0 22px 0 10px; border-radius: 12px; font-size: 12px; color: var(--fg-2);
+  background-position: calc(100% - 14px) 55%, calc(100% - 8px) 55%; }
+.lex-data { display: flex; gap: 4px; padding: 0 4px 6px; flex-wrap: wrap; }
+.lex-data .ghost { height: 24px; padding: 0 10px; font-size: 12px; }
+.restore-bar { display: flex; align-items: center; gap: 6px; padding: 4px 4px 8px; font-size: 12px; color: var(--fg-2); animation: fadein .2s ease; }
+.restore-bar .ghost { height: 24px; padding: 0 10px; font-size: 12px; }
+
+/* 词条：星标 / 归档 / 标签 / 行内编辑 */
+.lex-item .star { display: none; color: var(--hot); font-size: 13px; flex: none; }
+.lex-item .star.on { display: inline; }
+.lex-item.archived .word, .lex-item.archived .gloss, .lex-item.archived .ctx { opacity: .55; }
+.lex-item .tagrow { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.lex-item .tagrow:empty { display: none; }
+.tagchip { font-size: 11px; padding: 0 8px; height: 18px; line-height: 18px; border-radius: 9px; background: var(--chip-2); color: var(--fg-2); cursor: pointer; }
+.tagchip:hover { color: var(--fg); }
+.tagchip.arch { background: var(--line); color: var(--fg-3); cursor: default; }
+.lex-item .edit { display: none; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.lex-item.open .edit { display: block; }
+.lex-item .edit label { display: block; font-size: 12px; color: var(--fg-3); margin-bottom: 6px; }
+.lex-item .edit label > input, .lex-item .edit label > textarea { margin-top: 3px; font-size: 13px; }
+.lex-item .edit textarea { resize: vertical; }
+.lex-item .edit-actions { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+.lex-item .edit-actions .ghost.warn:hover { color: var(--danger); }
+
 /* ---------- 回响 ---------- */
 .review, .report { padding: 4px 18px 16px; gap: 12px; }
 .rv-top { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--fg-3); padding: 0 4px; }

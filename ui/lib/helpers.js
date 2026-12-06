@@ -190,6 +190,54 @@
     return i < 0 ? LENS_OPACITY_STEPS[0] : LENS_OPACITY_STEPS[(i + 1) % LENS_OPACITY_STEPS.length];
   }
 
+  // ---------- 遇见本 v2：筛选 / 排序 / 标签（与后端 lexicon.rs 口径一致） ----------
+  const TAG_MAX_COUNT = 10;
+  const TAG_MAX_LEN = 24;
+
+  // 「逗号分隔」输入 → 规范化标签数组：trim、小写、去重（保序）、≤24 字符、≤10 个
+  function parseTagsInput(s) {
+    const out = [];
+    for (const raw of String(s || '').split(/[,，、;；]/)) {
+      const t = raw.trim().toLowerCase().slice(0, TAG_MAX_LEN);
+      if (t && !out.includes(t)) out.push(t);
+      if (out.length >= TAG_MAX_COUNT) break;
+    }
+    return out;
+  }
+
+  // 遇见本里出现过的全部标签（排序后的去重清单，喂给标签筛选下拉）
+  const lexiconAllTags = (entries) =>
+    [...new Set(entries.flatMap((e) => e.tags || []))].sort((a, b) => a.localeCompare(b));
+
+  // 词条过滤：filter = all | starred | due | archived；tag 精确匹配；
+  // query 搜 word/gloss/definition/note/tags
+  function lexiconFilterEntries(entries, { query = '', filter = 'all', tag = '', now = Date.now() / 1000 } = {}) {
+    const q = String(query || '').trim().toLowerCase();
+    return entries.filter((e) => {
+      if (filter === 'starred' && !e.starred) return false;
+      if (filter === 'due' && (e.archived || e.stage >= 8 || e.due > now)) return false;
+      if (filter === 'archived' && !e.archived) return false;
+      if (tag && !(e.tags || []).includes(tag)) return false;
+      if (!q) return true;
+      return (
+        (e.word || '').includes(q) ||
+        (e.gloss || '').includes(q) ||
+        (e.definition || '').toLowerCase().includes(q) ||
+        (e.note || '').toLowerCase().includes(q) ||
+        (e.tags || []).some((t) => t.includes(q))
+      );
+    });
+  }
+
+  // 排序：recent 最近遇见 / frequent 遇见最多 / alpha 字母序（不改原数组）
+  function lexiconSortEntries(entries, sort) {
+    const list = entries.slice();
+    if (sort === 'frequent') list.sort((a, b) => b.encounters - a.encounters || b.last_seen - a.last_seen);
+    else if (sort === 'alpha') list.sort((a, b) => (a.word || '').localeCompare(b.word || ''));
+    else list.sort((a, b) => b.last_seen - a.last_seen);
+    return list;
+  }
+
   // ---------- 设置校验（与后端口径一致，出错时给中文提示） ----------
   function isValidEndpoint(url) {
     const u = String(url || '').trim();
@@ -248,6 +296,8 @@
     isLocalEndpoint, needsApiKey, CUSTOM_PROMPT_MAX, sanitizeCustomPrompt, newProfileId,
     LENS_FONT_SIZE, LENS_INTERVAL, LENS_OPACITY, LENS_OPACITY_STEPS,
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
+    TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
+    lexiconFilterEntries, lexiconSortEntries,
   };
   root.GlanceHelpers = GlanceHelpers;
   if (typeof module !== 'undefined' && module.exports) module.exports = GlanceHelpers;

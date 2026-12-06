@@ -534,6 +534,8 @@ fn copy(text: String) -> Result<(), String> {
 fn hide_window(app: AppHandle, state: State<AppState>) {
     // 收起窗口时取消还在流的翻译，免得后台白烧 token
     state.generation.fetch_add(1, Ordering::SeqCst);
+    // 顺手把 scan 攒下的遇见落盘（节流延迟的数据不能丢）
+    state.lexicon.lock().flush_now();
     hide(&app);
 }
 
@@ -567,8 +569,51 @@ fn lexicon_words(state: State<AppState>) -> Vec<String> {
 }
 
 #[tauri::command]
-fn lexicon_delete(state: State<AppState>, word: String) {
+fn lexicon_delete(app: AppHandle, state: State<AppState>, word: String) {
     state.lexicon.lock().remove(&word);
+    refresh_review_badge(&app);
+}
+
+/// 用户编辑词条：释义/笔记/标签/星标/归档一次写全
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn lexicon_update(
+    app: AppHandle,
+    state: State<AppState>,
+    word: String,
+    gloss: String,
+    note: String,
+    tags: Vec<String>,
+    starred: bool,
+    archived: bool,
+) -> Result<lexicon::Entry, String> {
+    let e = state
+        .lexicon
+        .lock()
+        .update_entry(&word, &gloss, &note, &tags, starred, archived)
+        .ok_or_else(|| "这个词不在遇见本里".to_string())?;
+    refresh_review_badge(&app);
+    Ok(e)
+}
+
+#[tauri::command]
+fn lexicon_toggle_star(state: State<AppState>, word: String) -> Result<lexicon::Entry, String> {
+    state
+        .lexicon
+        .lock()
+        .toggle_star(&word)
+        .ok_or_else(|| "这个词不在遇见本里".to_string())
+}
+
+#[tauri::command]
+fn lexicon_toggle_archive(app: AppHandle, state: State<AppState>, word: String) -> Result<lexicon::Entry, String> {
+    let e = state
+        .lexicon
+        .lock()
+        .toggle_archive(&word)
+        .ok_or_else(|| "这个词不在遇见本里".to_string())?;
+    refresh_review_badge(&app);
+    Ok(e)
 }
 
 #[tauri::command]
@@ -578,6 +623,69 @@ fn lexicon_export(state: State<AppState>) -> Result<String, String> {
     state.lexicon.lock().export_csv(&path).map_err(|e| e.to_string())?;
     let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// 导出 Anki 可直接导入的 TSV（正面 单词+挖空句 / 背面 释义+笔记+#标签）
+#[tauri::command]
+fn lexicon_export_tsv(state: State<AppState>) -> Result<String, String> {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("找不到用户目录")?;
+    let path = home.join("Downloads").join("Glance-遇见本-Anki.tsv");
+    state.lexicon.lock().export_tsv(&path).map_err(|e| e.to_string())?;
+    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 全量备份：遇见本 + 历史 + 递归剥离密钥后的设置，原子写进下载目录
+#[tauri::command]
+fn export_backup(state: State<AppState>) -> Result<String, String> {
+    let mut settings_safe = serde_json::to_value(&*state.config.lock()).map_err(|e| e.to_string())?;
+    lexicon::strip_secrets(&mut settings_safe);
+    let bundle = lexicon::BackupBundle {
+        app: "Glance".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        exported_at: lexicon::now(),
+        lexicon: state.lexicon.lock().list(),
+        history: state.history.lock().list(),
+        settings_safe,
+    };
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("找不到用户目录")?;
+    let path = home
+        .join("Downloads")
+        .join(format!("glance-backup-{}.json", lexicon::timestamp_utc(bundle.exported_at)));
+    let json = serde_json::to_vec_pretty(&bundle).map_err(|e| e.to_string())?;
+    crate::storage::atomic_write(&path, &json, false).map_err(|e| e.to_string())?;
+    log::info!("已导出备份 {}", path.display());
+    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
+    Ok(path.to_string_lossy().into_owned())
+}
+
+/// 恢复备份：解析校验 → 给现有 lexicon/history 留档 → 合并（默认）或覆盖 → 原子落盘
+#[tauri::command]
+fn import_backup(
+    app: AppHandle,
+    state: State<AppState>,
+    json_content: String,
+    merge: Option<bool>,
+) -> Result<lexicon::ImportReport, String> {
+    // 先完整解析：坏文件在这里就报错，不碰任何现有数据
+    let bundle = lexicon::parse_backup(&json_content)?;
+    let merge = merge.unwrap_or(true);
+    // 动手前把当前数据文件留档成 *.pre-import.<ts>.bak
+    let ts = lexicon::now();
+    for p in [state.lexicon.lock().file_path(), state.history.lock().file_path()] {
+        if p.exists() {
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let bak = p.with_file_name(format!("{name}.pre-import.{ts}.bak"));
+            if let Err(e) = std::fs::copy(&p, &bak) {
+                log::warn!("恢复前留档 {} 失败：{e}", bak.display());
+            }
+        }
+    }
+    let (lexicon_added, lexicon_updated) = state.lexicon.lock().import_entries(bundle.lexicon, merge);
+    let history_added = state.history.lock().import_records(bundle.history, merge);
+    refresh_review_badge(&app);
+    log::info!("备份恢复完成 merge={merge} 词条新增{lexicon_added} 更新{lexicon_updated} 历史新增{history_added}");
+    Ok(lexicon::ImportReport { lexicon_added, lexicon_updated, history_added })
 }
 
 #[tauri::command]
@@ -747,6 +855,8 @@ fn lens_pause(app: AppHandle, paused: bool) {
 #[tauri::command]
 fn lens_stop(app: AppHandle) {
     lens::stop(&app);
+    // 字幕镜扫到的遇见可能还压在节流队列里，停镜时落盘
+    app.state::<AppState>().lexicon.lock().flush_now();
 }
 
 /// 字幕镜里点了某个词：在主窗口里用词典模式查它（带语境）
@@ -780,7 +890,7 @@ fn main() {
         .build()
         .expect("http client");
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         // 单实例：第二次启动把窗口唤出来即可，托盘/快捷键/数据文件都不必再抢一遍
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             focus_main(app);
@@ -816,7 +926,13 @@ fn main() {
             lexicon_list,
             lexicon_words,
             lexicon_delete,
+            lexicon_update,
+            lexicon_toggle_star,
+            lexicon_toggle_archive,
             lexicon_export,
+            lexicon_export_tsv,
+            export_backup,
+            import_backup,
             lens_toggle,
             lens_region_selected,
             lens_select_cancel,
@@ -873,7 +989,11 @@ fn main() {
                         show_near_cursor(app);
                         let _ = app.emit_to("main", "open-settings", ());
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        // 退出前把节流中的遇见落盘（RunEvent::Exit 里还有一道兜底）
+                        app.state::<AppState>().lexicon.lock().flush_now();
+                        app.exit(0)
+                    }
                     _ => {}
                 })
                 .build(app)?;
@@ -903,6 +1023,14 @@ fn main() {
                     refresh_review_badge(&h2);
                 }
             });
+            // 遇见本节流写盘的兜底：每 5 秒看一眼脏标记，到间隔就落盘
+            let h3 = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    h3.state::<AppState>().lexicon.lock().flush_if_due();
+                }
+            });
 
             if let Err(e) = register_hotkeys(&handle, &config) {
                 log::error!("{e}");
@@ -914,8 +1042,14 @@ fn main() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Glance");
+        .build(tauri::generate_context!())
+        .expect("error while building Glance");
+    app.run(|app, ev| {
+        // 最后一道兜底：退出（Cmd+Q / 托盘退出 / 系统登出）时遇见本必须落盘
+        if matches!(ev, tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. }) {
+            app.state::<AppState>().lexicon.lock().flush_now();
+        }
+    });
 }
 
 #[cfg(test)]

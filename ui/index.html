@@ -89,10 +89,36 @@
       <span class="spacer"></span>
       <button id="lex-review" class="ghost primary">回响</button>
       <button id="lex-report" class="ghost" title="生成本周遇见报告，可分享">周报</button>
-      <button id="lex-export" class="ghost" title="导出为 CSV，可导入 Anki / Excel">导出</button>
+    </div>
+    <div class="lex-bar" id="lex-bar">
+      <div class="fpills" id="lex-filters">
+        <button class="fpill on" data-filter="all">全部</button>
+        <button class="fpill" data-filter="starred">星标</button>
+        <button class="fpill" data-filter="due">待回响</button>
+        <button class="fpill" data-filter="archived">已归档</button>
+      </div>
+      <select id="lex-tag" title="按标签筛选" hidden></select>
+      <select id="lex-sort" title="排序">
+        <option value="recent">最近遇见</option>
+        <option value="frequent">遇见最多</option>
+        <option value="alpha">字母序</option>
+      </select>
     </div>
     <div class="lex-head">
       <input id="lex-search" placeholder="搜索" spellcheck="false" />
+    </div>
+    <div class="lex-data" id="lex-data">
+      <button id="lex-export" class="ghost" title="导出为 CSV，可导入 Anki / Excel">导出 CSV</button>
+      <button id="lex-export-tsv" class="ghost" title="导出 Anki 可直接导入的 TSV">导出 Anki</button>
+      <button id="lex-backup" class="ghost" title="全量备份：遇见本 + 历史 + 脱敏设置">备份 JSON</button>
+      <button id="lex-restore" class="ghost" title="从 glance-backup JSON 恢复">恢复备份</button>
+      <input type="file" id="restore-file" accept=".json,application/json" hidden />
+    </div>
+    <div id="restore-bar" class="restore-bar" hidden>
+      <span>恢复方式</span>
+      <button id="restore-merge" class="ghost primary">合并（推荐）</button>
+      <button id="restore-replace" class="ghost">覆盖</button>
+      <button id="restore-cancel" class="ghost">取消</button>
     </div>
     <div id="lex-stats" class="lex-stats"></div>
     <div id="lex-list" class="lex-list"></div>

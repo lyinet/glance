@@ -308,6 +308,70 @@ test('nextLensOpacity 档位循环', () => {
   assert.equal(H.LENS_OPACITY_STEPS.length, 5);
 });
 
+// ---------- 遇见本 v2：筛选 / 排序 / 标签 ----------
+test('parseTagsInput 逗号分隔、小写去重、上限', () => {
+  assert.deepEqual(H.parseTagsInput('Rust, 编程 ,Rust'), ['rust', '编程']);
+  assert.deepEqual(H.parseTagsInput('a，b、c;d；e'), ['a', 'b', 'c', 'd', 'e']);
+  assert.deepEqual(H.parseTagsInput(''), []);
+  assert.deepEqual(H.parseTagsInput('  , ,, '), []);
+  assert.deepEqual(H.parseTagsInput(null), []);
+  const many = Array.from({ length: 15 }, (_, i) => `t${i}`).join(',');
+  assert.equal(H.parseTagsInput(many).length, 10);
+  assert.equal(H.parseTagsInput('x'.repeat(40))[0].length, 24);
+});
+
+test('lexiconAllTags 汇总去重并排序', () => {
+  const entries = [
+    { tags: ['beta', 'alpha'] },
+    { tags: ['gamma', 'alpha'] },
+    {},
+    { tags: [] },
+  ];
+  assert.deepEqual(H.lexiconAllTags(entries), ['alpha', 'beta', 'gamma']);
+  assert.deepEqual(H.lexiconAllTags([]), []);
+});
+
+test('lexiconFilterEntries 筛选 + 标签 + 搜索', () => {
+  const now = 1000;
+  const entries = [
+    { word: 'alpha', gloss: '甲', definition: '', note: '', tags: ['geo'], starred: true, archived: false, encounters: 5, last_seen: 900, stage: 0, due: 500 },
+    { word: 'beta', gloss: '乙', definition: '', note: 'river note', tags: [], starred: false, archived: true, encounters: 1, last_seen: 800, stage: 0, due: 100 },
+    { word: 'gamma', gloss: '丙', definition: '', note: '', tags: ['geo', 'math'], starred: false, archived: false, encounters: 2, last_seen: 700, stage: 0, due: 2000 },
+    { word: 'delta', gloss: '丁', definition: '', note: '', tags: [], starred: false, archived: false, encounters: 3, last_seen: 600, stage: 8, due: 100 },
+  ];
+  const words = (list) => list.map((e) => e.word);
+  // 全部 / 星标 / 待回响（stage<8 且 due<=now 且未归档）/ 已归档
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { now })), ['alpha', 'beta', 'gamma', 'delta']);
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { filter: 'starred', now })), ['alpha']);
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { filter: 'due', now })), ['alpha']);
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { filter: 'archived', now })), ['beta']);
+  // 标签精确匹配
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { tag: 'geo', now })).sort(), ['alpha', 'gamma']);
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { tag: 'math', now })), ['gamma']);
+  // 搜索覆盖 word/gloss/definition/note/tags
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { query: 'river', now })), ['beta']);
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { query: 'math', now })), ['gamma']);
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { query: 'alp', now })), ['alpha']);
+  // 组合：筛选 + 搜索
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { filter: 'archived', query: 'river', now })), ['beta']);
+  assert.deepEqual(words(H.lexiconFilterEntries(entries, { filter: 'archived', query: 'zzz', now })), []);
+});
+
+test('lexiconSortEntries 三种排序且不改原数组', () => {
+  const entries = [
+    { word: 'alpha', encounters: 5, last_seen: 900 },
+    { word: 'beta', encounters: 1, last_seen: 800 },
+    { word: 'gamma', encounters: 2, last_seen: 700 },
+    { word: 'delta', encounters: 3, last_seen: 600 },
+  ];
+  const words = (list) => list.map((e) => e.word);
+  assert.deepEqual(words(H.lexiconSortEntries(entries, 'recent')), ['alpha', 'beta', 'gamma', 'delta']);
+  assert.deepEqual(words(H.lexiconSortEntries(entries, 'frequent')), ['alpha', 'delta', 'gamma', 'beta']);
+  assert.deepEqual(words(H.lexiconSortEntries(entries, 'alpha')), ['alpha', 'beta', 'delta', 'gamma']);
+  // 原数组顺序不变
+  assert.deepEqual(words(entries), ['alpha', 'beta', 'gamma', 'delta']);
+});
+
 // ---------- CSP / HTML 静态检查（script-src 'self'） ----------
 const htmlFiles = fs.readdirSync(UI).filter((f) => f.endsWith('.html'));
 assert.ok(htmlFiles.length > 0, 'ui/ 下应该有 html 文件');

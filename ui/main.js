@@ -7,6 +7,7 @@ const {
   isValidOcrLanguage, normalizeTargetLang,
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
+  parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
 } = window.GlanceHelpers;
 
 const el = {
@@ -19,6 +20,8 @@ const el = {
   review: $('#view-review'), report: $('#view-report'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   lexList: $('#lex-list'), lexStats: $('#lex-stats'), lexEmpty: $('#lex-empty'), lexSearch: $('#lex-search'),
+  lexBar: $('#lex-bar'), lexData: $('#lex-data'), lexTag: $('#lex-tag'), lexSort: $('#lex-sort'),
+  restoreBar: $('#restore-bar'), restoreFile: $('#restore-file'),
 };
 
 let current = 0;          // 当前请求编号
@@ -320,12 +323,32 @@ function highlight(sentence, word) {
 }
 
 let lexTab = 'words', histEntries = [];
+let lexFilter = 'all', lexTag = '', lexSort = 'recent', lexReopen = null, pendingRestore = null;
 document.querySelectorAll('.seg button').forEach((b) => (b.onclick = async () => {
   lexTab = b.dataset.tab;
   document.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x === b));
   if (lexTab === 'history') histEntries = await invoke('history_list');
   renderLexicon();
 }));
+
+// 筛选胶囊 / 标签下拉 / 排序下拉
+document.querySelectorAll('#lex-filters .fpill').forEach((b) => (b.onclick = () => {
+  lexFilter = b.dataset.filter;
+  document.querySelectorAll('#lex-filters .fpill').forEach((x) => x.classList.toggle('on', x === b));
+  renderLexicon();
+}));
+el.lexSort.onchange = () => { lexSort = el.lexSort.value; renderLexicon(); };
+el.lexTag.onchange = () => { lexTag = el.lexTag.value; renderLexicon(); };
+
+function rebuildTagFilter() {
+  const tags = lexiconAllTags(lexEntries);
+  el.lexTag.hidden = !tags.length;
+  el.lexTag.textContent = '';
+  el.lexTag.append(new Option('全部标签', ''));
+  for (const t of tags) el.lexTag.append(new Option(`#${t}`, t));
+  el.lexTag.value = tags.includes(lexTag) ? lexTag : '';
+  if (!tags.includes(lexTag)) lexTag = '';
+}
 
 function renderHistory() {
   const q = el.lexSearch.value.trim().toLowerCase();
@@ -348,24 +371,86 @@ function renderHistory() {
   }
 }
 
+async function deleteEntry(word) {
+  await invoke('lexicon_delete', { word });
+  known.delete(word);
+  lexEntries = lexEntries.filter((x) => x.word !== word);
+  renderLexicon();
+}
+
 function renderLexicon() {
-  if (lexTab === 'history') return renderHistory();
-  const q = el.lexSearch.value.trim().toLowerCase();
-  const list = q ? lexEntries.filter((e) => e.word.includes(q) || e.gloss.includes(q) || e.definition.toLowerCase().includes(q)) : lexEntries;
+  if (lexTab === 'history') {
+    el.lexBar.hidden = true;
+    el.lexData.hidden = true;
+    el.restoreBar.hidden = true;
+    return renderHistory();
+  }
+  el.lexBar.hidden = false;
+  el.lexData.hidden = false;
+  rebuildTagFilter();
+  const list = lexiconSortEntries(
+    lexiconFilterEntries(lexEntries, {
+      query: el.lexSearch.value, filter: lexFilter, tag: lexTag,
+    }),
+    lexSort,
+  );
   const total = lexEntries.length;
   const friends = lexEntries.filter((e) => e.encounters >= 3).length;
+  const starred = lexEntries.filter((e) => e.starred).length;
+  const archived = lexEntries.filter((e) => e.archived).length;
   const weekAgo = Date.now() / 1000 - 7 * 86400;
   const week = lexEntries.filter((e) => e.last_seen >= weekAgo).length;
-  el.lexStats.innerHTML = total ? `<b>${total}</b> 个词 · 本周遇见 <b>${week}</b> 个 · <b>${friends}</b> 个老朋友（遇见 ≥3 次）` : '';
+  el.lexStats.innerHTML = total
+    ? `<b>${total}</b> 个词 · 本周遇见 <b>${week}</b> 个 · <b>${friends}</b> 个老朋友（遇见 ≥3 次）` +
+      (starred ? ` · <b>${starred}</b> 星标` : '') + (archived ? ` · <b>${archived}</b> 已归档` : '')
+    : '';
   el.lexEmpty.hidden = total > 0;
   el.lexList.textContent = '';
   for (const e of list) {
     const item = document.createElement('div');
-    item.className = 'lex-item';
-    item.innerHTML = `<div class="row1"><span class="word"></span><span class="gloss"></span><span class="count"></span></div>
-      <div class="ctx"></div><div class="def"></div><div class="sightings"></div><button class="del" title="移出遇见本">✕</button>`;
+    item.className = 'lex-item' + (e.archived ? ' archived' : '');
+    item.dataset.word = e.word;
+    item.innerHTML = `<div class="row1"><span class="star"></span><span class="word"></span><span class="gloss"></span><span class="count"></span></div>
+      <div class="tagrow"></div><div class="ctx"></div><div class="def"></div><div class="sightings"></div>
+      <div class="edit">
+        <label>释义<input class="e-gloss" maxlength="60" spellcheck="false" /></label>
+        <label>笔记<textarea class="e-note" rows="2" maxlength="500" placeholder="你的助记、联想……"></textarea></label>
+        <label>标签<input class="e-tags" placeholder="逗号分隔，最多 10 个" spellcheck="false" /></label>
+        <div class="edit-actions">
+          <button class="e-star ghost">星标</button>
+          <button class="e-arch ghost">归档</button>
+          <button class="e-del ghost">删除</button>
+          <span class="spacer"></span>
+          <button class="e-save ghost primary">保存</button>
+        </div>
+      </div>
+      <button class="del" title="移出遇见本">✕</button>`;
+    const starEl = item.querySelector('.star');
+    const syncFlags = () => {
+      starEl.textContent = e.starred ? '★' : '';
+      starEl.classList.toggle('on', !!e.starred);
+      item.classList.toggle('archived', !!e.archived);
+      item.querySelector('.e-star').textContent = e.starred ? '取消星标' : '星标';
+      item.querySelector('.e-arch').textContent = e.archived ? '取消归档' : '归档';
+      item.querySelector('.e-arch').classList.toggle('warn', !e.archived);
+    };
     item.querySelector('.word').textContent = e.word;
     item.querySelector('.gloss').textContent = e.gloss;
+    const tagrow = item.querySelector('.tagrow');
+    for (const t of e.tags || []) {
+      const chip = document.createElement('span');
+      chip.className = 'tagchip';
+      chip.textContent = `#${t}`;
+      chip.title = '点一下按这个标签筛选';
+      chip.onclick = (ev) => { ev.stopPropagation(); lexTag = t; rebuildTagFilter(); renderLexicon(); };
+      tagrow.append(chip);
+    }
+    if (e.archived) {
+      const chip = document.createElement('span');
+      chip.className = 'tagchip arch';
+      chip.textContent = '已归档';
+      tagrow.append(chip);
+    }
     const c = item.querySelector('.count');
     c.textContent = `遇见 ${e.encounters} 次 · ${ago(e.last_seen)}`;
     if (e.encounters >= 3) c.classList.add('hot');
@@ -387,13 +472,40 @@ function renderLexicon() {
       d.append('“', highlight(s.sentence, e.word), `”  ${s.app ? s.app + ' · ' : ''}${ago(s.ts)}`);
       sg.append(d);
     });
-    item.onclick = (ev) => { if (!ev.target.closest('.del') && !window.getSelection()?.toString()) item.classList.toggle('open'); };
-    item.querySelector('.del').onclick = async () => {
-      await invoke('lexicon_delete', { word: e.word });
-      known.delete(e.word);
-      lexEntries = lexEntries.filter((x) => x.word !== e.word);
-      renderLexicon();
+    // 编辑器：释义 / 笔记 / 标签 + 星标 / 归档 / 删除 / 保存
+    item.querySelector('.e-gloss').value = e.gloss;
+    item.querySelector('.e-note').value = e.note || '';
+    item.querySelector('.e-tags').value = (e.tags || []).join(', ');
+    syncFlags();
+    item.querySelector('.e-star').onclick = async () => {
+      try { Object.assign(e, await invoke('lexicon_toggle_star', { word: e.word })); syncFlags(); }
+      catch (err) { el.lexStats.textContent = String(err); }
     };
+    item.querySelector('.e-arch').onclick = async () => {
+      try { Object.assign(e, await invoke('lexicon_toggle_archive', { word: e.word })); syncFlags(); }
+      catch (err) { el.lexStats.textContent = String(err); }
+    };
+    item.querySelector('.e-del').onclick = () => deleteEntry(e.word);
+    item.querySelector('.e-save').onclick = async () => {
+      try {
+        const u = await invoke('lexicon_update', {
+          word: e.word,
+          gloss: item.querySelector('.e-gloss').value,
+          note: item.querySelector('.e-note').value,
+          tags: parseTagsInput(item.querySelector('.e-tags').value),
+          starred: e.starred,
+          archived: e.archived,
+        });
+        Object.assign(e, u);
+        lexReopen = e.word;
+        renderLexicon();
+      } catch (err) { el.lexStats.textContent = String(err); }
+    };
+    item.onclick = (ev) => {
+      if (!ev.target.closest('.del, .edit') && !window.getSelection()?.toString()) item.classList.toggle('open');
+    };
+    item.querySelector('.del').onclick = () => deleteEntry(e.word);
+    if (e.word === lexReopen) { item.classList.add('open'); lexReopen = null; }
     el.lexList.append(item);
   }
 }
@@ -562,10 +674,46 @@ $('#report-save').onclick = async () => {
       : `已保存到 ${r.path}，但复制到剪贴板失败了，可以在 Finder 里手动复制`;
   } catch (err) { $('#report-msg').textContent = String(err); }
 };
+const sayLex = (msg) => { el.lexStats.textContent = msg; };
 $('#lex-export').onclick = async () => {
-  try { const p = await invoke('lexicon_export'); el.lexStats.textContent = `已导出到 ${p}`; }
-  catch (err) { el.lexStats.textContent = String(err); }
+  try { sayLex(`已导出到 ${await invoke('lexicon_export')}`); }
+  catch (err) { sayLex(String(err)); }
 };
+$('#lex-export-tsv').onclick = async () => {
+  try { sayLex(`已导出到 ${await invoke('lexicon_export_tsv')}`); }
+  catch (err) { sayLex(String(err)); }
+};
+$('#lex-backup').onclick = async () => {
+  try { sayLex(`备份已保存到 ${await invoke('export_backup')}`); }
+  catch (err) { sayLex(String(err)); }
+};
+// 恢复备份：隐藏 file input 选 JSON → 合并/覆盖二选一 → 导入
+$('#lex-restore').onclick = () => el.restoreFile.click();
+el.restoreFile.addEventListener('change', async (ev) => {
+  const f = ev.target.files && ev.target.files[0];
+  ev.target.value = '';
+  if (!f) return;
+  try {
+    pendingRestore = await f.text();
+    el.restoreBar.hidden = false;
+  } catch (err) {
+    sayLex(`读取文件失败：${err}`);
+  }
+});
+$('#restore-cancel').onclick = () => { pendingRestore = null; el.restoreBar.hidden = true; };
+const doRestore = async (merge) => {
+  if (pendingRestore == null) return;
+  const json = pendingRestore;
+  pendingRestore = null;
+  el.restoreBar.hidden = true;
+  try {
+    const r = await invoke('import_backup', { jsonContent: json, merge });
+    await openLexicon();
+    sayLex(`备份已${merge ? '合并' : '覆盖'}恢复：词条新增 ${r.lexiconAdded} · 更新 ${r.lexiconUpdated} · 历史 +${r.historyAdded} 条`);
+  } catch (err) { sayLex(String(err)); }
+};
+$('#restore-merge').onclick = () => doRestore(true);
+$('#restore-replace').onclick = () => doRestore(false);
 
 // ---------- 设置 ----------
 function applyConfigToForm(cfg) {
