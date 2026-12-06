@@ -173,6 +173,23 @@
   // 新方案 id：稳定唯一，不参与显示
   const newProfileId = () => `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
+  // ---------- 字幕镜偏好（与后端 config.rs 口径一致） ----------
+  const LENS_FONT_SIZE = { min: 14, max: 36, def: 22 };
+  const LENS_INTERVAL = { min: 300, max: 3000, def: 800 };
+  const LENS_OPACITY = { min: 0.45, max: 1, def: 0.9 };
+  // 透明度循环档位（低到高排：点一下往下一档走）
+  const LENS_OPACITY_STEPS = [1, 0.9, 0.75, 0.6, 0.45];
+
+  const normalizeLensFontSize = (n) => clamp(Math.round(parseNumber(n, LENS_FONT_SIZE.def)), LENS_FONT_SIZE.min, LENS_FONT_SIZE.max);
+  const normalizeLensInterval = (n) => clamp(Math.round(parseNumber(n, LENS_INTERVAL.def)), LENS_INTERVAL.min, LENS_INTERVAL.max);
+  const normalizeLensOpacity = (n) => clamp(parseNumber(n, LENS_OPACITY.def), LENS_OPACITY.min, LENS_OPACITY.max);
+
+  // 透明度循环：档位内走到下一档；不在档位里的值先归一回最亮
+  function nextLensOpacity(current) {
+    const i = LENS_OPACITY_STEPS.findIndex((v) => Math.abs(v - current) < 0.01);
+    return i < 0 ? LENS_OPACITY_STEPS[0] : LENS_OPACITY_STEPS[(i + 1) % LENS_OPACITY_STEPS.length];
+  }
+
   // ---------- 设置校验（与后端口径一致，出错时给中文提示） ----------
   function isValidEndpoint(url) {
     const u = String(url || '').trim();
@@ -229,6 +246,8 @@
     isValidOcrLanguage, isValidTargetLang, normalizeOcrLanguages, normalizeTargetLang,
     PROFILE_PRESETS, TRANSLATION_STYLES, isValidTranslationStyle, normalizeTranslationStyle,
     isLocalEndpoint, needsApiKey, CUSTOM_PROMPT_MAX, sanitizeCustomPrompt, newProfileId,
+    LENS_FONT_SIZE, LENS_INTERVAL, LENS_OPACITY, LENS_OPACITY_STEPS,
+    normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
   };
   root.GlanceHelpers = GlanceHelpers;
   if (typeof module !== 'undefined' && module.exports) module.exports = GlanceHelpers;

@@ -277,6 +277,37 @@ test('newProfileId 生成唯一非空 id', () => {
   assert.match(a, /^p[a-z0-9]+$/);
 });
 
+test('字幕镜偏好收敛（与后端 config.rs 口径一致）', () => {
+  // 字号 14–36，非法回退 22
+  assert.equal(H.normalizeLensFontSize(99), 36);
+  assert.equal(H.normalizeLensFontSize(5), 14);
+  assert.equal(H.normalizeLensFontSize('abc'), 22);
+  assert.equal(H.normalizeLensFontSize(null), 22);
+  assert.equal(H.normalizeLensFontSize(18.6), 19);
+  // 采样间隔 300–3000，非法回退 800
+  assert.equal(H.normalizeLensInterval(10), 300);
+  assert.equal(H.normalizeLensInterval(99999), 3000);
+  assert.equal(H.normalizeLensInterval('x'), 800);
+  assert.equal(H.normalizeLensInterval(500), 500);
+  // 透明度 0.45–1，非法回退 0.9
+  assert.equal(H.normalizeLensOpacity(0.01), 0.45);
+  assert.equal(H.normalizeLensOpacity(5), 1);
+  assert.equal(H.normalizeLensOpacity('x'), 0.9);
+  assert.equal(H.normalizeLensOpacity(0.75), 0.75);
+});
+
+test('nextLensOpacity 档位循环', () => {
+  assert.equal(H.nextLensOpacity(1), 0.9);
+  assert.equal(H.nextLensOpacity(0.9), 0.75);
+  assert.equal(H.nextLensOpacity(0.75), 0.6);
+  assert.equal(H.nextLensOpacity(0.6), 0.45);
+  // 最暗档绕回最亮
+  assert.equal(H.nextLensOpacity(0.45), 1);
+  // 不在档位里的值先归一
+  assert.equal(H.nextLensOpacity(0.83), 1);
+  assert.equal(H.LENS_OPACITY_STEPS.length, 5);
+});
+
 // ---------- CSP / HTML 静态检查（script-src 'self'） ----------
 const htmlFiles = fs.readdirSync(UI).filter((f) => f.endsWith('.html'));
 assert.ok(htmlFiles.length > 0, 'ui/ 下应该有 html 文件');

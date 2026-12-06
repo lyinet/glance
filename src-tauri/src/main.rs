@@ -700,12 +700,43 @@ fn lens_toggle(app: AppHandle) {
 
 #[tauri::command]
 fn lens_region_selected(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
-    lens::region_selected(&app, lens::Rect { x, y, w, h });
+    lens::region_selected(&app, lens::LogicalRect { x, y, w, h });
 }
 
 #[tauri::command]
 fn lens_select_cancel(app: AppHandle) {
     lens::cancel_select(&app);
+}
+
+/// 框选遮罩上按 Tab：把遮罩挪到下一台显示器
+#[tauri::command]
+fn lens_selector_next_monitor(app: AppHandle) {
+    lens::selector_next_monitor(&app);
+}
+
+/// 遮罩页自检信息（显示器数量决定 Tab 提示是否出现）
+#[tauri::command]
+fn lens_selector_meta(app: AppHandle) -> lens::SelectorMeta {
+    lens::selector_meta(&app)
+}
+
+/// 字幕镜「重框」：暂停采样 → 开遮罩重新框选 → 确认换区 / Esc 还原
+#[tauri::command]
+fn lens_reselect(app: AppHandle) {
+    lens::reselect(&app);
+}
+
+/// 字幕镜悬浮条偏好（字号/原文开关/采样间隔/透明度）
+#[tauri::command]
+fn lens_get_prefs(state: State<AppState>) -> config::LensPrefs {
+    state.config.lock().lens_prefs()
+}
+
+#[tauri::command]
+fn lens_save_prefs(state: State<AppState>, prefs: config::LensPrefs) -> Result<(), String> {
+    let mut cfg = state.config.lock();
+    cfg.set_lens_prefs(&prefs);
+    cfg.save().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -789,6 +820,11 @@ fn main() {
             lens_toggle,
             lens_region_selected,
             lens_select_cancel,
+            lens_selector_next_monitor,
+            lens_selector_meta,
+            lens_reselect,
+            lens_get_prefs,
+            lens_save_prefs,
             lens_pause,
             lens_stop,
             lens_lookup,

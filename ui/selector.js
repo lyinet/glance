@@ -1,6 +1,24 @@
 const { invoke } = window.__TAURI__.core;
 const box = document.getElementById('box'), size = document.getElementById('size'), dim = document.getElementById('dim');
+const hintSub = document.getElementById('hint-sub'), hintTitle = document.getElementById('hint-title');
 let sx = 0, sy = 0, down = false;
+
+// 多屏时提示 Tab 换屏；重框时标题说明在重选
+invoke('lens_selector_meta').then((m) => {
+  if (!m) return;
+  if (m.reselect) hintTitle.textContent = '重新框选字幕区域';
+  if (m.monitor_count > 1) {
+    hintSub.textContent = '';
+    hintSub.append('框选字幕区域 · ');
+    const tab = document.createElement('kbd');
+    tab.textContent = 'Tab';
+    hintSub.append(tab, ' 切换屏幕 · ');
+    const esc = document.createElement('kbd');
+    esc.textContent = 'Esc';
+    hintSub.append(esc, ' 取消');
+  }
+}).catch(() => {});
+
 window.addEventListener('mousedown', (e) => {
   if (e.button !== 0) return; // 只认左键，右键/中键不触发框选
   down = true; sx = e.clientX; sy = e.clientY;
@@ -18,6 +36,7 @@ window.addEventListener('mouseup', (e) => {
 });
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') { down = false; reset(); invoke('lens_select_cancel'); }
+  else if (e.key === 'Tab') { e.preventDefault(); down = false; reset(); invoke('lens_selector_next_monitor'); }
 });
 window.addEventListener('blur', () => { down = false; reset(); });
 function rect(e) {

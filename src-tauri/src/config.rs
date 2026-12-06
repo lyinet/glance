@@ -72,6 +72,12 @@ pub struct Config {
     pub translation_style: String,
     /// 追加到翻译提示词末尾的补充指令（过滤控制字符、最多 500 字）
     pub custom_prompt: String,
+    /// 字幕镜悬浮条字号（14–36）
+    pub lens_font_size: u16,
+    /// 字幕镜是否显示原文行
+    pub lens_show_src: bool,
+    /// 字幕镜悬浮条透明度（0.45–1.0）
+    pub lens_opacity: f32,
 }
 
 impl Default for Config {
@@ -91,14 +97,37 @@ impl Default for Config {
             extra_prompt: String::new(),
             hotkey_lens: "CommandOrControl+Shift+3".into(),
             auto_collect: true,
-            lens_interval_ms: 700,
+            lens_interval_ms: LENS_INTERVAL_DEFAULT,
             launch_at_login: false,
             profiles: Vec::new(),
             active_profile_id: "default".into(),
             translation_style: "balanced".into(),
             custom_prompt: String::new(),
+            lens_font_size: LENS_FONT_SIZE_DEFAULT,
+            lens_show_src: true,
+            lens_opacity: LENS_OPACITY_DEFAULT,
         }
     }
+}
+
+/// 字幕镜偏好取值范围（前后端共用口径，加载/保存都收敛到这里）
+pub const LENS_FONT_SIZE_MIN: u16 = 14;
+pub const LENS_FONT_SIZE_MAX: u16 = 36;
+pub const LENS_FONT_SIZE_DEFAULT: u16 = 22;
+pub const LENS_INTERVAL_MIN: u64 = 300;
+pub const LENS_INTERVAL_MAX: u64 = 3000;
+pub const LENS_INTERVAL_DEFAULT: u64 = 800;
+pub const LENS_OPACITY_MIN: f32 = 0.45;
+pub const LENS_OPACITY_MAX: f32 = 1.0;
+pub const LENS_OPACITY_DEFAULT: f32 = 0.90;
+
+/// 字幕镜悬浮条偏好：命令 `lens_get_prefs`/`lens_save_prefs` 的载荷
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct LensPrefs {
+    pub font_size: u16,
+    pub show_src: bool,
+    pub interval_ms: u64,
+    pub opacity: f32,
 }
 
 /// 全部支持的 OCR 语言选项（含自动检测）
@@ -263,6 +292,7 @@ impl Config {
         self.ocr_languages = normalize_ocr_languages(&self.ocr_languages);
         self.translation_style = normalize_translation_style(&self.translation_style).to_string();
         self.custom_prompt = sanitize_custom_prompt(&self.custom_prompt);
+        self.clamp_lens_prefs();
         for (i, p) in self.profiles.iter_mut().enumerate() {
             p.id = p.id.trim().to_string();
             if p.name.trim().is_empty() {
@@ -336,6 +366,32 @@ impl Config {
         self.active_profile_id = id.to_string();
         self.sync_active_profile();
         true
+    }
+
+    /// 字幕镜偏好收敛到合法范围（字号 14–36、间隔 300–3000ms、透明度 0.45–1.0）
+    fn clamp_lens_prefs(&mut self) {
+        self.lens_font_size = self.lens_font_size.clamp(LENS_FONT_SIZE_MIN, LENS_FONT_SIZE_MAX);
+        self.lens_interval_ms = self.lens_interval_ms.clamp(LENS_INTERVAL_MIN, LENS_INTERVAL_MAX);
+        self.lens_opacity = self.lens_opacity.clamp(LENS_OPACITY_MIN, LENS_OPACITY_MAX);
+    }
+
+    /// 字幕镜悬浮条偏好快照（lens_get_prefs 命令的返回）
+    pub fn lens_prefs(&self) -> LensPrefs {
+        LensPrefs {
+            font_size: self.lens_font_size,
+            show_src: self.lens_show_src,
+            interval_ms: self.lens_interval_ms,
+            opacity: self.lens_opacity,
+        }
+    }
+
+    /// 合并字幕镜偏好：先收敛再写入，坏值永远不会落盘
+    pub fn set_lens_prefs(&mut self, prefs: &LensPrefs) {
+        self.lens_font_size = prefs.font_size;
+        self.lens_show_src = prefs.show_src;
+        self.lens_interval_ms = prefs.interval_ms;
+        self.lens_opacity = prefs.opacity;
+        self.clamp_lens_prefs();
     }
 
     /// 删除方案：拒绝删到最后一个；激活方案被删时切到剩下的第一个。
@@ -816,5 +872,74 @@ mod tests {
         c.normalize();
         assert_eq!(c.translation_style, "casual");
         assert_eq!(c.custom_prompt.chars().count(), 500);
+    }
+
+    // ---------- 字幕镜偏好 ----------
+
+    #[test]
+    fn legacy_config_without_lens_prefs_gets_defaults() {
+        // v0.6.1 及更早的 config.json 没有字幕镜偏好字段 → 自动补默认
+        let c: Config = serde_json::from_str(r#"{"model": "gpt-4o-mini"}"#).unwrap();
+        assert_eq!(c.lens_font_size, LENS_FONT_SIZE_DEFAULT);
+        assert!(c.lens_show_src);
+        assert_eq!(c.lens_interval_ms, LENS_INTERVAL_DEFAULT);
+        assert_eq!(c.lens_opacity, LENS_OPACITY_DEFAULT);
+    }
+
+    #[test]
+    fn lens_prefs_clamped_on_normalize() {
+        let mut c = Config {
+            lens_font_size: 99,
+            lens_interval_ms: 10,
+            lens_opacity: 0.05,
+            ..Config::default()
+        };
+        c.normalize();
+        assert_eq!(c.lens_font_size, LENS_FONT_SIZE_MAX);
+        assert_eq!(c.lens_interval_ms, LENS_INTERVAL_MIN);
+        assert_eq!(c.lens_opacity, LENS_OPACITY_MIN);
+    }
+
+    #[test]
+    fn lens_prefs_roundtrip_and_clamp() {
+        let mut c = Config::default();
+        c.set_lens_prefs(&LensPrefs {
+            font_size: 99,
+            show_src: false,
+            interval_ms: 99_999,
+            opacity: 1.5,
+        });
+        let p = c.lens_prefs();
+        assert_eq!(
+            p,
+            LensPrefs {
+                font_size: LENS_FONT_SIZE_MAX,
+                show_src: false,
+                interval_ms: LENS_INTERVAL_MAX,
+                opacity: LENS_OPACITY_MAX,
+            }
+        );
+        // 合法值原样保留
+        c.set_lens_prefs(&LensPrefs { font_size: 18, show_src: true, interval_ms: 500, opacity: 0.75 });
+        assert_eq!(
+            c.lens_prefs(),
+            LensPrefs { font_size: 18, show_src: true, interval_ms: 500, opacity: 0.75 }
+        );
+    }
+
+    #[test]
+    fn lens_prefs_survive_json_roundtrip() {
+        let c = Config {
+            lens_font_size: 30,
+            lens_show_src: false,
+            lens_interval_ms: 1200,
+            lens_opacity: 0.6,
+            ..Config::default()
+        };
+        let v: Config = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(v.lens_font_size, 30);
+        assert!(!v.lens_show_src);
+        assert_eq!(v.lens_interval_ms, 1200);
+        assert_eq!(v.lens_opacity, 0.6);
     }
 }
