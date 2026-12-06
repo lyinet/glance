@@ -114,35 +114,235 @@ pub async fn stream(
     // 有些中转站忽略 stream 参数，直接返回整段 JSON，这里兼容一下
     if !is_sse {
         let v: serde_json::Value = resp.json().await?;
-        if let Some(s) = v["choices"][0]["message"]["content"].as_str() {
+        check_error(&v)?;
+        if let Some(s) = full_text(&v) {
             on_delta(s);
         }
         return Ok(());
     }
 
-    let mut buf: Vec<u8> = Vec::new();
+    let mut parser = SseParser::new();
     let mut s = resp.bytes_stream();
     while let Some(chunk) = s.next().await {
-        buf.extend_from_slice(&chunk?);
-        while let Some(pos) = buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = buf.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&line);
-            let line = line.trim();
-            let Some(data) = line.strip_prefix("data:") else { continue };
-            let data = data.trim();
-            if data == "[DONE]" {
-                return Ok(());
-            }
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else { continue };
-            if let Some(err) = v.get("error") {
-                anyhow::bail!("接口错误: {err}");
-            }
-            if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
-                if !delta.is_empty() && !on_delta(delta) {
-                    return Ok(());
-                }
-            }
+        if parser.feed(&chunk?, &mut on_delta)? == Flow::Stop {
+            return Ok(());
+        }
+    }
+    // 流结束了但缓冲区还有没换行的残余：把最后一条事件也解析掉
+    parser.finish(&mut on_delta)
+}
+
+/// 非 SSE 响应：整段 JSON 里的文本
+fn full_text(v: &serde_json::Value) -> Option<&str> {
+    v["choices"][0]["message"]["content"].as_str()
+}
+
+/// OpenAI 兼容接口的错误字段：null 不算错，字符串/对象都要抛出信息
+fn check_error(v: &serde_json::Value) -> anyhow::Result<()> {
+    if let Some(err) = v.get("error") {
+        if !err.is_null() {
+            let msg = err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .or_else(|| err.as_str())
+                .map(str::to_string)
+                .unwrap_or_else(|| err.to_string());
+            anyhow::bail!("接口错误: {msg}");
         }
     }
     Ok(())
+}
+
+/// 一行 SSE 的处理结果：继续读 / 停止（[DONE] 或上层叫停）
+#[derive(Debug, PartialEq, Eq)]
+enum Flow {
+    Next,
+    Stop,
+}
+
+/// SSE 解析状态机：跨块累积字节，按行切出 data: 事件提取增量文本。
+/// 只在换行处切分，所以多字节 UTF-8 字符被网络拆半也不会碎。
+struct SseParser {
+    buf: Vec<u8>,
+}
+
+impl SseParser {
+    fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+
+    /// 喂入一个数据块，解析其中所有完整的行
+    fn feed(
+        &mut self,
+        chunk: &[u8],
+        on_delta: &mut impl FnMut(&str) -> bool,
+    ) -> anyhow::Result<Flow> {
+        self.buf.extend_from_slice(chunk);
+        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
+            let line: Vec<u8> = self.buf.drain(..=pos).collect();
+            if self.line(&line, on_delta)? == Flow::Stop {
+                return Ok(Flow::Stop);
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    /// 流关闭后冲刷残余缓冲（服务端省略了最后一个换行时，末尾事件才不会丢）
+    fn finish(&mut self, on_delta: &mut impl FnMut(&str) -> bool) -> anyhow::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let line = std::mem::take(&mut self.buf);
+        let _ = self.line(&line, on_delta)?;
+        Ok(())
+    }
+
+    /// 处理一行 SSE：空行、event:/注释、data: JSON、data: [DONE]
+    fn line(
+        &mut self,
+        raw: &[u8],
+        on_delta: &mut impl FnMut(&str) -> bool,
+    ) -> anyhow::Result<Flow> {
+        let line = String::from_utf8_lossy(raw);
+        let line = line.trim();
+        let Some(data) = line.strip_prefix("data:") else {
+            return Ok(Flow::Next);
+        };
+        let data = data.trim();
+        if data == "[DONE]" {
+            return Ok(Flow::Stop);
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else {
+            return Ok(Flow::Next);
+        };
+        check_error(&v)?;
+        if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
+            if !delta.is_empty() && !on_delta(delta) {
+                return Ok(Flow::Stop);
+            }
+        }
+        Ok(Flow::Next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// 喂入若干数据块再冲刷，返回收集到的增量文本（或错误）
+    fn run(chunks: &[&[u8]]) -> Result<String, String> {
+        let mut out = String::new();
+        let mut p = SseParser::new();
+        let res = (|| {
+            for c in chunks {
+                if p.feed(c, &mut |d| {
+                    out.push_str(d);
+                    true
+                })? == Flow::Stop
+                {
+                    return Ok(());
+                }
+            }
+            p.finish(&mut |d| {
+                out.push_str(d);
+                true
+            })
+        })();
+        res.map(|()| out).map_err(|e| e.to_string())
+    }
+
+    fn delta(text: &str) -> String {
+        json!({"choices": [{"delta": {"content": text}}]}).to_string()
+    }
+
+    #[test]
+    fn standard_deltas_and_done() {
+        let stream = format!(
+            "data: {}\n\ndata: {}\ndata: [DONE]\ndata: {{\"never\": \"reached\"}}\n",
+            delta("你好"),
+            delta("，世界")
+        );
+        assert_eq!(run(&[stream.as_bytes()]).unwrap(), "你好，世界");
+    }
+
+    #[test]
+    fn ignores_non_data_lines() {
+        let stream = format!(
+            ": comment\nevent: ping\ndata: {}\ndata: [DONE]\n",
+            delta("ok")
+        );
+        assert_eq!(run(&[stream.as_bytes()]).unwrap(), "ok");
+    }
+
+    #[test]
+    fn error_null_is_not_an_error() {
+        // 有些中转站会带上 "error": null，不该误判为报错
+        let v = json!({"error": null, "choices": [{"delta": {"content": "hi"}}]});
+        let stream = format!("data: {v}\ndata: [DONE]\n");
+        assert_eq!(run(&[stream.as_bytes()]).unwrap(), "hi");
+    }
+
+    #[test]
+    fn error_object_fails_with_message() {
+        let v = json!({"error": {"message": "quota exceeded", "type": "rate_limit"}});
+        let stream = format!("data: {v}\n");
+        let err = run(&[stream.as_bytes()]).unwrap_err();
+        assert!(err.contains("quota exceeded"), "{err}");
+    }
+
+    #[test]
+    fn error_string_fails_with_message() {
+        let v = json!({"error": "bad upstream"});
+        let stream = format!("data: {v}\n");
+        let err = run(&[stream.as_bytes()]).unwrap_err();
+        assert!(err.contains("bad upstream"), "{err}");
+    }
+
+    #[test]
+    fn split_utf8_and_split_json() {
+        // 「中」是 3 字节，把 JSON 行和多字节字符都拆到不同块里
+        let line = format!("data: {}\ndata: [DONE]\n", delta("中文字"));
+        let bytes = line.as_bytes();
+        let mid = bytes.iter().position(|b| *b == 0xE4).unwrap() + 1; // 劈开「中」
+        let nl = bytes.iter().position(|b| *b == b'\n').unwrap();
+        assert_eq!(
+            run(&[&bytes[..3], &bytes[3..mid], &bytes[mid..nl], &bytes[nl..]]).unwrap(),
+            "中文字"
+        );
+    }
+
+    #[test]
+    fn trailing_line_without_newline_is_flushed() {
+        // 服务端省略末尾换行：EOF 时残余缓冲也要解析
+        let stream = format!("data: {}\n\ndata: {}", delta("a"), delta("b"));
+        assert_eq!(run(&[stream.as_bytes()]).unwrap(), "ab");
+    }
+
+    #[test]
+    fn on_delta_false_stops_stream() {
+        let mut p = SseParser::new();
+        let mut seen = String::new();
+        let mut cb = |d: &str| {
+            seen.push_str(d);
+            false // 上层要求中止（用户发了新请求）
+        };
+        let stream = format!("data: {}\ndata: {}\n", delta("x"), delta("y"));
+        assert_eq!(p.feed(stream.as_bytes(), &mut cb).unwrap(), Flow::Stop);
+        assert_eq!(seen, "x");
+    }
+
+    #[test]
+    fn non_sse_json_fallback() {
+        let v = json!({"choices": [{"message": {"content": "整段回复"}}]});
+        assert_eq!(full_text(&v), Some("整段回复"));
+        assert!(check_error(&v).is_ok());
+
+        let err = json!({"error": {"message": "key 无效"}});
+        assert!(check_error(&err)
+            .unwrap_err()
+            .to_string()
+            .contains("key 无效"));
+        assert_eq!(full_text(&err), None);
+    }
 }

@@ -604,7 +604,7 @@ function readForm() {
     api_key: f.api_key.value.trim(),
     model: f.model.value.trim(),
     target_lang: f.target_lang.value.trim() || '简体中文',
-    temperature: parseFloat(f.temperature.value) || 0,
+    temperature: (() => { const t = parseFloat(f.temperature.value); return Number.isFinite(t) ? Math.min(2, Math.max(0, t)) : 0.2; })(),
     hotkey_capture: f.hotkey_capture.value.trim(),
     hotkey_clipboard: f.hotkey_clipboard.value.trim(),
     hotkey_lens: f.hotkey_lens.value.trim(),

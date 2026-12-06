@@ -18,7 +18,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const CACHE_CAP: usize = 512;
 
@@ -61,6 +61,8 @@ pub struct AppState {
     pub lens: lens::LensState,
     history: Mutex<history::History>,
     review_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    /// 当前生效的全局快捷键（快捷键串, 动作编号），注册失败时用来回滚
+    active_hotkeys: Mutex<Vec<(String, u8)>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -326,15 +328,37 @@ fn open_lexicon(app: &AppHandle) {
     let _ = app.emit_to("main", "open-lexicon", ());
 }
 
-fn register_hotkeys(app: &AppHandle, cfg: &Config) -> Result<(), String> {
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    let mut errs = vec![];
-    for (accel, which) in [(&cfg.hotkey_capture, 0u8), (&cfg.hotkey_clipboard, 1u8), (&cfg.hotkey_lens, 2u8)] {
-        if accel.trim().is_empty() {
+/// 校验 + 去重快捷键配置，返回需要注册的 (快捷键串, 动作编号)。
+/// 空串跳过；格式错误或重复时一个都不注册（老快捷键不受影响）。
+fn plan_hotkeys(cfg: &Config) -> Result<Vec<(String, u8)>, String> {
+    let slots = [
+        (&cfg.hotkey_capture, "截图翻译", 0u8),
+        (&cfg.hotkey_clipboard, "翻译剪贴板", 1u8),
+        (&cfg.hotkey_lens, "字幕镜", 2u8),
+    ];
+    let mut plan: Vec<(String, u8, Shortcut)> = vec![];
+    for (accel, name, which) in slots {
+        let accel = accel.trim();
+        if accel.is_empty() {
             continue;
         }
-        let res = gs.on_shortcut(accel.as_str(), move |app, _sc, ev| {
+        let sc = accel
+            .parse::<Shortcut>()
+            .map_err(|_| format!("「{name}」的快捷键 {accel} 不是有效的按键组合"))?;
+        if plan.iter().any(|(_, _, s)| *s == sc) {
+            return Err(format!(
+                "快捷键 {accel} 被重复设置了，请给每个功能分配不同的按键"
+            ));
+        }
+        plan.push((accel.to_string(), which, sc));
+    }
+    Ok(plan.into_iter().map(|(a, w, _)| (a, w)).collect())
+}
+
+/// 把一条快捷键绑定到对应动作
+fn bind_hotkey(app: &AppHandle, accel: &str, which: u8) -> Result<(), String> {
+    app.global_shortcut()
+        .on_shortcut(accel, move |app, _sc, ev| {
             if ev.state() == ShortcutState::Pressed {
                 match which {
                     0 => start_capture(app),
@@ -342,16 +366,35 @@ fn register_hotkeys(app: &AppHandle, cfg: &Config) -> Result<(), String> {
                     _ => lens::toggle(app),
                 }
             }
-        });
-        if let Err(e) = res {
-            errs.push(format!("{accel}: {e}"));
+        })
+        .map_err(|e| e.to_string())
+}
+
+fn register_hotkeys(app: &AppHandle, cfg: &Config) -> Result<(), String> {
+    // 先验证：非法或重复的快捷键直接报错，现有快捷键一个都不动
+    let plan = plan_hotkeys(cfg)?;
+    let st = app.state::<AppState>();
+    let prev = st.active_hotkeys.lock().clone();
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+    let mut registered: Vec<(String, u8)> = vec![];
+    for (accel, which) in &plan {
+        if let Err(e) = bind_hotkey(app, accel, *which) {
+            // 回滚：摘掉刚注册的，恢复上一套能用的快捷键
+            for (a, _) in &registered {
+                let _ = gs.unregister(a.as_str());
+            }
+            for (a, w) in &prev {
+                let _ = bind_hotkey(app, a, *w);
+            }
+            return Err(format!(
+                "快捷键 {accel} 注册失败（可能被其他应用占用）：{e}"
+            ));
         }
+        registered.push((accel.clone(), *which));
     }
-    if errs.is_empty() {
-        Ok(())
-    } else {
-        Err(format!("快捷键注册失败（可能被其他应用占用）：{}", errs.join("；")))
-    }
+    *st.active_hotkeys.lock() = registered;
+    Ok(())
 }
 
 // ---------------- 前端调用的命令 ----------------
@@ -363,10 +406,12 @@ fn get_config(state: State<AppState>) -> Config {
 
 #[tauri::command]
 fn save_config(app: AppHandle, state: State<AppState>, config: Config) -> Result<(), String> {
+    // 先确认快捷键能注册上，失败就不把坏配置写进磁盘/内存
+    register_hotkeys(&app, &config)?;
     config.save().map_err(|e| e.to_string())?;
     apply_autostart(&app, config.launch_at_login);
-    *state.config.lock() = config.clone();
-    register_hotkeys(&app, &config)
+    *state.config.lock() = config;
+    Ok(())
 }
 
 #[tauri::command]
@@ -398,7 +443,9 @@ fn copy(text: String) {
 }
 
 #[tauri::command]
-fn hide_window(app: AppHandle) {
+fn hide_window(app: AppHandle, state: State<AppState>) {
+    // 收起窗口时取消还在流的翻译，免得后台白烧 token
+    state.generation.fetch_add(1, Ordering::SeqCst);
     hide(&app);
 }
 
@@ -550,6 +597,7 @@ fn main() {
             lens: lens::LensState::default(),
             history: Mutex::new(history::History::load()),
             review_item: Mutex::new(None),
+            active_hotkeys: Mutex::new(Vec::new()),
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
@@ -656,4 +704,66 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running Glance");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotkey_plan_accepts_defaults() {
+        let plan = plan_hotkeys(&Config::default()).unwrap();
+        assert_eq!(
+            plan,
+            vec![
+                ("CommandOrControl+Shift+1".to_string(), 0),
+                ("CommandOrControl+Shift+2".to_string(), 1),
+                ("CommandOrControl+Shift+3".to_string(), 2),
+            ]
+        );
+    }
+
+    #[test]
+    fn hotkey_plan_skips_empty() {
+        let cfg = Config {
+            hotkey_lens: "  ".into(),
+            hotkey_clipboard: String::new(),
+            ..Config::default()
+        };
+        let plan = plan_hotkeys(&cfg).unwrap();
+        assert_eq!(plan, vec![("CommandOrControl+Shift+1".to_string(), 0)]);
+    }
+
+    #[test]
+    fn hotkey_plan_rejects_duplicates() {
+        let cfg = Config {
+            hotkey_clipboard: "CommandOrControl+Shift+1".into(),
+            ..Config::default()
+        };
+        let err = plan_hotkeys(&cfg).unwrap_err();
+        assert!(err.contains("重复"), "{err}");
+    }
+
+    #[test]
+    fn hotkey_plan_rejects_equivalent_duplicates() {
+        // 写法不同但解析出同一个键，也算重复
+        let cfg = Config {
+            hotkey_clipboard: "shift+cmdorcontrol+digit1".into(),
+            ..Config::default()
+        };
+        assert!(plan_hotkeys(&cfg).is_err());
+    }
+
+    #[test]
+    fn hotkey_plan_rejects_invalid() {
+        let mut cfg = Config {
+            hotkey_capture: "Shift+NotAKey".into(),
+            ..Config::default()
+        };
+        let err = plan_hotkeys(&cfg).unwrap_err();
+        assert!(err.contains("截图翻译"), "{err}");
+
+        cfg.hotkey_capture = "Shift+".into();
+        assert!(plan_hotkeys(&cfg).is_err());
+    }
 }

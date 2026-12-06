@@ -19,34 +19,5 @@
 <div id="dim"></div>
 <div id="box"><span id="size"></span></div>
 <div id="hint"><b>框出字幕所在的区域</b><span>只框字幕那一条，越小越省电 · <kbd>Esc</kbd> 取消</span></div>
-<script>
-  const { invoke } = window.__TAURI__.core;
-  const box = document.getElementById('box'), size = document.getElementById('size');
-  let sx = 0, sy = 0, down = false;
-  window.addEventListener('mousedown', (e) => {
-    down = true; sx = e.clientX; sy = e.clientY;
-    document.body.classList.add('dragging'); document.getElementById('dim').style.display = 'none';
-    draw(e);
-  });
-  window.addEventListener('mousemove', (e) => down && draw(e));
-  window.addEventListener('mouseup', (e) => {
-    if (!down) return; down = false;
-    const r = rect(e);
-    if (r.w < 24 || r.h < 12) { reset(); return; }
-    invoke('lens_region_selected', r);
-  });
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') invoke('lens_select_cancel'); });
-  function rect(e) {
-    return { x: Math.min(sx, e.clientX), y: Math.min(sy, e.clientY), w: Math.abs(e.clientX - sx), h: Math.abs(e.clientY - sy) };
-  }
-  function draw(e) {
-    const r = rect(e);
-    Object.assign(box.style, { display: 'block', left: r.x + 'px', top: r.y + 'px', width: r.w + 'px', height: r.h + 'px' });
-    size.textContent = `${Math.round(r.w)} × ${Math.round(r.h)}`;
-  }
-  function reset() {
-    box.style.display = 'none'; document.body.classList.remove('dragging'); document.getElementById('dim').style.display = '';
-  }
-  window.focus();
-</script>
+<script src="selector.js"></script>
 </body></html>

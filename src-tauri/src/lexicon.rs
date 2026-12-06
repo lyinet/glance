@@ -183,7 +183,7 @@ impl Lexicon {
 
     pub fn list(&self) -> Vec<Entry> {
         let mut v: Vec<Entry> = self.entries.values().cloned().collect();
-        v.sort_by(|a, b| b.last_seen.cmp(&a.last_seen));
+        v.sort_by_key(|e| std::cmp::Reverse(e.last_seen));
         v
     }
 
@@ -268,7 +268,7 @@ impl Lexicon {
                 hits.push(Hit { word: e.word.clone(), gloss: e.gloss.clone(), encounters: e.encounters, echoed });
             }
         }
-        hits.sort_by(|a, b| b.encounters.cmp(&a.encounters));
+        hits.sort_by_key(|h| std::cmp::Reverse(h.encounters));
         self.save();
         hits
     }

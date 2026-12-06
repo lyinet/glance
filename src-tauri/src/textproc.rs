@@ -48,9 +48,9 @@ pub fn merge(lines: &[Line]) -> String {
             && t.chars().next().map(|c| c.is_lowercase()).unwrap_or(false)
         {
             out.pop();
-        } else if prev_short && ends_sentence {
-            out.push('\n');
-        } else if prev_short && lines.len() > 1 && max_w < 0.9 && !ends_sentence && is_list_item(t) {
+        } else if prev_short
+            && (ends_sentence || (lines.len() > 1 && max_w < 0.9 && is_list_item(t)))
+        {
             out.push('\n');
         } else {
             out.push(' ');
