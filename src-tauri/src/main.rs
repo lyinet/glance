@@ -1,3 +1,4 @@
+mod cache;
 mod capture;
 mod config;
 mod history;
@@ -5,13 +6,14 @@ mod lens;
 mod lexicon;
 mod ocr;
 mod platform;
+mod storage;
 mod textproc;
 mod translate;
 
+use cache::Cache;
 use config::Config;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -21,31 +23,6 @@ use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const CACHE_CAP: usize = 512;
-
-/// 简单 LRU：同样的文字不再花第二次 token
-#[derive(Default)]
-pub struct Cache {
-    map: HashMap<String, String>,
-    order: VecDeque<String>,
-}
-
-impl Cache {
-    pub fn get(&self, k: &str) -> Option<String> {
-        self.map.get(k).cloned()
-    }
-    pub fn put(&mut self, k: String, v: String) {
-        if self.map.contains_key(&k) {
-            return;
-        }
-        if self.order.len() >= CACHE_CAP {
-            if let Some(old) = self.order.pop_front() {
-                self.map.remove(&old);
-            }
-        }
-        self.order.push_back(k.clone());
-        self.map.insert(k, v);
-    }
-}
 
 pub struct AppState {
     pub config: Mutex<Config>,
@@ -125,6 +102,18 @@ fn hide(app: &AppHandle) {
 fn show_on_main(app: &AppHandle) {
     let a = app.clone();
     let _ = app.run_on_main_thread(move || show_near_cursor(&a));
+}
+
+/// 已有实例被再次启动（或用户又点了一次图标）：把主窗口唤到眼前。
+/// 窗口藏着就挪到鼠标附近亮相；已经开着就只抢焦点，不打断它现在的位置。
+fn focus_main(app: &AppHandle) {
+    match main_window(app) {
+        Some(w) if w.is_visible().unwrap_or(false) => {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+        }
+        _ => show_near_cursor(app),
+    }
 }
 
 pub fn cache_key(cfg: &Config, text: &str, mode: &str) -> String {
@@ -583,6 +572,10 @@ fn main() {
         .expect("http client");
 
     tauri::Builder::default()
+        // 单实例：第二次启动把窗口唤出来即可，托盘/快捷键/数据文件都不必再抢一遍
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            focus_main(app);
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(AppState {
@@ -591,7 +584,7 @@ fn main() {
             pinned: AtomicBool::new(false),
             busy_capture: AtomicBool::new(false),
             http,
-            cache: Mutex::new(Cache::default()),
+            cache: Mutex::new(Cache::new(CACHE_CAP)),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
             last_app: Mutex::new(String::new()),
             lens: lens::LensState::default(),

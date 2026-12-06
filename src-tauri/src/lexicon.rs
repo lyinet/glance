@@ -63,6 +63,7 @@ pub struct Hit {
 #[derive(Default)]
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
+    path: PathBuf,
     persist: bool,
 }
 
@@ -154,30 +155,23 @@ pub fn extract_gloss(def: &str) -> String {
 
 impl Lexicon {
     pub fn load() -> Self {
-        let entries = std::fs::read_to_string(path())
-            .ok()
-            .and_then(|s| serde_json::from_str::<Vec<Entry>>(&s).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| (key(&e.word), e))
-            .collect();
-        Self { entries, persist: true }
+        Self::load_at(path())
+    }
+
+    fn load_at(p: PathBuf) -> Self {
+        // 损坏文件改名留档后从空遇见本重新开始
+        let (list, _backup) = crate::storage::load_json_or_backup::<Vec<Entry>>(&p);
+        let entries = list.into_iter().map(|e| (key(&e.word), e)).collect();
+        Self { entries, path: p, persist: true }
     }
 
     fn save(&self) {
         if !self.persist {
             return;
         }
-        let p = path();
-        if let Some(d) = p.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
         let list: Vec<&Entry> = self.entries.values().collect();
         if let Ok(json) = serde_json::to_vec(&list) {
-            let tmp = p.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(tmp, p);
-            }
+            let _ = crate::storage::atomic_write(&self.path, &json, true);
         }
     }
 
@@ -308,11 +302,8 @@ impl Lexicon {
         self.entries.keys().cloned().collect()
     }
 
-    /// 导出 CSV（UTF-8 BOM，Excel / Anki 可直接导入）
+    /// 导出 CSV（UTF-8 BOM，RFC 4180 引用 + 公式注入防护，Excel / Anki 可直接导入）
     pub fn export_csv(&self, path: &std::path::Path) -> std::io::Result<()> {
-        fn esc(s: &str) -> String {
-            format!("\"{}\"", s.replace('"', "\"\"").replace('\n', "<br>"))
-        }
         let mut out = String::from("\u{feff}word,meaning,encounters,context,app,definition\n");
         for e in self.list() {
             let (ctx, app) = e
@@ -322,16 +313,27 @@ impl Lexicon {
                 .unwrap_or(("", ""));
             out.push_str(&format!(
                 "{},{},{},{},{},{}\n",
-                esc(&e.word),
-                esc(&e.gloss),
+                csv_cell(&e.word),
+                csv_cell(&e.gloss),
                 e.encounters,
-                esc(ctx),
-                esc(app),
-                esc(&e.definition)
+                csv_cell(ctx),
+                csv_cell(app),
+                csv_cell(&e.definition)
             ));
         }
-        std::fs::write(path, out)
+        crate::storage::atomic_write(path, out.as_bytes(), false)
     }
+}
+
+/// RFC 4180：字段一律加引号，内部 `"` 变 `""`，逗号/换行留在引号里原样输出；
+/// 公式注入防护：以 `=`、`+`、`-`、`@`、`\t`、`\r` 开头的字段在引号内前缀 `'`，
+/// 表格软件打开时不会被当成公式执行。
+fn csv_cell(s: &str) -> String {
+    let mut body = s.replace('"', "\"\"");
+    if matches!(body.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) {
+        body.insert(0, '\'');
+    }
+    format!("\"{body}\"")
 }
 
 fn push_sighting(e: &mut Entry, sentence: String, app: &str, ts: u64) {
@@ -349,7 +351,7 @@ fn push_sighting(e: &mut Entry, sentence: String, app: &str, ts: u64) {
 mod tests {
     use super::*;
     fn lex() -> Lexicon {
-        Lexicon { entries: HashMap::new(), persist: false }
+        Lexicon { entries: HashMap::new(), path: PathBuf::new(), persist: false }
     }
     #[test]
     fn add_then_meet_again() {
@@ -394,5 +396,72 @@ mod tests {
     fn lemmas() {
         assert!(candidates("running").contains(&"run".to_string()));
         assert!(candidates("hoped").contains(&"hope".to_string()));
+    }
+
+    fn tmp_csv(name: &str) -> PathBuf {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "glance-csv-test-{}-{}-{name}.csv",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    }
+
+    fn entry(word: &str, gloss: &str, definition: &str) -> Entry {
+        Entry {
+            word: word.into(),
+            gloss: gloss.into(),
+            definition: definition.into(),
+            encounters: 3,
+            sightings: vec![Sighting { sentence: "see it, here".into(), app: "Safari".into(), ts: 1 }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn csv_has_bom_and_rfc4180_quoting() {
+        let mut l = lex();
+        l.entries.insert("a".into(), entry("comma", "a, b \"quoted\"", "line1\nline2"));
+        let p = tmp_csv("rfc");
+        l.export_csv(&p).unwrap();
+        let out = std::fs::read_to_string(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        // Excel 打开中文需要 BOM
+        assert!(out.starts_with('\u{feff}'), "missing BOM");
+        assert!(out.starts_with("\u{feff}word,meaning,encounters,context,app,definition\n"));
+        // 内部引号翻倍；逗号、换行留在引号字段里
+        assert!(out.contains("\"a, b \"\"quoted\"\"\""), "{out}");
+        assert!(out.contains("\"line1\nline2\""), "{out}");
+        assert!(out.contains("\"see it, here\""), "{out}");
+        assert!(out.contains("\"Safari\""), "{out}");
+    }
+
+    #[test]
+    fn csv_neutralizes_formula_injection() {
+        let mut l = lex();
+        for (i, w) in ["=CMD|' /C calc'!A0", "+1+2", "-2+3", "@SUM(A1:A2)", "\t=1", "\r=2"].iter().enumerate() {
+            l.entries.insert(i.to_string(), entry(w, "gloss", "def"));
+        }
+        let p = tmp_csv("inject");
+        l.export_csv(&p).unwrap();
+        let out = std::fs::read_to_string(&p).unwrap();
+        let _ = std::fs::remove_file(&p);
+        for cell in ["'=CMD", "'+1", "'-2", "'@SUM", "'\t=1", "'\r=2"] {
+            assert!(out.contains(&format!("\"{cell}")), "missing neutralized cell {cell:?} in {out}");
+        }
+        // 行首字段不能以公式字符开头（引号内紧跟的是 '）
+        for line in out.lines().skip(1) {
+            assert!(!line.starts_with("\"=") && !line.starts_with("\"+") && !line.starts_with("\"-") && !line.starts_with("\"@"), "{line}");
+        }
+    }
+
+    #[test]
+    fn csv_mid_field_formula_chars_untouched() {
+        // 只有字段首字符才触发注入防护，中间的 = 不加前缀
+        assert_eq!(csv_cell("a=b"), "\"a=b\"");
+        assert_eq!(csv_cell(""), "\"\"");
+        assert_eq!(csv_cell("plain"), "\"plain\"");
+        assert_eq!(csv_cell("=1"), "\"'=1\"");
+        assert_eq!(csv_cell("  =1"), "\"  =1\""); // 前导空格后才是 =，原样（Excel 也不认）
     }
 }

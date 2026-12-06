@@ -63,10 +63,8 @@ fn path() -> PathBuf {
 
 impl Config {
     pub fn load() -> Self {
-        let mut c: Config = std::fs::read_to_string(path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        // 损坏的配置文件会被改名为 *.corrupt.<ts>.bak 留档，再回退到默认值
+        let (mut c, _backup) = crate::storage::load_json_or_backup::<Config>(&path());
         if !c.api_key.is_empty() {
             // 旧版本明文保存的 Key：迁移进钥匙串
             let _ = c.save();
@@ -78,21 +76,13 @@ impl Config {
 
     pub fn save(&self) -> anyhow::Result<()> {
         let p = path();
-        if let Some(dir) = p.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
         // API Key 存进 macOS 钥匙串；钥匙串不可用时才退回写文件
         let mut on_disk = self.clone();
         if keychain::set(self.api_key.trim()) {
             on_disk.api_key.clear();
         }
-        std::fs::write(&p, serde_json::to_vec_pretty(&on_disk)?)?;
-        // 只允许当前用户读写（文件里有 API Key）
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
-        }
+        // 文件里可能有明文 Key：只允许当前用户读写
+        crate::storage::atomic_write(&p, &serde_json::to_vec_pretty(&on_disk)?, true)?;
         Ok(())
     }
 
@@ -147,5 +137,64 @@ mod keychain {
     #[cfg(not(target_os = "macos"))]
     pub fn set(_key: &str) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ep(base: &str) -> String {
+        Config {
+            base_url: base.into(),
+            ..Config::default()
+        }
+        .endpoint()
+    }
+
+    #[test]
+    fn endpoint_bare_host_gets_v1() {
+        assert_eq!(ep("https://api.openai.com"), "https://api.openai.com/v1/chat/completions");
+    }
+
+    #[test]
+    fn endpoint_trailing_slashes() {
+        assert_eq!(ep("https://api.openai.com/"), "https://api.openai.com/v1/chat/completions");
+        assert_eq!(ep("https://api.openai.com///"), "https://api.openai.com/v1/chat/completions");
+        assert_eq!(ep("https://x.com/v1/"), "https://x.com/v1/chat/completions");
+    }
+
+    #[test]
+    fn endpoint_v1_prefix() {
+        assert_eq!(ep("https://x.com/v1"), "https://x.com/v1/chat/completions");
+    }
+
+    #[test]
+    fn endpoint_full_path_unchanged() {
+        assert_eq!(
+            ep("https://x.com/v1/chat/completions"),
+            "https://x.com/v1/chat/completions"
+        );
+        // 自定义前缀结尾的完整路径也原样保留
+        assert_eq!(
+            ep("https://x.com/api/2/chat/completions"),
+            "https://x.com/api/2/chat/completions"
+        );
+    }
+
+    #[test]
+    fn endpoint_custom_path_appends() {
+        assert_eq!(ep("https://x.com/api/2"), "https://x.com/api/2/chat/completions");
+        // 中转站非 v1 的前缀不硬塞 /v1
+        assert_eq!(ep("https://x.com/openai"), "https://x.com/openai/chat/completions");
+    }
+
+    #[test]
+    fn endpoint_whitespace_trimmed() {
+        assert_eq!(ep("  https://x.com/v1  "), "https://x.com/v1/chat/completions");
+        assert_eq!(
+            ep("\thttps://x.com/v1/chat/completions\n"),
+            "https://x.com/v1/chat/completions"
+        );
     }
 }
