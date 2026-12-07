@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 220" width="1200" height="220" role="img" aria-labelledby="title desc">
+  <title id="title">Glance pipeline</title>
+  <desc id="desc">Capture, local OCR, streaming translation, and spaced-repetition memory loop.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D101B"/>
+      <stop offset="0.55" stop-color="#12182A"/>
+      <stop offset="1" stop-color="#161B2E"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.095"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.045"/>
+    </linearGradient>
+    <linearGradient id="num" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4D7CFE"/>
+      <stop offset="1" stop-color="#6B5CE7"/>
+    </linearGradient>
+    <radialGradient id="glowA" cx="0" cy="0" r="1">
+      <stop offset="0" stop-color="#4D7CFE" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#4D7CFE" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowB" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#F2542D" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#F2542D" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="1" cy="1" r="1" fill="#FFFFFF" opacity="0.045"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10Z" fill="#697693"/>
+    </marker>
+    <filter id="coralBlur" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="76"/>
+    </filter>
+    <filter id="shadow" x="-15%" y="-20%" width="130%" height="150%">
+      <feDropShadow dx="0" dy="9" stdDeviation="12" flood-color="#02040B" flood-opacity="0.30"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="220" rx="20" fill="url(#bg)"/>
+  <rect width="1200" height="220" rx="20" fill="url(#dots)"/>
+  <circle cx="80" cy="-40" r="260" fill="url(#glowA)"/>
+  <circle cx="1260" cy="280" r="430" fill="url(#glowB)" filter="url(#coralBlur)"/>
+  <rect x="0.75" y="0.75" width="1198.5" height="218.5" rx="19.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+
+  <g font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Helvetica Neue', sans-serif">
+    <!-- Card 1 -->
+    <g filter="url(#shadow)">
+      <rect x="40" y="34" width="250" height="126" rx="16" fill="url(#card)" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <rect x="58" y="52" width="38" height="24" rx="12" fill="url(#num)"/>
+      <text x="77" y="69" text-anchor="middle" font-family="'SF Mono', Menlo, monospace" font-size="12" font-weight="700" fill="#FFFFFF">01</text>
+      <text x="108" y="70" font-size="17" font-weight="700" fill="#F6F7FC">框选 / 字幕镜</text>
+      <text x="58" y="101" font-family="'SF Mono', Menlo, monospace" font-size="12.5" fill="#AAB4CC">⌘⇧1 / ⌘⇧3</text>
+      <text x="58" y="128" font-size="12.5" fill="#7F899F">原生截图 · 浮于全屏视频</text>
+    </g>
+    <path d="M298 97H322" stroke="#697693" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+    <!-- Card 2 -->
+    <g filter="url(#shadow)">
+      <rect x="330" y="34" width="250" height="126" rx="16" fill="url(#card)" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <rect x="348" y="52" width="38" height="24" rx="12" fill="url(#num)"/>
+      <text x="367" y="69" text-anchor="middle" font-family="'SF Mono', Menlo, monospace" font-size="12" font-weight="700" fill="#FFFFFF">02</text>
+      <text x="398" y="70" font-size="17" font-weight="700" fill="#F6F7FC">Apple Vision OCR</text>
+      <text x="348" y="101" font-size="12.5" fill="#AAB4CC">离线神经引擎</text>
+      <text x="348" y="128" font-size="12.5" fill="#7F899F">截图不上传 · 9 种识别语言</text>
+    </g>
+    <path d="M588 97H612" stroke="#697693" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+    <!-- Card 3 -->
+    <g filter="url(#shadow)">
+      <rect x="620" y="34" width="250" height="126" rx="16" fill="url(#card)" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <rect x="638" y="52" width="38" height="24" rx="12" fill="url(#num)"/>
+      <text x="657" y="69" text-anchor="middle" font-family="'SF Mono', Menlo, monospace" font-size="12" font-weight="700" fill="#FFFFFF">03</text>
+      <text x="688" y="70" font-size="17" font-weight="700" fill="#F6F7FC">流式翻译</text>
+      <text x="638" y="101" font-size="12.5" fill="#AAB4CC">OpenAI 兼容 / Ollama</text>
+      <text x="638" y="128" font-size="12.5" fill="#7F899F">API Key 仅存 Keychain</text>
+    </g>
+    <path d="M878 97H902" stroke="#697693" stroke-width="2.2" marker-end="url(#arrow)"/>
+
+    <!-- Card 4 -->
+    <g filter="url(#shadow)">
+      <rect x="910" y="34" width="250" height="126" rx="16" fill="url(#card)" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <rect x="928" y="52" width="38" height="24" rx="12" fill="#F2542D"/>
+      <text x="947" y="69" text-anchor="middle" font-family="'SF Mono', Menlo, monospace" font-size="12" font-weight="700" fill="#FFFFFF">04</text>
+      <text x="978" y="70" font-size="17" font-weight="700" fill="#F6F7FC">遇见本 &amp; 回响</text>
+      <text x="928" y="101" font-size="12.5" fill="#AAB4CC">自动收词 · 原句语境</text>
+      <text x="928" y="128" font-size="12.5" fill="#7F899F">SM-2 原句复习 · 遇见周报</text>
+    </g>
+
+    <!-- Trust bar -->
+    <rect x="40" y="176" width="1120" height="28" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.07"/>
+    <circle cx="62" cy="190" r="3.5" fill="#F2542D"/>
+    <text x="600" y="194" text-anchor="middle" font-size="12.5" font-weight="560" fill="#929CB4">本地优先 · 0 Electron · API Key 仅存 macOS 钥匙串 · 340 项自动化测试门禁</text>
+  </g>
+</svg>

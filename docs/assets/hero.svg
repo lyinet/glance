@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-labelledby="title desc">
+  <title id="title">Glance 瞥译 — macOS 原生框选翻译与语境记忆</title>
+  <desc id="desc">Dark frosted-glass showcase of the Glance menu-bar translator, including a translation popover and Live Lens subtitle overlay.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0D101B"/>
+      <stop offset="0.52" stop-color="#12182A"/>
+      <stop offset="1" stop-color="#161B2E"/>
+    </linearGradient>
+    <linearGradient id="iconGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4D7CFE"/>
+      <stop offset="1" stop-color="#6B5CE7"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.055"/>
+    </linearGradient>
+    <linearGradient id="glassSoft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.075"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.035"/>
+    </linearGradient>
+    <radialGradient id="indigoGlow" cx="0" cy="0" r="1">
+      <stop offset="0" stop-color="#4D7CFE" stop-opacity="0.34"/>
+      <stop offset="0.55" stop-color="#6B5CE7" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#6B5CE7" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="coralGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#F2542D" stop-opacity="0.28"/>
+      <stop offset="0.55" stop-color="#F2542D" stop-opacity="0.09"/>
+      <stop offset="1" stop-color="#F2542D" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="1.2" cy="1.2" r="1.2" fill="#FFFFFF" opacity="0.055"/>
+    </pattern>
+    <filter id="coralBlur" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="64"/>
+    </filter>
+    <filter id="softShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#02040B" flood-opacity="0.45"/>
+    </filter>
+    <filter id="smallShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#02040B" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1280" height="440" rx="24" fill="url(#bg)"/>
+  <rect width="1280" height="440" rx="24" fill="url(#dots)"/>
+  <circle cx="160" cy="-70" r="360" fill="url(#indigoGlow)"/>
+  <circle cx="1210" cy="470" r="360" fill="url(#coralGlow)" filter="url(#coralBlur)"/>
+  <path d="M24 1H1256" stroke="#FFFFFF" stroke-opacity="0.09"/>
+  <rect x="0.75" y="0.75" width="1278.5" height="438.5" rx="23.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1.5"/>
+
+  <!-- Left: brand and promise -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Helvetica Neue', sans-serif">
+    <!-- App icon -->
+    <g filter="url(#smallShadow)">
+      <rect x="56" y="50" width="78" height="78" rx="21" fill="url(#iconGrad)"/>
+      <rect x="57" y="51" width="76" height="76" rx="20" fill="none" stroke="#FFFFFF" stroke-opacity="0.22"/>
+      <circle cx="94" cy="85" r="20" fill="none" stroke="#FFFFFF" stroke-width="12"/>
+      <line x1="108" y1="99" x2="126" y2="117" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round"/>
+    </g>
+
+    <text x="152" y="89" font-size="40" font-weight="700" letter-spacing="-0.6" fill="#F7F8FF">Glance 瞥译</text>
+    <g filter="url(#smallShadow)">
+      <rect x="386" y="61" width="88" height="30" rx="15" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+      <text x="430" y="81" text-anchor="middle" font-size="13" font-weight="700" fill="#AAB7FF">v0.99.0</text>
+    </g>
+
+    <text x="56" y="171" font-size="23" font-weight="650" fill="#FFFFFF">看懂此刻，记住遇见。</text>
+    <text x="56" y="204" font-size="16" font-weight="560" fill="#C7CEDF">macOS 原生框选即翻译与语境记忆工具</text>
+    <text x="56" y="228" font-size="16" fill="#8F98B2">本地 Apple Vision OCR · 自带大模型 · 屏幕就是你的课本</text>
+
+    <!-- Metric pills -->
+    <g font-size="13" font-weight="650">
+      <rect x="56" y="252" width="136" height="38" rx="19" fill="url(#glassSoft)" stroke="#FFFFFF" stroke-opacity="0.13"/>
+      <circle cx="75" cy="271" r="4" fill="#4D7CFE"/>
+      <text x="87" y="276" fill="#DCE2F4">4.6 MB 原生包</text>
+
+      <rect x="204" y="252" width="190" height="38" rx="19" fill="url(#glassSoft)" stroke="#FFFFFF" stroke-opacity="0.13"/>
+      <circle cx="223" cy="271" r="4" fill="#6B5CE7"/>
+      <text x="235" y="276" fill="#DCE2F4">Apple Vision 离线识别</text>
+
+      <rect x="406" y="252" width="132" height="38" rx="19" fill="url(#glassSoft)" stroke="#FFFFFF" stroke-opacity="0.13"/>
+      <circle cx="425" cy="271" r="4" fill="#F2542D"/>
+      <text x="437" y="276" fill="#DCE2F4">BYOK / Ollama</text>
+    </g>
+
+    <!-- Shortcut capsules -->
+    <g font-size="13" font-weight="600">
+      <rect x="56" y="317" width="158" height="46" rx="16" fill="#FFFFFF" fill-opacity="0.065" stroke="#FFFFFF" stroke-opacity="0.11"/>
+      <rect x="70" y="329" width="72" height="22" rx="7" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.11"/>
+      <text x="106" y="345" text-anchor="middle" font-family="'SF Mono', Menlo, monospace" font-size="12" fill="#FFFFFF">⌘ ⇧ 1</text>
+      <text x="151" y="345" fill="#B7C0D8">框选翻译</text>
+
+      <rect x="226" y="317" width="146" height="46" rx="16" fill="#FFFFFF" fill-opacity="0.065" stroke="#FFFFFF" stroke-opacity="0.11"/>
+      <rect x="240" y="329" width="72" height="22" rx="7" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.11"/>
+      <text x="276" y="345" text-anchor="middle" font-family="'SF Mono', Menlo, monospace" font-size="12" fill="#FFFFFF">⌘ ⇧ 3</text>
+      <text x="321" y="345" fill="#B7C0D8">字幕镜</text>
+
+      <rect x="384" y="317" width="128" height="46" rx="16" fill="#FFFFFF" fill-opacity="0.065" stroke="#FFFFFF" stroke-opacity="0.11"/>
+      <rect x="398" y="329" width="48" height="22" rx="7" fill="#FFFFFF" fill-opacity="0.12" stroke="#FFFFFF" stroke-opacity="0.11"/>
+      <text x="422" y="345" text-anchor="middle" font-family="'SF Mono', Menlo, monospace" font-size="12" fill="#FFFFFF">⌘ B</text>
+      <text x="455" y="345" fill="#B7C0D8">遇见本</text>
+    </g>
+  </g>
+
+  <!-- Right: illustrated Glance popover -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Helvetica Neue', sans-serif" filter="url(#softShadow)">
+    <rect x="660" y="48" width="520" height="292" rx="20" fill="#101524" fill-opacity="0.91"/>
+    <rect x="660.75" y="48.75" width="518.5" height="290.5" rx="19.25" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1.5"/>
+    <path d="M678 49.5H1162" stroke="#FFFFFF" stroke-opacity="0.13"/>
+
+    <!-- Floating capsule -->
+    <rect x="684" y="66" width="220" height="40" rx="20" fill="#FFFFFF" fill-opacity="0.075" stroke="#FFFFFF" stroke-opacity="0.11"/>
+    <text x="706" y="91" font-size="15" font-weight="700" fill="#F5F6FA">瞥译</text>
+    <rect x="758" y="74" width="50" height="24" rx="12" fill="#F2F3F7"/>
+    <text x="783" y="90" text-anchor="middle" font-size="11.5" font-weight="700" fill="#111216">词典</text>
+    <circle cx="846" cy="86" r="8" fill="#FFFFFF" fill-opacity="0.12"/>
+    <circle cx="872" cy="86" r="8" fill="#FFFFFF" fill-opacity="0.12"/>
+    <circle cx="898" cy="86" r="8" fill="#F2542D" fill-opacity="0.8"/>
+
+    <!-- Meta row -->
+    <circle cx="692" cy="131" r="4" fill="#8D94AA"/>
+    <text x="704" y="136" font-size="12.5" font-weight="560" fill="#8F98B2">Safari</text>
+    <rect x="766" y="119" width="98" height="25" rx="12.5" fill="#F2542D" fill-opacity="0.16" stroke="#F2542D" stroke-opacity="0.28"/>
+    <text x="815" y="136" text-anchor="middle" font-size="12" font-weight="700" fill="#FF7653">第 3 次遇见</text>
+    <text x="1154" y="136" text-anchor="end" font-size="11.5" fill="#687086">OCR 本地完成</text>
+
+    <!-- Translation -->
+    <text x="686" y="181" font-size="23" font-weight="650" letter-spacing="-0.2" fill="#FFFFFF">偶然发现珍宝的幸运；机缘巧合</text>
+    <rect x="1030" y="158" width="3.5" height="28" rx="1.75" fill="#F2542D"/>
+
+    <!-- Source box -->
+    <rect x="686" y="204" width="468" height="74" rx="14" fill="#FFFFFF" fill-opacity="0.045" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="702" y="226" font-family="'SF Mono', Menlo, monospace" font-size="10" letter-spacing="1.6" fill="#626B84">SOURCE</text>
+    <rect x="996" y="234" width="87" height="20" rx="6" fill="#F2542D" fill-opacity="0.14"/>
+    <text x="702" y="254" font-size="14.5" fill="#B8C0D3">
+      <tspan>"Sometimes the best discoveries happen by </tspan><tspan fill="#FF8261" font-weight="700">serendipity</tspan><tspan fill="#B8C0D3">."</tspan>
+    </text>
+
+    <!-- Familiar-word hits -->
+    <text x="686" y="315" font-size="11.5" font-weight="650" fill="#687086">老朋友</text>
+    <rect x="744" y="294" width="112" height="29" rx="14.5" fill="#FFFFFF" fill-opacity="0.06" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="800" y="313" text-anchor="middle" font-size="12" fill="#C6CEE0">discoveries · 2</text>
+    <rect x="866" y="294" width="114" height="29" rx="14.5" fill="#F2542D" fill-opacity="0.13" stroke="#F2542D" stroke-opacity="0.18"/>
+    <text x="923" y="313" text-anchor="middle" font-size="12" font-weight="650" fill="#FF8261">serendipity · 3</text>
+    <text x="1154" y="314" text-anchor="end" font-size="11.5" fill="#687086">遇见本自动复习</text>
+  </g>
+
+  <!-- Live Lens pill overlapping the popover -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'PingFang SC', 'Helvetica Neue', sans-serif" filter="url(#smallShadow)">
+    <rect x="824" y="326" width="360" height="64" rx="18" fill="#151B2D" fill-opacity="0.96" stroke="#FFFFFF" stroke-opacity="0.13"/>
+    <rect x="825" y="336" width="4" height="44" rx="2" fill="#F2542D"/>
+    <circle cx="850" cy="349" r="4" fill="#F2542D"/>
+    <circle cx="850" cy="349" r="9" fill="#F2542D" fill-opacity="0.16"/>
+    <text x="868" y="347" font-size="13" font-weight="700" fill="#FFFFFF">Live Lens 字幕镜</text>
+    <text x="868" y="371" font-size="12.5" fill="#A7AFC6">实时字幕 · 框选即译</text>
+    <path d="M1050 364C1060 348 1070 348 1080 364C1090 380 1100 380 1110 364C1120 348 1130 348 1140 364" fill="none" stroke="#4D7CFE" stroke-opacity="0.55" stroke-width="3" stroke-linecap="round"/>
+  </g>
+</svg>
