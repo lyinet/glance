@@ -732,6 +732,34 @@ test('屏幕录制权限 UI：引导卡与诊断面板都有状态位与直达�
   assert.ok(openPermBtn, '缺 #btn-open-perm 按钮');
   assert.match(openPermBtn[0], /type="button"/, '表单内按钮必须显式 type="button"');
   assert.match(openPermBtn[0], /打开系统设置/);
+  // 设置页顶部权限横幅：一进设置就能看到，两个动作都在表单内显式 type="button"
+  assert.match(html, /id="settings-perm-banner"[^>]*class="perm-banner"/);
+  assert.match(html, /id="top-perm"[^>]*class="perm-tag"/);
+  for (const id of ['btn-top-open-perm', 'btn-top-reveal-app']) {
+    const btn = html.match(new RegExp(`<button\\b[^>]*\\bid="${id}"[^>]*>[\\s\\S]*?</button>`));
+    assert.ok(btn, `缺 #${id} 按钮`);
+    assert.match(btn[0], /type="button"/, `#${id} 必须显式 type="button"`);
+  }
+  // 引导卡与错误条都提供「定位 Glance.app」兜底动作
+  assert.match(html, /id="onb-perm-reveal"[^>]*>定位 Glance\.app/);
+  assert.match(html, /id="btn-reveal-app"[^>]*>定位 Glance\.app/);
+  assert.match(html, /id="error-perm-actions"[^>]*class="error-actions"/);
+  assert.match(html, /id="btn-err-open-perm"[^>]*>打开系统设置/);
+  assert.match(html, /id="btn-err-reveal-app"[^>]*>定位 Glance\.app/);
+});
+
+test('权限缺失 UI 行为接线：引导卡、顶部横幅、错误动作与 Finder 定位', () => {
+  const js = fs.readFileSync(path.join(UI, 'main.js'), 'utf8');
+  const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
+  assert.match(js, /needsSetup \|\| screenPerm === false/);
+  assert.match(js, /renderEmpty\(\);[\s\S]*?async function refreshPermission/);
+  assert.match(js, /settings-perm-banner.*p\.ok !== false/);
+  assert.match(js, /error-perm-actions.*屏幕录制/);
+  assert.match(js, /invoke\('reveal_app_in_finder'\)/);
+  assert.match(js, /scrollTop = 0/);
+  assert.match(js, /focus\(\{ preventScroll: true \}\)/);
+  assert.match(css, /\.empty \{[^}]*overflow-y: auto/);
+  assert.match(css, /\.perm-banner/);
 });
 
 test('权限状态样式类存在（ok=已授权 bad=未授权）', () => {

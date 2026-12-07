@@ -81,6 +81,7 @@ pub fn toggle(app: &AppHandle) {
     // 预检屏幕录制权限：没授权就不盖遮罩白忙一场，
     // 在主窗口直接给出可操作的引导（授权后需重启 Glance）
     if !platform::has_screen_capture_permission() {
+        let _ = platform::request_screen_capture_permission();
         let st = app.state::<AppState>();
         let id = st.generation.fetch_add(1, Ordering::SeqCst) + 1;
         crate::show_on_main(app);

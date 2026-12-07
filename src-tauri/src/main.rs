@@ -334,6 +334,7 @@ fn start_capture(app: &AppHandle) {
         // 预检屏幕录制权限：缺失时直接给出可操作引导，
         // 不让用户框选完才发现 OCR 只读到一张桌面壁纸
         if !platform::has_screen_capture_permission() {
+            let _ = platform::request_screen_capture_permission();
             state.busy_capture.store(false, Ordering::SeqCst);
             log::warn!("截图翻译被拒绝：屏幕录制权限未授权");
             let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -599,6 +600,12 @@ fn check_screen_permission() -> bool {
 #[tauri::command]
 fn open_screen_permission_settings() -> Result<(), String> {
     platform::open_screen_recording_settings().map_err(|e| e.to_string())
+}
+
+/// 在 Finder 中定位 Glance.app，便于用户手动把它加进系统权限列表
+#[tauri::command]
+fn reveal_app_in_finder() -> Result<(), String> {
+    platform::reveal_app_in_finder().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1105,6 +1112,7 @@ fn main() {
             capture_now,
             check_screen_permission,
             open_screen_permission_settings,
+            reveal_app_in_finder,
             copy,
             hide_window,
             set_pinned,
@@ -1229,10 +1237,11 @@ fn main() {
             if let Err(e) = register_hotkeys(&handle, &config) {
                 log::error!("{e}");
             }
-            // 首次运行没有 Key 时直接打开设置
-            if config.api_key.is_empty() {
+            // 首次运行或权限缺失时直接亮出主窗口：两步引导卡覆盖接口配置与屏幕录制授权，
+            // 不再抢跑 open-settings（本机 Ollama / LM Studio 端点不要求 API Key）
+            let needs_setup = config.api_key.is_empty() && !config::is_local_endpoint(&config.base_url);
+            if needs_setup || !platform::has_screen_capture_permission() {
                 show_near_cursor(&handle);
-                let _ = handle.emit_to("main", "open-settings", ());
             }
             Ok(())
         })

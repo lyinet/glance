@@ -52,14 +52,19 @@
           <li>
             <span class="n">1</span>
             <span class="step-txt">配置模型接口与 Key</span>
-            <button id="onb-settings" class="ghost primary">去设置</button>
+            <span id="onb-key-tag" class="perm-tag ok" hidden>已配置</span>
+            <button id="onb-settings" class="ghost primary" hidden>去设置</button>
           </li>
           <li>
             <span class="n">2</span>
             <span class="step-txt">允许 macOS「屏幕录制」权限 <span id="onb-perm" class="perm-tag">检查中…</span>，然后按 <span id="onb-hotkey" class="onb-keys"></span> 框选翻译</span>
-            <button id="onb-perm-open" class="ghost primary" hidden>打开系统设置</button>
+            <div id="onb-perm-actions" class="onb-actions" hidden>
+              <button id="onb-perm-open" class="ghost primary" hidden>打开系统设置</button>
+              <button id="onb-perm-reveal" class="ghost" hidden>定位 Glance.app</button>
+            </div>
           </li>
         </ol>
+        <p id="onb-perm-tip" class="sub muted onb-tip" hidden>点「打开系统设置」会自动向 macOS 登记 Glance；若列表仍未出现，点左下角「+」添加 Glance.app，勾选后重启 Glance 生效</p>
         <p class="sub muted">Key 只存在 macOS 钥匙串，配好后这张卡就不会再出现</p>
       </div>
     </div>
@@ -72,6 +77,10 @@
       </div>
       <div id="translation" class="translation" tabindex="0" aria-live="polite" aria-label="翻译结果"></div>
       <div id="error" class="error" role="alert" hidden></div>
+      <div id="error-perm-actions" class="error-actions" hidden>
+        <button id="btn-err-open-perm" class="ghost primary">打开系统设置</button>
+        <button id="btn-err-reveal-app" class="ghost">定位 Glance.app</button>
+      </div>
 
       <div id="source-box" class="source">
         <div id="source-view" class="source-view" title="点任意单词，查它在这句里的意思"></div>
@@ -208,6 +217,14 @@
   <!-- 设置 -->
   <section id="view-settings" class="view settings" hidden>
     <form id="settings-form" autocomplete="off">
+      <div id="settings-perm-banner" class="perm-banner" hidden>
+        <div class="perm-banner-head"><strong>需要 macOS「屏幕录制」权限</strong> <span id="top-perm" class="perm-tag">检查中…</span></div>
+        <p>截图翻译与字幕镜需要授权。点下方按钮会自动向系统登记并打开设置；若列表里仍看不到 Glance，请点系统设置左下角「+」添加 Glance.app，勾选后重启 Glance。</p>
+        <div class="perm-banner-actions">
+          <button type="button" id="btn-top-open-perm" class="ghost primary">打开系统设置</button>
+          <button type="button" id="btn-top-reveal-app" class="ghost">定位 Glance.app</button>
+        </div>
+      </div>
       <h3>模型接口 <small>OpenAI 兼容，支持中转站</small></h3>
       <label>模型方案 <small>多套接口配置，一键切换</small>
         <div class="profiles-bar">
@@ -297,6 +314,7 @@
         <div class="diag-perm">
           <span>屏幕录制权限</span><span id="diag-perm" class="perm-tag">检查中…</span>
           <button type="button" id="btn-open-perm" class="ghost primary" hidden>打开系统设置</button>
+          <button type="button" id="btn-reveal-app" class="ghost" hidden>定位 Glance.app</button>
         </div>
         <div id="diag-error" class="diag-error" hidden></div>
         <div class="diag-actions">

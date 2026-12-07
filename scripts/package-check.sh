@@ -82,6 +82,18 @@ if [ "$WITH_BUNDLE" -eq 0 ]; then
 elif ! (cd src-tauri && cargo tauri --version) >/dev/null 2>&1; then
   bad "cargo-tauri 未安装（cargo install tauri-cli --version \"^2\" --locked）"
 elif (cd src-tauri && cargo tauri build --bundles app); then
+  # 本地无 Developer ID 时，Tauri 产物常只有链接器裸签名（Info.plist 未绑定）。
+  # 立刻补一张 ad-hoc bundle 签名：TCC 才能稳定按 bundle id 登记与展示 Glance。
+  sig_before=$(codesign -dv "$APP_DIR" 2>&1 || true)
+  case "$sig_before" in *'Info.plist=not bound'*) needs_adhoc_sign=1 ;; *) needs_adhoc_sign=0 ;; esac
+  if [ "$needs_adhoc_sign" -eq 1 ]; then
+    echo "检测到裸链接签名，补 ad-hoc bundle 签名（identifier=app.glance.translator）"
+    if codesign --force --deep --sign - --identifier app.glance.translator "$APP_DIR"; then
+      ok "ad-hoc bundle signature"
+    else
+      bad "ad-hoc bundle signature"
+    fi
+  fi
   ok "cargo tauri build --bundles app"
 else
   bad "cargo tauri build --bundles app"
@@ -106,6 +118,20 @@ if [ -d "$APP_DIR" ]; then
     bad ".app linkage"
   else
     ok ".app linkage"
+  fi
+  if codesign --verify --deep --strict "$APP_DIR"; then
+    ok ".app codesign --verify --deep --strict"
+  else
+    bad ".app codesign --verify --deep --strict"
+  fi
+  siginfo=$(codesign -dv "$APP_DIR" 2>&1 || true)
+  printf '%s\n' "$siginfo" | head -12
+  case "$siginfo" in *'Identifier=app.glance.translator'*) has_bundle_identifier=1 ;; *) has_bundle_identifier=0 ;; esac
+  case "$siginfo" in *'Info.plist=not bound'*) info_plist_unbound=1 ;; *) info_plist_unbound=0 ;; esac
+  if [ "$has_bundle_identifier" -eq 1 ] && [ "$info_plist_unbound" -eq 0 ]; then
+    ok ".app codesign identity（bundle id 已绑定 Info.plist）"
+  else
+    bad ".app codesign identity（期望 Identifier=app.glance.translator 且 Info.plist 已绑定）"
   fi
 else
   [ "$WITH_BUNDLE" -eq 1 ] && bad ".app（$APP_DIR 未生成）" \

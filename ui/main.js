@@ -97,6 +97,7 @@ function resetResult({ keepHits = false } = {}) {
   el.empty.hidden = true;
   el.result.hidden = false;
   el.err.hidden = true;
+  $('#error-perm-actions').hidden = true;
   el.collected.hidden = true;
   if (!keepHits) el.hits.hidden = true;
   el.tr.textContent = '';
@@ -119,6 +120,7 @@ function showError(msg) {
   el.tr.classList.remove('streaming');
   el.err.hidden = false;
   el.err.textContent = msg;
+  $('#error-perm-actions').hidden = !String(msg).includes('屏幕录制');
   el.status.textContent = '';
 }
 
@@ -495,11 +497,13 @@ function goView(v) {
 }
 
 // ---------- 首次运行引导 ----------
-// 没配 Key 且不是本机端点 → 还没准备好翻译；结果区空着时亮出两步卡
+// 没配 Key（非本机端点）或缺屏幕录制权限 → 结果区空着时亮出两步卡
 function renderEmpty() {
-  const showOnb = needsSetup && el.result.hidden;
+  const showOnb = (needsSetup || screenPerm === false) && el.result.hidden;
   el.onboarding.hidden = !showOnb;
   el.emptyDefault.hidden = showOnb;
+  $('#onb-key-tag').hidden = needsSetup;
+  $('#onb-settings').hidden = !needsSetup;
 }
 
 // 把 "CommandOrControl+Shift+1" 画成一排 kbd
@@ -511,14 +515,20 @@ function renderOnbHotkey() {
 // ---------- 屏幕录制权限：引导卡与诊断面板共用一份实时状态 ----------
 function renderPermission() {
   const p = screenPermissionStatus(screenPerm);
-  for (const t of [$('#onb-perm'), $('#diag-perm')]) {
+  for (const t of [$('#onb-perm'), $('#diag-perm'), $('#top-perm')]) {
     t.textContent = p.label;
     t.classList.toggle('ok', p.ok === true);
     t.classList.toggle('bad', p.ok === false);
   }
   // 只有「未授权」时才亮出直达系统设置的按钮
+  $('#onb-perm-actions').hidden = p.ok !== false;
   $('#onb-perm-open').hidden = p.ok !== false;
+  $('#onb-perm-reveal').hidden = p.ok !== false;
+  $('#onb-perm-tip').hidden = p.ok !== false;
   $('#btn-open-perm').hidden = p.ok !== false;
+  $('#btn-reveal-app').hidden = p.ok !== false;
+  $('#settings-perm-banner').hidden = p.ok !== false;
+  renderEmpty();
 }
 
 async function refreshPermission() {
@@ -528,6 +538,12 @@ async function refreshPermission() {
 
 const openPermSettings = () => invoke('open_screen_permission_settings');
 $('#onb-perm-open').onclick = () => openPermSettings().catch(() => {});
+$('#btn-top-open-perm').onclick = () => openPermSettings().catch(() => {});
+$('#btn-err-open-perm').onclick = () => openPermSettings().catch(() => {});
+const revealApp = () => invoke('reveal_app_in_finder').catch(() => {});
+for (const b of [$('#onb-perm-reveal'), $('#btn-top-reveal-app'), $('#btn-reveal-app'), $('#btn-err-reveal-app')]) {
+  b.onclick = revealApp;
+}
 $('#btn-open-perm').onclick = async () => {
   try { await openPermSettings(); say('已打开系统设置，授权后请重启 Glance', 'ok'); }
   catch (err) { say(String(err), 'err'); }
@@ -1346,7 +1362,8 @@ async function openSettings() {
   el.msg.textContent = '';
   el.msg.className = 'msg';
   showView('settings');
-  el.form.elements.base_url.focus();
+  el.settings.scrollTop = 0;
+  el.form.elements.base_url.focus({ preventScroll: true });
   refreshPermission();
   invoke('get_diagnostics').then(renderDiag).catch(() => {});
 }

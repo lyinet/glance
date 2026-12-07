@@ -88,15 +88,16 @@ pub fn os_version() -> String {
 
 /// 权限缺失时的统一引导文案：截图报错、字幕镜启动、引导卡、诊断面板共用
 pub const SCREEN_PERMISSION_HINT: &str =
-    "尚未获得「屏幕录制」权限：请在「系统设置 → 隐私与安全性 → 屏幕录制」中允许 Glance（勾选后需要重启 Glance 才生效）";
+    "尚未获得「屏幕录制」权限：请在「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」中允许 Glance（若列表未出现，点「打开系统设置」会自动向系统登记，或点左下角「+」添加 Glance.app；勾选后重启 Glance 生效）";
 
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     /// CGPreflightScreenCaptureAccess()：只读查询当前进程是否已被授予屏幕录制权限。
-    /// 注意：绝不在这里自动调 CGRequestScreenCaptureAccess()——
-    /// 授权弹窗由用户点「打开系统设置」后自行决定，启动路径不悄悄弹系统对话框。
+    /// 注意：只读预检不触发系统登记；登记/弹窗只发生在用户明确点权限按钮或发起截图时。
     fn CGPreflightScreenCaptureAccess() -> bool;
+    /// CGRequestScreenCaptureAccess()：把当前应用登记进屏幕录制列表；符合系统条件时弹原生授权框。
+    fn CGRequestScreenCaptureAccess() -> bool;
 }
 
 /// 屏幕录制权限的只读预检：已授权返回 true，非 macOS 平台恒 true
@@ -111,9 +112,25 @@ pub fn has_screen_capture_permission() -> bool {
     true
 }
 
+/// 明确请求屏幕录制权限：让 macOS TCC 把 Glance 登记进列表（符合条件时弹原生授权框）
+#[cfg(target_os = "macos")]
+pub fn request_screen_capture_permission() -> bool {
+    // SAFETY: CoreGraphics 公开 API，返回调用前是否已授权；任意线程调用都安全
+    unsafe { CGRequestScreenCaptureAccess() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn request_screen_capture_permission() -> bool {
+    true
+}
+
 /// 一键直达「系统设置 → 隐私与安全性 → 屏幕录制」面板
 #[cfg(target_os = "macos")]
 pub fn open_screen_recording_settings() -> anyhow::Result<()> {
+    // 先登记再打开面板：否则系统设置里可能根本没有 Glance 这一项可勾选
+    if !has_screen_capture_permission() {
+        let _ = request_screen_capture_permission();
+    }
     let st = std::process::Command::new("/usr/bin/open")
         .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
         .status()?;
@@ -127,6 +144,31 @@ pub fn open_screen_recording_settings() -> anyhow::Result<()> {
 #[cfg(not(target_os = "macos"))]
 pub fn open_screen_recording_settings() -> anyhow::Result<()> {
     anyhow::bail!("屏幕录制权限设置仅支持 macOS")
+}
+
+/// 从可执行文件路径反推外层 .app bundle；普通命令行二进制原样返回
+pub fn resolve_app_bundle_path(exe: &std::path::Path) -> std::path::PathBuf {
+    exe.ancestors()
+        .find(|p| p.extension().is_some_and(|ext| ext == "app"))
+        .map_or_else(|| exe.to_path_buf(), std::path::Path::to_path_buf)
+}
+
+/// 在 Finder 中定位 Glance.app（开发期直接跑二进制时定位该二进制）
+#[cfg(target_os = "macos")]
+pub fn reveal_app_in_finder() -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let target = resolve_app_bundle_path(&exe);
+    let st = std::process::Command::new("/usr/bin/open").arg("-R").arg(&target).status()?;
+    if st.success() {
+        Ok(())
+    } else {
+        anyhow::bail!("无法在 Finder 中定位 {}（open 退出码 {st}）", target.display())
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn reveal_app_in_finder() -> anyhow::Result<()> {
+    anyhow::bail!("Finder 定位仅支持 macOS")
 }
 
 #[cfg(target_os = "macos")]
@@ -326,6 +368,18 @@ mod geom_tests {
     fn zero_margin_still_inside() {
         let p = place_near_cursor((1440, 800), WIN, WA, 0);
         inside(p, WIN, WA, 0);
+    }
+
+    #[test]
+    fn app_bundle_path_prefers_enclosing_bundle() {
+        let exe = std::path::Path::new("/Applications/Glance.app/Contents/MacOS/glance");
+        assert_eq!(resolve_app_bundle_path(exe), std::path::PathBuf::from("/Applications/Glance.app"));
+    }
+
+    #[test]
+    fn app_bundle_path_leaves_plain_binary_unchanged() {
+        let exe = std::path::Path::new("/tmp/glance");
+        assert_eq!(resolve_app_bundle_path(exe), exe);
     }
 }
 
