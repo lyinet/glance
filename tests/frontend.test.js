@@ -836,3 +836,63 @@ test('capabilities 窗口标签与真实窗口一致且权限最小化', () => {
       `capabilities 含高危插件域: ${p}`);
   }
 });
+
+// ---------- v0.99.0：IPC 契约静态门禁（invoke ↔ generate_handler! ↔ DOM #id） ----------
+
+const tauriMainRs = fs.readFileSync(path.join(TAURI_DIR, 'src', 'main.rs'), 'utf8');
+const uiJsFiles = (() => {
+  const out = [];
+  const walk = (dir) => {
+    for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, f.name);
+      if (f.isDirectory()) walk(p);
+      else if (f.name.endsWith('.js')) out.push(p);
+    }
+  };
+  walk(UI);
+  return out;
+})();
+assert.ok(uiJsFiles.length > 0, 'ui/ 下应该有 js 文件');
+
+test('前端每个 invoke(...) 命令都在后端 generate_handler! 注册', () => {
+  const block = tauriMainRs.match(/generate_handler!\s*\[([\s\S]*?)\]/);
+  assert.ok(block, 'src-tauri/src/main.rs 里找不到 generate_handler! 块');
+  const registered = new Set(block[1].split(',').map((s) => s.trim()).filter(Boolean));
+  assert.ok(registered.size >= 40, `注册的 IPC 处理器数量异常：${registered.size}`);
+  const invoked = new Map(); // cmd -> 首个使用它的文件（报错定位用）
+  for (const f of uiJsFiles) {
+    const src = fs.readFileSync(f, 'utf8');
+    for (const m of src.matchAll(/\binvoke\(\s*['"]([A-Za-z_]\w*)['"]/g)) {
+      if (!invoked.has(m[1])) invoked.set(m[1], path.relative(ROOT, f));
+    }
+  }
+  assert.ok(invoked.size >= 40, `前端 invoke 命令数量异常：${invoked.size}`);
+  for (const [cmd, f] of invoked) {
+    assert.ok(registered.has(cmd), `${f}: invoke('${cmd}', ...) 未在 generate_handler! 注册`);
+  }
+});
+
+test('ui/*.js 的字面 #id 查找都能在加载它的 html 里命中', () => {
+  for (const f of htmlFiles) {
+    const html = fs.readFileSync(path.join(UI, f), 'utf8');
+    const ids = new Set([...html.matchAll(/\bid\s*=\s*["']([^"']+)["']/g)].map((m) => m[1]));
+    const scripts = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/g)].map((m) => m[1]);
+    assert.ok(scripts.length > 0, `${f}: 没有引用任何本地脚本`);
+    for (const rel of scripts) {
+      const src = fs.readFileSync(path.join(UI, rel), 'utf8');
+      // 收集字面选择器参数：$('#x') / querySelector(All)('#x …') / getElementById('x')
+      const selectors = [];
+      for (const m of src.matchAll(/(?:\$\(|querySelector(?:All)?\()\s*['"]([^'"]+)['"]/g)) {
+        selectors.push(m[1]);
+      }
+      for (const m of src.matchAll(/getElementById\(\s*['"]([^'"]+)['"]/g)) {
+        selectors.push(`#${m[1]}`);
+      }
+      for (const sel of selectors) {
+        for (const idm of sel.matchAll(/#([A-Za-z_][\w-]*)/g)) {
+          assert.ok(ids.has(idm[1]), `${f} ← ${rel}: #${idm[1]} 不存在（选择器 "${sel}"）`);
+        }
+      }
+    }
+  }
+});

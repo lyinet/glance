@@ -207,6 +207,12 @@ fn auto_mode(cfg: &Config, text: &str) -> &'static str {
 
 /// 发起翻译（流式），结果通过事件推给前端
 fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, context: Option<String>) {
+    // 所有原文入口（剪贴板/手动重译/OCR/查词）统一过长度闸门：
+    // 误粘的几 MB 剪贴板不该悄悄发给 LLM 烧钱
+    if let Err(message) = textproc::check_input_len(&text) {
+        emit(&app, UiEvent::Error { id, message });
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let cfg = state.config.lock().clone();
@@ -877,12 +883,35 @@ struct SaveReportResult {
     copied: bool,
 }
 
+/// 周报 PNG 解码上限：前端 canvas 导出的报告图再大也到不了 10 MiB
+const MAX_REPORT_BYTES: usize = 10 * 1024 * 1024;
+const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// 解码并校验周报 PNG：
+/// - base64 体积先挡（≈原文 ×4/3），超限负载不解码、不分配
+/// - 解码后再查一次真实大小
+/// - 必须是合法的 PNG（8 字节魔数），别的内容不许写盘/进剪贴板
+fn decode_validated_png(png_base64: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    let b64 = png_base64.split(',').next_back().unwrap_or_default();
+    let limit_msg = || format!("报告图片超过 {} MiB 上限", MAX_REPORT_BYTES / 1024 / 1024);
+    if b64.len() > MAX_REPORT_BYTES / 3 * 4 + 8 {
+        return Err(limit_msg());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_REPORT_BYTES {
+        return Err(limit_msg());
+    }
+    if bytes.len() < PNG_MAGIC.len() || bytes[..PNG_MAGIC.len()] != PNG_MAGIC {
+        return Err("报告数据不是有效的 PNG 图片".into());
+    }
+    Ok(bytes)
+}
+
 /// 保存「遇见周报」图片到下载文件夹，并复制到剪贴板，方便直接发朋友圈/小红书
 #[tauri::command]
 fn save_report(png_base64: String, date: String) -> Result<SaveReportResult, String> {
-    use base64::Engine;
-    let b64 = png_base64.split(',').next_back().unwrap_or_default();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
+    let bytes = decode_validated_png(&png_base64)?;
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("找不到用户目录")?;
     let date: String = date.chars().filter(|c| c.is_ascii_digit() || *c == '-').take(10).collect();
     let path = home.join("Downloads").join(format!("Glance-遇见周报-{date}.png"));
@@ -1369,5 +1398,50 @@ mod tests {
 
         cfg.hotkey_capture = "Shift+".into();
         assert!(plan_hotkeys(&cfg).is_err());
+    }
+
+    // ---------- v0.99.0：save_report 负载上限与 PNG 签名 ----------
+
+    fn b64enc(bytes: &[u8]) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    }
+
+    #[test]
+    fn decode_validated_png_accepts_real_png() {
+        let mut png = PNG_MAGIC.to_vec();
+        png.extend_from_slice(b"fake-png-body");
+        // 裸 base64
+        assert_eq!(decode_validated_png(&b64enc(&png)).unwrap(), png);
+        // data URL 前缀（canvas.toDataURL 的原生形态）
+        let with_prefix = format!("data:image/png;base64,{}", b64enc(&png));
+        assert_eq!(decode_validated_png(&with_prefix).unwrap(), png);
+    }
+
+    #[test]
+    fn decode_validated_png_rejects_non_png() {
+        let e = decode_validated_png(&b64enc(b"GIF89a-not-a-png")).unwrap_err();
+        assert!(e.contains("PNG"), "{e}");
+        // 空负载 / 太短的负载同样拒绝
+        assert!(decode_validated_png("").is_err());
+        assert!(decode_validated_png(&b64enc(b"\x89P")).is_err());
+    }
+
+    #[test]
+    fn decode_validated_png_rejects_bad_base64() {
+        assert!(decode_validated_png("!!!not-base64!!!").is_err());
+        assert!(decode_validated_png("data:image/png;base64,%%%%").is_err());
+    }
+
+    #[test]
+    fn decode_validated_png_rejects_oversize() {
+        // base64 原文远超上限：解码前就被拒，不产生大分配
+        let huge_b64 = "A".repeat(MAX_REPORT_BYTES * 2);
+        let e = decode_validated_png(&huge_b64).unwrap_err();
+        assert!(e.contains("上限"), "{e}");
+        // base64 合法但解码后 >10MiB：第二道闸门
+        let big = [PNG_MAGIC.to_vec(), vec![0u8; MAX_REPORT_BYTES + 8]].concat();
+        let e = decode_validated_png(&b64enc(&big)).unwrap_err();
+        assert!(e.contains("上限"), "{e}");
     }
 }

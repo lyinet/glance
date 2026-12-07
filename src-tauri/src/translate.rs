@@ -146,6 +146,14 @@ pub const STREAM_TIMEOUT: Duration = Duration::from_secs(600);
 /// 流式响应相邻数据块之间的最长静默：超过即判定上游挂起
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// 单行 SSE 缓冲上限：一行数据迟迟不换行还越堆越大，说明上游异常/恶意，
+/// 不能让它无界增长把内存拖垮
+const MAX_SSE_LINE_BYTES: usize = 256 * 1024;
+/// 整次响应（流式或非流式）的总字节上限：正常翻译回复远到不了这个量级
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// 错误响应体截断读取上限：错误分类只需要开头一小段
+const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
 /// 全进程共享的连接池 HTTP 客户端：连接复用（空闲池每主机留 4 条）、
 /// TCP keepalive 60s、连接超时 10s——不再每请求新建（省握手/DNS/TLS 开销）。
 /// 重定向沿用 v0.7.0 的同源策略，带 Authorization 的请求不会被拐走。
@@ -332,7 +340,7 @@ pub async fn stream(
                     .and_then(|v| v.to_str().ok())
                     .map(str::to_string);
                 let code = status.as_u16();
-                let body_text = r.text().await.unwrap_or_default();
+                let body_text = read_error_body(r).await;
                 if attempt < MAX_RETRIES && is_retryable_status(code) {
                     let wait = parse_retry_after_ms(retry_after.as_deref(), attempt);
                     log::warn!("接口返回 {code}，{wait}ms 后重试（{}/{MAX_RETRIES}）", attempt + 1);
@@ -372,7 +380,8 @@ pub async fn stream(
 
     // 有些中转站忽略 stream 参数，直接返回整段 JSON，这里兼容一下
     if !is_sse {
-        let v: serde_json::Value = resp.json().await?;
+        let body = read_body_capped(resp, MAX_RESPONSE_BYTES).await?;
+        let v: serde_json::Value = serde_json::from_slice(&body)?;
         check_error(&v)?;
         if let Some(s) = full_text(&v) {
             on_delta(s);
@@ -382,6 +391,7 @@ pub async fn stream(
 
     let mut parser = SseParser::new();
     let mut s = resp.bytes_stream();
+    let mut total_bytes = 0usize;
     // 相邻数据块静默超时：流还在吐 token 就不算死；整请求另有 req_timeout 封顶。
     // 与静默等待并排盯取消谓词：上游挂机时被抢占的 stale 请求 ~50ms 内作废，
     // 不再干等下一个 delta 或 120s 空闲超时（v0.9.0 修复中途取消挂起）
@@ -393,12 +403,45 @@ pub async fn stream(
             () = wait_until_canceled(&mut canceled) => anyhow::bail!("已取消"),
         };
         let Some(chunk) = next else { break };
-        if parser.feed(&chunk?, &mut on_delta)? == Flow::Stop {
+        let chunk = chunk?;
+        total_bytes += chunk.len();
+        if total_bytes > MAX_RESPONSE_BYTES {
+            anyhow::bail!("接口响应超过 {} MiB 上限：上游返回数据异常，已停止读取", MAX_RESPONSE_BYTES / 1024 / 1024);
+        }
+        if parser.feed(&chunk, &mut on_delta)? == Flow::Stop {
             return Ok(());
         }
     }
     // 流结束了但缓冲区还有没换行的残余：把最后一条事件也解析掉
     parser.finish(&mut on_delta)
+}
+
+/// 限量读取响应体：超过 cap 就报错停读，异常大的响应绝不进内存
+async fn read_body_capped(resp: reqwest::Response, cap: usize) -> anyhow::Result<Vec<u8>> {
+    let mut s = resp.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = s.next().await {
+        body.extend_from_slice(&chunk?);
+        if body.len() > cap {
+            anyhow::bail!("接口响应超过 {} MiB 上限：上游返回数据异常，已停止读取", cap / 1024 / 1024);
+        }
+    }
+    Ok(body)
+}
+
+/// 错误响应体只取开头一小段做分类：超大错误页读到上限就截断返回
+async fn read_error_body(resp: reqwest::Response) -> String {
+    let mut s = resp.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = s.next().await {
+        let Ok(c) = chunk else { break };
+        body.extend_from_slice(&c);
+        if body.len() > MAX_ERROR_BODY_BYTES {
+            body.truncate(MAX_ERROR_BODY_BYTES);
+            break;
+        }
+    }
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 /// 非 SSE 响应：整段 JSON 里的文本
@@ -452,6 +495,13 @@ impl SseParser {
             if self.line(&line, on_delta)? == Flow::Stop {
                 return Ok(Flow::Stop);
             }
+        }
+        // 迟迟不换行的残余行有上限：一行超过 256 KiB 说明上游异常/恶意
+        if self.buf.len() > MAX_SSE_LINE_BYTES {
+            anyhow::bail!(
+                "SSE 单行数据超过 {} KiB 上限：上游响应异常，已停止读取",
+                MAX_SSE_LINE_BYTES / 1024
+            );
         }
         Ok(Flow::Next)
     }
@@ -821,6 +871,50 @@ mod tests {
                 true
             });
         }
+    }
+
+    // ---------- v0.99.0：SSE 行缓冲与响应体上限 ----------
+
+    #[test]
+    fn sse_unterminated_line_over_limit_fails() {
+        // 单块超限：一行数据迟迟不换行还超过 256 KiB → 明确报错
+        let mut p = SseParser::new();
+        let chunk = vec![b'x'; MAX_SSE_LINE_BYTES + 1];
+        let err = p.feed(&chunk, &mut |_| true).unwrap_err().to_string();
+        assert!(err.contains("256"), "{err}");
+        // 多块累计超限同样被拒
+        let mut p = SseParser::new();
+        let half = vec![b'y'; MAX_SSE_LINE_BYTES / 2 + 1];
+        assert!(p.feed(&half, &mut |_| true).is_ok());
+        let err = p.feed(&half, &mut |_| true).unwrap_err().to_string();
+        assert!(err.contains("256"), "{err}");
+    }
+
+    #[test]
+    fn sse_line_at_limit_still_buffered() {
+        // 恰好贴线仍放行；等到换行就正常解析
+        let mut p = SseParser::new();
+        let chunk = vec![b'x'; MAX_SSE_LINE_BYTES];
+        assert_eq!(p.feed(&chunk, &mut |_| true).unwrap(), Flow::Next);
+        // 换行后这行被解析掉，缓冲归零，后续照常工作
+        assert_eq!(p.feed(b"\n", &mut |_| true).unwrap(), Flow::Next);
+    }
+
+    #[test]
+    fn sse_terminated_line_any_length_parses() {
+        // 闸门只针对「不换行的残余缓冲」：带换行的行照常解析
+        let mut p = SseParser::new();
+        let line = format!("data: {}\n", delta("完"));
+        let mut out = String::new();
+        assert_eq!(
+            p.feed(line.as_bytes(), &mut |d| {
+                out.push_str(d);
+                true
+            })
+            .unwrap(),
+            Flow::Next
+        );
+        assert_eq!(out, "完");
     }
 
     #[test]

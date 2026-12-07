@@ -1515,6 +1515,23 @@ mod tests {
     }
 
     #[test]
+    fn scan_sightings_stay_capped() {
+        // v0.99.0 审计：字幕镜里同一个词被反复遇见，
+        // sightings 只留最近 MAX_SIGHTINGS 条，lexicon.json 不无界膨胀
+        let mut l = lex();
+        l.add_manual("alpha", "甲", "first sighting of alpha.", "Safari").unwrap();
+        for i in 0..50 {
+            l.scan(&format!("alpha showed up again number {i} in this subtitle line"), "YouTube");
+        }
+        let e = &l.entries["alpha"];
+        assert_eq!(e.sightings.len(), MAX_SIGHTINGS, "遇见记录必须有硬上限");
+        // 挤出的是最旧的：留下的是最新几次遇见
+        assert!(e.sightings.last().unwrap().sentence.contains("number 49"), "{:?}", e.sightings);
+        assert!(e.sightings.iter().all(|s| s.app == "YouTube"));
+        assert_eq!(e.encounters, 51);
+    }
+
+    #[test]
     fn add_manual_phrase_updates_phrase_index() {
         let mut l = lex();
         l.add_manual("take off", "起飞", "The plane will take off.", "Safari").unwrap();

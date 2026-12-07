@@ -410,6 +410,36 @@ async fn e2e_midstream_cancellation_aborts_promptly() {
 }
 
 #[tokio::test]
+async fn e2e_response_size_caps_fail_cleanly() {
+    // 流式：合法断行的小事件累计超过 2 MiB → 总量闸门拦截（单行闸门不抢戏）
+    let mut big = Vec::new();
+    while big.len() <= 2 * 1024 * 1024 {
+        big.extend_from_slice(format!("data: {{}}\n{}\n", "x".repeat(1024)).as_bytes());
+    }
+    let server = MockServer::start(vec![sse_scene(vec![big])]).await;
+    let (res, _deltas) = run_stream(&cfg_for(&server)).await;
+    let msg = res.unwrap_err();
+    assert!(msg.contains("2 MiB") && msg.contains("上限"), "{msg}");
+
+    // 非流式 JSON：3MiB 响应体同样被总量闸门截停
+    let body = json!({"choices": [{"message": {"content": "x".repeat(3 * 1024 * 1024)}}]}).to_string();
+    let server = MockServer::start(vec![json_scene(200, body)]).await;
+    let (res, _deltas) = run_stream(&cfg_for(&server)).await;
+    let msg = res.unwrap_err();
+    assert!(msg.contains("上限"), "{msg}");
+}
+
+#[tokio::test]
+async fn e2e_sse_line_over_limit_fails_cleanly() {
+    // 300KiB 不换行数据流过来：单行闸门报错，请求干净结束
+    let big = vec![b'y'; 300 * 1024];
+    let server = MockServer::start(vec![sse_scene(vec![big])]).await;
+    let (res, _deltas) = run_stream(&cfg_for(&server)).await;
+    let msg = res.unwrap_err();
+    assert!(msg.contains("单行") && msg.contains("256"), "{msg}");
+}
+
+#[tokio::test]
 async fn e2e_cross_origin_redirect_blocked_before_key_leaks() {
     // B 站假装「跳转目标」：不同端口 = 不同 origin，必须被 safe_redirect_policy 拦下
     let server_b = MockServer::start(vec![json_scene(200, "{\"ok\":true}".into())]).await;

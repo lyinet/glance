@@ -15,7 +15,15 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// `mode_0600` 为 true 时（Unix）权限收敛为仅当前用户可读写，否则 0644。
 pub fn atomic_write(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        let fresh = !dir.exists();
         fs::create_dir_all(dir)?;
+        // 敏感数据的父目录（如 ~/Library/Application Support/Glance）：
+        // 新建时立刻收敛为 0700，其他本机用户从一开始就读不到
+        #[cfg(unix)]
+        if fresh && mode_0600 {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+        }
     }
     let name = path
         .file_name()
@@ -38,6 +46,19 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()
 fn write_then_rename(tmp: &Path, path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()> {
     {
         use std::io::Write;
+        #[cfg(unix)]
+        let mut f = {
+            // 敏感文件 0600 在 open 瞬间就就位：没有「先按 umask 落地、
+            // 写完再收紧」的可读窗口（OpenOptions::mode 只管新建文件）
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(if mode_0600 { 0o600 } else { 0o644 })
+                .open(tmp)?
+        };
+        #[cfg(not(unix))]
         let mut f = fs::File::create(tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -45,6 +66,7 @@ fn write_then_rename(tmp: &Path, path: &Path, bytes: &[u8], mode_0600: bool) -> 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
+        // 兜底：tmp 路径撞上同名残留文件时 mode() 不会改老文件权限，再校一次
         let mode = if mode_0600 { 0o600 } else { 0o644 };
         fs::set_permissions(tmp, fs::Permissions::from_mode(mode))?;
     }
@@ -250,6 +272,26 @@ mod tests {
         atomic_write(&p, b"x", false).unwrap();
         assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o644);
         let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_sensitive_creates_private_parent_dir() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!(
+            "glance-storage-test-{}-privdir",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        // mode_0600 写入新建父目录 → 0700
+        let p = base.join("app").join("secret.json");
+        atomic_write(&p, b"{}", true).unwrap();
+        let dir = p.parent().unwrap();
+        assert_eq!(fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+        // 已存在的目录第二次写入不改动权限（仍是首次设下的 0700）
+        atomic_write(&dir.join("more.json"), b"{}", true).unwrap();
+        assert_eq!(fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

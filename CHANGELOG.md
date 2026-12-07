@@ -1,5 +1,26 @@
 # 更新日志
 
+## v0.99.0 (Release Candidate)
+
+### 修复（独立对抗性审计）
+
+- **字幕镜会话竞态收口**：`screencapture` 与 Apple Vision OCR 都是长耗时 await，返回后会话可能已被停止/暂停/重框顶替——现在两个 await 之后立即过 `loop_gate` 闸口（循环顶部也统一走同一闸口），失效帧整帧丢弃，不再触碰 `SubtitleTracker`、词典扫描、`LensEvent` 或派生翻译任务；字幕行超长时也不再发起翻译。
+- **SSE/响应体双闸门**：`SseParser` 不换行的残余缓冲限 256 KiB（异常上行报错停读），整次响应（流式累计与非流式 JSON 兜底路径）限 2 MiB；错误响应体改为截断读取（前 64 KiB 足够分类）——异常/恶意的上游不再能靠无界流拖垮内存。
+- **敏感文件 0600 创建即就位**：`atomic_write` 的临时文件改用 `OpenOptions::mode(0o600)` 在 open 瞬间就落权限，消灭「先按 umask 落地、写完再收紧」的可读窗口；新建的应用数据目录同步收敛 0700。
+- **`save_report` 负载与签名校验**：周报 PNG 解码前按 base64 体积先挡（上限 10 MiB）、解码后复核真实大小，并校验 8 字节 PNG 魔数——非 PNG / 超限 / 非法 base64 一律拒绝，不写盘不进剪贴板。
+- **翻译输入上限 50,000 字**：所有原文入口（剪贴板、手动重译、OCR、查词、字幕镜）统一过 `check_input_len` 闸门，误粘的巨型文本返回「文本超过 50,000 字上限，请分段翻译」，不再悄悄发给 LLM 烧钱。
+- **遇见记录硬上限已核验**：`Entry.sightings` 有 `MAX_SIGHTINGS` 硬顶（新增/导入合并/导入清洗三处都收口），字幕镜高频遇见不再让 `lexicon.json` 无界膨胀；新增回归测试覆盖 scan 路径 50 次遇见后仍只剩最新上限条数。
+
+### 新增
+
+- **IPC 契约静态门禁**：`tests/frontend.test.js` 新增两条自动化契约测试——前端每个 `invoke('cmd')` 都必须在 `tauri::generate_handler!` 注册（52/52 实测通过）；`ui/*.js` 里所有字面 `#id` 查找都能在加载它的 html 里命中（零失效 DOM 引用）。
+- **`ImportReport` 序列化契约核验**：后端 `#[serde(rename_all = "camelCase")]` 输出的 `lexiconAdded/lexiconUpdated/historyAdded` 与前端 `import_backup` 读取完全一致，无字段错位。
+
+### 验证数据（v0.99.0 实测）
+
+- `./scripts/verify.sh`：版本同步（Cargo.toml ↔ tauri.conf.json ↔ Cargo.lock 全 0.99.0）、`cargo check`、`clippy -D warnings`、`cargo test`（含新闸口/上限/边界用例）、`node --test` 全部 PASS。
+- `./scripts/package-check.sh --bundle`：Info.plist、图标、`cargo build --release`、`otool -L` 链接白名单、`Glance.app` 构建与元数据审计（`CFBundleShortVersionString=0.99.0`、`LSUIElement`）全部 PASS。
+
 ## v0.9.6
 
 ### 新增

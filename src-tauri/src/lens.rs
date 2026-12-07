@@ -591,6 +591,26 @@ impl SubtitleTracker {
 
 // ---------------- 采样主循环 ----------------
 
+/// 采样循环的会话闸口：每个 await（sleep/截屏/OCR）返回后都必须过一遍——
+/// stop()/重开会话已把 session 换掉，暂停与重框也可能在等待期间生效。
+/// Dead 退出循环；Skip 丢弃本帧下一轮再采；Alive 才许碰 tracker/词典/事件/翻译。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gate {
+    Alive,
+    Skip,
+    Dead,
+}
+
+fn loop_gate(lens: &LensState, session: u64) -> Gate {
+    if lens.session.load(Ordering::SeqCst) != session {
+        Gate::Dead
+    } else if lens.paused.load(Ordering::SeqCst) || lens.reselecting.load(Ordering::SeqCst) {
+        Gate::Skip
+    } else {
+        Gate::Alive
+    }
+}
+
 async fn run_loop(app: AppHandle, session: u64) {
     let st = app.state::<AppState>();
     // 整会话复用同一个临时帧文件；循环退出时守卫的 Drop 负责清掉
@@ -608,11 +628,10 @@ async fn run_loop(app: AppHandle, session: u64) {
             .clamp(config::LENS_INTERVAL_MIN, config::LENS_INTERVAL_MAX);
         let wait = sample_interval(base, tracker.idle());
         tokio::time::sleep(Duration::from_millis(wait)).await;
-        if st.lens.session.load(Ordering::SeqCst) != session {
-            break;
-        }
-        if st.lens.paused.load(Ordering::SeqCst) {
-            continue;
+        match loop_gate(&st.lens, session) {
+            Gate::Dead => break,
+            Gate::Skip => continue,
+            Gate::Alive => {}
         }
 
         // 每轮重读区域：「重框」确认后立刻盯新区域
@@ -625,6 +644,12 @@ async fn run_loop(app: AppHandle, session: u64) {
             .await
             .map(|s| s.success())
             .unwrap_or(false);
+        // screencapture 是外部进程，返回时会话可能已停/暂停/重框：先过闸口
+        match loop_gate(&st.lens, session) {
+            Gate::Dead => break,
+            Gate::Skip => continue,
+            Gate::Alive => {}
+        }
         if !ok {
             log::debug!("字幕镜截屏失败（screencapture 非 0 退出）");
             continue;
@@ -651,6 +676,13 @@ async fn run_loop(app: AppHandle, session: u64) {
                 continue;
             }
         };
+        // OCR 动辄几百毫秒：出结果前会话失效就整帧丢弃，不许再碰
+        // SubtitleTracker / 词典扫描 / LensEvent / 翻译任务
+        match loop_gate(&st.lens, session) {
+            Gate::Dead => break,
+            Gate::Skip => continue,
+            Gate::Alive => {}
+        }
         let text = textproc::merge(&lines).replace("\n\n", "\n");
         let norm = textproc::normalize(&text);
         if norm.len() < 2 {
@@ -687,6 +719,11 @@ async fn run_loop(app: AppHandle, session: u64) {
 }
 
 fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous: Vec<String>) {
+    if textproc::check_input_len(&text).is_err() {
+        log::warn!("字幕镜跳过超长字幕行（{} 字）", text.chars().count());
+        emit(&app, LensEvent::Done { id });
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let st = app.state::<AppState>();
         let cfg = st.config.lock().clone();
@@ -918,6 +955,37 @@ mod tests {
         assert_eq!(sample_interval(3500, 30), 3500);
         // 帧变化后 idle=0 → 立即回 base
         assert_eq!(sample_interval(700, 0), 700);
+    }
+
+    // ---------- 会话失效闸口（截屏 / OCR 返回后必须再过一遍） ----------
+
+    #[test]
+    fn gate_dead_when_session_superseded() {
+        let lens = LensState::default();
+        lens.session.store(1, Ordering::SeqCst);
+        assert_eq!(loop_gate(&lens, 1), Gate::Alive);
+        // stop() / 新一轮 start() 把 session 换掉：本循环必须判死退出
+        lens.session.store(2, Ordering::SeqCst);
+        assert_eq!(loop_gate(&lens, 1), Gate::Dead);
+        // 新会话自己是活的
+        assert_eq!(loop_gate(&lens, 2), Gate::Alive);
+    }
+
+    #[test]
+    fn gate_skips_when_paused_or_reselecting() {
+        let lens = LensState::default();
+        lens.session.store(1, Ordering::SeqCst);
+        lens.paused.store(true, Ordering::SeqCst);
+        assert_eq!(loop_gate(&lens, 1), Gate::Skip);
+        lens.paused.store(false, Ordering::SeqCst);
+        lens.reselecting.store(true, Ordering::SeqCst);
+        assert_eq!(loop_gate(&lens, 1), Gate::Skip);
+        lens.reselecting.store(false, Ordering::SeqCst);
+        assert_eq!(loop_gate(&lens, 1), Gate::Alive);
+        // 会话失效优先于暂停：直接判死，循环不再回来
+        lens.paused.store(true, Ordering::SeqCst);
+        lens.session.store(9, Ordering::SeqCst);
+        assert_eq!(loop_gate(&lens, 1), Gate::Dead);
     }
 
     #[test]

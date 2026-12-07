@@ -168,6 +168,19 @@ fn is_list_item(t: &str) -> bool {
             .unwrap_or(false)
 }
 
+/// 送进翻译的原文长度上限：误把整段剪贴板/巨型 OCR 块塞给 LLM
+/// 只会烧钱、超时、得到一篇没人看的报告——超限让用户自己分段
+pub const MAX_INPUT_CHARS: usize = 50_000;
+
+/// 校验原文长度在送进翻译的边界内；超限返回面向用户的中文提示
+pub fn check_input_len(text: &str) -> Result<(), String> {
+    if text.chars().count() > MAX_INPUT_CHARS {
+        Err("文本超过 50,000 字上限，请分段翻译".into())
+    } else {
+        Ok(())
+    }
+}
+
 /// 短词/短语 → 词典模式
 pub fn looks_like_term(text: &str) -> bool {
     let t = text.trim();
@@ -431,6 +444,23 @@ mod tests {
         assert_eq!(resolve_target_lang("こんにちは世界", "auto"), "zh-CN");
         assert_eq!(resolve_target_lang("안녕하세요", "auto"), "zh-CN");
         assert_eq!(resolve_target_lang("Bonjour le monde", "auto"), "zh-CN");
+    }
+
+    // ---------- v0.99.0：输入长度闸门 ----------
+
+    #[test]
+    fn input_len_boundary() {
+        // 恰好在边界上放行；超 1 个字就拒绝
+        assert!(check_input_len(&"字".repeat(MAX_INPUT_CHARS)).is_ok());
+        let e = check_input_len(&"字".repeat(MAX_INPUT_CHARS + 1)).unwrap_err();
+        assert!(e.contains("50,000"), "{e}");
+        assert!(e.contains("分段"), "{e}");
+        // 空串、短句照常
+        assert!(check_input_len("").is_ok());
+        assert!(check_input_len("hello world").is_ok());
+        // 上限按字符数算，不按字节：50,000 个四字节 emoji 也算合法 50,000 字
+        assert!(check_input_len(&"🦀".repeat(MAX_INPUT_CHARS)).is_ok());
+        assert!(check_input_len(&"🦀".repeat(MAX_INPUT_CHARS + 1)).is_err());
     }
 
     #[test]
