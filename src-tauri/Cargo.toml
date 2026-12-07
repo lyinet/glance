@@ -1,11 +1,16 @@
 [package]
 name = "glance"
-version = "0.8.5"
+version = "0.9.0"
 description = "Glance 瞥译 - macOS screen OCR + LLM translator"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+
+# 仅测试用：e2e_tests 的零依赖 mock OpenAI HTTP/1.1 服务器
+# （TcpListener + AsyncRead/Write）与 #[tokio::test] 运行时
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time"] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-png"] }

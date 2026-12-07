@@ -397,6 +397,27 @@ fn parse_lexicon_bytes(raw: &[u8]) -> Result<LexiconData, serde_json::Error> {
     }
 }
 
+#[cfg(test)]
+impl Lexicon {
+    /// 测试专用：落盘到指定目录的 lexicon.json（与生产路径隔离，persist=true）
+    pub(crate) fn for_test(dir: &std::path::Path) -> Self {
+        Self::load_at(dir.join("lexicon.json"))
+    }
+
+    /// 测试钩子：直接改写词条的 added/due，伪造「快到期 / 老词」等时序
+    pub(crate) fn test_reschedule(&mut self, word: &str, added: u64, due: u64) {
+        if let Some(e) = self.entries.get_mut(&key(word)) {
+            e.added = added;
+            e.due = due;
+        }
+    }
+
+    /// 测试钩子：按规范化 key 读词条快照（生命周期断言用）
+    pub(crate) fn test_entry(&self, word: &str) -> Option<Entry> {
+        self.entries.get(&key(word)).cloned()
+    }
+}
+
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
     /// 多词短语首词 → 以它开头的词条 key 列表（长词在前）。

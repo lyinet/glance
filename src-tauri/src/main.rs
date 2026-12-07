@@ -11,6 +11,9 @@ mod storage;
 mod textproc;
 mod translate;
 
+#[cfg(test)]
+mod e2e_tests;
+
 use cache::Cache;
 use config::Config;
 use parking_lot::Mutex;
@@ -603,19 +606,24 @@ fn set_pinned(state: State<AppState>, pinned: bool) {
     state.pinned.store(pinned, Ordering::SeqCst);
 }
 
-#[tauri::command]
-async fn test_connection(_state: State<'_, AppState>, config: Config) -> Result<String, String> {
+/// 测连的核心探测：与 Tauri 状态解耦，E2E 测试直接复用同一链路
+async fn probe_connection(config: &Config) -> Result<String, String> {
     config::validate_endpoint_url(&config.base_url, config.allow_insecure_http)?;
     let t = Instant::now();
     let mut out = String::new();
     let lang = textproc::resolve_target_lang("Hello, world!", &config.target_lang);
-    translate::stream(&config, "Hello, world!", translate::Mode::Translate, lang, Duration::from_secs(15), || false, |d| {
+    translate::stream(config, "Hello, world!", translate::Mode::Translate, lang, Duration::from_secs(15), || false, |d| {
         out.push_str(d);
         true
     })
     .await
     .map_err(|e| logging::redact_secrets(&e.to_string()))?;
     Ok(format!("连接成功 · {} ms · {}", t.elapsed().as_millis(), out.trim()))
+}
+
+#[tauri::command]
+async fn test_connection(_state: State<'_, AppState>, config: Config) -> Result<String, String> {
+    probe_connection(&config).await
 }
 
 #[tauri::command]

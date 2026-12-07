@@ -1,5 +1,20 @@
 # 更新日志
 
+## v0.9.0
+
+### 新增
+
+- **零依赖 Mock OpenAI SSE 服务器与真实 E2E 集成测试**：测试内置 `tokio::net::TcpListener` 绑 `127.0.0.1:0` 的裸 HTTP/1.1 模拟服务器（逐帧控制 SSE 分块、HTTP 状态、重定向，并全程记录请求头），`translate::stream` 与 `probe_connection`（由 `test_connection` 命令复用同一逻辑）走真实 localhost TCP 端到端覆盖八条链路：多块 SSE 流式 + UTF-8 多字节汉字跨 TCP 帧切分 + `Authorization` 头校验、无 `[DONE]`/无尾换行的 EOF 尾包冲刷、`application/json` 非流式回退、`429 + Retry-After` 与 `503` 自动重试且增量不重复、`401` 非重试分类中文错误且 API Key 零泄漏、流中取消即刻中止、跨端口 302 重定向拦截且目标服务器收不到 `Authorization`、测连成功/401/500 三态。
+- **全链路生命周期与压力/边界测试**：遇见本播种 → 中英日/emoji/RTL 混排扫描 → 临近到期自动复习 → 回响四档全走 → 周统计 → CSV/TSV/BackupBundle 导出 → 全新状态恢复并逐字段 100% 保真断言。`textproc` 对空串、纯空白、100KB 密段、CJK+emoji+RTL+零宽连接符等病态输入零 panic 快速返回；遇见本/缓存/历史 8 线程并发扫描/读写零死锁状态一致；`storage::atomic_write` 8 线程并发写同一目标，最终文件必为完整合法 JSON，绝无半截。
+
+### 修复
+
+- **流中取消即刻生效**：取消判定此前只在两个 SSE 数据块之间检查——上游静默停发时，被取消/被抢占的请求会一直挂到 120 秒 `STREAM_IDLE_TIMEOUT` 才释放。SSE 读取循环改为 `tokio::select!` 让「带空闲超时的读」与「50ms 取消轮询」竞速，重试退避也改为 `sleep_or_canceled` 100ms 步进，取消请求在约 50ms 内中止。
+
+### 其他
+
+- `test_connection` 抽出 `probe_connection` 共享探测逻辑；新增 `#[cfg(test)]` 测试钩子 `Lexicon::for_test/test_reschedule/test_entry` 与 `History::for_test`；tokio 在 `[dev-dependencies]` 启用 `net`/`io-util`/`macros`/`rt-multi-thread`/`time` 特性。
+
 ## v0.8.5
 
 ### 新增

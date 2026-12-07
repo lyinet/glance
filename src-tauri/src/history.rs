@@ -71,6 +71,14 @@ fn path() -> PathBuf {
     base.join("Library/Application Support/Glance/history.json")
 }
 
+#[cfg(test)]
+impl History {
+    /// 测试专用：数据写到指定目录的 history.json（与生产路径隔离，真实走盘）
+    pub(crate) fn for_test(dir: &std::path::Path, limit: usize) -> Self {
+        Self::load_at(dir.join("history.json"), limit)
+    }
+}
+
 impl History {
     pub fn load_with_limit(limit: usize) -> Self {
         Self::load_at(path(), limit)

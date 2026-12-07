@@ -239,6 +239,17 @@ pub fn classify_transport_error(err: &reqwest::Error) -> String {
     format!("网络请求失败：{}", crate::logging::redact_secrets(&msg))
 }
 
+/// 轮询取消谓词直到它返回 true：放进 select! 与流式读并排等——
+/// 上游长时间静默时取消也立刻生效，不必干等下一个数据块或空闲超时
+async fn wait_until_canceled(canceled: &mut impl FnMut() -> bool) {
+    loop {
+        if canceled() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// 把一次退避拆成 100ms 的小睡：取消信号一来就立刻停，stale 请求不白等
 async fn sleep_or_canceled(ms: u64, canceled: &mut impl FnMut() -> bool) -> bool {
     let mut remaining = ms;
@@ -363,11 +374,17 @@ pub async fn stream(
 
     let mut parser = SseParser::new();
     let mut s = resp.bytes_stream();
-    // 相邻数据块静默超时：流还在吐 token 就不算死；整请求另有 req_timeout 封顶
-    while let Some(chunk) = tokio::time::timeout(STREAM_IDLE_TIMEOUT, s.next())
-        .await
-        .map_err(|_| anyhow::anyhow!("流式响应静默超时（{STREAM_IDLE_TIMEOUT:?} 无新数据）"))?
-    {
+    // 相邻数据块静默超时：流还在吐 token 就不算死；整请求另有 req_timeout 封顶。
+    // 与静默等待并排盯取消谓词：上游挂机时被抢占的 stale 请求 ~50ms 内作废，
+    // 不再干等下一个 delta 或 120s 空闲超时（v0.9.0 修复中途取消挂起）
+    loop {
+        let next = tokio::select! {
+            item = tokio::time::timeout(STREAM_IDLE_TIMEOUT, s.next()) => {
+                item.map_err(|_| anyhow::anyhow!("流式响应静默超时（{STREAM_IDLE_TIMEOUT:?} 无新数据）"))?
+            }
+            () = wait_until_canceled(&mut canceled) => anyhow::bail!("已取消"),
+        };
+        let Some(chunk) = next else { break };
         if parser.feed(&chunk?, &mut on_delta)? == Flow::Stop {
             return Ok(());
         }
