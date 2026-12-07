@@ -326,11 +326,17 @@ pub struct Hit {
     pub echoed: bool,
 }
 
-/// lexicon.json 的落盘内容：词条表 + 学习统计（v0.6.4 起）。
-/// 旧文件是纯词条数组，靠下面的 LexiconFile untagged 自动识别升级。
+/// lexicon.json 的落盘内容：词条表 + 学习统计（v0.6.4 起），
+/// v0.8.5 起顶层带 `schema_version: 1`。
+/// 旧文件是纯词条数组 / 裸词条映射 / 无版本信封，
+/// 靠下面的 parse_lexicon_bytes 按形态显式识别升级。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct LexiconData {
+    /// 信封版本：v0.8.5 起恒写 1；磁盘侧版本判定走
+    /// storage::detect_schema_version，字段本身读侧不需要读。
+    #[allow(dead_code)]
+    schema_version: u32,
     entries: Vec<Entry>,
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数（只留最近 120 天）
@@ -342,6 +348,7 @@ struct LexiconData {
 impl Default for LexiconData {
     fn default() -> Self {
         Self {
+            schema_version: 0,
             entries: vec![],
             daily_goal: DEFAULT_GOAL,
             daily_counts: HashMap::new(),
@@ -350,17 +357,43 @@ impl Default for LexiconData {
     }
 }
 
-/// 兼容两种落盘格式：新版对象 / 旧版纯词条数组
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum LexiconFile {
-    V2(LexiconData),
-    V1(Vec<Entry>),
-}
-
-impl Default for LexiconFile {
-    fn default() -> Self {
-        Self::V2(LexiconData::default())
+/// lexicon.json 的三种历史落盘形态统一解析成 LexiconData：
+/// - 信封对象：带 schema_version / entries 数组 / 任一统计键（v0.6.4+，
+///   无版本信封与 v1 信封共用此分支，磁盘版本由 storage 判定）
+/// - v0.4.1 裸数组：`[Entry, ...]`（serde_json::to_vec(&Vec<Entry>) 的产物）
+/// - 更早的裸映射：`{"<word>": Entry, ...}`（map key 兜底补齐缺失的 word）
+fn parse_lexicon_bytes(raw: &[u8]) -> Result<LexiconData, serde_json::Error> {
+    let v = serde_json::from_slice::<serde_json::Value>(raw)?;
+    match &v {
+        serde_json::Value::Array(_) => {
+            let entries: Vec<Entry> = serde_json::from_value(v)?;
+            Ok(LexiconData { entries, ..Default::default() })
+        }
+        serde_json::Value::Object(m)
+            if m.contains_key("schema_version")
+                || m.contains_key("daily_goal")
+                || m.contains_key("daily_counts")
+                || m.contains_key("best_streak")
+                || m.get("entries").is_some_and(|e| e.is_array()) =>
+        {
+            serde_json::from_value(v)
+        }
+        serde_json::Value::Object(_) => {
+            let map: HashMap<String, Entry> = serde_json::from_value(v)?;
+            let entries = map
+                .into_iter()
+                .map(|(k, mut e)| {
+                    if e.word.trim().is_empty() {
+                        e.word = k;
+                    }
+                    e
+                })
+                .collect();
+            Ok(LexiconData { entries, ..Default::default() })
+        }
+        _ => Err(serde::de::Error::custom(
+            "lexicon.json 既不是词条数组也不是对象",
+        )),
     }
 }
 
@@ -491,12 +524,10 @@ impl Lexicon {
     }
 
     fn load_at(p: PathBuf) -> Self {
-        // 损坏文件改名留档后从空遇见本重新开始；旧版纯数组文件自动升级
-        let (file, _backup) = crate::storage::load_json_or_backup::<LexiconFile>(&p);
-        let mut data = match file {
-            LexiconFile::V2(d) => d,
-            LexiconFile::V1(entries) => LexiconData { entries, ..Default::default() },
-        };
+        // 损坏文件改名留档后从空遇见本重新开始；
+        // v0（裸数组 / 裸映射 / 无版本信封）自动升级并立刻重写成 v1 信封
+        let (mut data, disk_version) =
+            crate::storage::load_versioned_json_or_backup(&p, parse_lexicon_bytes);
         for e in &mut data.entries {
             e.migrate_schedule();
         }
@@ -513,6 +544,11 @@ impl Lexicon {
             best_streak: data.best_streak,
         };
         lex.rebuild_index();
+        // v0 → v1：迁移一次到位，磁盘立即变为带 schema_version 的信封；
+        // 未来版本（v > 1）只尽力读取，绝不主动回写降级
+        if disk_version.is_some_and(|v| v < crate::storage::CURRENT_SCHEMA_VERSION) {
+            lex.save();
+        }
         lex
     }
 
@@ -563,6 +599,7 @@ impl Lexicon {
             return;
         }
         let data = LexiconData {
+            schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             entries: self.entries.values().cloned().collect(),
             daily_goal: self.daily_goal,
             daily_counts: self.daily_counts.clone(),
@@ -1200,6 +1237,9 @@ pub struct BackupBundle {
     pub app: String,
     pub version: String,
     pub exported_at: u64,
+    /// 备份包自身的数据模式版本：v0.8.5 起导出的备份带 1；
+    /// v0.6.3/v0.6.4 及更早的备份缺省该字段（解析为 0，同样干净导入）
+    pub schema_version: u32,
     pub lexicon: Vec<Entry>,
     pub history: Vec<crate::history::Record>,
     pub settings_safe: serde_json::Value,
@@ -1723,6 +1763,7 @@ mod tests {
             app: "Glance".into(),
             version: "0.6.3".into(),
             exported_at: now(),
+            schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             lexicon: l.list(),
             history: vec![],
             settings_safe: serde_json::json!({"model": "m"}),
@@ -2274,5 +2315,203 @@ mod tests {
         // 词边界：take 单独出现不算短语；takeoff 连写也不算
         assert!(l.scan("take your time", "X").is_empty());
         assert!(l.scan("a takeoff roll", "X").is_empty());
+    }
+
+    // ---------- v0.8.5：schema_version 信封与 v0.4.1 无损迁移 ----------
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        // 独立目录：留档断言不被共享 temp 目录里的其它文件污染
+        let dir = std::env::temp_dir().join(format!(
+            "glance-lex-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn bak_names(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".bak"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// v0.4.1（git 69c9e4e）真实落盘格式：serde_json::to_vec(&Vec<Entry>)
+    /// 写出的裸词条数组——没有 schema_version/note/tags/starred/archived/
+    /// ease/interval_days/lapses，回响进度只有 stage + due。
+    const V041_LEXICON: &str = concat!(
+        r#"[{"word":"leverage","gloss":"利用","definition":"leverage /ˈlevərɪdʒ/\nv. 利用","#,
+        r#""encounters":3,"added":1700000000,"last_seen":1700086400,"sightings":["#,
+        r#"{"sentence":"We leverage AI daily.","app":"Safari","ts":1700050000},"#,
+        r#"{"sentence":"Leverage it well.","app":"Books","ts":1700086400}],"#,
+        r#""stage":2,"due":1700432000,"reviews":1,"echoes":2},"#,
+        r#"{"word":"serendipity","gloss":"意外之喜","definition":"serendipity\nn. 意外之喜","#,
+        r#""encounters":1,"added":1700010000,"last_seen":1700010000,"sightings":[],"#,
+        r#""stage":0,"due":1700096000,"reviews":0,"echoes":0}]"#
+    );
+
+    #[test]
+    fn v041_lexicon_array_migrates_to_v1_envelope_lossless() {
+        let dir = tmp_dir("v041");
+        let p = dir.join("lexicon.json");
+        std::fs::write(&p, V041_LEXICON).unwrap();
+        let l = Lexicon::load_at(p.clone());
+        // 零数据丢失：每个词条、计数、遇见、释义原样保留
+        assert_eq!(l.entries.len(), 2);
+        let e = &l.entries["leverage"];
+        assert_eq!(e.gloss, "利用");
+        assert_eq!(e.definition, "leverage /ˈlevərɪdʒ/\nv. 利用");
+        assert_eq!(e.encounters, 3);
+        assert_eq!(e.added, 1700000000);
+        assert_eq!(e.last_seen, 1700086400);
+        assert_eq!(e.sightings.len(), 2);
+        assert_eq!(e.sightings[0].sentence, "We leverage AI daily.");
+        assert_eq!(e.sightings[0].app, "Safari");
+        assert_eq!(e.sightings[1].ts, 1700086400);
+        assert_eq!(e.stage, 2);
+        assert_eq!(e.due, 1700432000);
+        assert_eq!(e.reviews, 1);
+        assert_eq!(e.echoes, 2);
+        // stage→interval_days 播种：stage 2 对应旧间隔表 4 天
+        assert!((e.interval_days - 4.0).abs() < 1e-4);
+        assert!((e.ease - DEFAULT_EASE).abs() < 1e-4);
+        let s = &l.entries["serendipity"];
+        assert_eq!(s.gloss, "意外之喜");
+        assert_eq!(s.encounters, 1);
+        assert!(s.sightings.is_empty());
+        assert_eq!(s.stage, 0);
+        // 迁移前留档逐字节保留原件
+        let bak = dir.join("lexicon.json.v0.pre-migrate.bak");
+        assert_eq!(std::fs::read(&bak).unwrap(), V041_LEXICON.as_bytes());
+        // 磁盘已重写成 v1 信封
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(disk["schema_version"], 1);
+        assert_eq!(disk["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(disk["daily_goal"], DEFAULT_GOAL);
+        // 幂等：重载 v1 信封不再产生任何留档
+        let l2 = Lexicon::load_at(p.clone());
+        assert_eq!(l2.entries.len(), 2);
+        let names = bak_names(&dir);
+        assert_eq!(names.len(), 1, "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_lexicon_bare_map_also_migrates() {
+        let dir = tmp_dir("v0map");
+        let p = dir.join("lexicon.json");
+        // 更早的裸映射形态 {"<word>": Entry}：同样按 v0 升级
+        let raw = r#"{"serendipity":{"word":"serendipity","gloss":"意外之喜","encounters":2,"stage":1,"sightings":[{"sentence":"s","app":"A","ts":9}]},"take off":{"gloss":"起飞","encounters":1}}"#;
+        std::fs::write(&p, raw).unwrap();
+        let l = Lexicon::load_at(p.clone());
+        assert_eq!(l.entries.len(), 2);
+        assert_eq!(l.entries["serendipity"].encounters, 2);
+        assert_eq!(l.entries["serendipity"].sightings.len(), 1);
+        // map key 兜底补齐缺失的 word
+        assert_eq!(l.entries["take off"].word, "take off");
+        assert_eq!(l.entries["take off"].gloss, "起飞");
+        assert_eq!(
+            std::fs::read(dir.join("lexicon.json.v0.pre-migrate.bak")).unwrap(),
+            raw.as_bytes()
+        );
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(disk["schema_version"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v064_envelope_without_version_migrates() {
+        let dir = tmp_dir("v064");
+        let p = dir.join("lexicon.json");
+        // v0.6.4 信封：有 entries/daily_goal/daily_counts，但没有 schema_version
+        let raw = r#"{"entries":[{"word":"alpha","gloss":"甲","encounters":5,"ease":2.6,"interval_days":7.0}],"daily_goal":20,"daily_counts":{"2024-05-01":3},"best_streak":7}"#;
+        std::fs::write(&p, raw).unwrap();
+        let l = Lexicon::load_at(p.clone());
+        assert_eq!(l.entries.len(), 1);
+        assert_eq!(l.entries["alpha"].gloss, "甲");
+        assert!((l.entries["alpha"].interval_days - 7.0).abs() < 1e-4);
+        assert_eq!(l.daily_goal, 20);
+        assert_eq!(l.daily_counts["2024-05-01"], 3);
+        assert_eq!(l.best_streak, 7);
+        assert!(dir.join("lexicon.json.v0.pre-migrate.bak").exists());
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(disk["schema_version"], 1);
+        assert_eq!(disk["daily_goal"], 20);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v1_lexicon_envelope_loads_without_backup() {
+        let dir = tmp_dir("v1env");
+        let p = dir.join("lexicon.json");
+        std::fs::write(
+            &p,
+            r#"{"schema_version":1,"entries":[{"word":"x","gloss":"g"}],"daily_goal":15}"#,
+        )
+        .unwrap();
+        let l = Lexicon::load_at(p.clone());
+        assert_eq!(l.entries.len(), 1);
+        assert!(bak_names(&dir).is_empty(), "v1 文件不应产生留档");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_schema_lexicon_snapshots_and_never_rewrites() {
+        let dir = tmp_dir("v99");
+        let p = dir.join("lexicon.json");
+        let raw = r#"{"schema_version":99,"entries":[{"word":"future","gloss":"未来","encounters":4}],"next_gen_field":[1,2,3]}"#;
+        std::fs::write(&p, raw).unwrap();
+        let l = Lexicon::load_at(p.clone());
+        // 尽力载入：认识的 entries 保留
+        assert_eq!(l.entries.len(), 1);
+        assert_eq!(l.entries["future"].gloss, "未来");
+        assert_eq!(l.entries["future"].encounters, 4);
+        // 原件绝不被回写降级 + .future-v99.bak 快照
+        assert_eq!(std::fs::read(&p).unwrap(), raw.as_bytes());
+        assert_eq!(
+            std::fs::read(dir.join("lexicon.json.future-v99.bak")).unwrap(),
+            raw.as_bytes()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_bundle_records_schema_version_and_imports_legacies() {
+        // v0.8.5 导出的备份带 schema_version: 1
+        let bundle = BackupBundle {
+            app: "Glance".into(),
+            version: "0.8.5".into(),
+            exported_at: now(),
+            schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
+            lexicon: vec![],
+            history: vec![],
+            settings_safe: serde_json::json!({}),
+        };
+        let json = serde_json::to_string(&bundle).unwrap();
+        assert!(json.contains("\"schema_version\":1"), "{json}");
+        let back = parse_backup(&json).unwrap();
+        assert_eq!(back.schema_version, 1);
+        // v0.6.3/v0.6.4 备份没有该字段：解析为 0，照样干净导入
+        let legacy = r#"{"app":"Glance","version":"0.6.4","exported_at":1700000000,"lexicon":[{"word":"w","gloss":"g","stage":3,"sightings":[{"sentence":"s","app":"A","ts":1}]}],"history":[{"source":"s","result":"r","mode":"dict","app":"A","ts":2}],"settings_safe":{"model":"m"}}"#;
+        let b = parse_backup(legacy).unwrap();
+        assert_eq!(b.schema_version, 0);
+        assert_eq!(b.lexicon.len(), 1);
+        assert_eq!(b.lexicon[0].word, "w");
+        assert_eq!(b.lexicon[0].stage, 3);
+        assert_eq!(b.history.len(), 1);
+        assert_eq!(b.history[0].source, "s");
+        // 导入老备份的词条：stage→interval_days 播种照常生效
+        let mut l = lex();
+        let (added, _) = l.import_entries(b.lexicon, true);
+        assert_eq!(added, 1);
+        assert!((l.entries["w"].interval_days - 7.0).abs() < 1e-4);
     }
 }

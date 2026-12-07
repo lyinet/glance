@@ -1,5 +1,18 @@
 # 更新日志
 
+## v0.8.5
+
+### 新增
+
+- **显式数据模式版本与无损迁移引擎**：`config.json` / `lexicon.json` / `history.json` 落盘统一带顶层 `schema_version`（当前版本 1）。三个文件的历史形态全部无损升级：config 旧对象（含 v0.4.1 明文 api_key，载入即迁进钥匙串并清盘）、lexicon 的 v0.6.4 无版本信封 / v0.4.1 裸词条数组 / 更早的 `{词: Entry}` 裸映射、history 的 v0.4.1 裸记录数组（id 单调补发）与无版本信封。升级前原件逐字节留档为 `<file>.v0.pre-migrate.bak`（已存在绝不覆盖），再一次性重写成 v1 信封；已是 v1 的文件载入不产生任何留档。
+- **前向兼容兜底**：磁盘 `schema_version` 高于当前版本（如从未来版 Glance 降级回来）时 warn 记日志、快照 `<file>.future-v<ver>.bak`，再按 serde 缺省尽力载入——未知字段绝不静默抹除，除非用户显式保存；且未来文件永不主动回写降级。
+- **备份包版本化**：`BackupBundle` 记录 `schema_version: 1`；v0.6.3/v0.6.4 及更早无版本备份解析为 0，照常干净导入（stage→interval_days 播种不丢复习进度）。
+- **诊断可见性**：`DiagnosticsSummary` 新增 `schema_version`——诊断面板与「复制诊断信息」直接显示本机数据模式状态。
+
+### 其他
+
+- 新增 Rust 单测（版本检测全形态、迁移留档逐字节/不覆盖、v0.4.1 真实夹具三文件零丢失升级、v1 幂等无冗余留档、v99 未来文件尽力读 + 快照且不回写、损坏文件仍走 corrupt 留档、备份包新旧版本兼容），`Config::load_at`/`History::load_at`/`Lexicon::load_at` 路径可注入便于迁移测试；单测下钥匙串全部桩化，绝不读写本机真实 Key。
+
 ## v0.8.0
 
 ### 新增

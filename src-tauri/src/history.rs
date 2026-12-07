@@ -30,6 +30,42 @@ pub struct History {
     next_id: u64,
 }
 
+/// history.json 的两种落盘形态：
+/// - v1 信封：`{"schema_version":1,"items":[Record, ...]}`（v0.8.5 起；
+///   无版本信封按 v0 处理）
+/// - v0 裸数组：`[Record, ...]`（v0.4.1–v0.8.0，磁盘判为 schema_version=0）
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+struct HistoryData {
+    /// 顶层 schema_version 由 storage::detect_schema_version 单独判定，
+    /// 这里不需要字段（serde 自动忽略未知键）
+    items: VecDeque<Record>,
+}
+
+/// 按形态分发：裸数组走旧版解析，带 items/schema_version 的对象走信封，
+/// 其它形态报解析错误走 corrupt 留档（绝不当空历史悄悄吞掉）。
+fn parse_history_bytes(raw: &[u8]) -> Result<VecDeque<Record>, serde_json::Error> {
+    let v = serde_json::from_slice::<serde_json::Value>(raw)?;
+    match &v {
+        serde_json::Value::Array(_) => serde_json::from_value(v),
+        serde_json::Value::Object(m)
+            if m.contains_key("items") || m.contains_key("schema_version") =>
+        {
+            serde_json::from_value::<HistoryData>(v).map(|d| d.items)
+        }
+        _ => Err(serde::de::Error::custom(
+            "history.json 既不是记录数组也不是信封对象",
+        )),
+    }
+}
+
+/// 落盘的 v1 信封（借用 items，不克隆）
+#[derive(Serialize)]
+struct HistoryEnvelope<'a> {
+    schema_version: u32,
+    items: &'a VecDeque<Record>,
+}
+
 fn path() -> PathBuf {
     let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join("Library/Application Support/Glance/history.json")
@@ -41,11 +77,14 @@ impl History {
     }
 
     fn load_at(p: PathBuf, limit: usize) -> Self {
-        // 损坏文件改名留档后从空历史重新开始
-        let (mut items, _backup) = crate::storage::load_json_or_backup::<VecDeque<Record>>(&p);
+        // 损坏文件改名留档后从空历史重新开始；
+        // v0 裸数组自动升级并立刻重写成 v1 信封
+        let (mut items, disk_version) =
+            crate::storage::load_versioned_json_or_backup(&p, parse_history_bytes);
         // 旧版记录没有 id：从现存最大值起单调补发，保证固定/删除能唯一定位
         let mut next_id = items.iter().map(|r| r.id).max().unwrap_or(0) + 1;
-        let mut upgraded = false;
+        let mut upgraded = disk_version
+            .is_some_and(|v| v < crate::storage::CURRENT_SCHEMA_VERSION);
         for r in &mut items {
             if r.id == 0 {
                 r.id = next_id;
@@ -59,8 +98,10 @@ impl History {
             limit: limit.clamp(LIMIT_MIN, LIMIT_MAX),
             next_id,
         };
-        // 补发过 id 就顺手落盘，免得下次启动再补一遍
-        if upgraded {
+        // 补发过 id 或完成 v0→v1 迁移就顺手落盘；未来版本文件绝不主动回写
+        if upgraded
+            && disk_version.is_none_or(|v| v <= crate::storage::CURRENT_SCHEMA_VERSION)
+        {
             h.save();
         }
         h
@@ -74,7 +115,11 @@ impl History {
     }
 
     fn save(&self) {
-        if let Ok(json) = serde_json::to_vec(&self.items) {
+        let data = HistoryEnvelope {
+            schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
+            items: &self.items,
+        };
+        if let Ok(json) = serde_json::to_vec(&data) {
             let _ = crate::storage::atomic_write(&self.path, &json, true);
         }
     }
@@ -518,5 +563,134 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), 3, "导入后 id 必须唯一：{ids:?}");
         let _ = std::fs::remove_file(&h.path);
+    }
+
+    // ---------- v0.8.5：schema_version 信封与 v0.4.1 无损迁移 ----------
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        // 独立目录：留档断言不被共享 temp 目录里的其它文件污染
+        let dir = std::env::temp_dir().join(format!(
+            "glance-history-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn bak_names(dir: &std::path::Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".bak"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// v0.4.1（git 69c9e4e）真实落盘格式：serde_json::to_vec(&VecDeque<Record>)
+    /// 写出的裸数组，没有 id / pinned / schema_version。
+    const V041_HISTORY: &str = concat!(
+        r#"[{"source":"hello","result":"你好","mode":"translate","app":"Safari","ts":1700000003},"#,
+        r#"{"source":"leverage","result":"leverage\nv. 利用","mode":"dict","app":"Books","ts":1700000002},"#,
+        r#"{"source":"world","result":"世界","mode":"translate","app":"Safari","ts":1700000001}]"#
+    );
+
+    #[test]
+    fn v041_history_array_migrates_to_v1_envelope() {
+        let dir = tmp_dir("v041");
+        let p = dir.join("history.json");
+        std::fs::write(&p, V041_HISTORY).unwrap();
+        let h = History::load_at(p.clone(), 200);
+        let items = h.list();
+        // 零数据丢失：每条 source/result/mode/app/ts 原样保留
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].source, "hello");
+        assert_eq!(items[0].result, "你好");
+        assert_eq!(items[0].app, "Safari");
+        assert_eq!(items[0].ts, 1700000003);
+        assert_eq!(items[1].mode, "dict");
+        assert_eq!(items[2].source, "world");
+        // 补发 id 全部唯一且非零
+        let ids: Vec<u64> = items.iter().map(|r| r.id).collect();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 3);
+        assert!(ids.iter().all(|&i| i > 0));
+        // 迁移前留档逐字节保留原件
+        let bak = p.with_file_name("history.json.v0.pre-migrate.bak");
+        assert_eq!(std::fs::read(&bak).unwrap(), V041_HISTORY.as_bytes());
+        // 磁盘已重写成 v1 信封
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(disk["schema_version"], 1);
+        assert_eq!(disk["items"].as_array().unwrap().len(), 3);
+        assert_eq!(disk["items"][0]["source"], "hello");
+        // 幂等：重载 v1 信封不再产生留档，id 稳定
+        let h2 = History::load_at(p.clone(), 200);
+        assert_eq!(
+            h2.list().iter().map(|r| r.id).collect::<Vec<_>>(),
+            ids
+        );
+        let names = bak_names(&dir);
+        assert_eq!(names.len(), 1, "{names:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v1_history_envelope_loads_without_backup() {
+        let dir = tmp_dir("v1env");
+        let p = dir.join("history.json");
+        std::fs::write(
+            &p,
+            r#"{"schema_version":1,"items":[{"id":7,"pinned":true,"source":"a","result":"b","mode":"dict","app":"X","ts":5}]}"#,
+        )
+        .unwrap();
+        let h = History::load_at(p.clone(), 200);
+        let items = h.list();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, 7);
+        assert!(items[0].pinned);
+        assert!(bak_names(&dir).is_empty(), "v1 文件不应产生留档");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_schema_history_snapshots_and_never_rewrites() {
+        let dir = tmp_dir("v99");
+        let p = dir.join("history.json");
+        let raw = r#"{"schema_version":99,"items":[{"id":3,"source":"x","result":"y","mode":"translate","app":"A","ts":9}],"future_blob":{"z":1}}"#;
+        std::fs::write(&p, raw).unwrap();
+        let h = History::load_at(p.clone(), 200);
+        // 尽力载入：认识的 items 保留
+        let items = h.list();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].source, "x");
+        assert_eq!(items[0].id, 3);
+        // 原件绝不被回写降级 + .future-v99.bak 快照
+        assert_eq!(std::fs::read(&p).unwrap(), raw.as_bytes());
+        assert_eq!(
+            std::fs::read(dir.join("history.json.future-v99.bak")).unwrap(),
+            raw.as_bytes()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_v0_envelope_missing_version_is_migrated() {
+        let dir = tmp_dir("v0env");
+        let p = dir.join("history.json");
+        // 假想的无版本信封（手写/其它工具产物）：同样按 v0 升级
+        std::fs::write(&p, r#"{"items":[{"id":4,"source":"s","result":"r","mode":"dict","app":"a","ts":1}]}"#)
+            .unwrap();
+        let h = History::load_at(p.clone(), 200);
+        assert_eq!(h.list().len(), 1);
+        assert!(dir.join("history.json.v0.pre-migrate.bak").exists());
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(disk["schema_version"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

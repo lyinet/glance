@@ -4,7 +4,6 @@
 //! 读取或解析失败时把坏文件改名留档（`*.corrupt.<时间戳>.bak`），
 //! 而不是下次保存时悄悄覆盖掉用户数据。
 
-use serde::de::DeserializeOwned;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -54,23 +53,111 @@ fn write_then_rename(tmp: &Path, path: &Path, bytes: &[u8], mode_0600: bool) -> 
     fs::rename(tmp, path)
 }
 
-/// 读 JSON 文件并反序列化；文件不存在 → `(T::default(), None)`。
-/// 读不出来或解析失败 → 尽力把坏文件改名为 `<file>.corrupt.<unix_ts>.bak`，
-/// 返回 `(T::default(), Some(备份路径))`；备份失败则 `None`。
-pub fn load_json_or_backup<T: DeserializeOwned + Default>(path: &Path) -> (T, Option<PathBuf>) {
+/// 数据文件的磁盘模式版本：v0.8.5 起 config.json / lexicon.json / history.json
+/// 落盘时都带顶层 `schema_version`。没有这个字段（或文件是裸数组/裸映射）的
+/// 历史文件一律视为 v0。
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// 从 JSON 原文里读出顶层 `schema_version`：
+/// - 是对象且带了合法数字版本 → 该版本
+/// - 非对象（裸数组等）或缺字段 → 0
+/// - 根本不是 JSON → None（走 corrupt 留档，不做版本判断）
+pub fn detect_schema_version(raw: &[u8]) -> Option<u32> {
+    let v = serde_json::from_slice::<serde_json::Value>(raw).ok()?;
+    Some(
+        v.get("schema_version")
+            .and_then(|s| s.as_u64())
+            .map(|n| n.min(u32::MAX as u64) as u32)
+            .unwrap_or(0),
+    )
+}
+
+/// 把 `path` 原样复制到 `bak`；留档已存在就不覆盖（保住最初那份快照）。
+/// 源文件不存在返回 None；复制失败记 error 也返回 None。
+fn snapshot_copy(path: &Path, bak: PathBuf) -> Option<PathBuf> {
+    if !path.exists() {
+        return None;
+    }
+    if bak.exists() {
+        return Some(bak);
+    }
+    match fs::copy(path, &bak) {
+        Ok(_) => {
+            log::info!("数据留档：{} → {}", path.display(), bak.display());
+            Some(bak)
+        }
+        Err(e) => {
+            log::error!("数据留档 {} 失败：{e}", path.display());
+            None
+        }
+    }
+}
+
+/// 升级前留档：把 `path` 复制成 `<file>.v<from_version>.pre-migrate.bak`。
+/// 迁移把旧格式重写成新格式之前调用，保证用户手里始终有迁移前的原件。
+pub fn backup_before_migration(path: &Path, from_version: u32) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy();
+    let bak = path.with_file_name(format!("{name}.v{from_version}.pre-migrate.bak"));
+    snapshot_copy(path, bak)
+}
+
+/// 未来版本安全快照：文件的 schema_version 高于当前支持版本时，
+/// 复制一份 `<file>.future-v<ver>.bak` 再尽力载入——即便将来用户保存，
+/// 原件也还躺在快照里，不会因为降级写入而彻底消失。
+pub fn backup_future_version(path: &Path, version: u32) -> Option<PathBuf> {
+    let name = path.file_name()?.to_string_lossy();
+    let bak = path.with_file_name(format!("{name}.future-v{version}.bak"));
+    snapshot_copy(path, bak)
+}
+
+/// 带版本感知的 JSON 载入。`parse` 由各数据模块按自己的落盘形态提供
+/// （裸数组 / 裸映射 / 信封对象都可能存在）。
+/// 返回 `(解析结果, 磁盘 schema_version)`；文件不存在或内容根本不是 JSON
+/// 时版本为 `None`。
+///
+/// - 磁盘版本 < `CURRENT_SCHEMA_VERSION`：解析成功后先把原件复制成
+///   `<file>.v<ver>.pre-migrate.bak`（已存在则不重复），调用方随后可把
+///   内存里的升级结果重写回磁盘。
+/// - 磁盘版本 > `CURRENT_SCHEMA_VERSION`：`log::warn!` +
+///   `<file>.future-v<ver>.bak` 快照，然后尽力解析——不主动回写，
+///   未知字段只有用户显式保存时才会被丢弃。
+/// - 读/解析失败沿用 corrupt 留档语义。
+pub fn load_versioned_json_or_backup<T, F>(path: &Path, parse: F) -> (T, Option<u32>)
+where
+    T: Default,
+    F: FnOnce(&[u8]) -> Result<T, serde_json::Error>,
+{
     let raw = match fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return (T::default(), None),
         Err(e) => {
             log::warn!("无法读取 {}：{e}", path.display());
-            return (T::default(), backup_corrupt(path));
+            backup_corrupt(path);
+            return (T::default(), None);
         }
     };
-    match serde_json::from_slice::<T>(&raw) {
-        Ok(v) => (v, None),
+    let disk_version = detect_schema_version(&raw);
+    match parse(&raw) {
+        Ok(v) => {
+            match disk_version {
+                Some(ver) if ver < CURRENT_SCHEMA_VERSION => {
+                    backup_before_migration(path, ver);
+                }
+                Some(ver) if ver > CURRENT_SCHEMA_VERSION => {
+                    log::warn!(
+                        "{} 的 schema_version={ver} 高于当前支持的 {CURRENT_SCHEMA_VERSION}（可能来自更新版本的 Glance）：尽力载入，不主动回写",
+                        path.display()
+                    );
+                    backup_future_version(path, ver);
+                }
+                _ => {}
+            }
+            (v, disk_version)
+        }
         Err(e) => {
             log::warn!("{} 解析失败：{e}", path.display());
-            (T::default(), backup_corrupt(path))
+            backup_corrupt(path);
+            (T::default(), disk_version)
         }
     }
 }
@@ -168,9 +255,10 @@ mod tests {
     #[test]
     fn missing_file_returns_default_no_backup() {
         let p = tmp("missing");
-        let (cfg, bak) = load_json_or_backup::<Cfg>(&p);
+        let (cfg, ver) =
+            load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
         assert_eq!(cfg, Cfg::default());
-        assert_eq!(bak, None);
+        assert_eq!(ver, None);
         assert!(!p.exists());
     }
 
@@ -178,9 +266,10 @@ mod tests {
     fn valid_json_loads() {
         let p = tmp("valid");
         atomic_write(&p, br#"{"n":42,"s":"hi"}"#, false).unwrap();
-        let (cfg, bak) = load_json_or_backup::<Cfg>(&p);
+        let (cfg, ver) =
+            load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
         assert_eq!(cfg, Cfg { n: 42, s: "hi".into() });
-        assert_eq!(bak, None);
+        assert_eq!(ver, Some(0));
         let _ = fs::remove_dir_all(p.parent().unwrap());
     }
 
@@ -189,17 +278,26 @@ mod tests {
         let p = tmp("corrupt");
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, b"{ not json !!!").unwrap();
-        let (cfg, bak) = load_json_or_backup::<Cfg>(&p);
+        let (cfg, ver) =
+            load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
         assert_eq!(cfg, Cfg::default());
-        let bak = bak.expect("坏文件应被备份");
+        assert_eq!(ver, None);
         // 原名让位，留档为 <file>.corrupt.<ts>.bak
         assert!(!p.exists());
-        assert_eq!(fs::read(&bak).unwrap(), b"{ not json !!!");
-        let fname = bak.file_name().unwrap().to_string_lossy();
+        let dir = p.parent().unwrap();
+        let baks: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().unwrap().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert_eq!(baks.len(), 1);
+        assert_eq!(fs::read(&baks[0]).unwrap(), b"{ not json !!!");
+        let fname = baks[0].file_name().unwrap().to_string_lossy();
         assert!(fname.starts_with("data.json.corrupt.") && fname.ends_with(".bak"), "{fname}");
         // 备份之后重新写入，不再覆盖留档
         atomic_write(&p, br#"{"n":7}"#, false).unwrap();
-        let (cfg2, _) = load_json_or_backup::<Cfg>(&p);
+        let (cfg2, _) =
+            load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
         assert_eq!(cfg2.n, 7);
         let _ = fs::remove_dir_all(p.parent().unwrap());
     }
@@ -209,9 +307,135 @@ mod tests {
         let p = tmp("empty");
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(&p, b"").unwrap();
-        let (cfg, bak) = load_json_or_backup::<Cfg>(&p);
+        let (cfg, ver) =
+            load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
         assert_eq!(cfg, Cfg::default());
-        assert!(bak.is_some());
+        assert_eq!(ver, None);
+        let dir = p.parent().unwrap();
+        assert!(fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains(".corrupt.")));
+        let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    // ---------- v0.8.5：显式 schema_version 与无损迁移引擎 ----------
+
+    fn baks(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".bak"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn detect_schema_version_covers_all_shapes() {
+        // 裸数组 / 裸映射 / 无版本信封 → v0
+        assert_eq!(detect_schema_version(b"[]"), Some(0));
+        assert_eq!(detect_schema_version(br#"[{"a":1}]"#), Some(0));
+        assert_eq!(detect_schema_version(br#"{"word":{}}"#), Some(0));
+        assert_eq!(detect_schema_version(br#"{"entries":[]}"#), Some(0));
+        // 显式版本
+        assert_eq!(detect_schema_version(br#"{"schema_version":1}"#), Some(1));
+        assert_eq!(detect_schema_version(br#"{"schema_version":99,"items":[]}"#), Some(99));
+        // 不是 JSON → None（交给 corrupt 留档判断）
+        assert_eq!(detect_schema_version(b"{ nope"), None);
+        assert_eq!(detect_schema_version(b""), None);
+    }
+
+    #[test]
+    fn backup_before_migration_copies_verbatim_and_never_overwrites() {
+        let p = tmp("premig");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, b"original-bytes-v0").unwrap();
+        let bak = backup_before_migration(&p, 0).expect("应返回留档路径");
+        assert_eq!(bak.file_name().unwrap(), "data.json.v0.pre-migrate.bak");
+        assert_eq!(fs::read(&bak).unwrap(), b"original-bytes-v0");
+        // 原件改动后再调一次：留档绝不覆盖，保住最初的迁移前快照
+        fs::write(&p, b"mutated").unwrap();
+        let again = backup_before_migration(&p, 0).unwrap();
+        assert_eq!(again, bak);
+        assert_eq!(fs::read(&bak).unwrap(), b"original-bytes-v0");
+        // 源文件不存在 → None
+        assert_eq!(backup_before_migration(&tmp("nope"), 0), None);
+        let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn backup_future_version_names_snapshot() {
+        let p = tmp("futsnap");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, br#"{"schema_version":99}"#).unwrap();
+        let bak = backup_future_version(&p, 99).unwrap();
+        assert_eq!(bak.file_name().unwrap(), "data.json.future-v99.bak");
+        assert_eq!(fs::read(&bak).unwrap(), br#"{"schema_version":99}"#);
+        let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn versioned_load_v0_creates_pre_migrate_bak() {
+        let p = tmp("v0");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, br#"{"n":1,"s":"legacy"}"#).unwrap();
+        let (cfg, ver) = load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
+        assert_eq!(cfg, Cfg { n: 1, s: "legacy".into() });
+        assert_eq!(ver, Some(0));
+        let bak = p.with_file_name("data.json.v0.pre-migrate.bak");
+        assert_eq!(fs::read(&bak).unwrap(), br#"{"n":1,"s":"legacy"}"#);
+        let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn versioned_load_current_version_creates_no_backup() {
+        let p = tmp("v1");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, br#"{"schema_version":1,"n":7,"s":"hi"}"#).unwrap();
+        let (cfg, ver) = load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
+        assert_eq!(cfg.n, 7);
+        assert_eq!(ver, Some(1));
+        assert!(baks(p.parent().unwrap()).is_empty(), "v1 文件不应产生任何留档");
+        let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn versioned_load_future_version_snapshots_and_loads_best_effort() {
+        let p = tmp("v99");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        let raw = br#"{"schema_version":99,"n":5,"future_field":{"nested":true}}"#;
+        fs::write(&p, raw).unwrap();
+        let (cfg, ver) = load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
+        // 尽力解析：认识的字段保留，未知字段不炸
+        assert_eq!(cfg, Cfg { n: 5, s: String::new() });
+        assert_eq!(ver, Some(99));
+        // 原件不动 + .future-v99.bak 快照
+        assert_eq!(fs::read(&p).unwrap(), raw);
+        assert_eq!(fs::read(p.with_file_name("data.json.future-v99.bak")).unwrap(), raw);
+        let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn versioned_load_missing_file_returns_none_version() {
+        let p = tmp("missing2");
+        let (cfg, ver) = load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
+        assert_eq!(cfg, Cfg::default());
+        assert_eq!(ver, None);
+    }
+
+    #[test]
+    fn versioned_load_corrupt_uses_corrupt_bak_not_pre_migrate() {
+        let p = tmp("corrupt2");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, b"not json at all").unwrap();
+        let (cfg, ver) = load_versioned_json_or_backup(&p, |raw| serde_json::from_slice::<Cfg>(raw));
+        assert_eq!(cfg, Cfg::default());
+        assert_eq!(ver, None);
+        let names = baks(p.parent().unwrap());
+        assert!(names.iter().any(|n| n.contains(".corrupt.")), "{names:?}");
+        assert!(!names.iter().any(|n| n.contains("pre-migrate")), "{names:?}");
         let _ = fs::remove_dir_all(p.parent().unwrap());
     }
 }

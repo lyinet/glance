@@ -704,6 +704,7 @@ fn export_backup(state: State<AppState>) -> Result<String, String> {
         app: "Glance".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         exported_at: lexicon::now(),
+        schema_version: storage::CURRENT_SCHEMA_VERSION,
         lexicon: state.lexicon.lock().list(),
         history: state.history.lock().list(),
         settings_safe,
@@ -880,6 +881,8 @@ fn save_report(png_base64: String, date: String) -> Result<SaveReportResult, Str
 #[derive(Serialize)]
 struct DiagnosticsSummary {
     version: &'static str,
+    /// 本机数据文件的模式版本（v0.8.5 起 config/lexicon/history 带 schema_version）
+    schema_version: u32,
     log_path: String,
     last_ocr_ms: Option<u64>,
     last_translate_ms: Option<u64>,
@@ -895,6 +898,7 @@ fn get_diagnostics() -> DiagnosticsSummary {
     let d = logging::snapshot();
     DiagnosticsSummary {
         version: env!("CARGO_PKG_VERSION"),
+        schema_version: storage::CURRENT_SCHEMA_VERSION,
         log_path: logging::log_path().to_string_lossy().into_owned(),
         last_ocr_ms: d.last_ocr_ms,
         last_translate_ms: d.last_translate_ms,
@@ -922,8 +926,9 @@ fn copy_diagnostics() -> Result<(), String> {
     let d = get_diagnostics();
     let opt = |v: Option<u64>| v.map(|n| format!("{n} ms")).unwrap_or_else(|| "—".into());
     let mut text = format!(
-        "Glance 诊断信息\n版本: v{}\n日志: {}\n最近一次识别: {}\n最近一次翻译: {}\n累计翻译: {} 次\n最近错误: {}\n损坏备份: {}\n\n最近日志:\n",
+        "Glance 诊断信息\n版本: v{}\n数据模式: v{}\n日志: {}\n最近一次识别: {}\n最近一次翻译: {}\n累计翻译: {} 次\n最近错误: {}\n损坏备份: {}\n\n最近日志:\n",
         d.version,
+        d.schema_version,
         d.log_path,
         opt(d.last_ocr_ms),
         opt(d.last_translate_ms),
@@ -1266,6 +1271,7 @@ mod tests {
             app: "Glance".into(),
             version: env!("CARGO_PKG_VERSION").into(),
             exported_at: 0,
+            schema_version: storage::CURRENT_SCHEMA_VERSION,
             lexicon: vec![],
             history: vec![],
             settings_safe: settings,

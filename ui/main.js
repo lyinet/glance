@@ -1353,6 +1353,7 @@ async function openSettings() {
 
 function renderDiag(d) {
   const stats = [`Glance v${d.version}`];
+  if (d.schema_version != null) stats.push(`数据模式 v${d.schema_version}`);
   stats.push(`识别 ${d.last_ocr_ms != null ? d.last_ocr_ms + ' ms' : '—'}`);
   stats.push(`翻译 ${d.last_translate_ms != null ? d.last_translate_ms + ' ms' : '—'}`);
   stats.push(`累计翻译 ${d.total_translations} 次`);

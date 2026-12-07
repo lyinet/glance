@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// 一套 OpenAI 兼容接口配置：多方案切换时存在 profiles 列表里。
 /// api_key 走 macOS 钥匙串，绝不写进 config.json。
@@ -34,6 +34,9 @@ impl Default for ProviderProfile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// 落盘文件的数据模式版本：v0.8.5 起恒为 1。
+    /// 旧文件缺省该字段（磁盘判为 v0），载入时自动升级。
+    pub schema_version: u32,
     /// OpenAI 兼容接口地址，可填中转站，如 https://api.xxx.com/v1
     /// （顶层字段始终镜像当前激活方案，保证 v0.4-v0.6.0 旧文件可读）
     pub base_url: String,
@@ -83,6 +86,10 @@ pub struct Config {
     /// 历史记录保留条数（50..=1000；固定的记录不占淘汰名额）
     #[serde(default = "default_history_limit")]
     pub history_limit: usize,
+    /// 数据文件实际位置：load_at 记录、save 回写同一路径。
+    /// 不序列化——config.json 与前端永远看不到这个字段。
+    #[serde(skip)]
+    pub file_path: PathBuf,
 }
 
 impl Default for Config {
@@ -113,6 +120,8 @@ impl Default for Config {
             lens_opacity: LENS_OPACITY_DEFAULT,
             allow_insecure_http: false,
             history_limit: HISTORY_LIMIT_DEFAULT,
+            schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
+            file_path: PathBuf::new(),
         }
     }
 }
@@ -336,10 +345,23 @@ fn path() -> PathBuf {
 
 impl Config {
     pub fn load() -> Self {
+        Self::load_at(&path())
+    }
+
+    /// 从指定路径载入配置：版本感知升级——
+    /// v0 文件（无 schema_version）先留档 `<file>.v0.pre-migrate.bak` 再重写成 v1；
+    /// 未来版本（schema_version > 1）warn + `<file>.future-v<ver>.bak` 快照后
+    /// 尽力读取，绝不主动回写降级。
+    fn load_at(p: &Path) -> Self {
         // 损坏的配置文件会被改名为 *.corrupt.<ts>.bak 留档，再回退到默认值
-        let (mut c, _backup) = crate::storage::load_json_or_backup::<Config>(&path());
+        let (mut c, disk_version) =
+            crate::storage::load_versioned_json_or_backup(p, |raw| serde_json::from_slice::<Config>(raw));
+        c.file_path = p.to_path_buf();
         c.normalize();
-        if !c.api_key.trim().is_empty() {
+        let migrated = disk_version
+            .is_some_and(|v| v < crate::storage::CURRENT_SCHEMA_VERSION);
+        if migrated || !c.api_key.trim().is_empty() {
+            // v0 → v1 迁移一次到位（重写为带 schema_version 的文件）；
             // 旧版本明文保存的 Key：save() 会把它写进钥匙串并把磁盘字段清空
             let _ = c.save();
         }
@@ -355,6 +377,8 @@ impl Config {
 
     /// 把语言/风格/补充指令字段收敛成规范值，修剪方案列表并兜底一个 "default" 方案
     pub fn normalize(&mut self) {
+        // 内存里的模式版本永远是当前版本：v0 升级、未来版本尽力载入都收敛到这里
+        self.schema_version = crate::storage::CURRENT_SCHEMA_VERSION;
         self.target_lang = normalize_target_lang(&self.target_lang).to_string();
         self.ocr_languages = normalize_ocr_languages(&self.ocr_languages);
         self.translation_style = normalize_translation_style(&self.translation_style).to_string();
@@ -480,7 +504,11 @@ impl Config {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
-        let p = path();
+        let p = if self.file_path.as_os_str().is_empty() {
+            path()
+        } else {
+            self.file_path.clone()
+        };
         let mut on_disk = self.clone();
         on_disk.normalize();
         // 落盘文件里顶层字段镜像激活方案，旧版本读这份文件时行为一致
@@ -515,9 +543,25 @@ impl Config {
 }
 
 mod keychain {
+    #[cfg(all(target_os = "macos", not(test)))]
     const SERVICE: &str = "app.glance.translator";
 
-    #[cfg(target_os = "macos")]
+    /// 单测绝不碰真钥匙串：既防读到用户本机的真实 Key 污染断言，
+    /// 也防迁移测试的写操作覆盖掉真 Key。
+    #[cfg(test)]
+    pub fn get(_account: &str) -> Option<String> {
+        None
+    }
+
+    #[cfg(test)]
+    pub fn set(_account: &str, _key: &str) -> bool {
+        true
+    }
+
+    #[cfg(test)]
+    pub fn delete(_account: &str) {}
+
+    #[cfg(all(target_os = "macos", not(test)))]
     pub fn get(account: &str) -> Option<String> {
         security_framework::passwords::get_generic_password(SERVICE, account)
             .ok()
@@ -526,7 +570,7 @@ mod keychain {
     }
 
     /// 返回 true 表示钥匙串里已是最新值；空 Key 等价于删除条目
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     pub fn set(account: &str, key: &str) -> bool {
         if key.is_empty() {
             delete(account);
@@ -538,22 +582,22 @@ mod keychain {
         security_framework::passwords::set_generic_password(SERVICE, account, key.as_bytes()).is_ok()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(all(target_os = "macos", not(test)))]
     pub fn delete(account: &str) {
         let _ = security_framework::passwords::delete_generic_password(SERVICE, account);
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(test)))]
     pub fn get(_account: &str) -> Option<String> {
         None
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(test)))]
     pub fn set(_account: &str, _key: &str) -> bool {
         false
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(not(target_os = "macos"), not(test)))]
     pub fn delete(_account: &str) {}
 }
 
@@ -1118,5 +1162,127 @@ mod tests {
         let mut c = Config { history_limit: 500, ..Config::default() };
         c.normalize();
         assert_eq!(c.history_limit, 500);
+    }
+
+    // ---------- v0.8.5：schema_version 与 v0.4.1 无损迁移 ----------
+
+    fn tmp_cfg(name: &str) -> PathBuf {
+        // 独立目录：留档断言不能被共享 temp 目录里别的文件污染
+        let dir = std::env::temp_dir().join(format!(
+            "glance-cfg-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.json")
+    }
+
+    fn bak_names(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .filter(|n| n.ends_with(".bak"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// v0.4.1（git 69c9e4e）真实落盘格式：无 schema_version/profiles/target_lang 代码、
+    /// target_lang 是中文显示名、api_key 明文躺在文件里。
+    const V041_CONFIG: &str = r#"{
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key": "sk-legacy-plaintext-041",
+        "model": "deepseek-chat",
+        "target_lang": "简体中文",
+        "temperature": 0.3,
+        "hotkey_capture": "CommandOrControl+Shift+9",
+        "hotkey_clipboard": "CommandOrControl+Shift+8",
+        "dictionary_mode": false,
+        "auto_copy": true,
+        "hide_on_blur": false,
+        "extra_prompt": "游戏语境",
+        "hotkey_lens": "CommandOrControl+Shift+7",
+        "auto_collect": false,
+        "lens_interval_ms": 700,
+        "launch_at_login": true
+    }"#;
+
+    #[test]
+    fn v041_config_migrates_to_v1_lossless() {
+        let p = tmp_cfg("v041");
+        std::fs::write(&p, V041_CONFIG).unwrap();
+        let c = Config::load_at(&p);
+        // 每个字段都活着进了内存
+        assert_eq!(c.schema_version, crate::storage::CURRENT_SCHEMA_VERSION);
+        assert_eq!(c.base_url, "https://api.deepseek.com/v1");
+        assert_eq!(c.api_key, "sk-legacy-plaintext-041");
+        assert_eq!(c.model, "deepseek-chat");
+        assert_eq!(c.target_lang, "zh-CN"); // 显示名归一化成代码
+        assert_eq!(c.temperature, 0.3);
+        assert_eq!(c.hotkey_capture, "CommandOrControl+Shift+9");
+        assert_eq!(c.hotkey_clipboard, "CommandOrControl+Shift+8");
+        assert!(!c.dictionary_mode);
+        assert!(c.auto_copy);
+        assert!(!c.hide_on_blur);
+        assert_eq!(c.extra_prompt, "游戏语境");
+        assert_eq!(c.hotkey_lens, "CommandOrControl+Shift+7");
+        assert!(!c.auto_collect);
+        assert_eq!(c.lens_interval_ms, 700);
+        assert!(c.launch_at_login);
+        // 顶层字段迁移成 "default" 方案，明文 Key 随方案进内存（单测不碰真钥匙串）
+        assert_eq!(c.profiles.len(), 1);
+        assert_eq!(c.profiles[0].api_key, "sk-legacy-plaintext-041");
+        // 迁移前留档：原件逐字节保留
+        let bak = p.with_file_name(format!(
+            "{}.v0.pre-migrate.bak",
+            p.file_name().unwrap().to_string_lossy()
+        ));
+        assert_eq!(std::fs::read(&bak).unwrap(), V041_CONFIG.as_bytes());
+        // 磁盘已重写成 v1：schema_version=1、明文 Key 不再落盘
+        let disk: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        assert_eq!(disk["schema_version"], 1);
+        assert_eq!(disk["api_key"], "");
+        assert!(disk["profiles"][0].get("api_key").is_none());
+        assert_eq!(disk["base_url"], "https://api.deepseek.com/v1");
+        assert_eq!(disk["model"], "deepseek-chat");
+        // 幂等：再载一次不再产生新的留档
+        let c2 = Config::load_at(&p);
+        assert_eq!(c2.model, "deepseek-chat");
+        let names = bak_names(p.parent().unwrap());
+        assert_eq!(names.iter().filter(|n| n.contains("pre-migrate")).count(), 1, "{names:?}");
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn v1_config_loads_without_any_backup() {
+        let p = tmp_cfg("v1");
+        std::fs::write(&p, br#"{"schema_version":1,"model":"gpt-4o","base_url":"https://x.com/v1"}"#)
+            .unwrap();
+        let c = Config::load_at(&p);
+        assert_eq!(c.model, "gpt-4o");
+        assert_eq!(c.schema_version, 1);
+        assert!(bak_names(p.parent().unwrap()).is_empty());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn future_schema_config_best_effort_no_rewrite() {
+        let p = tmp_cfg("v99");
+        let raw = br#"{"schema_version":99,"model":"future-model","brand_new_field":{"x":1}}"#;
+        std::fs::write(&p, raw).unwrap();
+        let c = Config::load_at(&p);
+        // 认识的字段读到，未知字段不炸；内存版本收敛到当前
+        assert_eq!(c.model, "future-model");
+        assert_eq!(c.schema_version, crate::storage::CURRENT_SCHEMA_VERSION);
+        // 不主动回写：磁盘仍保持 v99 原件 + 安全快照
+        assert_eq!(std::fs::read(&p).unwrap(), raw);
+        let snap = p.with_file_name(format!(
+            "{}.future-v99.bak",
+            p.file_name().unwrap().to_string_lossy()
+        ));
+        assert_eq!(std::fs::read(&snap).unwrap(), raw);
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
 }
