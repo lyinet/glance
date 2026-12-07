@@ -1,3 +1,9 @@
+// v0.9.3 起：非测试构建里裸 `.unwrap()` / `.expect()` 是 clippy 警告，
+// `verify.sh` 的 `-D warnings` 会把它挡下来——生产路径零 panic
+// （release 是 panic=abort，任何 panic 都是整崩）。
+// 测试代码（#[cfg(test)] 与 e2e_tests.rs）不受此约束。
+#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
+
 mod cache;
 mod capture;
 mod config;
@@ -13,6 +19,8 @@ mod translate;
 
 #[cfg(test)]
 mod e2e_tests;
+#[cfg(test)]
+mod panic_audit;
 
 use cache::Cache;
 use config::Config;
@@ -1020,6 +1028,9 @@ fn lens_lookup(app: AppHandle, state: State<AppState>, word: String, context: St
     run_translation(app.clone(), id, word, "dict", Some(context));
 }
 
+// Tauri 入口是全进程唯一允许 expect 的位置：Builder 构建失败时
+// 应用根本没有可回退的运行形态，立即带信息退出是唯一正确行为。
+#[allow(clippy::expect_used)]
 fn main() {
     let log_dir = logging::init();
     let config = Config::load();

@@ -7,6 +7,26 @@ cd "$(dirname "$0")/.."
 fail=0
 step() { printf '\n=== %s ===\n' "$1"; }
 
+step "版本同步：Cargo.toml ↔ tauri.conf.json"
+cargo_ver=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+tauri_ver=$(sed -n 's/.*"version": *"\(.*\)".*/\1/p' src-tauri/tauri.conf.json | head -1)
+lock_ver=$(sed -n '/^name = "glance"$/,/^\[\[/s/^version = "\(.*\)"/\1/p' src-tauri/Cargo.lock | head -1)
+if [ -n "$cargo_ver" ] && [ "$cargo_ver" = "$tauri_ver" ] && [ "$cargo_ver" = "$lock_ver" ]; then
+  echo "version sync: PASS (v$cargo_ver)"
+else
+  echo "version sync: FAIL (Cargo.toml=$cargo_ver tauri.conf.json=$tauri_ver Cargo.lock=$lock_ver)"
+  echo "提示：改完 Cargo.toml 版本后跑一次 cargo check 刷新 Cargo.lock"
+  fail=1
+fi
+
+step "cargo check（非 test 构建：防止 dev-deps 特性合并掩盖缺失特性）"
+if (cd src-tauri && cargo check); then
+  echo "cargo check: PASS"
+else
+  echo "cargo check: FAIL"
+  fail=1
+fi
+
 step "cargo clippy --all-targets -- -D warnings"
 if (cd src-tauri && cargo clippy --all-targets -- -D warnings); then
   echo "clippy: PASS"

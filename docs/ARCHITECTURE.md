@@ -1,0 +1,84 @@
+# Glance 架构说明（v0.9.3）
+
+macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构建原生前端。
+单进程应用：主线程跑 Tauri 事件循环与 WebKit，Tauri 内嵌 tokio 运行时承载
+异步命令与字幕镜轮询任务，OCR 走 `spawn_blocking` 不占运行时线程。
+
+## 模块地图（`src-tauri/src/`）
+
+| 模块 | 职责 |
+|---|---|
+| `main.rs` | 入口。托盘菜单、全局快捷键注册/回滚（`plan_hotkeys`/`bind_hotkey`）、窗口显示/定位、所有 `#[tauri::command]`、翻译流水线编排（generation 抢占号）、`AppState` 定义 |
+| `config.rs` | `Config` schema 与加载/保存（`save` 原子写 + 权限 600）、多方案 `ProviderProfile` 管理（bootstrap/switch/remove，顶层字段始终镜像激活方案）、接口地址校验（`validate_endpoint_url`：拒控制字符/内嵌凭证/非 HTTP(S)，http:// 仅限本机端点）、OCR/目标语言白名单、内置 `keychain` 模块（`SERVICE = "app.glance.translator"`，账户 `api_key` 与 `profile:<id>`；`#[cfg(test)]` 下全部桩化绝不碰真钥匙串） |
+| `storage.rs` | 通用落盘原语：`atomic_write`（临时文件 + rename，崩溃不留半截）、`stray_tmps` 启动清理、`detect_schema_version`、各文件 `parse_*` 的多形态识别、`backup_before_migration`（`.v0.pre-migrate.bak` 逐字节留档）、未来版本快照（`.future-v<n>.bak`）后尽力读、损坏文件 `.corrupt.<ts>` 改名留档 |
+| `cache.rs` | 翻译结果 LRU：`HashMap` + `VecDeque` 顺序表，cap 512，命中提升新近 |
+| `capture.rs` | `/usr/sbin/screencapture -i -x -o` 框选与 `-l` 窗口模式；`TempFileGuard`（PID+原子计数命名，Drop 必删）；`CaptureOutcome` 四分类（Captured/Cancelled/PermissionDenied/Failed）；剪贴板文本/PNG |
+| `ocr.rs` | `objc2-vision`：`VNRecognizeTextRequest` 多语言识别（`recognitionLanguages`）、`accurate` 档、输出带几何框的 `Line`；非 macOS 桩 |
+| `textproc.rs` | 纯函数层：行合并（行距/连字符/CJK 空格规则）、`looks_like_term` 词典判定、字幕 `normalize`、Levenshtein 编辑距离（短边滚动数组）、脚本检测、`resolve_target_lang` |
+| `translate.rs` | `stream()` 主流程：共享 `reqwest::Client` 连接池（`OnceLock`，构建失败返回 `Option`）、SSE 增量解析（跨 TCP 帧 UTF-8 安全）、`tokio::select!` 取消竞速、429/5xx 重试 + `Retry-After`、整体 600s/空闲 120s 超时、非流式回退、`probe_connection` 测连、HTTP/传输错误中文分类 |
+| `lens.rs` | 字幕镜会话状态机：selector 遮罩（多屏轮换 `selector_next_monitor`、重框 `lens_reselect`）→ 周期截屏（可降频）→ `spawn_blocking` OCR → 编辑距离去重 → 上下文翻译 → 浮条 `lens.html`；遇见本扫描与点词查 |
+| `lexicon.rs` | 词条 `Entry`（sightings 上限、tags、starred/archived）、词形还原变体表、短语倒排索引 `phrase_index`、SM-2 四档评分（Again/Hard/Good/Easy → ease/interval/due）、`daily_counts` streak、`push_sighting`、CSV/TSV(含挖空)/BackupBundle 导入导出、周报统计 |
+| `history.rs` | `VecDeque<Record>`：稳定 `id`（载入补发，`saturating_add` 防溢出）、`pinned` 永不淘汰、容量截断最旧未固定、`schema_version=1` 信封 |
+| `platform.rs` | macOS 专属：`CGPreflightScreenCaptureAccess` 只读预检（绝不主动弹授权）、`work_area` 安全区窗口定位 `place_near_cursor`、NSPasteboard 读写、前台 App 名；非 macOS 桩 |
+| `logging.rs` | 自带 `log::Log` 实现 `FileLogger`（glance.log 轮转 + 0600）、密钥注册表 `SECRETS` + `redact_secrets`（逐字替换 + Authorization/Bearer/kv/sk- 模式脱敏）、`Diag` 诊断聚合 |
+| `e2e_tests.rs` | `#[cfg(test)]` 零依赖 mock OpenAI HTTP/1.1 服务器（`TcpListener`）+ 全链路 E2E/压力测试 |
+| `panic_audit.rs` | `#[cfg(test)]` 静态审计：非测试代码禁止裸 `.unwrap()`/`.expect()` |
+
+## 数据与 schema（`~/Library/Application Support/Glance/`）
+
+| 文件 | 内容 | schema_version |
+|---|---|---|
+| `config.json` | `Config`：profiles[]、active_profile_id、OCR/目标语言、快捷键、lens 偏好、history_limit、translation_style、custom_prompt；**无 api_key 明文**（迁移入钥匙串） | 1 |
+| `lexicon.json` | `LexiconData`：entries[]（word/gloss/ease/interval_days/due/sightings/tags/starred/archived/daily_goal/daily_counts/best_streak） | 1 |
+| `history.json` | `HistoryEnvelope`：items[]（id/source/result/mode/app/ts/pinned） | 1 |
+| `glance.log*` | 轮转日志，0600；崩溃/错误均有脱敏记录 | — |
+
+迁移语义：版本低于 1 → 逐字节留档后无损重写 v1；高于 1 → warn + 快照后尽力读，
+**未来文件绝不主动回写**；损坏 → `.corrupt.*` 留档后从空开始。`BackupBundle`
+同样带 `schema_version`，v0 备份照常导入。
+
+## 并发与锁模型
+
+- `AppState` 全部共享状态走 `parking_lot::Mutex`（无锁中毒）：`config`、`cache`、
+  `lexicon`、`history`、lens 子状态（monitors/monitor_idx/app_name 等）。
+  锁粒度细：单字段一锁，临界区只做内存操作与短拷贝，**持锁期间绝不 await**。
+- 抢占代：`generation: AtomicU64`——新翻译/新字幕请求 +1，旧 SSE 流的
+  `canceled()` 闭包比对代际号即停，免显式取消句柄；`pinned`/`busy_capture`
+  用 `AtomicBool`。
+- 共享 `reqwest::Client`：`OnceLock` 单例连接池（每主机空闲池 4、TCP keepalive 60s），
+  构建失败返回 `None` 由调用侧转中文网络错误——生产路径不 panic。
+- 阻塞系统调用（Vision OCR、screencapture）走 `tauri::async_runtime::spawn_blocking`；
+  字幕镜轮询是常驻 tokio 任务（`tokio::time::sleep` 间隔 + 静默自适应降频）。
+- 无 panic 红线：release `panic = "abort"`。生产代码禁止裸
+  `.unwrap()`/`.expect()`（crate 根 `#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]`
+  + `panic_audit` 文本审计 + `verify.sh` `-D warnings`）；唯一例外是
+  `main()` 的 Tauri Builder `.expect`（入口失败只能退出）。
+  用户文本一切按 `chars()`/char-boundary 处理，不写字节切片。
+
+## 安全边界
+
+- **CSP**：`default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'`。
+- **零 innerHTML**：前端全部 DOM API 构造（`ui/main.js` 的 `elem()`），
+  `tests/frontend.test.js` 有静态门禁。
+- **钥匙串**：所有 Key 经 `security-framework` 存取；测试侧桩化。
+- **重定向隔离**：`safe_redirect_policy` 拦截一切跨源跳转，带
+  `Authorization` 的请求不可能被拐到第三方主机（E2E 实测覆盖）。
+- **日志脱敏**：注册的明文密钥逐字替换 + `authorization:`/`Bearer`/kv/`sk-` 模式；
+  错误提示文本先过 `redact_secrets` 再出。
+- **截图隔离**：自身窗口 `macos-private-api` 设为不被捕获；临时截图文件
+  Drop 即删。
+- **配置/数据文件**：0600；备份导入校验（词条/句长/标签数上限、防 TSV/CSV 公式注入）。
+
+## 前端（`ui/`，零构建）
+
+`index.html` + `main.js`（主窗口全部视图：结果/遇见本/回响/历史/设置/周报），
+`lens.html/js/css`（字幕浮条）、`selector.html/js`（框选遮罩）、
+`lib/helpers.js`（纯函数，Node 单测直测）。无打包器、无依赖：
+`tauri.conf.json` 的 `frontendDist: ../ui` 直接进包，改完即用。
+
+## 测试与门禁
+
+`./scripts/verify.sh`：版本同步（Cargo.toml ↔ tauri.conf.json ↔ Cargo.lock）→
+`cargo check`（防 dev-deps 特性合并掩盖）→ `cargo clippy --all-targets -- -D warnings`
+→ `cargo test`（含 panic_audit 与 e2e_tests 的真 TCP mock SSE 测试）→
+`node --test tests/*.test.js`（helpers 纯函数 + CSP/DOM 静态检查）。

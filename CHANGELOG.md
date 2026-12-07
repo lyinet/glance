@@ -1,5 +1,23 @@
 # 更新日志
 
+## v0.9.3
+
+### 修复
+
+- **生产代码零 panic 审计**：清除全部非测试 `.unwrap()` / `.expect()`（仅保留 Tauri 入口构建失败一处并显式豁免）。共享 HTTP 连接池客户端构建失败（TLS 后端不可用等极端情况）改为返回 `Option`、调用侧按网络错误处理，不再 `expect`；`lexicon` 词形还原的双写尾字母截取改按字符处理，词干以多字节字符结尾不再可能按字节切片 panic。
+- **算术溢出加固**：`history` 的 `next_id` 单调补发改用 `saturating_add`（磁盘 id 被手写为 `u64::MAX` 不再溢出）；`lexicon::day_num` 对 `daily_counts` 键做月/日/年范围校验，磁盘上畸形日期键不再触发 `days_from_civil` 下溢 panic。
+- **tokio `macros` 特性归位**：`tokio::select!` 在生产路径使用却只在 dev-dependencies 里启用 `macros`，导致裸 `cargo check` / `cargo tauri build` 编译失败（此前被 dev-deps 特性合并掩盖）——移入 `[dependencies]`。
+
+### 新增
+
+- **静态 panic 审计**：crate 根 `#![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]` 让非测试构建里裸 unwrap/expect 变成 clippy 警告（`-D warnings` 拦截）；新增 `panic_audit` 测试做文本级兜底（词法剥离字符串/注释，`#[cfg(test)]` 条目豁免，Tauri 入口白名单）。
+- **verify.sh 增强**：新增版本同步检查（Cargo.toml ↔ tauri.conf.json ↔ Cargo.lock）与非 test `cargo check` 步，补上 dev-deps 特性合并掩盖的盲区。
+
+### 文档
+
+- README 全面重写：完整功能集（多语言 OCR、多方案 + Ollama、字幕镜 v2、遇见本 v2、回响 v2、周报 v2、历史 v2、TTS、安全与诊断）、完整快捷键表、开发与验证命令。
+- 新增 `docs/ARCHITECTURE.md`（模块地图、数据 schema、并发与锁模型、安全边界、零构建前端）与 `docs/RELEASE.md`（Developer ID 签名、notarytool 公证、DMG 校验、升级/回滚手册）。
+
 ## v0.9.0
 
 ### 新增

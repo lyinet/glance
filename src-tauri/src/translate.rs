@@ -149,19 +149,24 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
 /// 全进程共享的连接池 HTTP 客户端：连接复用（空闲池每主机留 4 条）、
 /// TCP keepalive 60s、连接超时 10s——不再每请求新建（省握手/DNS/TLS 开销）。
 /// 重定向沿用 v0.7.0 的同源策略，带 Authorization 的请求不会被拐走。
-pub fn shared_client() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(10))
-            .pool_idle_timeout(Duration::from_secs(90))
-            .pool_max_idle_per_host(4)
-            .tcp_keepalive(Duration::from_secs(60))
-            // 跨域重定向一律拦截：带 Authorization 的请求不许被拐到第三方主机
-            .redirect(safe_redirect_policy())
-            .build()
-            .expect("shared http client")
-    })
+/// 构建失败（TLS 后端不可用等极端情况）返回 None：调用侧按网络错误
+/// 处理，进程绝不 panic——release 是 panic=abort，任何 panic 都是整崩。
+pub fn shared_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<Option<reqwest::Client>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .pool_idle_timeout(Duration::from_secs(90))
+                .pool_max_idle_per_host(4)
+                .tcp_keepalive(Duration::from_secs(60))
+                // 跨域重定向一律拦截：带 Authorization 的请求不许被拐到第三方主机
+                .redirect(safe_redirect_policy())
+                .build()
+                .map_err(|e| log::error!("共享 HTTP 客户端构建失败: {e}"))
+                .ok()
+        })
+        .as_ref()
 }
 
 /// 重试前等待的毫秒数：有数字型 Retry-After 头就用它（上限 5 秒），
@@ -308,7 +313,10 @@ pub async fn stream(
         if canceled() {
             anyhow::bail!("已取消");
         }
-        let mut req = shared_client().post(&endpoint).json(&body).timeout(req_timeout);
+        let Some(client) = shared_client() else {
+            anyhow::bail!("HTTP 客户端初始化失败，无法发起请求");
+        };
+        let mut req = client.post(&endpoint).json(&body).timeout(req_timeout);
         if !api_key.is_empty() {
             req = req.bearer_auth(api_key);
         }
@@ -635,8 +643,8 @@ mod tests {
     #[test]
     fn shared_client_is_a_singleton() {
         // 每次取到的必须是同一个 client（同一连接池）
-        let a = shared_client();
-        let b = shared_client();
+        let a = shared_client().expect("client");
+        let b = shared_client().expect("client");
         assert!(std::ptr::eq(a, b));
     }
 

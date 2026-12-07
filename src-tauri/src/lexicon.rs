@@ -277,11 +277,13 @@ fn day_num(k: &str) -> Option<i64> {
     if d.contains('-') {
         return None;
     }
-    Some(days_from_civil(
-        y.parse().ok()?,
-        m.parse().ok()?,
-        d.parse().ok()?,
-    ))
+    let (y, m, d): (i64, u32, u32) = (y.parse().ok()?, m.parse().ok()?, d.parse().ok()?);
+    // 只收合理公历日期：磁盘上的 daily_counts 键可以被手写/导入，
+    // 畸形值（m=0、d=0、极端年份）会让 days_from_civil 算术溢出
+    if !(-10_000..=10_000).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
 }
 
 /// 天数 → UTC `YYYY-MM-DD`（streak 往前翻页用）
@@ -486,9 +488,13 @@ fn candidates(t: &str) -> Vec<String> {
     for s in ["ing", "ed", "er", "est"] {
         if let Some(r) = strip(s) {
             v.push(format!("{r}e"));
-            let b = r.as_bytes();
-            if b.len() >= 2 && b[b.len() - 1] == b[b.len() - 2] {
-                v.push(r[..r.len() - 1].to_string());
+            // 双写尾字母还原（runn→run）：按字符比较+截取，
+            // 词干以多字节字符结尾时绝不能按字节切
+            let mut cs = r.chars();
+            if let Some(last) = cs.next_back() {
+                if cs.clone().next_back() == Some(last) {
+                    v.push(cs.collect());
+                }
             }
         }
     }

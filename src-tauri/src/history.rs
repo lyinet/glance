@@ -90,13 +90,18 @@ impl History {
         let (mut items, disk_version) =
             crate::storage::load_versioned_json_or_backup(&p, parse_history_bytes);
         // 旧版记录没有 id：从现存最大值起单调补发，保证固定/删除能唯一定位
-        let mut next_id = items.iter().map(|r| r.id).max().unwrap_or(0) + 1;
+        let mut next_id = items
+            .iter()
+            .map(|r| r.id)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1);
         let mut upgraded = disk_version
             .is_some_and(|v| v < crate::storage::CURRENT_SCHEMA_VERSION);
         for r in &mut items {
             if r.id == 0 {
                 r.id = next_id;
-                next_id += 1;
+                next_id = next_id.saturating_add(1);
                 upgraded = true;
             }
         }
@@ -137,7 +142,7 @@ impl History {
         if r.id == 0 {
             r.id = self.next_id;
         }
-        self.next_id = self.next_id.max(r.id) + 1;
+        self.next_id = self.next_id.max(r.id).saturating_add(1);
     }
 
     /// 超出上限时从最旧开始逐条移除未固定的记录；全是固定记录时允许超限。
