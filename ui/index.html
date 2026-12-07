@@ -56,7 +56,8 @@
           </li>
           <li>
             <span class="n">2</span>
-            <span class="step-txt">允许 macOS「屏幕录制」权限，然后按 <span id="onb-hotkey" class="onb-keys"></span> 框选翻译</span>
+            <span class="step-txt">允许 macOS「屏幕录制」权限 <span id="onb-perm" class="perm-tag">检查中…</span>，然后按 <span id="onb-hotkey" class="onb-keys"></span> 框选翻译</span>
+            <button id="onb-perm-open" class="ghost primary" hidden>打开系统设置</button>
           </li>
         </ol>
         <p class="sub muted">Key 只存在 macOS 钥匙串，配好后这张卡就不会再出现</p>
@@ -293,6 +294,10 @@
       <h3>诊断与日志 <small>日志只存本机，内容已脱敏</small></h3>
       <div class="diag">
         <div id="diag-stats" class="diag-stats"></div>
+        <div class="diag-perm">
+          <span>屏幕录制权限</span><span id="diag-perm" class="perm-tag">检查中…</span>
+          <button type="button" id="btn-open-perm" class="ghost primary" hidden>打开系统设置</button>
+        </div>
         <div id="diag-error" class="diag-error" hidden></div>
         <div class="diag-actions">
           <button type="button" id="btn-open-logs" class="ghost">打开日志目录</button>

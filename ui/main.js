@@ -10,7 +10,7 @@ const {
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
   previewIntervals, formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs,
-  filterHistory, guessSpeechLang,
+  filterHistory, guessSpeechLang, screenPermissionStatus,
 } = window.GlanceHelpers;
 
 const el = {
@@ -47,6 +47,7 @@ let backState = null;     // 点词查询前的整句结果，用于「返回整
 let curView = 'main';     // 当前视图：main | settings | lexicon | review | report
 let needsSetup = false;   // 接口还没配好（无 Key 且非本机端点）→ 空态显示两步引导
 let captureHotkey = 'CommandOrControl+Shift+1'; // 当前生效的框选快捷键（引导卡片要显示）
+let screenPerm = null;    // 屏幕录制权限：null=还没查 true/false=已授权与否
 
 const MODE_LABEL = { translate: '翻译', dict: '词典', explain: '讲讲' };
 
@@ -507,6 +508,30 @@ function renderOnbHotkey() {
   for (const g of hotkeyGlyphs(captureHotkey)) el.onbHotkey.append(elem('kbd', '', g));
 }
 
+// ---------- 屏幕录制权限：引导卡与诊断面板共用一份实时状态 ----------
+function renderPermission() {
+  const p = screenPermissionStatus(screenPerm);
+  for (const t of [$('#onb-perm'), $('#diag-perm')]) {
+    t.textContent = p.label;
+    t.classList.toggle('ok', p.ok === true);
+    t.classList.toggle('bad', p.ok === false);
+  }
+  // 只有「未授权」时才亮出直达系统设置的按钮
+  $('#onb-perm-open').hidden = p.ok !== false;
+  $('#btn-open-perm').hidden = p.ok !== false;
+}
+
+async function refreshPermission() {
+  try { screenPerm = await invoke('check_screen_permission'); } catch { screenPerm = null; }
+  renderPermission();
+}
+
+const openPermSettings = () => invoke('open_screen_permission_settings');
+$('#onb-perm-open').onclick = () => openPermSettings().catch(() => {});
+$('#btn-open-perm').onclick = async () => {
+  try { await openPermSettings(); say('已打开系统设置，授权后请重启 Glance', 'ok'); }
+  catch (err) { say(String(err), 'err'); }
+};
 $('#onb-settings').onclick = () => openSettings();
 
 // ---------- 遇见本 ----------
@@ -1322,6 +1347,7 @@ async function openSettings() {
   el.msg.className = 'msg';
   showView('settings');
   el.form.elements.base_url.focus();
+  refreshPermission();
   invoke('get_diagnostics').then(renderDiag).catch(() => {});
 }
 
@@ -1408,6 +1434,8 @@ invoke('get_config').then((c) => {
   renderOnbHotkey();
   renderEmpty();
 });
+refreshPermission();
 refreshKnown();
 invoke('review_count').then(setDue);
-window.addEventListener('focus', () => { refreshKnown(); invoke('review_count').then(setDue); });
+// 窗口重获焦点（如从系统设置切回来）→ 刷新权限状态、遇见本与待复习数
+window.addEventListener('focus', () => { refreshPermission(); refreshKnown(); invoke('review_count').then(setDue); });

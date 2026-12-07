@@ -84,6 +84,51 @@ pub fn os_version() -> String {
     std::env::consts::OS.to_string()
 }
 
+// ---------------- 屏幕录制权限：只读预检 + 直达系统设置面板 ----------------
+
+/// 权限缺失时的统一引导文案：截图报错、字幕镜启动、引导卡、诊断面板共用
+pub const SCREEN_PERMISSION_HINT: &str =
+    "尚未获得「屏幕录制」权限：请在「系统设置 → 隐私与安全性 → 屏幕录制」中允许 Glance（勾选后需要重启 Glance 才生效）";
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    /// CGPreflightScreenCaptureAccess()：只读查询当前进程是否已被授予屏幕录制权限。
+    /// 注意：绝不在这里自动调 CGRequestScreenCaptureAccess()——
+    /// 授权弹窗由用户点「打开系统设置」后自行决定，启动路径不悄悄弹系统对话框。
+    fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
+/// 屏幕录制权限的只读预检：已授权返回 true，非 macOS 平台恒 true
+#[cfg(target_os = "macos")]
+pub fn has_screen_capture_permission() -> bool {
+    // SAFETY: 只读查询、无副作用，任意线程调用都安全（macOS 10.15+）
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn has_screen_capture_permission() -> bool {
+    true
+}
+
+/// 一键直达「系统设置 → 隐私与安全性 → 屏幕录制」面板
+#[cfg(target_os = "macos")]
+pub fn open_screen_recording_settings() -> anyhow::Result<()> {
+    let st = std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        .status()?;
+    if st.success() {
+        Ok(())
+    } else {
+        anyhow::bail!("无法打开系统设置（open 退出码 {st}）")
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn open_screen_recording_settings() -> anyhow::Result<()> {
+    anyhow::bail!("屏幕录制权限设置仅支持 macOS")
+}
+
 #[cfg(target_os = "macos")]
 pub fn make_overlay(win: &WebviewWindow, level: Level) {
     use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior, NSWindowSharingType};
@@ -314,6 +359,12 @@ mod tests {
             write_text_on(&pb, s).unwrap();
             assert_eq!(read_text_on(&pb), s);
         }
+    }
+
+    #[test]
+    fn screen_capture_preflight_links_and_returns_bool() {
+        // 能链上 CoreGraphics 并安全返回（true/false 都是合法答案，只断言不崩溃）
+        let _granted: bool = has_screen_capture_permission();
     }
 
     #[test]

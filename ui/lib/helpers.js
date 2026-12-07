@@ -456,6 +456,14 @@
     }).filter(Boolean);
   }
 
+  // 屏幕录制权限状态 → 展示语义：引导卡与诊断面板共用一份口径。
+  // 入参是后端 check_screen_permission 的结果（true/false）或 null（还没查）。
+  function screenPermissionStatus(granted) {
+    if (granted === true) return { label: '已授权', ok: true };
+    if (granted === false) return { label: '未授权', ok: false };
+    return { label: '检查中…', ok: null };
+  }
+
   const GlanceHelpers = {
     clamp, parseNumber, parseTemperature, escapeHtml, joinStatus,
     WORD_RE, wordTokens, lemmas, isKnownWord, sentenceAt, wordRangeIn, cloze,
@@ -475,6 +483,7 @@
     ECHO_MODES, ECHO_MODE_LABELS, ECHO_GRADES, isEchoMode, echoModeLabel, nextEchoMode,
     ESC_ACTIONS, resolveEscAction, EDITABLE_TAGS, isEditableTarget, shouldSuppressShortcut,
     VIEW_SHORTCUTS, viewForShortcut, HOTKEY_GLYPHS, hotkeyGlyphs,
+    screenPermissionStatus,
   };
   root.GlanceHelpers = GlanceHelpers;
   if (typeof module !== 'undefined' && module.exports) module.exports = GlanceHelpers;

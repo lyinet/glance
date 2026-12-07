@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.8.0
+
+### 新增
+
+- **屏幕录制权限预检与直达深链**：macOS 下通过 CoreGraphics `CGPreflightScreenCaptureAccess()` 只读查询权限状态（启动路径绝不自动调 `CGRequestScreenCaptureAccess()` 弹授权框）。新 Tauri 命令 `check_screen_permission`（非 macOS 恒 true）与 `open_screen_permission_settings`（`open x-apple.systempreferences:...Privacy_ScreenCapture` 一键直达对应设置面板）。首次运行引导卡第二步与设置页「诊断与日志」面板均显示实时权限状态（已授权 / 未授权），未授权时亮出「打开系统设置」按钮；窗口重获焦点自动刷新。截图翻译与字幕镜启动前统一预检：未授权直接给出中文引导（授权后需重启 Glance），不再框选完才发现 OCR 只读到桌面壁纸。
+- **RAII 临时文件清理与截图结果分类**：新增 `capture::TempFileGuard`——PID + 原子计数生成不撞名的临时 PNG 路径，Drop 时无条件删除，取消、提前返回、panic 都不留孤儿文件；字幕镜会话帧文件改由同一守卫托管。`screencapture` 结果分类为 `CaptureOutcome::Captured / Cancelled / PermissionDenied / Failed`，用户 Esc 取消不再与系统/权限错误混为一谈。
+- **Dev/Release 自启隔离**：`apply_autostart` 在 `debug_assertions` 构建下直接跳过并记录日志——`target/debug/glance` 这种易变产物不再被注册进 `~/Library/LaunchAgents`；release 构建行为不变。新纯函数 `should_apply_autostart` 便于单测。
+
+### 其他
+
+- 新增 Rust 单测（TempFileGuard drop 清理/提前返回/路径不存在安全/连续调用唯一性、classify_screencapture_result 四种结局、should_apply_autostart 两态、CGPreflightScreenCaptureAccess 链接运行）与 Node 单测（screenPermissionStatus 三态文案、权限状态标签与直达按钮静态门禁、perm-tag 样式类存在）。
+
 ## v0.7.3
 
 ### 新增

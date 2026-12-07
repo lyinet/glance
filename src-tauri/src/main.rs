@@ -165,11 +165,25 @@ pub fn refresh_review_badge(app: &AppHandle) {
     let _ = app.emit_to("main", "review-count", n);
 }
 
-fn apply_autostart(app: &AppHandle, on: bool) {
+/// dev 构建（debug_assertions）不写 LaunchAgent：target/debug/glance 是
+/// 易变的开发产物，注册进 ~/Library/LaunchAgents 会让登录自启残留指向
+/// 一个随时被 cargo clean 掉的路径。纯函数便于单测。
+fn should_apply_autostart(is_debug: bool) -> bool {
+    !is_debug
+}
+
+/// 应用「登录时自动启动」设置；返回是否真正写入了自启项
+/// （dev 构建直接跳过并记录日志，返回 false）
+fn apply_autostart(app: &AppHandle, on: bool) -> bool {
+    if !should_apply_autostart(cfg!(debug_assertions)) {
+        log::info!("开发构建：跳过登录自启注册（target/debug 不写 LaunchAgent）");
+        return false;
+    }
     let al = app.autolaunch();
     if al.is_enabled().unwrap_or(false) != on {
         let _ = if on { al.enable() } else { al.disable() };
     }
+    true
 }
 
 fn auto_mode(cfg: &Config, text: &str) -> &'static str {
@@ -300,12 +314,29 @@ fn start_capture(app: &AppHandle) {
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
+        // 预检屏幕录制权限：缺失时直接给出可操作引导，
+        // 不让用户框选完才发现 OCR 只读到一张桌面壁纸
+        if !platform::has_screen_capture_permission() {
+            state.busy_capture.store(false, Ordering::SeqCst);
+            log::warn!("截图翻译被拒绝：屏幕录制权限未授权");
+            let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+            show_on_main(&app);
+            emit(&app, UiEvent::Error { id, message: platform::SCREEN_PERMISSION_HINT.into() });
+            return;
+        }
         let shot = capture::interactive().await;
         state.busy_capture.store(false, Ordering::SeqCst);
-        let path = match shot {
-            Ok(Some(p)) => p,
-            Ok(None) => return, // 用户按了 Esc
-            Err(e) => {
+        let guard = match shot {
+            capture::CaptureOutcome::Captured(g) => g,
+            capture::CaptureOutcome::Cancelled => return, // 用户按了 Esc
+            capture::CaptureOutcome::PermissionDenied => {
+                log::warn!("截图失败：screencapture 提示缺少屏幕录制权限");
+                let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                show_on_main(&app);
+                emit(&app, UiEvent::Error { id, message: platform::SCREEN_PERMISSION_HINT.into() });
+                return;
+            }
+            capture::CaptureOutcome::Failed(e) => {
                 log::error!("截图失败：{e}");
                 let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
                 show_on_main(&app);
@@ -318,11 +349,11 @@ fn start_capture(app: &AppHandle) {
         emit(&app, UiEvent::Recognizing { id });
 
         let t0 = Instant::now();
-        let p2 = path.clone();
+        // guard 活到 OCR 结束：无论哪个分支离开作用域，临时 PNG 都随 Drop 删除
+        let p2 = guard.path().to_path_buf();
         let ocr_langs = state.config.lock().ocr_languages.clone();
         let lines =
             tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p2, &ocr_langs)).await;
-        let _ = std::fs::remove_file(&path);
         let ocr_ms = t0.elapsed().as_millis() as u64;
         logging::record_ocr_ms(ocr_ms);
         log::info!("OCR 完成 {ocr_ms} ms");
@@ -539,6 +570,18 @@ fn cancel(state: State<AppState>) {
 #[tauri::command]
 fn capture_now(app: AppHandle) {
     start_capture(&app);
+}
+
+/// 屏幕录制权限只读预检：true = 已授权（非 macOS 平台恒 true，只查不弹窗）
+#[tauri::command]
+fn check_screen_permission() -> bool {
+    platform::has_screen_capture_permission()
+}
+
+/// 一键直达「系统设置 → 隐私与安全性 → 屏幕录制」面板
+#[tauri::command]
+fn open_screen_permission_settings() -> Result<(), String> {
+    platform::open_screen_recording_settings().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1007,6 +1050,8 @@ fn main() {
             retranslate,
             cancel,
             capture_now,
+            check_screen_permission,
+            open_screen_permission_settings,
             copy,
             hide_window,
             set_pinned,
@@ -1279,6 +1324,13 @@ mod tests {
             cache_key(&cfg5, "zh-CN", "hello", "translate"),
             cache_key(&Config { custom_prompt: "用武侠腔".into(), ..cfg.clone() }, "zh-CN", "hello", "translate")
         );
+    }
+
+    #[test]
+    fn autostart_guard_skips_dev_builds() {
+        // dev 构建（debug_assertions）绝不写 LaunchAgent；release 构建照常
+        assert!(!should_apply_autostart(true));
+        assert!(should_apply_autostart(false));
     }
 
     #[test]

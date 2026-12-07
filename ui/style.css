@@ -214,8 +214,15 @@ button.solid:hover { filter: brightness(1.15); }
 /* ---------- 诊断与日志 ---------- */
 .diag-stats { font-size: 12.5px; color: var(--fg-2); line-height: 1.7; user-select: text; }
 .diag-stats b { color: var(--fg); font-weight: 600; }
+.diag-perm { display: flex; align-items: center; gap: 8px; margin-top: 6px; font-size: 12.5px; color: var(--fg-2); }
 .diag-error { margin-top: 4px; font-size: 12px; color: var(--danger); user-select: text; word-break: break-all; }
 .diag-actions { display: flex; gap: 8px; margin: 8px 0 10px; }
+
+/* 屏幕录制权限状态标签：引导卡与诊断面板共用 */
+.perm-tag { display: inline-block; padding: 0 8px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
+  background: var(--line); color: var(--fg-2); vertical-align: 1px; }
+.perm-tag.ok { color: var(--ok); }
+.perm-tag.bad { color: var(--danger); }
 
 /* ---------- 遇见本 / 历史 ---------- */
 .lexicon { padding: 4px 16px 12px; min-height: 0; }

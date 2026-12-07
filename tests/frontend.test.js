@@ -709,6 +709,37 @@ test('guessSpeechLang 按文字体系猜发音语言', () => {
 
 // ---------- v0.7.3：新 UI 元素静态门禁 ----------
 
+// ---------- v0.8.0：屏幕录制权限状态 ----------
+
+test('screenPermissionStatus 授权态文案与语义', () => {
+  assert.deepEqual(H.screenPermissionStatus(true), { label: '已授权', ok: true });
+  assert.deepEqual(H.screenPermissionStatus(false), { label: '未授权', ok: false });
+  assert.deepEqual(H.screenPermissionStatus(null), { label: '检查中…', ok: null });
+  assert.deepEqual(H.screenPermissionStatus(undefined), { label: '检查中…', ok: null });
+  // 只有布尔 true/false 才判授权，其他假值都算「还没查」
+  assert.deepEqual(H.screenPermissionStatus(0), { label: '检查中…', ok: null });
+  assert.deepEqual(H.screenPermissionStatus(1), { label: '检查中…', ok: null });
+});
+
+test('屏幕录制权限 UI：引导卡与诊断面板都有状态位与直达按钮', () => {
+  const html = fs.readFileSync(path.join(UI, 'index.html'), 'utf8');
+  // 引导卡第二步：权限状态标签 + 打开系统设置按钮（默认隐藏，未授权时亮出）
+  assert.match(html, /id="onb-perm"[^>]*class="perm-tag"/);
+  assert.match(html, /id="onb-perm-open"[^>]*>打开系统设置/);
+  // 诊断面板：权限行 + 直达按钮（表单内必须 type="button"，不许误提交）
+  assert.match(html, /id="diag-perm"[^>]*class="perm-tag"/);
+  const openPermBtn = html.match(/<button\b[^>]*\bid="btn-open-perm"[^>]*>[\s\S]*?<\/button>/);
+  assert.ok(openPermBtn, '缺 #btn-open-perm 按钮');
+  assert.match(openPermBtn[0], /type="button"/, '表单内按钮必须显式 type="button"');
+  assert.match(openPermBtn[0], /打开系统设置/);
+});
+
+test('权限状态样式类存在（ok=已授权 bad=未授权）', () => {
+  const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
+  assert.match(css, /\.perm-tag\.ok/);
+  assert.match(css, /\.perm-tag\.bad/);
+});
+
 test('历史页签有筛选胶囊与两段确认清空按钮', () => {
   const html = fs.readFileSync(path.join(UI, 'index.html'), 'utf8');
   for (const f of ['all', 'pinned', 'dict', 'translate']) {

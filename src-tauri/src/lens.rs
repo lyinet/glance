@@ -10,7 +10,7 @@
 //! 坐标系约定：框选遮罩、screencapture -R、窗口 position/size 全部使用
 //! 屏幕逻辑点。显示器 position/size 是物理像素，统一除以 scale_factor
 //! 换成逻辑点（Retina ÷2、分数缩放 ÷1.5、负原点副屏照常成立）。
-use crate::{config, lexicon, logging, ocr, platform, textproc, translate, AppState};
+use crate::{capture, config, lexicon, logging, ocr, platform, textproc, translate, AppState};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -76,9 +76,22 @@ pub fn is_running(app: &AppHandle) -> bool {
 pub fn toggle(app: &AppHandle) {
     if is_running(app) {
         stop(app);
-    } else {
-        begin_select(app);
+        return;
     }
+    // 预检屏幕录制权限：没授权就不盖遮罩白忙一场，
+    // 在主窗口直接给出可操作的引导（授权后需重启 Glance）
+    if !platform::has_screen_capture_permission() {
+        let st = app.state::<AppState>();
+        let id = st.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        crate::show_on_main(app);
+        crate::emit(
+            app,
+            crate::UiEvent::Error { id, message: platform::SCREEN_PERMISSION_HINT.to_string() },
+        );
+        log::warn!("字幕镜启动被拒绝：屏幕录制权限未授权");
+        return;
+    }
+    begin_select(app);
 }
 
 // ---------------- 坐标换算（纯函数，可测） ----------------
@@ -186,22 +199,9 @@ fn frame_hash(bytes: &[u8]) -> u64 {
 }
 
 /// 会话级截帧临时文件：整个 session 反复覆写同一路径，
-/// 循环退出（停止/重开/异常返回）时随 drop 自动删除
-struct TempFrame(std::path::PathBuf);
-
-impl TempFrame {
-    fn new(session: u64) -> Self {
-        Self(std::env::temp_dir().join(format!("glance-lens-{session}.png")))
-    }
-    fn path(&self) -> &std::path::Path {
-        &self.0
-    }
-}
-
-impl Drop for TempFrame {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
+/// 循环退出（停止/重开/异常返回）时随 TempFileGuard 的 drop 自动删除
+fn session_frame(session: u64) -> capture::TempFileGuard {
+    capture::TempFileGuard::at(std::env::temp_dir().join(format!("glance-lens-{session}.png")))
 }
 
 // ---------------- 框选遮罩 ----------------
@@ -593,8 +593,8 @@ impl SubtitleTracker {
 
 async fn run_loop(app: AppHandle, session: u64) {
     let st = app.state::<AppState>();
-    // 整会话复用同一个临时帧文件；循环退出时 TempFrame 的 Drop 负责清掉
-    let tmp = TempFrame::new(session);
+    // 整会话复用同一个临时帧文件；循环退出时守卫的 Drop 负责清掉
+    let tmp = session_frame(session);
     let mut last_hash = 0u64;
     let mut tracker = SubtitleTracker::default();
     let mut empty_ticks = 0u32;
@@ -660,7 +660,7 @@ async fn run_loop(app: AppHandle, session: u64) {
                 hinted = true;
                 log::warn!("字幕镜长时间没有看到字幕（可能缺少屏幕录制权限）");
                 emit(&app, LensEvent::Hint {
-                    message: "还没看到字幕。若一直如此，请在「系统设置 → 隐私与安全性 → 屏幕录制」允许 Glance".into(),
+                    message: "还没看到字幕。若一直如此，请在「系统设置 → 隐私与安全性 → 屏幕录制」允许 Glance，并重启 Glance 生效".into(),
                 });
             }
             continue;
@@ -683,7 +683,7 @@ async fn run_loop(app: AppHandle, session: u64) {
 
         translate_line(app.clone(), session, id, text, ctx);
     }
-    // TempFrame drop：会话结束自动删临时帧文件
+    // TempFileGuard drop：会话结束自动删临时帧文件
 }
 
 fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous: Vec<String>) {
