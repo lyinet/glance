@@ -6,7 +6,9 @@ Glance 是 macOS-only 的 Tauri 2 应用，产物为 `.app` 与 `.dmg`。
 ## 0. 发布前门禁
 
 ```bash
-./scripts/verify.sh        # 必须 ALL PASS：版本同步、cargo check、clippy -D warnings、cargo test、node --test
+./scripts/verify.sh              # 必须 ALL PASS：版本同步、cargo check、clippy -D warnings、cargo test、node --test
+./scripts/package-check.sh       # macOS 打包审计：Info.plist、图标、release 构建、otool -L 链接白名单
+./scripts/package-check.sh --bundle   # 额外跑 cargo tauri build --bundles app 并审计 .app 产物
 ```
 
 发版 checklist：

@@ -1,6 +1,6 @@
 [package]
 name = "glance"
-version = "0.9.3"
+version = "0.9.6"
 description = "Glance 瞥译 - macOS screen OCR + LLM translator"
 edition = "2021"
 

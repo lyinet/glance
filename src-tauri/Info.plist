@@ -4,7 +4,9 @@
 <dict>
   <key>LSUIElement</key>
   <true/>
+  <key>NSHighResolutionCapable</key>
+  <true/>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Glance 需要读取你框选的屏幕区域以识别英文。</string>
+  <string>Glance 仅在本地通过 Apple Vision 识别你框选区域的文字，截图不会上传。</string>
 </dict>
 </plist>

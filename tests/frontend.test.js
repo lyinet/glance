@@ -752,3 +752,87 @@ test('历史页签有筛选胶囊与两段确认清空按钮', () => {
   // 方案快切下拉
   assert.match(html, /id="profile-quick"[^>]*aria-label/);
 });
+
+// ---------- v0.9.6：macOS 打包静态门禁（Info.plist / 图标 / capabilities） ----------
+
+const TAURI_DIR = path.join(ROOT, 'src-tauri');
+const tauriConf = JSON.parse(fs.readFileSync(path.join(TAURI_DIR, 'tauri.conf.json'), 'utf8'));
+
+test('Info.plist 结构合法且含必备键', () => {
+  const plist = fs.readFileSync(path.join(TAURI_DIR, 'Info.plist'), 'utf8');
+  // XML/plist 骨架
+  assert.match(plist, /^<\?xml version="1\.0" encoding="UTF-8"\?>/);
+  assert.match(plist, /<!DOCTYPE plist PUBLIC "-\/\/Apple\/\/DTD PLIST 1\.0\/\/EN"/);
+  assert.match(plist, /<plist version="1\.0">[\s\S]*<\/plist>/);
+  // dict 标签配平，且 key 数目与值标签数目一致（简单良构检查）
+  const opens = (plist.match(/<dict>/g) || []).length;
+  const closes = (plist.match(/<\/dict>/g) || []).length;
+  assert.equal(opens, closes);
+  const keys = [...plist.matchAll(/<key>([^<]+)<\/key>\s*(<[^>]+>)/g)];
+  assert.ok(keys.length > 0, 'Info.plist 应至少包含一个键值对');
+  const map = new Map(keys.map((m) => [m[1], m[2]]));
+  // 必备键：后台 agent（无 Dock 图标）、Retina 高分辨率、屏幕录制用途说明
+  assert.equal(map.get('LSUIElement'), '<true/>');
+  assert.equal(map.get('NSHighResolutionCapable'), '<true/>');
+  const usage = plist.match(/<key>NSScreenCaptureUsageDescription<\/key>\s*<string>([^<]+)<\/string>/);
+  assert.ok(usage, '缺 NSScreenCaptureUsageDescription');
+  // 必须清楚说明「本地识别、不上传」
+  assert.match(usage[1], /本地/);
+  assert.match(usage[1], /不会上传/);
+});
+
+test('tauri.conf.json 声明的图标全部存在且格式正确', () => {
+  const icons = tauriConf.bundle && tauriConf.bundle.icon;
+  assert.ok(Array.isArray(icons) && icons.length > 0, 'bundle.icon 不能为空');
+  for (const rel of icons) {
+    const p = path.join(TAURI_DIR, rel);
+    assert.ok(fs.existsSync(p), `图标缺失: ${rel}`);
+    const fd = fs.openSync(p, 'r');
+    const head = Buffer.alloc(8);
+    fs.readSync(fd, head, 0, 8, 0);
+    fs.closeSync(fd);
+    if (rel.endsWith('.png')) {
+      // PNG magic: 89 50 4E 47 0D 0A 1A 0A
+      assert.deepEqual([...head], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], `${rel} 不是合法 PNG`);
+    } else if (rel.endsWith('.icns')) {
+      assert.equal(head.subarray(0, 4).toString('ascii'), 'icns', `${rel} 不是合法 ICNS`);
+    } else {
+      assert.fail(`${rel}: 不支持的图标格式`);
+    }
+  }
+});
+
+test('capabilities 窗口标签与真实窗口一致且权限最小化', () => {
+  const cap = JSON.parse(fs.readFileSync(path.join(TAURI_DIR, 'capabilities', 'default.json'), 'utf8'));
+  // 真实窗口 = tauri.conf.json 静态窗口 + 源码 WebviewWindowBuilder 动态窗口
+  const labels = new Set((tauriConf.app.windows || []).map((w) => w.label));
+  const srcDir = path.join(TAURI_DIR, 'src');
+  for (const f of fs.readdirSync(srcDir).filter((n) => n.endsWith('.rs'))) {
+    const src = fs.readFileSync(path.join(srcDir, f), 'utf8');
+    for (const m of src.matchAll(/WebviewWindowBuilder::new\([^,]+,\s*"([^"]+)"/g)) {
+      labels.add(m[1]);
+    }
+  }
+  assert.deepEqual([...labels].sort(), ['lens', 'main', 'selector']);
+  // capabilities 声明的每个窗口都必须真实存在，且三个窗口都在能力覆盖内
+  assert.ok(Array.isArray(cap.windows) && cap.windows.length > 0);
+  for (const w of cap.windows) {
+    assert.ok(labels.has(w), `capabilities 声明了不存在的窗口: ${w}`);
+  }
+  for (const w of labels) {
+    assert.ok(cap.windows.includes(w), `窗口 ${w} 未被 capabilities 覆盖`);
+  }
+  // 权限白名单：只允许明确列出的最小集合，拒绝 allow-all / 通配 / 高危域
+  const ALLOWED = new Set([
+    'core:default',
+    'core:event:default',
+    'core:window:allow-start-dragging',
+    'core:window:allow-set-size',
+  ]);
+  for (const p of cap.permissions) {
+    assert.ok(ALLOWED.has(p), `capabilities 含越权/未审计权限: ${p}`);
+    assert.ok(!p.endsWith(':allow-all') && !p.includes('*'), `capabilities 含通配权限: ${p}`);
+    assert.ok(!/^(shell|fs|http|dialog|notification|clipboard|global-shortcut|process|os):/.test(p),
+      `capabilities 含高危插件域: ${p}`);
+  }
+});

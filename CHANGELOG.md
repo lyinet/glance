@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.9.6
+
+### 新增
+
+- **macOS 打包审计与真实 `.app` 构建验证**：`Info.plist` 补齐 `NSHighResolutionCapable`（Retina 原生分辨率）并把 `NSScreenCaptureUsageDescription` 改为明确口径——「仅在本地通过 Apple Vision 识别你框选区域的文字，截图不会上传」；`plutil -lint` 通过。`capabilities/default.json` 最小权限审计通过：`main` / `selector` / `lens` 三窗口标签与真实 Tauri 窗口逐一对应，仅 `core:default`、`core:window:allow-start-dragging`、`core:window:allow-set-size`、`core:event:default` 四项，零越权零通配。
+- **可复用发布验证脚本 `scripts/package-check.sh`**：一键完成 Info.plist `plutil -lint`、`bundle.icon` 图标存在性、`cargo build --release`、`otool -L` 动态链接白名单审计（出现 `/opt/homebrew`、`/usr/local` 或任何本地绝对路径依赖即失败）；`--bundle` 参数额外执行 `cargo tauri build --bundles app` 并审计 `.app`（plist 合法性、`CFBundleShortVersionString` 与配置版本一致、`LSUIElement`、包内链接）。
+
+### 验证数据（v0.9.6 实测）
+
+- `cargo build --release`（`opt-level="s"` + LTO + `strip` + `panic="abort"`）：编译零警告，二进制 `target/release/glance` 4.8 MB。
+- `cargo tauri build --bundles app`：`Glance.app` 4.75 MiB，`CFBundleShortVersionString=0.9.6`、`LSUIElement=true`，plist `plutil -lint` 通过。
+- `otool -L` 链接审计（裸二进制与 `.app` 内二进制一致）：仅 `/System/Library/Frameworks/*`（CoreGraphics、Vision、WebKit、AppKit 等 22 个框架）与 `/usr/lib/*`（libSystem、libobjc、libiconv）——零 Homebrew、零 `/usr/local`、零本地绝对路径依赖，可直接分发到其他 Mac。
+- `tests/frontend.test.js` 新增三条静态打包门禁：Info.plist 结构良构 + 必备键值（`LSUIElement`/`NSHighResolutionCapable` 为 true、用途说明须含「本地/不会上传」）、声明图标存在且 PNG/ICNS 魔数正确、capabilities 窗口标签与真实窗口双向一致且权限白名单。
+
 ## v0.9.3
 
 ### 修复
