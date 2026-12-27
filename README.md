@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/assets/hero.svg" alt="Glance 瞥译 — macOS 原生框选翻译与语境记忆" width="100%" />
+<img src="docs/assets/hero.zh-CN.svg" alt="Glance 瞥译在 macOS 上框选海边画面中的英文，给出中文译文，并标出第三次遇见的 beacon。" width="100%" />
 
-**简体中文** · [English](README.en.md)
+**简体中文** · [English](README.en.md) · [繁體中文簡介](README.zh-TW.md)
 
 <br/>
 
 [![macOS 11+](https://img.shields.io/badge/macOS-11%2B-0D101B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lyinet/glance)
 [![Rust + Tauri 2](https://img.shields.io/badge/Rust%20%2B%20Tauri-2-4D7CFE?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/lyinet/glance)
 [![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/glance/releases)
-[![Tests 340 passing](https://img.shields.io/badge/Tests-340%20passing-1E9E5A?style=for-the-badge)](https://github.com/lyinet/glance)
+[![MIT 许可证](https://img.shields.io/badge/License-MIT-1E9E5A?style=for-the-badge)](LICENSE)
 [![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/glance/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/lyinet/glance?style=for-the-badge&logo=github&label=Stars)](https://github.com/lyinet/glance/stargazers)
 
@@ -120,6 +120,8 @@ Glance 是一款住在 macOS 菜单栏里的原生翻译与语境记忆工具：
 
 ## 快速上手
 
+首次启动默认使用英文。在 **Settings → Interface language** 选择 **English**、**简体中文** 或 **繁體中文**，点击 **Save** 后立即生效，重启后保留。翻译目标和文字识别语言独立设置。
+
 ### 环境要求
 
 - macOS **11+**（Apple Silicon / Intel）
@@ -224,10 +226,13 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 ./scripts/package-check.sh --bundle
 ```
 
-当前质量基线：
+在仓库根目录运行 `./scripts/bench-cache.sh`，即可比较工作区与 `d9e68f2fa6ff` 的缓存性能。可用第一个参数指定其他本地 Git 版本。只需 Git、Bash 和 `rustc`。
 
-- **273** 项 Rust 测试 + **67** 项 Node 测试 = **340 项自动化测试**
-- `cargo clippy --all-targets -- -D warnings` 零警告
+基准预填 512 项，让两个版本交替读取相同的键，统计**每批平均单次耗时**的 p50 和 p95，单位为纳秒。未命中单独列出，不计 OCR、网络请求和界面渲染。
+
+### 发布检查
+
+- 运行 Rust 和 Node 测试，要求 `cargo clippy --all-targets -- -D warnings` 零警告
 - `.app` 动态链接仅允许 `/System/Library` 与 `/usr/lib`
 - 打包后验证 `Identifier=app.glance.translator`、Info.plist 绑定与 sealed resources
 
@@ -236,6 +241,10 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 - [CHANGELOG.md](CHANGELOG.md) — 版本演进与每次发布细节
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 架构、数据与并发模型
 - [docs/RELEASE.md](docs/RELEASE.md) — 签名、公证、发布与回滚流程
+
+## 许可证
+
+Glance 采用 [MIT 许可证](LICENSE)。版权所有 © 2026 lyinet。
 
 ---
 

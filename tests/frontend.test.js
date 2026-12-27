@@ -7,6 +7,14 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 const UI = path.join(ROOT, 'ui');
 const H = require('../ui/lib/helpers.js');
+const i18n = require('../ui/lib/i18n.js');
+
+// Keep the original Simplified Chinese expectations scoped to these tests.
+function inChinese(t) {
+  const before = i18n.locale;
+  i18n.apply('zh-CN');
+  t.after(() => i18n.apply(before));
+}
 
 // ---------- 纯函数 ----------
 test('clamp 收敛范围', () => {
@@ -99,14 +107,15 @@ test('wordRangeIn / cloze 挖空不破坏标点', () => {
   assert.deepEqual(H.wordRangeIn('a cat.', 'cat'), [2, 5]);
 });
 
-test('ago 相对时间', () => {
+test('ago 相对时间', (t) => {
+  inChinese(t);
   const now = 1_700_000_000;
   assert.equal(H.ago(now - 10, now), '刚刚');
   assert.equal(H.ago(now - 300, now), '5 分钟前');
   assert.equal(H.ago(now - 7200, now), '2 小时前');
   assert.equal(H.ago(now - 3 * 86400, now), '3 天前');
   // 超过 30 天走本地日期格式
-  assert.equal(H.ago(0, now), new Date(0).toLocaleDateString());
+  assert.equal(H.ago(0, now), new Date(0).toLocaleDateString('zh-CN'));
 });
 
 test('todayStr 输出 YYYY-MM-DD', () => {
@@ -143,7 +152,8 @@ test('isValidHotkey / normalizeHotkey', () => {
   assert.equal(H.normalizeHotkey('Shift+Cmd+1'), H.normalizeHotkey('cmd+shift+1'));
 });
 
-test('validateSettings 整表校验', () => {
+test('validateSettings 整表校验', (t) => {
+  inChinese(t);
   const ok = { base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini', temperature: '0.2', hotkeys: ['Cmd+Shift+1', 'Cmd+Shift+2', 'Cmd+Shift+3'] };
   assert.equal(H.validateSettings(ok), null);
   // 快捷键留空合法（不注册）
@@ -417,7 +427,8 @@ test('previewIntervals 与后端 SM-2 口径一致', () => {
   assert.ok(Math.abs(H.previewIntervals({ reviews: 5, stage: 3 }).hard - 8.4) < 1e-4);
 });
 
-test('formatIntervalDays 取整与边界', () => {
+test('formatIntervalDays 取整与边界', (t) => {
+  inChinese(t);
   assert.equal(H.formatIntervalDays(1), '1天');
   assert.equal(H.formatIntervalDays(2.4), '2天');
   assert.equal(H.formatIntervalDays(7.5), '8天');
@@ -430,7 +441,8 @@ test('formatIntervalDays 取整与边界', () => {
   assert.equal(H.formatIntervalDays(null), '当天');
 });
 
-test('echo 出题模式 helpers', () => {
+test('echo 出题模式 helpers', (t) => {
+  inChinese(t);
   assert.deepEqual(H.ECHO_MODES, ['cloze', 'recall']);
   assert.equal(H.echoModeLabel('cloze'), '原句挖空');
   assert.equal(H.echoModeLabel('recall'), '看释义想词');
@@ -441,7 +453,8 @@ test('echo 出题模式 helpers', () => {
   assert.ok(!H.isEchoMode('other'));
 });
 
-test('ECHO_GRADES 四档：id、中文标签、快捷键', () => {
+test('ECHO_GRADES 四档：id、中文标签、快捷键', (t) => {
+  inChinese(t);
   assert.deepEqual(H.ECHO_GRADES.map((g) => g.id), ['again', 'hard', 'good', 'easy']);
   assert.deepEqual(H.ECHO_GRADES.map((g) => g.key), ['1', '2', '3', '4']);
   assert.deepEqual(H.ECHO_GRADES.map((g) => g.label), ['忘了', '模糊', '记得', '很简单']);
@@ -711,7 +724,8 @@ test('guessSpeechLang 按文字体系猜发音语言', () => {
 
 // ---------- v0.8.0：屏幕录制权限状态 ----------
 
-test('screenPermissionStatus 授权态文案与语义', () => {
+test('screenPermissionStatus 授权态文案与语义', (t) => {
+  inChinese(t);
   assert.deepEqual(H.screenPermissionStatus(true), { label: '已授权', ok: true });
   assert.deepEqual(H.screenPermissionStatus(false), { label: '未授权', ok: false });
   assert.deepEqual(H.screenPermissionStatus(null), { label: '检查中…', ok: null });
@@ -725,13 +739,13 @@ test('屏幕录制权限 UI：引导卡与诊断面板都有状态位与直达�
   const html = fs.readFileSync(path.join(UI, 'index.html'), 'utf8');
   // 引导卡第二步：权限状态标签 + 打开系统设置按钮（默认隐藏，未授权时亮出）
   assert.match(html, /id="onb-perm"[^>]*class="perm-tag"/);
-  assert.match(html, /id="onb-perm-open"[^>]*>打开系统设置/);
+  assert.match(html, /id="onb-perm-open"[^>]*>Open System Settings/);
   // 诊断面板：权限行 + 直达按钮（表单内必须 type="button"，不许误提交）
   assert.match(html, /id="diag-perm"[^>]*class="perm-tag"/);
   const openPermBtn = html.match(/<button\b[^>]*\bid="btn-open-perm"[^>]*>[\s\S]*?<\/button>/);
   assert.ok(openPermBtn, '缺 #btn-open-perm 按钮');
   assert.match(openPermBtn[0], /type="button"/, '表单内按钮必须显式 type="button"');
-  assert.match(openPermBtn[0], /打开系统设置/);
+  assert.match(openPermBtn[0], /Open System Settings/);
   // 设置页顶部权限横幅：一进设置就能看到，两个动作都在表单内显式 type="button"
   assert.match(html, /id="settings-perm-banner"[^>]*class="perm-banner"/);
   assert.match(html, /id="top-perm"[^>]*class="perm-tag"/);
@@ -741,11 +755,11 @@ test('屏幕录制权限 UI：引导卡与诊断面板都有状态位与直达�
     assert.match(btn[0], /type="button"/, `#${id} 必须显式 type="button"`);
   }
   // 引导卡与错误条都提供「定位 Glance.app」兜底动作
-  assert.match(html, /id="onb-perm-reveal"[^>]*>定位 Glance\.app/);
-  assert.match(html, /id="btn-reveal-app"[^>]*>定位 Glance\.app/);
+  assert.match(html, /id="onb-perm-reveal"[^>]*>Show Glance\.app/);
+  assert.match(html, /id="btn-reveal-app"[^>]*>Show Glance\.app/);
   assert.match(html, /id="error-perm-actions"[^>]*class="error-actions"/);
-  assert.match(html, /id="btn-err-open-perm"[^>]*>打开系统设置/);
-  assert.match(html, /id="btn-err-reveal-app"[^>]*>定位 Glance\.app/);
+  assert.match(html, /id="btn-err-open-perm"[^>]*>Open System Settings/);
+  assert.match(html, /id="btn-err-reveal-app"[^>]*>Show Glance\.app/);
 });
 
 test('权限缺失 UI 行为接线：引导卡、顶部横幅、错误动作与 Finder 定位', () => {
@@ -775,7 +789,7 @@ test('历史页签有筛选胶囊与两段确认清空按钮', () => {
   }
   assert.match(html, /id="hist-clear"[^>]*aria-label|id="hist-clear"/);
   // 结果页朗读按钮（图标级控件，必须有 aria-label）与收词按钮
-  assert.match(html, /id="btn-speak"[^>]*aria-label="朗读原文"/);
+  assert.match(html, /id="btn-speak"[^>]*aria-label="Read source aloud"/);
   assert.match(html, /id="btn-collect"/);
   // 方案快切下拉
   assert.match(html, /id="profile-quick"[^>]*aria-label/);
@@ -805,8 +819,22 @@ test('Info.plist 结构合法且含必备键', () => {
   const usage = plist.match(/<key>NSScreenCaptureUsageDescription<\/key>\s*<string>([^<]+)<\/string>/);
   assert.ok(usage, '缺 NSScreenCaptureUsageDescription');
   // 必须清楚说明「本地识别、不上传」
-  assert.match(usage[1], /本地/);
-  assert.match(usage[1], /不会上传/);
+  assert.match(usage[1], /on this Mac/);
+  assert.match(usage[1], /never uploaded/);
+  for (const [code, location, upload] of [
+    ['en', /on this Mac/, /never uploaded/],
+    ['zh-Hans', /本地/, /不会上传/],
+    ['zh-Hant', /本機/, /不會上傳/],
+  ]) {
+    const dest = code + '.lproj/InfoPlist.strings';
+    const source = 'locales/' + dest;
+    assert.equal(tauriConf.bundle.resources[source], dest);
+    const text = fs.readFileSync(path.join(TAURI_DIR, source), 'utf8');
+    assert.match(text, /^"NSScreenCaptureUsageDescription" = "[^"]+";\s*$/);
+    assert.match(text, location);
+    assert.match(text, upload);
+    if (code === 'en') assert.ok(text.includes(usage[1]));
+  }
 });
 
 test('tauri.conf.json 声明的图标全部存在且格式正确', () => {

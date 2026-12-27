@@ -3,20 +3,22 @@ const box = document.getElementById('box'), size = document.getElementById('size
 const hintSub = document.getElementById('hint-sub'), hintTitle = document.getElementById('hint-title');
 let sx = 0, sy = 0, down = false;
 
-// 多屏时提示 Tab 换屏；重框时标题说明在重选
-invoke('lens_selector_meta').then((m) => {
-  if (!m) return;
-  if (m.reselect) hintTitle.textContent = '重新框选字幕区域';
-  if (m.monitor_count > 1) {
-    hintSub.textContent = '';
-    hintSub.append('框选字幕区域 · ');
+const { msg, followLanguage } = window.GlanceI18n;
+let meta = {};
+function renderHint() {
+  hintTitle.textContent = meta.reselect ? msg('selectAgain') : msg('selectArea');
+  if (meta.monitor_count > 1) {
     const tab = document.createElement('kbd');
     tab.textContent = 'Tab';
-    hintSub.append(tab, ' 切换屏幕 · ');
     const esc = document.createElement('kbd');
     esc.textContent = 'Esc';
-    hintSub.append(esc, ' 取消');
+    hintSub.replaceChildren(msg('drag') + ' ', tab, ' ' + msg('switchMonitor') + ' ', esc, ' ' + msg('cancel'));
   }
+}
+followLanguage(renderHint);
+invoke('lens_selector_meta').then((m) => {
+  meta = m || {};
+  renderHint();
 }).catch(() => {});
 
 window.addEventListener('mousedown', (e) => {

@@ -1,15 +1,15 @@
 <div align="center">
 
-<img src="docs/assets/hero.svg" alt="Glance — native macOS translation with contextual memory" width="100%" />
+<img src="docs/assets/hero.svg" alt="Glance on macOS translates a selected English caption into Chinese and marks the third encounter with the word beacon." width="100%" />
 
-[简体中文](README.md) · **English**
+[简体中文](README.md) · **English** · [繁體中文簡介](README.zh-TW.md)
 
 <br/>
 
 [![macOS 11+](https://img.shields.io/badge/macOS-11%2B-0D101B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lyinet/glance)
 [![Rust + Tauri 2](https://img.shields.io/badge/Rust%20%2B%20Tauri-2-4D7CFE?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/lyinet/glance)
 [![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/glance/releases)
-[![Tests 340 passing](https://img.shields.io/badge/Tests-340%20passing-1E9E5A?style=for-the-badge)](https://github.com/lyinet/glance)
+[![MIT License](https://img.shields.io/badge/License-MIT-1E9E5A?style=for-the-badge)](LICENSE)
 [![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/glance/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/lyinet/glance?style=for-the-badge&logo=github&label=Stars)](https://github.com/lyinet/glance/stargazers)
 
@@ -88,6 +88,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries, persiste
 ---
 
 ## Quick start
+
+Glance opens in English on first launch. In **Settings → Interface language**, choose **English**, **简体中文** or **繁體中文**, then click **Save**. The choice takes effect immediately and persists across restarts. Translation and OCR languages are set separately.
 
 ### Prerequisites
 
@@ -186,10 +188,13 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 ./scripts/package-check.sh --bundle
 ```
 
-Current quality baseline:
+Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 
-- **273 Rust tests + 67 Node tests = 340 automated checks**
-- Zero warnings under `cargo clippy --all-targets -- -D warnings`
+The benchmark fills 512 slots, then alternates both versions over identical reads. It reports p50 and p95 of **batch averages** in ns per read, with misses reported separately. It excludes OCR, network requests and rendering.
+
+### Release checks
+
+- Run Rust and Node tests and require a clean `cargo clippy --all-targets -- -D warnings` run.
 - Dynamic linking restricted to `/System/Library` and `/usr/lib`
 - Bundle verification checks `Identifier=app.glance.translator`, bound Info.plist, and sealed resources
 
@@ -198,6 +203,10 @@ Current quality baseline:
 - [CHANGELOG.md](CHANGELOG.md)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/RELEASE.md](docs/RELEASE.md)
+
+## License
+
+Glance is released under the [MIT License](LICENSE). Copyright © 2026 lyinet.
 
 ---
 

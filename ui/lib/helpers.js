@@ -2,6 +2,9 @@
 (function (root) {
   'use strict';
 
+  const i18n = root.GlanceI18n || require('./i18n.js');
+  const { msg } = i18n;
+
   const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 
   // parseFloat 的安全版：解析不出来就用 fallback，绝不返回 NaN
@@ -81,11 +84,11 @@
   // ---------- 时间 ----------
   function ago(ts, now = Date.now() / 1000) {
     const d = now - ts;
-    if (d < 60) return '刚刚';
-    if (d < 3600) return `${Math.floor(d / 60)} 分钟前`;
-    if (d < 86400) return `${Math.floor(d / 3600)} 小时前`;
-    if (d < 86400 * 30) return `${Math.floor(d / 86400)} 天前`;
-    return new Date(ts * 1000).toLocaleDateString();
+    if (d < 60) return msg('now');
+    if (d < 3600) return msg('minutesAgo', { count: Math.floor(d / 60) });
+    if (d < 86400) return msg('hoursAgo', { count: Math.floor(d / 3600) });
+    if (d < 86400 * 30) return msg('daysAgo', { count: Math.floor(d / 86400) });
+    return new Date(ts * 1000).toLocaleDateString(i18n.locale);
   }
 
   const todayStr = (d = new Date()) =>
@@ -129,7 +132,7 @@
   const PROFILE_PRESETS = {
     openai: { name: 'OpenAI', base_url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
     deepseek: { name: 'DeepSeek', base_url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
-    siliconflow: { name: '硅基流动', base_url: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
+    siliconflow: { get name() { return msg('siliconflow'); }, base_url: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
     ollama: { name: 'Ollama', base_url: 'http://localhost:11434/v1', model: 'qwen2.5:7b' },
   };
 
@@ -313,27 +316,27 @@
   // 评分按钮的间隔下标：<=0 当天，>=365 封顶，其余四舍五入取整天
   function formatIntervalDays(d) {
     const n = Number(d);
-    if (!Number.isFinite(n) || n <= 0) return '当天';
-    if (n >= SRS_CAP) return '365天';
-    return `${Math.max(1, Math.round(n))}天`;
+    if (!Number.isFinite(n) || n <= 0) return msg('today');
+    const count = clamp(Math.round(n), 1, SRS_CAP);
+    return count === 1 ? msg('day') : msg('days', { count });
   }
 
   // 出题模式：cloze 原句挖空 / recall 看释义想词
   const ECHO_MODES = ['cloze', 'recall'];
-  const ECHO_MODE_LABELS = { cloze: '原句挖空', recall: '看释义想词' };
+  const ECHO_MODE_LABELS = {
+    get cloze() { return msg('cloze'); },
+    get recall() { return msg('recall'); },
+  };
   const isEchoMode = (m) => ECHO_MODES.includes(m);
-  const echoModeLabel = (m) => ECHO_MODE_LABELS[m] || ECHO_MODE_LABELS.cloze;
+  const echoModeLabel = (m) => ECHO_MODE_LABELS[isEchoMode(m) ? m : 'cloze'];
   const nextEchoMode = (m) => (m === 'recall' ? 'cloze' : 'recall');
 
-  // 四档评分清单：id（后端参数）、中文标签、快捷键
-  const ECHO_GRADES = [
-    { id: 'again', label: '忘了', key: '1' },
-    { id: 'hard', label: '模糊', key: '2' },
-    { id: 'good', label: '记得', key: '3' },
-    { id: 'easy', label: '很简单', key: '4' },
-  ];
+  // 四档评分的 ID 和快捷键不随界面语言变化。
+  const ECHO_GRADES = ['again', 'hard', 'good', 'easy'].map((id, i) => ({
+    id, key: String(i + 1), get label() { return msg(id); },
+  }));
 
-  // ---------- 设置校验（与后端口径一致，出错时给中文提示） ----------
+  // ---------- 设置校验 ----------
   function isValidEndpoint(url) {
     const u = String(url || '').trim();
     if (!u) return false;
@@ -350,20 +353,20 @@
   // 非本机 http 仅在显式勾选 allowInsecureHttp 时放行。返回错误文案或 null。
   function endpointUrlError(url, allowInsecureHttp) {
     const u = String(url || '').trim();
-    if (!u) return '接口地址不能为空';
-    if (/[\x00-\x1F\x7F]/.test(String(url))) return '接口地址里不能包含控制字符或换行';
-    if (/\s/.test(u)) return '接口地址里不能包含空格';
+    if (!u) return msg('missingUrl');
+    if (/[\x00-\x1F\x7F]/.test(String(url))) return msg('urlControl');
+    if (/\s/.test(u)) return msg('urlSpace');
     let p;
     try {
       p = new URL(u);
     } catch {
-      return '接口地址需要以 http:// 或 https:// 开头的完整网址';
+      return msg('invalidUrl');
     }
-    if (p.protocol !== 'http:' && p.protocol !== 'https:') return '接口地址只支持 http:// 或 https://';
-    if (!p.hostname) return '接口地址缺少主机名';
-    if (p.username || p.password) return '接口地址里不能包含用户名或密码（user:pass@host）';
+    if (p.protocol !== 'http:' && p.protocol !== 'https:') return msg('protocol');
+    if (!p.hostname) return msg('host');
+    if (p.username || p.password) return msg('urlUser');
     if (p.protocol === 'http:' && !allowInsecureHttp && !isLocalEndpoint(u)) {
-      return '明文 HTTP 会暴露 API Key，请改用 HTTPS 或勾选「允许非本机 HTTP」';
+      return msg('remoteHttp');
     }
     return null;
   }
@@ -385,20 +388,20 @@
   function validateSettings(f) {
     const ep = endpointUrlError(f.base_url, !!f.allow_insecure_http);
     if (ep) return ep;
-    if (!isValidModel(f.model)) return '模型名不能为空，也不能包含空格';
+    if (!isValidModel(f.model)) return msg('modelError');
     const t = String(f.temperature ?? '').trim();
     if (t !== '') {
       const n = parseFloat(t);
-      if (!Number.isFinite(n)) return '温度必须是 0–2 之间的数字';
-      if (n < 0 || n > 2) return '温度需要在 0–2 之间';
+      if (!Number.isFinite(n)) return msg('tempError');
+      if (n < 0 || n > 2) return msg('tempError');
     }
     const seen = new Set();
     for (const h of f.hotkeys || []) {
       const s = String(h ?? '').trim();
       if (!s) continue;
-      if (!isValidHotkey(s)) return `快捷键 ${s} 格式不对，参考 CommandOrControl+Shift+1`;
+      if (!isValidHotkey(s)) return msg('invalidShortcut', { shortcut: s });
       const n = normalizeHotkey(s);
-      if (seen.has(n)) return `快捷键 ${s} 被重复设置了，请给每个功能分配不同的按键`;
+      if (seen.has(n)) return msg('duplicateShortcut', { shortcut: s });
       seen.add(n);
     }
     return null;
@@ -459,9 +462,9 @@
   // 屏幕录制权限状态 → 展示语义：引导卡与诊断面板共用一份口径。
   // 入参是后端 check_screen_permission 的结果（true/false）或 null（还没查）。
   function screenPermissionStatus(granted) {
-    if (granted === true) return { label: '已授权', ok: true };
-    if (granted === false) return { label: '未授权', ok: false };
-    return { label: '检查中…', ok: null };
+    if (granted === true) return { label: msg('granted'), ok: true };
+    if (granted === false) return { label: msg('denied'), ok: false };
+    return { label: msg('checking'), ok: null };
   }
 
   const GlanceHelpers = {

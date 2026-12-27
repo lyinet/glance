@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -10,27 +10,27 @@
 <div class="shell">
   <header data-tauri-drag-region>
     <div class="capsule" data-tauri-drag-region>
-      <span class="name" data-tauri-drag-region>瞥译</span>
-      <span id="chip" class="chip" hidden>翻译</span>
+      <span class="name" data-tauri-drag-region data-i18n="brand">Glance</span>
+      <span id="chip" class="chip" hidden data-i18n="translate">Translate</span>
       <span class="sep"></span>
-      <button id="btn-capture" class="icon" title="重新截图 ⌘R" aria-label="重新截图翻译">
+      <button id="btn-capture" class="icon" title="Capture again ⌘R" data-i18n-title="captureTip" aria-label="Capture and translate again" data-i18n-aria-label="captureAgain">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/></svg>
       </button>
-      <button id="btn-lens" class="icon" title="字幕镜 ⌘⇧3" aria-label="字幕镜">
+      <button id="btn-lens" class="icon" title="Subtitle Lens ⌘⇧3" data-i18n-title="lensTip" aria-label="Subtitle Lens" data-i18n-aria-label="lens">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12" rx="3"/><path d="M7 14h6M15 14h2"/></svg>
       </button>
-      <button id="btn-book" class="icon" title="遇见本 ⌘B" aria-label="遇见本">
+      <button id="btn-book" class="icon" title="Wordbook ⌘B" data-i18n-title="bookTip" aria-label="Wordbook" data-i18n-aria-label="book">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2z"/></svg>
         <span id="due-badge" class="badge" hidden></span>
       </button>
-      <button id="btn-pin" class="icon" title="钉住窗口 ⌘P" aria-label="钉住窗口">
+      <button id="btn-pin" class="icon" title="Pin window ⌘P" data-i18n-title="pinTip" aria-label="Pin window" data-i18n-aria-label="pin">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 5 3 3v2H7v-2l3-3-1-5zM12 14v6"/></svg>
       </button>
-      <button id="btn-settings" class="icon" title="设置 ⌘," aria-label="设置">
+      <button id="btn-settings" class="icon" title="Settings ⌘," data-i18n-title="settingsTip" aria-label="Settings" data-i18n-aria-label="settings">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/></svg>
       </button>
     </div>
-    <button id="btn-close" class="icon round" title="关闭 Esc" aria-label="关闭窗口">
+    <button id="btn-close" class="icon round" title="Close Esc" data-i18n-title="closeTip" aria-label="Close window" data-i18n-aria-label="close">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>
     </button>
   </header>
@@ -40,59 +40,59 @@
     <div id="empty" class="empty">
       <div id="empty-default" class="empty-inner">
         <div class="kbd-row"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>1</kbd></div>
-        <p class="lead">框出屏幕上任意一段英文</p>
-        <p class="sub"><span class="k"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>2</kbd> 翻译剪贴板</span><span class="k"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>3</kbd> 字幕镜</span></p>
-        <button id="due-banner" class="due-banner" hidden aria-label="去回响复习"></button>
-        <p class="sub muted">查过的词会住进遇见本，它再出现在屏幕上时，我会认出它</p>
+        <p class="lead" data-i18n="selectText">Select text anywhere on your screen</p>
+        <p class="sub"><span class="k"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>2</kbd> <span data-i18n="clipboard">Translate clipboard</span></span><span class="k"><kbd>⌘</kbd><kbd>⇧</kbd><kbd>3</kbd> <span data-i18n="lens">Subtitle Lens</span></span></p>
+        <button id="due-banner" class="due-banner" hidden aria-label="Start Echo review" data-i18n-aria-label="dueLink"></button>
+        <p class="sub muted" data-i18n="emptyHint">Glance saves words you look up and highlights them when you see them again.</p>
       </div>
       <!-- 首次运行两步引导：配好接口与权限后自动消失 -->
       <div id="onboarding" class="onboarding" hidden>
-        <p class="lead">还差两步就能用了</p>
+        <p class="lead" data-i18n="welcome">Set up Glance in two steps</p>
         <ol class="onb-steps">
           <li>
             <span class="n">1</span>
-            <span class="step-txt">配置模型接口与 Key</span>
-            <span id="onb-key-tag" class="perm-tag ok" hidden>已配置</span>
-            <button id="onb-settings" class="ghost primary" hidden>去设置</button>
+            <span class="step-txt" data-i18n="setupModel">Set up your model and API key</span>
+            <span id="onb-key-tag" class="perm-tag ok" hidden data-i18n="ready">Ready</span>
+            <button id="onb-settings" class="ghost primary" hidden data-i18n="goSettings">Open Settings</button>
           </li>
           <li>
             <span class="n">2</span>
-            <span class="step-txt">允许 macOS「屏幕录制」权限 <span id="onb-perm" class="perm-tag">检查中…</span>，然后按 <span id="onb-hotkey" class="onb-keys"></span> 框选翻译</span>
+            <span class="step-txt"><span data-i18n="grant">Allow Screen Recording in macOS</span> <span id="onb-perm" class="perm-tag" data-i18n="checking">Checking…</span> <span data-i18n="thenPress">Then press</span> <span id="onb-hotkey" class="onb-keys"></span> <span data-i18n="toSelect">to select text.</span></span>
             <div id="onb-perm-actions" class="onb-actions" hidden>
-              <button id="onb-perm-open" class="ghost primary" hidden>打开系统设置</button>
-              <button id="onb-perm-reveal" class="ghost" hidden>定位 Glance.app</button>
+              <button id="onb-perm-open" class="ghost primary" hidden data-i18n="systemSettings">Open System Settings</button>
+              <button id="onb-perm-reveal" class="ghost" hidden data-i18n="revealApp">Show Glance.app</button>
             </div>
           </li>
         </ol>
-        <p id="onb-perm-tip" class="sub muted onb-tip" hidden>点「打开系统设置」会自动向 macOS 登记 Glance；若列表仍未出现，点左下角「+」添加 Glance.app，勾选后重启 Glance 生效</p>
-        <p class="sub muted">Key 只存在 macOS 钥匙串，配好后这张卡就不会再出现</p>
+        <p id="onb-perm-tip" class="sub muted onb-tip" hidden data-i18n="permissionTip">Open System Settings to register Glance. If it’s missing, use + to add Glance.app. Enable it and restart Glance.</p>
+        <p class="sub muted" data-i18n="keyPrivacy">Your API key stays in macOS Keychain.</p>
       </div>
     </div>
 
     <div id="result" class="result" hidden>
       <div class="meta"><span id="src-app" class="app"></span><span id="collected" class="collected" role="status" aria-live="polite" hidden></span></div>
-      <button id="btn-back" class="back" hidden>‹ 返回整句</button>
+      <button id="btn-back" class="back" hidden data-i18n="backSentence">‹ Back to sentence</button>
       <div id="skeleton" class="skeleton" hidden aria-hidden="true">
         <i></i><i></i><i style="width:62%"></i>
       </div>
-      <div id="translation" class="translation" tabindex="0" aria-live="polite" aria-label="翻译结果"></div>
+      <div id="translation" class="translation" tabindex="0" aria-live="polite" aria-label="Translation" data-i18n-aria-label="translationResult"></div>
       <div id="error" class="error" role="alert" hidden></div>
       <div id="error-perm-actions" class="error-actions" hidden>
-        <button id="btn-err-open-perm" class="ghost primary">打开系统设置</button>
-        <button id="btn-err-reveal-app" class="ghost">定位 Glance.app</button>
+        <button id="btn-err-open-perm" class="ghost primary" data-i18n="systemSettings">Open System Settings</button>
+        <button id="btn-err-reveal-app" class="ghost" data-i18n="revealApp">Show Glance.app</button>
       </div>
 
       <div id="source-box" class="source">
-        <div id="source-view" class="source-view" title="点任意单词，查它在这句里的意思"></div>
+        <div id="source-view" class="source-view" title="Click a word to see what it means in this sentence" data-i18n-title="wordHint"></div>
         <textarea id="source" spellcheck="false" rows="4" hidden></textarea>
         <div class="source-actions">
-          <span class="hint">点原文里的词，按这句话解释</span>
-          <button id="btn-speak" class="ghost" title="朗读原文 ⌘S" aria-label="朗读原文">朗读</button>
-          <button id="btn-collect" class="ghost" title="划出原文里的词/短语收进遇见本；或直接收当前词">收词</button>
-          <button id="btn-edit" class="ghost">编辑</button>
-          <button id="btn-mode" class="ghost">切换为词典</button>
-          <button id="btn-copy-src" class="ghost">复制原文</button>
-          <button id="btn-retranslate" class="ghost primary" hidden>重新翻译 ⌘↩</button>
+          <span class="hint" data-i18n="sourceHint">Click a word for its meaning</span>
+          <button id="btn-speak" class="ghost" title="Read source aloud ⌘S" data-i18n-title="speakTip" aria-label="Read source aloud" data-i18n-aria-label="speakLabel" data-i18n="speak">Listen</button>
+          <button id="btn-collect" class="ghost" title="Save the selection or current word to your wordbook" data-i18n-title="collectTip" data-i18n="collect">Save word</button>
+          <button id="btn-edit" class="ghost" data-i18n="edit">Edit</button>
+          <button id="btn-mode" class="ghost" data-i18n="toDictionary">Dictionary</button>
+          <button id="btn-copy-src" class="ghost" data-i18n="copySource">Copy source</button>
+          <button id="btn-retranslate" class="ghost primary" hidden data-i18n="retry">Translate again ⌘↩</button>
         </div>
       </div>
 
@@ -102,12 +102,12 @@
     <footer>
       <span id="status" class="status" role="status" aria-live="polite"></span>
       <span class="foot-actions">
-      <select id="profile-quick" title="切换模型方案并重新翻译" aria-label="切换模型方案" hidden></select>
-      <button id="btn-explain" class="pill" disabled title="俚语、梗、言外之意 ⌘E">
-        <span>讲讲</span><kbd>⌘E</kbd>
+      <select id="profile-quick" title="Switch profiles and translate again" data-i18n-title="quickTip" aria-label="Switch model profile" data-i18n-aria-label="quickLabel" hidden></select>
+      <button id="btn-explain" class="pill" disabled title="Explain slang, memes and implied meanings ⌘E" data-i18n-title="explainTip">
+        <span data-i18n="explain">Explain</span><kbd>⌘E</kbd>
       </button>
       <button id="btn-copy" class="pill primary" disabled>
-        <span>复制译文</span><kbd>⌘C</kbd>
+        <span data-i18n="copyTranslation">Copy</span><kbd>⌘C</kbd>
       </button>
       </span>
     </footer>
@@ -116,73 +116,73 @@
   <!-- 遇见本 -->
   <section id="view-lexicon" class="view lexicon" hidden>
     <div class="lex-tabs">
-      <div class="seg"><button data-tab="words" class="on">遇见本</button><button data-tab="history">历史</button></div>
+      <div class="seg"><button data-tab="words" class="on" data-i18n="book">Wordbook</button><button data-tab="history" data-i18n="history">History</button></div>
       <span class="spacer"></span>
-      <button id="lex-review" class="ghost primary">回响</button>
-      <button id="lex-report" class="ghost" title="生成本周遇见报告，可分享">周报</button>
+      <button id="lex-review" class="ghost primary" data-i18n="echo">Echo</button>
+      <button id="lex-report" class="ghost" title="Create a shareable weekly report" data-i18n-title="weeklyTip" data-i18n="weekly">Weekly</button>
     </div>
     <div class="lex-bar" id="lex-bar">
       <div class="fpills" id="lex-filters">
-        <button class="fpill on" data-filter="all">全部</button>
-        <button class="fpill" data-filter="starred">星标</button>
-        <button class="fpill" data-filter="due">待回响</button>
-        <button class="fpill" data-filter="archived">已归档</button>
+        <button class="fpill on" data-filter="all" data-i18n="all">All</button>
+        <button class="fpill" data-filter="starred" data-i18n="starred">Starred</button>
+        <button class="fpill" data-filter="due" data-i18n="due">Due</button>
+        <button class="fpill" data-filter="archived" data-i18n="archived">Archived</button>
       </div>
-      <select id="lex-tag" title="按标签筛选" aria-label="按标签筛选" hidden></select>
-      <select id="lex-sort" title="排序" aria-label="排序方式">
-        <option value="recent">最近遇见</option>
-        <option value="frequent">遇见最多</option>
-        <option value="alpha">字母序</option>
+      <select id="lex-tag" title="Filter by tag" data-i18n-title="filterTag" aria-label="Filter by tag" data-i18n-aria-label="filterTag" hidden></select>
+      <select id="lex-sort" title="Sort" data-i18n-title="sort" aria-label="Sort by" data-i18n-aria-label="sortBy">
+        <option value="recent" data-i18n="recent">Recent</option>
+        <option value="frequent" data-i18n="frequent">Most seen</option>
+        <option value="alpha" data-i18n="alphabetical">A–Z</option>
       </select>
     </div>
     <div class="lex-bar" id="hist-bar" hidden>
       <div class="fpills" id="hist-filters">
-        <button class="fpill on" data-hfilter="all">全部</button>
-        <button class="fpill" data-hfilter="pinned">已固定</button>
-        <button class="fpill" data-hfilter="dict">查词</button>
-        <button class="fpill" data-hfilter="translate">句译</button>
+        <button class="fpill on" data-hfilter="all" data-i18n="all">All</button>
+        <button class="fpill" data-hfilter="pinned" data-i18n="pinned">Pinned</button>
+        <button class="fpill" data-hfilter="dict" data-i18n="lookups">Words</button>
+        <button class="fpill" data-hfilter="translate" data-i18n="sentences">Sentences</button>
       </div>
-      <button id="hist-clear" class="ghost" title="清空未固定的历史记录（固定的会留下）">清空未固定历史</button>
+      <button id="hist-clear" class="ghost" title="Clear history except pinned entries" data-i18n-title="clearTip" data-i18n="clear">Clear unpinned</button>
     </div>
     <div class="lex-head">
-      <input id="lex-search" placeholder="搜索" spellcheck="false" aria-label="搜索遇见本与历史" />
+      <input id="lex-search" placeholder="Search" data-i18n-placeholder="search" spellcheck="false" aria-label="Search wordbook and history" data-i18n-aria-label="searchLabel" />
     </div>
     <div class="lex-data" id="lex-data">
-      <button id="lex-export" class="ghost" title="导出为 CSV，可导入 Anki / Excel">导出 CSV</button>
-      <button id="lex-export-tsv" class="ghost" title="导出 Anki 可直接导入的 TSV">导出 Anki</button>
-      <button id="lex-backup" class="ghost" title="全量备份：遇见本 + 历史 + 脱敏设置">备份 JSON</button>
-      <button id="lex-restore" class="ghost" title="从 glance-backup JSON 恢复">恢复备份</button>
+      <button id="lex-export" class="ghost" title="Export a CSV for Anki or Excel" data-i18n-title="csvTip" data-i18n="csv">Export CSV</button>
+      <button id="lex-export-tsv" class="ghost" title="Export a TSV for Anki" data-i18n-title="ankiTip" data-i18n="anki">Export Anki</button>
+      <button id="lex-backup" class="ghost" title="Back up your wordbook, history and redacted settings" data-i18n-title="backupTip" data-i18n="backup">Back up JSON</button>
+      <button id="lex-restore" class="ghost" title="Restore from a Glance JSON backup" data-i18n-title="restoreTip" data-i18n="restore">Restore</button>
       <input type="file" id="restore-file" accept=".json,application/json" hidden />
     </div>
     <div id="restore-bar" class="restore-bar" hidden>
-      <span>恢复方式</span>
-      <button id="restore-merge" class="ghost primary">合并（推荐）</button>
-      <button id="restore-replace" class="ghost">覆盖</button>
-      <button id="restore-cancel" class="ghost">取消</button>
+      <span data-i18n="restoreMode">Restore mode</span>
+      <button id="restore-merge" class="ghost primary" data-i18n="merge">Merge (recommended)</button>
+      <button id="restore-replace" class="ghost" data-i18n="replace">Replace</button>
+      <button id="restore-cancel" class="ghost" data-i18n="cancel">Cancel</button>
     </div>
     <div id="lex-stats" class="lex-stats" role="status"></div>
     <div id="lex-list" class="lex-list"></div>
     <div id="lex-empty" class="empty" hidden>
-      <p>遇见本还是空的</p>
-      <p class="sub">框选一个单词查一下，它就住进来了。<br/>之后它每次出现在你屏幕上，Glance 都会认出它，<br/>告诉你这是第几次遇见，并记下当时那句话。</p>
+      <p data-i18n="emptyBook">Your wordbook is empty</p>
+      <p class="sub" data-i18n="emptyBookHint">Look up a word to save it here. Glance remembers each time it appears and the sentence you saw it in.</p>
     </div>
   </section>
 
   <!-- 回响复习 -->
   <section id="view-review" class="view review" hidden>
     <div class="rv-top">
-      <b>回响</b>
+      <b data-i18n="echo">Echo</b>
       <span id="rv-progress" class="rv-progress"></span>
-      <button id="rv-stats" class="rv-pill" title="今日复习进度与连续天数 · 点击切换每日目标" aria-label="今日复习进度，点击切换每日目标"></button>
-      <button id="rv-mode" class="ghost" title="切换出题方式">看释义想词</button>
-      <button id="rv-quit" class="ghost">结束</button>
+      <button id="rv-stats" class="rv-pill" title="Daily progress and streak. Click to change your goal." data-i18n-title="progressTip" aria-label="Daily progress. Change daily goal." data-i18n-aria-label="progressLabel"></button>
+      <button id="rv-mode" class="ghost" title="Change question type" data-i18n-title="reviewMode" data-i18n="recall">Recall word</button>
+      <button id="rv-quit" class="ghost" data-i18n="quitReview">End</button>
     </div>
     <div id="rv-bar" class="rv-bar"><i></i></div>
     <div id="rv-card" class="rv-card">
       <div class="rv-where-row">
         <span id="rv-where" class="rv-where"></span>
         <span id="rv-nav" class="rv-nav" hidden>
-          <button id="rv-prev" class="rv-step">‹ 上一句</button><span id="rv-pos" class="rv-pos">1/1</span><button id="rv-next" class="rv-step">下一句 ›</button>
+          <button id="rv-prev" class="rv-step" data-i18n="previous">‹ Previous</button><span id="rv-pos" class="rv-pos">1/1</span><button id="rv-next" class="rv-step" data-i18n="next">Next ›</button>
         </span>
       </div>
       <div id="rv-prompt" class="rv-prompt"></div>
@@ -192,12 +192,12 @@
       </div>
     </div>
     <div class="rv-actions">
-      <button id="rv-show" class="pill wide primary">想一想，然后看答案 <kbd>空格</kbd></button>
+      <button id="rv-show" class="pill wide primary"><span data-i18n="showAnswer">Show answer</span> <kbd data-i18n="space">Space</kbd></button>
       <div id="rv-grades" class="rv-grades" hidden>
-        <button data-grade="again" class="rv-grade"><b>忘了</b><small></small><kbd>1</kbd></button>
-        <button data-grade="hard" class="rv-grade"><b>模糊</b><small></small><kbd>2</kbd></button>
-        <button data-grade="good" class="rv-grade"><b>记得</b><small></small><kbd>3</kbd></button>
-        <button data-grade="easy" class="rv-grade"><b>很简单</b><small></small><kbd>4</kbd></button>
+        <button data-grade="again" class="rv-grade"><b data-i18n="again">Again</b><small></small><kbd>1</kbd></button>
+        <button data-grade="hard" class="rv-grade"><b data-i18n="hard">Hard</b><small></small><kbd>2</kbd></button>
+        <button data-grade="good" class="rv-grade"><b data-i18n="good">Good</b><small></small><kbd>3</kbd></button>
+        <button data-grade="easy" class="rv-grade"><b data-i18n="easy">Easy</b><small></small><kbd>4</kbd></button>
       </div>
     </div>
     <div id="rv-done" class="empty" hidden></div>
@@ -205,11 +205,11 @@
 
   <!-- 遇见周报 -->
   <section id="view-report" class="view report" hidden>
-    <img id="report-img" alt="遇见周报" />
+    <img id="report-img" alt="Weekly report" data-i18n-alt="report" />
     <div class="rv-actions">
-      <button id="report-back" class="ghost">返回</button>
-      <button id="report-theme" class="ghost" title="切换报告配色">浅色</button>
-      <button id="report-save" class="pill wide primary">保存并复制图片</button>
+      <button id="report-back" class="ghost" data-i18n="back">Back</button>
+      <button id="report-theme" class="ghost" title="Change report colors" data-i18n-title="theme" data-i18n="light">Light</button>
+      <button id="report-save" class="pill wide primary" data-i18n="saveImage">Save and copy image</button>
     </div>
     <div id="report-msg" class="lex-stats"></div>
   </section>
@@ -217,122 +217,134 @@
   <!-- 设置 -->
   <section id="view-settings" class="view settings" hidden>
     <form id="settings-form" autocomplete="off">
+      <label class="ui-language">
+        <span data-i18n="uiLanguage">Interface language</span>
+        <select name="ui_lang" id="ui-lang">
+          <option value="en" lang="en">English</option>
+          <option value="zh-CN" lang="zh-CN">简体中文</option>
+          <option value="zh-TW" lang="zh-TW">繁體中文</option>
+        </select>
+        <small data-i18n="languageHint">Select Save to apply. Translation and OCR stay the same.</small>
+      </label>
+
       <div id="settings-perm-banner" class="perm-banner" hidden>
-        <div class="perm-banner-head"><strong>需要 macOS「屏幕录制」权限</strong> <span id="top-perm" class="perm-tag">检查中…</span></div>
-        <p>截图翻译与字幕镜需要授权。点下方按钮会自动向系统登记并打开设置；若列表里仍看不到 Glance，请点系统设置左下角「+」添加 Glance.app，勾选后重启 Glance。</p>
+        <div class="perm-banner-head"><strong data-i18n="permissionTitle">Screen Recording permission required</strong> <span id="top-perm" class="perm-tag" data-i18n="checking">Checking…</span></div>
+        <p data-i18n="permissionHelp">Screen translation and Subtitle Lens need this permission. Open System Settings, add Glance.app with + if needed, enable it and restart Glance.</p>
         <div class="perm-banner-actions">
-          <button type="button" id="btn-top-open-perm" class="ghost primary">打开系统设置</button>
-          <button type="button" id="btn-top-reveal-app" class="ghost">定位 Glance.app</button>
+          <button type="button" id="btn-top-open-perm" class="ghost primary" data-i18n="systemSettings">Open System Settings</button>
+          <button type="button" id="btn-top-reveal-app" class="ghost" data-i18n="revealApp">Show Glance.app</button>
         </div>
       </div>
-      <h3>模型接口 <small>OpenAI 兼容，支持中转站</small></h3>
-      <label>模型方案 <small>多套接口配置，一键切换</small>
+      <h3><span data-i18n="modelApi">Model API</span> <small data-i18n="compatible">OpenAI-compatible services and proxies</small></h3>
+      <label><span data-i18n="profile">Model profile</span> <small data-i18n="profileHint">Switch between saved endpoints</small>
         <div class="profiles-bar">
           <select id="profile-select" name="profile_select"></select>
-          <button type="button" id="btn-profile-new" class="ghost">新建方案</button>
-          <button type="button" id="btn-profile-del" class="ghost">删除</button>
+          <button type="button" id="btn-profile-new" class="ghost" data-i18n="newProfile">New profile</button>
+          <button type="button" id="btn-profile-del" class="ghost" data-i18n="delete">Delete</button>
         </div>
       </label>
       <div class="preset-row">
         <button type="button" class="ghost preset" data-preset="openai">OpenAI</button>
         <button type="button" class="ghost preset" data-preset="deepseek">DeepSeek</button>
-        <button type="button" class="ghost preset" data-preset="siliconflow">硅基流动</button>
+        <button type="button" class="ghost preset" data-preset="siliconflow" data-i18n="siliconflow">SiliconFlow</button>
         <button type="button" class="ghost preset" data-preset="ollama">Ollama</button>
       </div>
-      <label>接口地址<input name="base_url" placeholder="https://api.example.com/v1" /></label>
-      <label>API Key <small id="key-hint">保存在 macOS 钥匙串</small>
-        <div class="pw"><input name="api_key" type="password" placeholder="sk-..." /><button type="button" id="toggle-key" class="ghost">显示</button></div>
+      <label><span data-i18n="endpoint">API base URL</span><input name="base_url" placeholder="Service URL" data-i18n-placeholder="urlExample" /></label>
+      <label><span data-i18n="apiKey">API key</span> <small id="key-hint" data-i18n="keyHint">Stored in macOS Keychain</small>
+        <div class="pw"><input name="api_key" type="password" placeholder="Optional for local services" data-i18n-placeholder="accessExample" /><button type="button" id="toggle-key" class="ghost" data-i18n="show">Show</button></div>
       </label>
       <div class="row">
-        <label>模型<input name="model" placeholder="gpt-4o-mini" list="models" /></label>
-        <label class="narrow">温度<input name="temperature" type="number" step="0.1" min="0" max="2" /></label>
+        <label><span data-i18n="model">Model</span><input name="model" placeholder="Model name" data-i18n-placeholder="modelExample" list="models" /></label>
+        <label class="narrow"><span data-i18n="temperature">Temperature</span><input name="temperature" type="number" step="0.1" min="0" max="2" /></label>
       </div>
       <datalist id="models">
         <option value="gpt-4o-mini"></option><option value="gpt-4.1-mini"></option><option value="deepseek-chat"></option>
         <option value="claude-3-5-haiku-latest"></option><option value="gemini-2.0-flash"></option><option value="qwen-plus"></option>
       </datalist>
 
-      <h3>翻译</h3>
-      <label>识别语言（OCR）<small>截图与字幕镜识别的文字语种</small>
+      <h3 data-i18n="translation">Translation</h3>
+      <label><span data-i18n="ocr">OCR language</span><small data-i18n="ocrHint">Text in screenshots and subtitles</small>
         <select name="ocr_languages">
-          <option value="auto">自动检测（英/中/日/韩/欧）</option>
-          <option value="en-US">英文</option>
-          <option value="ja-JP">日文</option>
-          <option value="ko-KR">韩文</option>
-          <option value="zh-Hans">简体中文</option>
-          <option value="zh-Hant">繁體中文</option>
-          <option value="fr-FR">法语</option>
-          <option value="de-DE">德语</option>
-          <option value="es-ES">西班牙语</option>
+          <option value="auto" data-i18n="ocrAuto">Auto-detect</option>
+          <option value="en-US" data-i18n="english">English</option>
+          <option value="ja-JP" data-i18n="japanese">Japanese</option>
+          <option value="ko-KR" data-i18n="korean">Korean</option>
+          <option value="zh-Hans" data-i18n="zhCN">Simplified Chinese</option>
+          <option value="zh-Hant" data-i18n="zhTW">Traditional Chinese</option>
+          <option value="fr-FR" data-i18n="french">French</option>
+          <option value="de-DE" data-i18n="german">German</option>
+          <option value="es-ES" data-i18n="spanish">Spanish</option>
         </select>
       </label>
-      <label>目标语言<small>auto 时中文译英文、其它译中文</small>
+      <label><span data-i18n="target">Translate to</span><small data-i18n="targetHint">Auto translates Chinese to English and other languages to Chinese</small>
         <select name="target_lang">
-          <option value="zh-CN">简体中文</option>
-          <option value="zh-TW">繁體中文</option>
-          <option value="en">English</option>
-          <option value="ja">日本語</option>
-          <option value="ko">한국어</option>
-          <option value="auto">中英自动互译</option>
+          <option value="zh-CN" data-i18n="zhCN">Simplified Chinese</option>
+          <option value="zh-TW" data-i18n="zhTW">Traditional Chinese</option>
+          <option value="en" data-i18n="english">English</option>
+          <option value="ja" data-i18n="japanese">Japanese</option>
+          <option value="ko" data-i18n="korean">Korean</option>
+          <option value="auto" data-i18n="targetAuto">Auto (Chinese ↔ English)</option>
         </select>
       </label>
-      <label>翻译风格 <small>整句与字幕镜译文的语气</small>
+      <label><span data-i18n="style">Translation style</span> <small data-i18n="styleHint">Tone for sentences and subtitles</small>
         <select name="translation_style">
-          <option value="balanced">自然准确</option>
-          <option value="literal">精准直译</option>
-          <option value="casual">地道口语</option>
-          <option value="technical">学术技术</option>
-          <option value="concise">简洁字幕</option>
+          <option value="balanced" data-i18n="balanced">Natural</option>
+          <option value="literal" data-i18n="literal">Literal</option>
+          <option value="casual" data-i18n="casual">Conversational</option>
+          <option value="technical" data-i18n="technical">Technical</option>
+          <option value="concise" data-i18n="concise">Concise subtitles</option>
         </select>
       </label>
-      <label>补充指令 <small>可选，追加到翻译提示词末尾，最多 500 字</small>
-        <textarea name="custom_prompt" rows="2" maxlength="500" placeholder="如「保持原文的幽默感」"></textarea>
+      <label><span data-i18n="custom">Custom instructions</span> <small data-i18n="customHint">Optional, appended to the prompt (up to 500 characters)</small>
+        <textarea name="custom_prompt" rows="2" maxlength="500" placeholder="Keep the humor of the original" data-i18n-placeholder="customExample"></textarea>
       </label>
-      <label>附加要求 <small>可选，如「计算机领域术语」「口语化」</small><textarea name="extra_prompt" rows="2"></textarea></label>
+      <label><span data-i18n="extra">Additional preferences</span> <small data-i18n="extraHint">Optional, e.g. computer terminology or informal tone</small><textarea name="extra_prompt" rows="2"></textarea></label>
 
-      <h3>快捷键 <small>如 CommandOrControl+Shift+1、Alt+Space</small></h3>
+      <h3><span data-i18n="hotkeys">Shortcuts</span> <small data-i18n="hotkeyHint">e.g. CommandOrControl+Shift+1 or Alt+Space</small></h3>
       <div class="row">
-        <label>截图翻译<input name="hotkey_capture" /></label>
-        <label>剪贴板翻译<input name="hotkey_clipboard" /></label>
-        <label>字幕镜<input name="hotkey_lens" /></label>
+        <label><span data-i18n="capture">Capture screen</span><input name="hotkey_capture" /></label>
+        <label><span data-i18n="clipShortcut">Clipboard</span><input name="hotkey_clipboard" /></label>
+        <label><span data-i18n="lens">Subtitle Lens</span><input name="hotkey_lens" /></label>
       </div>
 
-      <h3>行为</h3>
-      <label class="check"><input type="checkbox" name="dictionary_mode" /> 单词/短语自动使用词典模式（音标、词性、例句）</label>
-      <label class="check"><input type="checkbox" name="launch_at_login" /> 登录 Mac 时自动启动</label>
-      <label class="check"><input type="checkbox" name="auto_collect" /> 查过的词自动收进遇见本</label>
-      <label class="check"><input type="checkbox" name="auto_copy" /> 翻译完成后自动复制译文</label>
-      <label class="check"><input type="checkbox" name="hide_on_blur" /> 点击别处自动隐藏（钉住时除外）</label>
-      <label class="check"><input type="checkbox" name="allow_insecure_http" /> 允许非本机 HTTP 接口（不推荐，明文传输会暴露 API Key）</label>
+      <h3 data-i18n="behavior">Behavior</h3>
+      <label class="check"><input type="checkbox" name="dictionary_mode" /> <span data-i18n="autoDict">Use dictionary mode for words and phrases</span></label>
+      <label class="check"><input type="checkbox" name="launch_at_login" /> <span data-i18n="autoStart">Open at login</span></label>
+      <label class="check"><input type="checkbox" name="auto_collect" /> <span data-i18n="autoCollect">Save words I look up to my wordbook</span></label>
+      <label class="check"><input type="checkbox" name="auto_copy" /> <span data-i18n="autoCopy">Copy translations automatically</span></label>
+      <label class="check"><input type="checkbox" name="hide_on_blur" /> <span data-i18n="autoHide">Hide when I click elsewhere unless pinned</span></label>
+      <label class="check"><input type="checkbox" name="allow_insecure_http" /> <span data-i18n="http">Allow remote HTTP (unsafe, exposes your API key)</span></label>
 
-      <label>字幕镜采样间隔 <small>毫秒，越小越跟手、越大越省电</small><input name="lens_interval_ms" type="number" min="250" max="5000" step="50" /></label>
-      <label>历史记录上限 <small>保留最近 N 条（50–1000），固定的记录不占名额</small><input name="history_limit" type="number" min="50" max="1000" step="10" /></label>
+      <label><span data-i18n="lensInterval">Subtitle sampling interval</span> <small data-i18n="lensIntervalHint">Milliseconds. Lower is faster, higher saves power.</small><input name="lens_interval_ms" type="number" min="250" max="5000" step="50" /></label>
+      <label><span data-i18n="historyLimit">History limit</span> <small data-i18n="historyHint">Keep the last 50–1000 entries, excluding pinned items</small><input name="history_limit" type="number" min="50" max="1000" step="10" /></label>
 
-      <h3>诊断与日志 <small>日志只存本机，内容已脱敏</small></h3>
+      <h3><span data-i18n="diagnostics">Diagnostics and logs</span> <small data-i18n="logHint">Redacted logs stay on this Mac</small></h3>
       <div class="diag">
         <div id="diag-stats" class="diag-stats"></div>
         <div class="diag-perm">
-          <span>屏幕录制权限</span><span id="diag-perm" class="perm-tag">检查中…</span>
-          <button type="button" id="btn-open-perm" class="ghost primary" hidden>打开系统设置</button>
-          <button type="button" id="btn-reveal-app" class="ghost" hidden>定位 Glance.app</button>
+          <span data-i18n="screenPermission">Screen Recording</span><span id="diag-perm" class="perm-tag" data-i18n="checking">Checking…</span>
+          <button type="button" id="btn-open-perm" class="ghost primary" hidden data-i18n="systemSettings">Open System Settings</button>
+          <button type="button" id="btn-reveal-app" class="ghost" hidden data-i18n="revealApp">Show Glance.app</button>
         </div>
         <div id="diag-error" class="diag-error" hidden></div>
         <div class="diag-actions">
-          <button type="button" id="btn-open-logs" class="ghost">打开日志目录</button>
-          <button type="button" id="btn-copy-diag" class="ghost">复制诊断信息</button>
+          <button type="button" id="btn-open-logs" class="ghost" data-i18n="openLogs">Open log folder</button>
+          <button type="button" id="btn-copy-diag" class="ghost" data-i18n="copyDiag">Copy diagnostics</button>
         </div>
       </div>
 
       <div id="settings-msg" class="msg"></div>
       <div class="settings-actions">
-        <button type="button" id="btn-test" class="ghost">测试连接</button>
+        <button type="button" id="btn-test" class="ghost" data-i18n="test">Test connection</button>
         <span class="spacer"></span>
-        <button type="button" id="btn-cancel" class="ghost">取消</button>
-        <button type="submit" class="primary solid">保存</button>
+        <button type="button" id="btn-cancel" class="ghost" data-i18n="cancel">Cancel</button>
+        <button type="submit" class="primary solid" data-i18n="save">Save</button>
       </div>
     </form>
   </section>
 </div>
+<script src="lib/messages.js"></script>
+<script src="lib/i18n.js"></script>
 <script src="lib/helpers.js"></script>
 <script src="main.js"></script>
 </body>

@@ -414,8 +414,9 @@ fn start(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
     if let Some(old) = app.get_webview_window("lens") {
         let _ = old.destroy();
     }
+    let lang = crate::ui_language::labels(&app.state::<AppState>().config.lock().ui_lang);
     let built = WebviewWindowBuilder::new(app, "lens", WebviewUrl::App("lens.html".into()))
-        .title("Glance 字幕镜")
+        .title(lang.lens_title)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
@@ -731,7 +732,8 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         // "auto" 时按这句字幕的文字体系解析目标语言，并计入缓存键
         let target_lang = textproc::resolve_target_lang(&text, &cfg.target_lang);
         let key = crate::cache_key(&cfg, target_lang, &text, "subtitle");
-        if let Some(hit) = st.cache.lock().get(&key) {
+        let cached = st.cache.lock().get(&key);
+        if let Some(hit) = cached {
             logging::record_translate_ms(0);
             emit(&app, LensEvent::Delta { id, text: hit });
             emit(&app, LensEvent::Done { id });

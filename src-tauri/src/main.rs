@@ -7,6 +7,7 @@
 mod cache;
 mod capture;
 mod config;
+mod ui_language;
 mod history;
 mod lens;
 mod lexicon;
@@ -38,6 +39,17 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const CACHE_CAP: usize = 512;
 
+#[derive(Clone)]
+struct TrayItems {
+    capture: MenuItem<tauri::Wry>,
+    clipboard: MenuItem<tauri::Wry>,
+    lens: MenuItem<tauri::Wry>,
+    book: MenuItem<tauri::Wry>,
+    review: MenuItem<tauri::Wry>,
+    settings: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
 pub struct AppState {
     pub config: Mutex<Config>,
     /// 每次新请求 +1，旧的流式请求看到编号变了就自动停止
@@ -50,7 +62,7 @@ pub struct AppState {
     last_app: Mutex<String>,
     pub lens: lens::LensState,
     history: Mutex<history::History>,
-    review_item: Mutex<Option<MenuItem<tauri::Wry>>>,
+    tray_items: Mutex<Option<TrayItems>>,
     /// 当前生效的全局快捷键（快捷键串, 动作编号），注册失败时用来回滚
     active_hotkeys: Mutex<Vec<(String, u8)>>,
 }
@@ -166,12 +178,13 @@ fn remember_front_app(app: &AppHandle) {
 pub fn refresh_review_badge(app: &AppHandle) {
     let st = app.state::<AppState>();
     let n = st.lexicon.lock().due_count();
-    if let Some(item) = st.review_item.lock().as_ref() {
-        let _ = item.set_text(if n > 0 { format!("回响复习（{n}）") } else { "回响复习".to_string() });
+    let lang = ui_language::labels(&st.config.lock().ui_lang);
+    let items = st.tray_items.lock().clone();
+    if let Some(items) = items {
+        let _ = items.review.set_text(lang.review_title(n));
     }
     if let Some(tray) = app.tray_by_id("tray") {
-        let tip = if n > 0 { format!("Glance 瞥译 · {n} 个词等你回响") } else { "Glance 瞥译".to_string() };
-        let _ = tray.set_tooltip(Some(tip));
+        let _ = tray.set_tooltip(Some(lang.tooltip(n)));
     }
     let _ = app.emit_to("main", "review-count", n);
 }
@@ -251,7 +264,9 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             }
         };
 
-        if let Some(hit) = state.cache.lock().get(&key) {
+        // 在发送事件、写历史和访问剪贴板之前释放缓存锁。
+        let cached = state.cache.lock().get(&key);
+        if let Some(hit) = cached {
             log::info!("翻译命中缓存 mode={mode}");
             logging::record_translate_ms(0);
             emit(&app, UiEvent::Delta { id, text: hit.clone() });
@@ -507,6 +522,29 @@ fn get_config(state: State<AppState>) -> Config {
     state.config.lock().clone()
 }
 
+// Child windows only need the interface language.
+#[tauri::command]
+fn get_ui_lang(state: State<AppState>) -> String {
+    state.config.lock().ui_lang.clone()
+}
+
+fn update_ui_language(app: &AppHandle, lang: &ui_language::Labels) {
+    let items = app.state::<AppState>().tray_items.lock().clone();
+    if let Some(items) = items {
+        let _ = items.capture.set_text(lang.capture);
+        let _ = items.clipboard.set_text(lang.clipboard);
+        let _ = items.lens.set_text(lang.lens);
+        let _ = items.book.set_text(lang.book);
+        let _ = items.settings.set_text(lang.settings);
+        let _ = items.quit.set_text(lang.quit);
+    }
+    if let Some(lens) = app.get_webview_window("lens") {
+        let _ = lens.set_title(lang.lens_title);
+    }
+    refresh_review_badge(app);
+    let _ = app.emit("ui-language", lang.code);
+}
+
 #[tauri::command]
 fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Result<(), String> {
     // 语言字段统一收敛成代码；快捷键先确认能注册上，失败就不把坏配置写进磁盘/内存
@@ -539,7 +577,16 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
     }
     apply_autostart(&app, config.launch_at_login);
     state.history.lock().set_limit(config.history_limit);
-    *state.config.lock() = config;
+    let lang = ui_language::labels(&config.ui_lang);
+    let language_changed = {
+        let mut current = state.config.lock();
+        let changed = current.ui_lang != config.ui_lang;
+        *current = config;
+        changed
+    };
+    if language_changed {
+        update_ui_language(&app, lang);
+    }
     Ok(())
 }
 
@@ -639,7 +686,8 @@ async fn probe_connection(config: &Config) -> Result<String, String> {
     })
     .await
     .map_err(|e| logging::redact_secrets(&e.to_string()))?;
-    Ok(format!("连接成功 · {} ms · {}", t.elapsed().as_millis(), out.trim()))
+    let lang = ui_language::labels(&config.ui_lang);
+    Ok(format!("{} · {} ms · {}", lang.connected, t.elapsed().as_millis(), out.trim()))
 }
 
 #[tauri::command]
@@ -1099,11 +1147,12 @@ fn main() {
             last_app: Mutex::new(String::new()),
             lens: lens::LensState::default(),
             history: Mutex::new(history::History::load_with_limit(config.history_limit)),
-            review_item: Mutex::new(None),
+            tray_items: Mutex::new(None),
             active_hotkeys: Mutex::new(Vec::new()),
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
+            get_ui_lang,
             save_config,
             switch_profile,
             delete_profile,
@@ -1163,20 +1212,21 @@ fn main() {
             let handle = app.handle().clone();
 
             // 菜单栏
-            let cap = MenuItem::with_id(app, "capture", "截图翻译", true, Some(config.hotkey_capture.as_str()))?;
-            let clip = MenuItem::with_id(app, "clipboard", "翻译剪贴板", true, Some(config.hotkey_clipboard.as_str()))?;
-            let lens_item = MenuItem::with_id(app, "lens", "字幕镜 开 / 关", true, Some(config.hotkey_lens.as_str()))?;
-            let book = MenuItem::with_id(app, "lexicon", "遇见本", true, None::<&str>)?;
-            let review = MenuItem::with_id(app, "review", "回响复习", true, None::<&str>)?;
-            let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "退出 Glance", true, Some("CmdOrCtrl+Q"))?;
+            let lang = ui_language::labels(&config.ui_lang);
+            let cap = MenuItem::with_id(app, "capture", lang.capture, true, Some(config.hotkey_capture.as_str()))?;
+            let clip = MenuItem::with_id(app, "clipboard", lang.clipboard, true, Some(config.hotkey_clipboard.as_str()))?;
+            let lens_item = MenuItem::with_id(app, "lens", lang.lens, true, Some(config.hotkey_lens.as_str()))?;
+            let book = MenuItem::with_id(app, "lexicon", lang.book, true, None::<&str>)?;
+            let review = MenuItem::with_id(app, "review", lang.review, true, None::<&str>)?;
+            let settings = MenuItem::with_id(app, "settings", lang.settings, true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", lang.quit, true, Some("CmdOrCtrl+Q"))?;
             let sep = PredefinedMenuItem::separator(app)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let menu = Menu::with_items(app, &[&cap, &clip, &lens_item, &sep, &review, &book, &settings, &sep2, &quit])?;
             let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
             TrayIconBuilder::with_id("tray")
                 .icon_templated(icon)
-                .tooltip("Glance 瞥译")
+                .tooltip(lang.brand)
                 .menu(&menu)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
                     "capture" => start_capture(app),
@@ -1214,7 +1264,9 @@ fn main() {
                 });
             }
 
-            *handle.state::<AppState>().review_item.lock() = Some(review.clone());
+            *handle.state::<AppState>().tray_items.lock() = Some(TrayItems {
+                capture: cap, clipboard: clip, lens: lens_item, book, review, settings, quit,
+            });
             refresh_review_badge(&handle);
             apply_autostart(&handle, config.launch_at_login);
             // 每 30 分钟刷新一次待回响数量（只是数一下，几乎不耗资源）

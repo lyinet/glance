@@ -138,16 +138,16 @@ button.icon.round svg { width: 15px; height: 15px; }
 .skeleton i { display: block; height: 16px; border-radius: 8px; background: linear-gradient(90deg, var(--line) 0%, var(--chip-2) 50%, var(--line) 100%); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 .error { margin-top: 10px; padding: 12px 14px; border-radius: 14px; background: rgba(210,54,27,.10); color: var(--danger); font-size: 13px; user-select: text; white-space: pre-wrap; }
-.error-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.error-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
 .source { margin-top: 12px; }
 .source-view { font-size: 14px; line-height: 1.65; color: var(--fg-2); white-space: pre-wrap; word-break: break-word; max-height: 168px; overflow-y: auto; }
 .source-view .w { cursor: pointer; border-radius: 5px; padding: 0 1px; transition: background .12s, color .12s; }
 .source-view .w:hover { background: var(--chip-2); color: var(--fg); }
 .source-view .w.known { color: var(--fg); font-weight: 500; background: var(--chip); padding: 0 3px; }
-.source-actions { display: flex; gap: 4px; align-items: center; justify-content: flex-end; margin-top: 6px; opacity: 0; transition: opacity .15s; }
+.source-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: flex-end; margin-top: 6px; opacity: 0; transition: opacity .15s; }
 .result:hover .source-actions, .source-actions:focus-within, #source:not([hidden]) ~ .source-actions { opacity: 1; }
-.source-actions .hint { flex: 1; font-size: 12px; color: var(--fg-3); }
+.source-actions .hint { flex: 1 0 100%; font-size: 12px; color: var(--fg-3); }
 textarea, input, select { font: inherit; color: var(--fg); background: var(--field); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 12px; padding: 8px 12px; width: 100%; outline: none; user-select: text; transition: box-shadow .15s, background .15s; }
 textarea:focus, input:focus, select:focus { box-shadow: inset 0 0 0 1.5px var(--ink); background: var(--chip-2); }
 select { appearance: none; -webkit-appearance: none;
@@ -190,12 +190,15 @@ button.solid { height: 36px; padding: 0 20px; border-radius: 18px; color: var(--
 button.solid:hover { filter: brightness(1.15); }
 
 /* ---------- 设置 ---------- */
+.settings .ui-language { padding: 6px 0 12px; border-bottom: 1px solid var(--line); }
+.settings .ui-language > span { font-weight: 600; color: var(--fg); }
+.settings label.ui-language small { display: block; margin: 5px 0 0; line-height: 1.45; }
 .settings { overflow-y: auto; padding: 4px 22px 0; }
 .perm-banner { margin: 4px 0 12px; padding: 12px 14px; border-radius: 16px; background: rgba(210,54,27,.09);
   box-shadow: inset 0 0 0 1px rgba(210,54,27,.16); font-size: 12.5px; line-height: 1.65; color: var(--fg-2); }
 .perm-banner-head { display: flex; align-items: center; gap: 8px; color: var(--fg); }
 .perm-banner p { margin: 6px 0 10px; }
-.perm-banner-actions { display: flex; gap: 8px; }
+.perm-banner-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings h3 { font-size: 13px; font-weight: 700; color: var(--fg); margin: 18px 0 8px; }
 .settings h3:first-child { margin-top: 6px; }
 .settings h3 small, .settings label small { font-weight: 400; color: var(--fg-3); margin-left: 6px; }
@@ -224,7 +227,7 @@ button.solid:hover { filter: brightness(1.15); }
 .diag-stats b { color: var(--fg); font-weight: 600; }
 .diag-perm { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 12.5px; color: var(--fg-2); }
 .diag-error { margin-top: 4px; font-size: 12px; color: var(--danger); user-select: text; word-break: break-all; }
-.diag-actions { display: flex; gap: 8px; margin: 8px 0 10px; }
+.diag-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0 10px; }
 
 /* 屏幕录制权限状态标签：引导卡与诊断面板共用 */
 .perm-tag { display: inline-block; padding: 0 8px; border-radius: 8px; font-size: 11.5px; font-weight: 700;
@@ -234,7 +237,7 @@ button.solid:hover { filter: brightness(1.15); }
 
 /* ---------- 遇见本 / 历史 ---------- */
 .lexicon { padding: 4px 16px 12px; min-height: 0; }
-.lex-tabs { display: flex; align-items: center; gap: 6px; padding: 2px 4px 10px; }
+.lex-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 4px 10px; }
 .lex-tabs .spacer { flex: 1; }
 .seg { display: inline-flex; background: var(--chip); border-radius: 16px; padding: 3px; box-shadow: inset 0 0 0 1px var(--rim); }
 .seg button { height: 26px; font-size: 13px; padding: 0 12px; border-radius: 13px; color: var(--fg-2); }
@@ -284,7 +287,7 @@ button.solid:hover { filter: brightness(1.15); }
   background-position: calc(100% - 16px) 55%, calc(100% - 10px) 55%; }
 
 /* ---------- 遇见本 v2：筛选 / 排序 / 数据操作 ---------- */
-.lex-bar { display: flex; align-items: center; gap: 6px; padding: 0 4px 6px; }
+.lex-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 4px 6px; }
 .fpills { display: flex; gap: 4px; flex: 1; min-width: 0; flex-wrap: wrap; }
 .fpill { height: 24px; padding: 0 10px; border-radius: 12px; font-size: 12px; color: var(--fg-2); background: var(--chip); transition: background .12s, color .12s; }
 .fpill:hover { background: var(--chip-2); color: var(--fg); }
@@ -293,7 +296,7 @@ button.solid:hover { filter: brightness(1.15); }
   background-position: calc(100% - 14px) 55%, calc(100% - 8px) 55%; }
 .lex-data { display: flex; gap: 4px; padding: 0 4px 6px; flex-wrap: wrap; }
 .lex-data .ghost { height: 24px; padding: 0 10px; font-size: 12px; }
-.restore-bar { display: flex; align-items: center; gap: 6px; padding: 4px 4px 8px; font-size: 12px; color: var(--fg-2); animation: fadein .2s ease; }
+.restore-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 4px 8px; font-size: 12px; color: var(--fg-2); animation: fadein .2s ease; }
 .restore-bar .ghost { height: 24px; padding: 0 10px; font-size: 12px; }
 
 /* 词条：星标 / 归档 / 标签 / 行内编辑 */
@@ -310,14 +313,14 @@ button.solid:hover { filter: brightness(1.15); }
 .lex-item .edit label { display: block; font-size: 12px; color: var(--fg-3); margin-bottom: 6px; }
 .lex-item .edit label > input, .lex-item .edit label > textarea { margin-top: 3px; font-size: 13px; }
 .lex-item .edit textarea { resize: vertical; }
-.lex-item .edit-actions { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+.lex-item .edit-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
 .lex-item .edit-actions .ghost.warn:hover { color: var(--danger); }
 
 /* ---------- 回响 ---------- */
 .review, .report { padding: 4px 18px 16px; gap: 12px; }
-.rv-top { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-3); padding: 0 4px; }
+.rv-top { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-3); padding: 0 4px; }
 .rv-top b { font-size: 15px; color: var(--fg); }
-.rv-progress { flex: 1; min-width: 0; text-align: left; }
+.rv-progress { flex: 1; min-width: 38px; text-align: left; }
 .rv-pill { padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--fg);
   background: var(--chip); box-shadow: inset 0 0 0 1px var(--rim); white-space: nowrap; }
 .rv-pill:hover { background: var(--chip-2); }
@@ -382,6 +385,10 @@ button.solid:hover { filter: brightness(1.15); }
   button.icon { width: 29px; }
   .pill { padding: 0 14px; }
   .pill kbd { display: none; }
+  .foot-actions { flex: 0 1 auto; min-width: 0; }
+  #profile-quick { flex: 1 1 90px; min-width: 56px; }
+  .settings-actions { flex-wrap: wrap; }
+  .settings-actions button { white-space: nowrap; }
   .result { padding: 6px 16px 10px; }
   footer { padding: 8px 10px 12px 16px; }
   /* 320px 窄窗：五个视图里所有横排都允许换行或收缩，绝不溢出 */

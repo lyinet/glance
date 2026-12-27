@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8" />
+<html lang="en"><head><meta charset="utf-8" />
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; cursor: crosshair; user-select: none;
     font: 13px -apple-system, "PingFang SC", sans-serif; }
@@ -18,6 +18,8 @@
 <body>
 <div id="dim"></div>
 <div id="box"><span id="size"></span></div>
-<div id="hint"><b id="hint-title">框出字幕所在的区域</b><span id="hint-sub">框选字幕区域 · <kbd>Esc</kbd> 取消</span></div>
+<div id="hint"><b id="hint-title" data-i18n="selectArea">Select the subtitle area</b><span id="hint-sub"><span data-i18n="drag">Drag to select ·</span> <kbd>Esc</kbd> <span data-i18n="cancel">Cancel</span></span></div>
+<script src="lib/messages.js"></script>
+<script src="lib/i18n.js"></script>
 <script src="selector.js"></script>
 </body></html>

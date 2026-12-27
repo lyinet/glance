@@ -43,11 +43,11 @@ else
   fail=1
 fi
 
-step "node --test tests/*.test.js"
+step "node --test --test-concurrency=1 tests/*.test.js"
 if ! command -v node >/dev/null 2>&1; then
   echo "node: NOT FOUND（需要 Node.js 来跑前端单测）"
   fail=1
-elif node --test tests/*.test.js; then
+elif node --test --test-concurrency=1 tests/*.test.js; then
   echo "node --test: PASS"
 else
   echo "node --test: FAIL"

@@ -1,10 +1,26 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
+const { msg, followLanguage, errorText } = window.GlanceI18n;
 const $ = (s) => document.querySelector(s);
 const { wordTokens, isKnownWord, clamp, parseNumber, normalizeLensFontSize, normalizeLensOpacity, nextLensOpacity } = window.GlanceHelpers;
 const tr = $('#tr'), src = $('#src'), live = $('#live'), liveText = $('#live-text'), hitsEl = $('#hits');
 
 let current = 0, paused = false, known = new Set();
+let sourceApp = '', hint = null;
+
+function renderLensLabels() {
+  liveText.textContent = paused ? msg('paused')
+    : sourceApp ? msg('listeningApp', { app: sourceApp }) : msg('listening');
+  const button = $('#b-pause');
+  button.title = paused ? msg('resume') : msg('pause');
+  button.setAttribute('aria-label', paused ? msg('resumeLens') : msg('pauseLens'));
+  // Do not overwrite translated subtitles when the interface language changes.
+  if (hint) {
+    tr.textContent = hint.kind === 'listening' ? msg('waiting')
+      : (hint.kind === 'error' ? '⚠︎ ' : '') + errorText(hint.message);
+  }
+}
+followLanguage(renderLensLabels);
 // 持久化偏好：先吃 localStorage 避免启动闪动，再用后端 config 覆盖（跨窗体/重装也一致）
 let size = normalizeLensFontSize(localStorage.getItem('lens-size'));
 let showSrc = localStorage.getItem('lens-src') !== '0';
@@ -67,11 +83,13 @@ const flush = () => { raf = 0; if (pending) { tr.append(pending); pending = ''; 
 listen('lens', ({ payload: e }) => {
   switch (e.kind) {
     case 'listening':
-      liveText.textContent = e.app ? `正在听 ${e.app}` : '正在听字幕';
+      sourceApp = e.app || '';
+      hint = e;
       tr.className = 'tr hint';
-      tr.textContent = '字幕出现后会在这里翻译';
+      renderLensLabels();
       break;
     case 'source':
+      hint = null;
       current = e.id;
       renderSource(e.text);
       tr.classList.add('stale');
@@ -101,12 +119,10 @@ listen('lens', ({ payload: e }) => {
       window.__hitT = setTimeout(() => (hitsEl.textContent = ''), 6000);
       break;
     case 'hint':
-      tr.className = 'tr hint';
-      tr.textContent = e.message;
-      break;
     case 'error':
+      hint = e;
       tr.className = 'tr hint';
-      tr.textContent = '⚠︎ ' + e.message;
+      renderLensLabels();
       break;
   }
 });
@@ -118,7 +134,7 @@ $('#b-pause').onclick = () => {
   invoke('lens_pause', { paused });
   $('#b-pause').textContent = paused ? '▶' : '❚❚';
   live.classList.toggle('paused', paused);
-  liveText.textContent = paused ? '已暂停' : '正在听字幕';
+  renderLensLabels();
 };
 $('#b-src').onclick = () => { showSrc = !showSrc; applyPrefs(); persistPrefs(); };
 $('#b-op').onclick = () => { opacity = nextLensOpacity(opacity); applyPrefs(); persistPrefs(); };

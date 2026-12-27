@@ -4,7 +4,7 @@ const $ = (s) => document.querySelector(s);
 const {
   wordTokens, isKnownWord, sentenceAt, wordRangeIn, cloze: clozeOf,
   ago, todayStr, joinStatus, parseTemperature, escapeHtml, validateSettings,
-  isValidOcrLanguage, normalizeTargetLang,
+  isValidOcrLanguage, normalizeOcrLanguages, normalizeTargetLang,
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
@@ -49,7 +49,24 @@ let needsSetup = false;   // 接口还没配好（无 Key 且非本机端点）�
 let captureHotkey = 'CommandOrControl+Shift+1'; // 当前生效的框选快捷键（引导卡片要显示）
 let screenPerm = null;    // 屏幕录制权限：null=还没查 true/false=已授权与否
 
-const MODE_LABEL = { translate: '翻译', dict: '词典', explain: '讲讲' };
+const i18n = window.GlanceI18n;
+const { msg, errorText } = i18n;
+const modeLabel = (id) => msg(id === 'subtitle' ? 'lens' : id === 'dict' || id === 'explain' ? id : 'translate');
+const busyLabel = (id) => msg(id === 'dict' ? 'lookingUp' : id === 'explain' ? 'explaining' : 'translating');
+const ocrLabel = () => ocrMs ? msg('ocrTime', { time: ocrMs + ' ms' }) : null;
+
+// A language change can happen while the result is still on screen.
+let statusLabel = () => '';
+let lastError = '';
+let collectedCount = null;
+function setStatus(label) {
+  statusLabel = label;
+  el.status.textContent = label();
+}
+function renderCollected() {
+  el.collected.textContent = collectedCount == null
+    ? msg('collected') : msg('encounter', { count: collectedCount });
+}
 
 // 安全 DOM 构造：替代 innerHTML，所有文本走 textContent，杜绝注入面
 function elem(tag, cls, text) {
@@ -87,9 +104,9 @@ function setSource(text, app) {
 function setMode(m) {
   mode = m;
   el.chip.hidden = false;
-  el.chip.textContent = MODE_LABEL[m] || '翻译';
+  el.chip.textContent = modeLabel(m);
   el.chip.classList.toggle('dict', m !== 'translate');
-  el.mode.textContent = m === 'dict' ? '切换为整句翻译' : '切换为词典';
+  el.mode.textContent = m === 'dict' ? msg('toSentence') : msg('toDictionary');
   el.tr.classList.toggle('explain', m === 'explain');
 }
 
@@ -115,13 +132,14 @@ function flush() {
   pending = '';
 }
 
-function showError(msg) {
+function showError(error) {
+  lastError = String(error);
   el.skeleton.hidden = true;
   el.tr.classList.remove('streaming');
   el.err.hidden = false;
-  el.err.textContent = msg;
-  $('#error-perm-actions').hidden = !String(msg).includes('屏幕录制');
-  el.status.textContent = '';
+  el.err.textContent = errorText(lastError);
+  $('#error-perm-actions').hidden = !lastError.includes('屏幕录制');
+  setStatus(() => '');
 }
 
 let lastHits = null;
@@ -134,13 +152,13 @@ function renderHits(hits) {
     const c = document.createElement('span');
     c.className = 'hit' + (h.encounters >= 3 ? ' hot' : '');
     c.style.animationDelay = i * 50 + 'ms';
-    c.title = `第 ${h.encounters} 次遇见`;
+    c.title = msg('encounter', { count: h.encounters });
     c.append(
       elem('b', '', h.word),
       elem('small', '', h.gloss),
       elem('span', 'n', h.encounters),
     );
-    if (h.echoed) { c.classList.add('echoed'); c.title += ' · 顺便复习了一次'; }
+    if (h.echoed) { c.classList.add('echoed'); c.title += ' · ' + msg('echoed'); }
     c.onclick = () => lookupWord(h.word, sentenceAt(sourceText, sourceText.toLowerCase().indexOf(h.word)));
     chips.append(c);
   });
@@ -158,7 +176,7 @@ listen('glance', ({ payload: e }) => {
       resetResult();
       el.skeleton.hidden = false;
       setSource('', '');
-      el.status.textContent = '正在识别…';
+      setStatus(() => msg('recognizing'));
       break;
     case 'source':
       current = e.id;
@@ -170,7 +188,7 @@ listen('glance', ({ payload: e }) => {
       setSource(e.text, e.app);
       setMode(e.mode);
       el.skeleton.hidden = false;
-      el.status.textContent = joinStatus(ocrMs ? `识别 ${ocrMs} ms` : null, '翻译中…');
+      setStatus(() => joinStatus(ocrLabel(), busyLabel(mode)));
       break;
     case 'hits':
       if (e.id === current) renderHits(e.hits);
@@ -178,12 +196,8 @@ listen('glance', ({ payload: e }) => {
     case 'collected':
       if (e.id !== current) return;
       known.add(e.word); renderSource();
-      el.collected.textContent = '';
-      if (e.isNew) {
-        el.collected.textContent = '已收进遇见本';
-      } else {
-        el.collected.append('第 ', elem('b', '', e.encounters), ' 次遇见');
-      }
+      collectedCount = e.isNew ? null : e.encounters;
+      renderCollected();
       el.collected.classList.toggle('hot', !e.isNew && e.encounters >= 3);
       el.collected.hidden = false;
       break;
@@ -201,10 +215,7 @@ listen('glance', ({ payload: e }) => {
       if (e.cached) el.tr.classList.add('fade');
       el.copy.disabled = !el.tr.textContent.trim();
       el.explain.disabled = mode === 'explain' || !sourceText.trim();
-      el.status.textContent = joinStatus(
-        ocrMs ? `识别 ${ocrMs} ms` : null,
-        e.cached ? '缓存命中' : `${MODE_LABEL[mode]} ${e.ms} ms`,
-      );
+      setStatus(() => joinStatus(ocrLabel(), e.cached ? msg('cached') : modeLabel(mode) + ' ' + e.ms + ' ms'));
       el.status.title = [profileName, model].filter(Boolean).join(' · ');
       break;
     case 'error':
@@ -227,7 +238,7 @@ async function request(text, forceMode, context) {
   ocrMs = 0;
   if (forceMode) setMode(forceMode);
   el.skeleton.hidden = false;
-  el.status.textContent = `${MODE_LABEL[forceMode || mode]}中…`;
+  setStatus(() => busyLabel(forceMode || mode));
   current = await invoke('retranslate', { text, mode: forceMode ?? mode, context: context ?? null });
 }
 
@@ -260,27 +271,27 @@ el.back.onclick = () => {
   el.tr.textContent = b.tr; el.tr.classList.add('fade');
   if (b.hits) renderHits(b.hits); // 重新绑定点击（innerHTML 会丢掉事件）
   el.copy.disabled = !b.tr.trim(); el.explain.disabled = false;
-  el.status.textContent = '';
+  setStatus(() => '');
 };
 
 function copyText(text, btn) {
   if (!text) return;
   const label = btn?.querySelector('span');
-  const old = label?.textContent;
+  const restoreLabel = () => { if (label) label.textContent = msg(label.dataset.i18n); };
   invoke('copy', { text }).then(() => {
     if (!btn) return;
     btn.classList.add('done');
-    if (label) label.textContent = '已复制';
-    setTimeout(() => { btn.classList.remove('done'); if (label) label.textContent = old; }, 1200);
+    if (label) label.textContent = msg('copied');
+    setTimeout(() => { btn.classList.remove('done'); restoreLabel(); }, 1200);
   }).catch(() => {
-    if (label) label.textContent = '复制失败';
-    setTimeout(() => { if (label) label.textContent = old; }, 1200);
+    if (label) label.textContent = msg('copyFailed');
+    setTimeout(() => { restoreLabel(); }, 1200);
   });
 }
 
 function toggleEdit(on = el.src.hidden) {
   el.src.hidden = !on; el.srcView.hidden = on; el.retr.hidden = !on;
-  el.edit.textContent = on ? '完成' : '编辑';
+  el.edit.textContent = on ? msg('done') : msg('edit');
   if (on) el.src.focus(); else setSource(el.src.value);
 }
 
@@ -288,8 +299,8 @@ function toggleEdit(on = el.src.hidden) {
 let speaking = false;
 function syncSpeakBtn() {
   el.speak.classList.toggle('on', speaking);
-  el.speak.textContent = speaking ? '停止' : '朗读';
-  el.speak.setAttribute('aria-label', speaking ? '停止朗读' : '朗读原文');
+  el.speak.textContent = speaking ? msg('stop') : msg('speak');
+  el.speak.setAttribute('aria-label', speaking ? msg('stopReading') : msg('speakLabel'));
 }
 function stopSpeaking() {
   if (window.speechSynthesis) window.speechSynthesis.cancel();
@@ -298,12 +309,12 @@ function stopSpeaking() {
 }
 function speakSource() {
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-    el.status.textContent = '这台设备不支持朗读';
+    setStatus(() => msg('noSpeech'));
     return;
   }
   if (speaking) { stopSpeaking(); return; }
   const text = (el.src.hidden ? sourceText : el.src.value).trim();
-  if (!text) { el.status.textContent = '没有可朗读的原文'; return; }
+  if (!text) { setStatus(() => msg('noSource')); return; }
   const u = new SpeechSynthesisUtterance(text);
   u.lang = guessSpeechLang(text);
   const off = () => { speaking = false; syncSpeakBtn(); };
@@ -333,7 +344,7 @@ el.collect.onclick = async () => {
     word = sourceText.trim();
   }
   if (!word) {
-    el.status.textContent = '先在原文里划出要收的词，或查一个单词/短语再收';
+    setStatus(() => msg('selectWord'));
     return;
   }
   try {
@@ -345,11 +356,12 @@ el.collect.onclick = async () => {
     });
     known.add(e.word);
     renderSource();
-    el.collected.textContent = '已加入遇见本';
+    collectedCount = null;
+    renderCollected();
     el.collected.classList.remove('hot');
     el.collected.hidden = false;
   } catch (err) {
-    el.status.textContent = String(err);
+    setStatus(() => errorText(err));
   }
 };
 
@@ -362,7 +374,7 @@ function renderProfileQuick() {
   for (const p of profiles) {
     const o = document.createElement('option');
     o.value = p.id;
-    o.textContent = p.name || p.id;
+    o.textContent = profileLabel(p);
     el.profileQuick.append(o);
   }
   el.profileQuick.value = activeProfileId;
@@ -374,12 +386,12 @@ el.profileQuick.onchange = async () => {
     const cfg = await invoke('switch_profile', { id });
     syncProfilesFromConfig(cfg);
     model = cfg.model;
-    el.status.textContent = `已切换「${profileName}」`;
+    setStatus(() => msg('switched', { name: profileName }));
     el.status.title = [profileName, model].filter(Boolean).join(' · ');
     // 一键重译：切换方案后当前原文立刻用新方案再翻一遍
     if (sourceText.trim()) retranslate();
   } catch (err) {
-    el.status.textContent = String(err);
+    setStatus(() => errorText(err));
     el.profileQuick.value = activeProfileId;
   }
 };
@@ -398,10 +410,14 @@ el.retr.onclick = () => { toggleEdit(false); retranslate(); };
 el.edit.onclick = () => toggleEdit();
 el.mode.onclick = () => retranslate(mode === 'dict' ? 'translate' : 'dict');
 
+function renderPin() {
+  el.pin.classList.toggle('on', pinned);
+  el.pin.title = pinned ? msg('unpinTip') : msg('pinTip');
+  el.pin.setAttribute('aria-label', pinned ? msg('unpinWindow') : msg('pin'));
+}
 function togglePin() {
   pinned = !pinned;
-  el.pin.classList.toggle('on', pinned);
-  el.pin.title = pinned ? '取消钉住 ⌘P' : '钉住窗口 ⌘P';
+  renderPin();
   invoke('set_pinned', { pinned });
 }
 
@@ -545,8 +561,8 @@ for (const b of [$('#onb-perm-reveal'), $('#btn-top-reveal-app'), $('#btn-reveal
   b.onclick = revealApp;
 }
 $('#btn-open-perm').onclick = async () => {
-  try { await openPermSettings(); say('已打开系统设置，授权后请重启 Glance', 'ok'); }
-  catch (err) { say(String(err), 'err'); }
+  try { await openPermSettings(); say(msg('permOpened'), 'ok'); }
+  catch (err) { say(errorText(err), 'err'); }
 };
 $('#onb-settings').onclick = () => openSettings();
 
@@ -589,7 +605,7 @@ function rebuildTagFilter() {
   const tags = lexiconAllTags(lexEntries);
   el.lexTag.hidden = !tags.length;
   el.lexTag.textContent = '';
-  el.lexTag.append(new Option('全部标签', ''));
+  el.lexTag.append(new Option(msg('allTags'), ''));
   for (const t of tags) el.lexTag.append(new Option(`#${t}`, t));
   el.lexTag.value = tags.includes(lexTag) ? lexTag : '';
   if (!tags.includes(lexTag)) lexTag = '';
@@ -605,15 +621,15 @@ document.querySelectorAll('#hist-filters .fpill').forEach((b) => (b.onclick = ()
 // 「清空未固定历史」两段确认：第一次点变「确认清空？」，4 秒不点就恢复原样
 function disarmHistClear() {
   if (histClearTimer) { clearTimeout(histClearTimer); histClearTimer = 0; }
-  el.histClear.textContent = '清空未固定历史';
+  el.histClear.textContent = msg('clear');
   el.histClear.classList.remove('arm');
-  el.histClear.setAttribute('aria-label', '清空未固定的历史记录');
+  el.histClear.setAttribute('aria-label', msg('clearTip'));
 }
 el.histClear.onclick = async () => {
   if (!histClearTimer) {
-    el.histClear.textContent = '确认清空？';
+    el.histClear.textContent = msg('confirmClear');
     el.histClear.classList.add('arm');
-    el.histClear.setAttribute('aria-label', '确认清空未固定的历史记录');
+    el.histClear.setAttribute('aria-label', msg('confirmClearLabel'));
     histClearTimer = setTimeout(disarmHistClear, 4000);
     return;
   }
@@ -622,44 +638,45 @@ el.histClear.onclick = async () => {
     const removed = await invoke('history_clear', { keepPinned: true });
     histEntries = await invoke('history_list');
     renderHistory();
-    el.lexStats.textContent = `已清空 ${removed} 条未固定记录`;
-  } catch (err) { el.lexStats.textContent = String(err); }
+    el.lexStats.textContent = msg('cleared', { count: removed });
+  } catch (err) { el.lexStats.textContent = errorText(err); }
 };
 
 function renderHistory() {
   const list = filterHistory(histEntries, { query: el.lexSearch.value, filter: histFilter });
   el.lexEmpty.hidden = true;
   el.lexList.textContent = '';
-  if (!histEntries.length) { el.lexStats.textContent = '还没有翻译记录'; return; }
+  if (!histEntries.length) { el.lexStats.textContent = msg('noHistory'); return; }
   const pinnedN = histEntries.filter((h) => h.pinned).length;
-  el.lexStats.textContent = `最近 ${histEntries.length} 条 · 只保存在本机` + (pinnedN ? ` · ${pinnedN} 条固定` : '');
-  if (!list.length) { el.lexStats.textContent = '没有匹配的记录'; return; }
+  el.lexStats.textContent = joinStatus(msg('historyStats', { count: histEntries.length }),
+    pinnedN ? msg('pinnedCount', { count: pinnedN }) : null);
+  if (!list.length) { el.lexStats.textContent = msg('noMatches'); return; }
   for (const h of list) {
     const item = document.createElement('div');
     item.className = 'lex-item hist-item' + (h.pinned ? ' pinned' : '');
     item.tabIndex = 0; // ↑↓ 键盘导航可落焦
     const meta = elem('div', 'meta');
-    const metaTxt = elem('span', 'txt', joinStatus(MODE_LABEL[h.mode] || h.mode, h.app, ago(h.ts)));
+    const metaTxt = elem('span', 'txt', joinStatus(modeLabel(h.mode), h.app, ago(h.ts)));
     const acts = elem('span', 'h-acts');
-    const pinBtn = elem('button', 'h-act', h.pinned ? '取消固定' : '固定');
-    pinBtn.setAttribute('aria-label', h.pinned ? '取消固定这条记录' : '固定这条记录');
+    const pinBtn = elem('button', 'h-act', h.pinned ? msg('unpin') : msg('pinEntry'));
+    pinBtn.setAttribute('aria-label', h.pinned ? msg('unpinRecord') : msg('pinRecord'));
     pinBtn.onclick = async (ev) => {
       ev.stopPropagation();
       try {
         h.pinned = await invoke('history_toggle_pin', { id: h.id });
         histEntries = await invoke('history_list'); // 固定后顺序可能变化
         renderHistory();
-      } catch (err) { el.lexStats.textContent = String(err); }
+      } catch (err) { el.lexStats.textContent = errorText(err); }
     };
-    const delBtn = elem('button', 'h-act', '删除');
-    delBtn.setAttribute('aria-label', '删除这条记录');
+    const delBtn = elem('button', 'h-act', msg('delete'));
+    delBtn.setAttribute('aria-label', msg('deleteRecord'));
     delBtn.onclick = async (ev) => {
       ev.stopPropagation();
       try {
         await invoke('history_delete', { id: h.id });
         histEntries = histEntries.filter((x) => x.id !== h.id);
         renderHistory();
-      } catch (err) { el.lexStats.textContent = String(err); }
+      } catch (err) { el.lexStats.textContent = errorText(err); }
     };
     acts.append(pinBtn, delBtn);
     meta.append(metaTxt, acts);
@@ -670,7 +687,7 @@ function renderHistory() {
     );
     item.onclick = () => item.classList.toggle('open');
     item.ondblclick = () => { showView('main'); resetResult(); setSource(h.source, h.app); setMode(h.mode === 'subtitle' ? 'translate' : h.mode);
-      el.tr.textContent = h.result; el.copy.disabled = false; el.explain.disabled = false; el.status.textContent = ago(h.ts); };
+      el.tr.textContent = h.result; el.copy.disabled = false; el.explain.disabled = false; setStatus(() => ago(h.ts)); };
     el.lexList.append(item);
   }
 }
@@ -709,12 +726,11 @@ function renderLexicon() {
   const week = lexEntries.filter((e) => e.last_seen >= weekAgo).length;
   el.lexStats.textContent = '';
   if (total) {
-    const seg = (num, label) => el.lexStats.append(elem('b', '', num), label);
-    seg(total, ' 个词 · 本周遇见 ');
-    seg(week, ' 个 · ');
-    seg(friends, ' 个老朋友（遇见 ≥3 次）');
-    if (starred) { el.lexStats.append(' · '); seg(starred, ' 星标'); }
-    if (archived) { el.lexStats.append(' · '); seg(archived, ' 已归档'); }
+    el.lexStats.textContent = joinStatus(
+      msg('bookStats', { total, week, friends }),
+      starred ? msg('starredCount', { count: starred }) : null,
+      archived ? msg('archivedCount', { count: archived }) : null,
+    );
   }
   el.lexEmpty.hidden = total > 0;
   el.lexList.textContent = '';
@@ -731,27 +747,27 @@ function renderLexicon() {
       const glossLabel = document.createElement('label');
       const eGloss = elem('input', 'e-gloss');
       eGloss.maxLength = 60; eGloss.spellcheck = false;
-      glossLabel.append('释义', eGloss);
+      glossLabel.append(msg('gloss'), eGloss);
       const noteLabel = document.createElement('label');
       const eNote = document.createElement('textarea');
-      eNote.className = 'e-note'; eNote.rows = 2; eNote.maxLength = 500; eNote.placeholder = '你的助记、联想……';
-      noteLabel.append('笔记', eNote);
+      eNote.className = 'e-note'; eNote.rows = 2; eNote.maxLength = 500; eNote.placeholder = msg('noteHint');
+      noteLabel.append(msg('note'), eNote);
       const tagsLabel = document.createElement('label');
       const eTags = elem('input', 'e-tags');
-      eTags.placeholder = '逗号分隔，最多 10 个'; eTags.spellcheck = false;
-      tagsLabel.append('标签', eTags);
+      eTags.placeholder = msg('tagsHint'); eTags.spellcheck = false;
+      tagsLabel.append(msg('tags'), eTags);
       const actions = elem('div', 'edit-actions');
       actions.append(
-        elem('button', 'e-star ghost', '星标'),
-        elem('button', 'e-arch ghost', '归档'),
-        elem('button', 'e-del ghost', '删除'),
+        elem('button', 'e-star ghost', msg('star')),
+        elem('button', 'e-arch ghost', msg('archive')),
+        elem('button', 'e-del ghost', msg('delete')),
         elem('span', 'spacer'),
-        elem('button', 'e-save ghost primary', '保存'),
+        elem('button', 'e-save ghost primary', msg('save')),
       );
       edit.append(glossLabel, noteLabel, tagsLabel, actions);
       const del = elem('button', 'del', '✕');
-      del.title = '移出遇见本';
-      del.setAttribute('aria-label', `把 ${e.word} 移出遇见本`);
+      del.title = msg('remove');
+      del.setAttribute('aria-label', msg('removeWord', { word: e.word }));
       item.append(row1, elem('div', 'tagrow'), elem('div', 'ctx'), elem('div', 'def'), elem('div', 'sightings'), edit, del);
     }
     const starEl = item.querySelector('.star');
@@ -759,8 +775,8 @@ function renderLexicon() {
       starEl.textContent = e.starred ? '★' : '';
       starEl.classList.toggle('on', !!e.starred);
       item.classList.toggle('archived', !!e.archived);
-      item.querySelector('.e-star').textContent = e.starred ? '取消星标' : '星标';
-      item.querySelector('.e-arch').textContent = e.archived ? '取消归档' : '归档';
+      item.querySelector('.e-star').textContent = e.starred ? msg('unstar') : msg('star');
+      item.querySelector('.e-arch').textContent = e.archived ? msg('unarchive') : msg('archive');
       item.querySelector('.e-arch').classList.toggle('warn', !e.archived);
     };
     item.querySelector('.word').textContent = e.word;
@@ -770,22 +786,22 @@ function renderLexicon() {
       const chip = document.createElement('span');
       chip.className = 'tagchip';
       chip.textContent = `#${t}`;
-      chip.title = '点一下按这个标签筛选';
+      chip.title = msg('filterBy');
       chip.onclick = (ev) => { ev.stopPropagation(); lexTag = t; rebuildTagFilter(); renderLexicon(); };
       tagrow.append(chip);
     }
     if (e.archived) {
       const chip = document.createElement('span');
       chip.className = 'tagchip arch';
-      chip.textContent = '已归档';
+      chip.textContent = msg('archived');
       tagrow.append(chip);
     }
     const c = item.querySelector('.count');
-    c.textContent = `遇见 ${e.encounters} 次 · ${ago(e.last_seen)}`;
+    c.textContent = msg('seen', { count: e.encounters, when: ago(e.last_seen) });
     if (e.encounters >= 3) c.classList.add('hot');
     const st = document.createElement('span');
     st.className = 'stage';
-    st.title = e.stage >= 8 ? '已掌握' : `回响进度 ${e.stage}/8`;
+    st.title = e.stage >= 8 ? msg('mastered') : msg('stage', { stage: e.stage });
     for (let i = 0; i < 8; i++) { const d = document.createElement('i'); if (i < e.stage) d.className = 'on'; st.append(d); }
     item.querySelector('.word').after(st);
     const last = e.sightings.at(-1);
@@ -808,11 +824,11 @@ function renderLexicon() {
     syncFlags();
     item.querySelector('.e-star').onclick = async () => {
       try { Object.assign(e, await invoke('lexicon_toggle_star', { word: e.word })); syncFlags(); }
-      catch (err) { el.lexStats.textContent = String(err); }
+      catch (err) { el.lexStats.textContent = errorText(err); }
     };
     item.querySelector('.e-arch').onclick = async () => {
       try { Object.assign(e, await invoke('lexicon_toggle_archive', { word: e.word })); syncFlags(); }
-      catch (err) { el.lexStats.textContent = String(err); }
+      catch (err) { el.lexStats.textContent = errorText(err); }
     };
     item.querySelector('.e-del').onclick = () => deleteEntry(e.word);
     item.querySelector('.e-save').onclick = async () => {
@@ -828,7 +844,7 @@ function renderLexicon() {
         Object.assign(e, u);
         lexReopen = e.word;
         renderLexicon();
-      } catch (err) { el.lexStats.textContent = String(err); }
+      } catch (err) { el.lexStats.textContent = errorText(err); }
     };
     item.onclick = (ev) => {
       if (!ev.target.closest('.del, .edit') && !window.getSelection()?.toString()) item.classList.toggle('open');
@@ -855,9 +871,8 @@ function setDue(n) {
   b.hidden = !n; b.textContent = n > 99 ? '99+' : String(n);
   const banner = $('#due-banner');
   banner.hidden = !n;
-  banner.textContent = '';
-  banner.append(elem('b', '', n), ` 个词在等你回响 · 约 ${Math.max(1, Math.round(n * 0.15))} 分钟`);
-  $('#lex-review').textContent = n ? `回响 ${n}` : '回响';
+  banner.textContent = msg('dueBanner', { count: n, minutes: Math.max(1, Math.round(n * 0.15)) });
+  $('#lex-review').textContent = n ? msg('echo') + ' ' + n : msg('echo');
 }
 $('#due-banner').onclick = () => openReview();
 $('#lex-review').onclick = () => openReview();
@@ -880,12 +895,15 @@ async function openReview() {
 }
 
 // 顶栏：进度文本 + 进度条 + 今日目标/连续天数胶囊
+function reviewStats() {
+  return msg('reviewStats', { done: rvEcho.today_reviewed, goal: rvEcho.daily_goal, streak: rvEcho.current_streak });
+}
 function renderRvTop() {
   const n = rvQueue.length;
   $('#rv-progress').textContent = n ? `${Math.min(rvIndex + 1, n)} / ${n}` : '';
   const pct = n ? Math.round(rvIndex * 100 / n) : 0;
   $('#rv-bar').firstElementChild.style.width = `${rvIndex >= n && n ? 100 : pct}%`;
-  $('#rv-stats').textContent = `今日 ${rvEcho.today_reviewed}/${rvEcho.daily_goal} · 连续 ${rvEcho.current_streak} 天`;
+  $('#rv-stats').textContent = reviewStats();
 }
 
 // 只重画题干：翻页遇见记录时不动答案区（揭晓后换句也保持揭晓状态）
@@ -900,9 +918,9 @@ function renderPrompt() {
     mean.textContent = rvCur.gloss || rvCur.definition.split('\n').slice(1).join(' ').slice(0, 90) || rvCur.word;
     const hint = document.createElement('span');
     hint.className = 'hint';
-    hint.textContent = '这是哪个词？';
+    hint.textContent = msg('whichWord');
     prompt.append(mean, hint);
-    $('#rv-where').textContent = `${ago(rvCur.added)}查过 · 共遇见 ${rvCur.encounters} 次`;
+    $('#rv-where').textContent = msg('lookedUp', { when: ago(rvCur.added), count: rvCur.encounters });
     nav.hidden = true;
     return;
   }
@@ -914,15 +932,15 @@ function renderPrompt() {
     blank.textContent = parts[1];
     const hint = document.createElement('span');
     hint.className = 'hint';
-    hint.textContent = `提示：${rvCur.gloss || '想想这里是哪个词'}`;
+    hint.textContent = msg('hint', { text: rvCur.gloss || msg('missingWord') });
     prompt.append(parts[0], blank, parts[2], hint);
-    $('#rv-where').textContent = `你${ago(s.ts)}在 ${s.app || '屏幕上'} 遇见过这句话 · 共遇见 ${rvCur.encounters} 次`;
+    $('#rv-where').textContent = msg('sighting', { when: ago(s.ts), app: s.app || msg('onScreen'), count: rvCur.encounters });
     nav.hidden = rvSights.length < 2;
     $('#rv-pos').textContent = `${rvSightIdx + 1}/${rvSights.length}`;
   } else {
     // 没有可挖空的句子：看词想意思
-    prompt.append(elem('b', '', rvCur.word), elem('span', 'hint', '它是什么意思？'));
-    $('#rv-where').textContent = `${ago(rvCur.added)}查过 · 共遇见 ${rvCur.encounters} 次`;
+    prompt.append(elem('b', '', rvCur.word), elem('span', 'hint', msg('meaning')));
+    $('#rv-where').textContent = msg('lookedUp', { when: ago(rvCur.added), count: rvCur.encounters });
     nav.hidden = true;
   }
 }
@@ -943,19 +961,19 @@ function nextCard() {
       big.append(String(pct), elem('small', '', '%'));
       const sub = elem('p', 'sub');
       sub.append(
-        `记得 ${rvStats.ok} 个 · 再练 ${rvStats.miss} 个`,
+        msg('reviewTotals', { ok: rvStats.ok, miss: rvStats.miss }),
         document.createElement('br'),
-        `今日 ${rvEcho.today_reviewed}/${rvEcho.daily_goal} · 连续 ${rvEcho.current_streak} 天`,
+        reviewStats(),
       );
-      done.append(big, elem('p', '', '这一轮回响完成'), sub);
+      done.append(big, elem('p', '', msg('reviewDone')), sub);
     } else {
       const sub = elem('p', 'sub');
       sub.append(
-        '新词先等 1 天再回来，之后按「忘了 / 模糊 / 记得 / 很简单」排下次见面。',
+        msg('reviewSchedule'),
         document.createElement('br'),
-        '在屏幕上真实遇见它们，也算一次复习。',
+        msg('reviewReal'),
       );
-      done.append(elem('p', 'big', '0'), elem('p', '', '现在没有要回响的词'), sub);
+      done.append(elem('p', 'big', '0'), elem('p', '', msg('nothingDue')), sub);
     }
     return;
   }
@@ -1071,27 +1089,27 @@ function buildReport(w, themeName) {
   const glow = (cx, cy, r, col) => { const rg = x.createRadialGradient(cx, cy, 0, cx, cy, r); rg.addColorStop(0, col); rg.addColorStop(1, 'transparent'); x.fillStyle = rg; x.fillRect(0, 0, W, H); };
   glow(920, 140, 560, t.glow[0]); glow(100, 1320, 620, t.glow[1]);
 
-  x.fillStyle = t.sub; x.font = font(500, 30); x.fillText(`遇见周报 · ${today()}`, 90, 140);
-  x.fillStyle = t.fg; x.font = font(700, 76); x.fillText('这周我在屏幕上', 90, 258);
+  x.fillStyle = t.sub; x.font = font(500, 30); x.fillText(msg('report') + ' · ' + today(), 90, 140);
+  x.fillStyle = t.fg; x.font = font(700, 76); x.fillText(msg('weekTitle'), 90, 258, 900);
   const tg = x.createLinearGradient(90, 0, 990, 0); tg.addColorStop(0, t.grad[0]); tg.addColorStop(1, t.grad[1]);
-  x.fillStyle = tg; x.fillText(`遇见了 ${w.week_words} 个英文词`, 90, 356);
+  x.fillStyle = tg; x.fillText(msg('weekWords', { count: w.week_words }), 90, 356, 900);
 
   // 连续天数徽章
   x.font = font(700, 30);
-  const streakTxt = `连续 ${w.current_streak} 天 · 最长 ${w.best_streak} 天`;
+  const streakTxt = msg('streak', { current: w.current_streak, best: w.best_streak });
   const sw = x.measureText(streakTxt).width;
   x.fillStyle = t.badgeBg;
   x.beginPath(); x.roundRect(90, 392, sw + 64, 50, 25); x.fill();
   x.fillStyle = t.accent; x.fillText(streakTxt, 122, 426);
 
   x.fillStyle = t.sub; x.font = font(400, 32);
-  x.fillText(`重逢 ${w.reunions} 次 · 新认识 ${w.fresh} 个 · 复习 ${w.reviews_week} 次`, 90, 494);
+  x.fillText(msg('weekStats', { seen: w.reunions, fresh: w.fresh, reviews: w.reviews_week }), 90, 494, 900);
   const apps = (w.top_apps || []).map((a) => a.app);
-  if (apps.length) x.fillText(`大多在 ${apps.join('、')} 里`, 90, 538);
+  if (apps.length) x.fillText(msg('weekApps', { apps: apps.join(i18n.locale === 'en' ? ', ' : '、') }), 90, 538, 900);
 
   // 掌握分布条：已掌握 / 学习中 / 新遇见
   let y = 592;
-  x.font = font(600, 30); x.fillStyle = t.faint; x.fillText('掌握情况', 90, y); y += 18;
+  x.font = font(600, 30); x.fillStyle = t.faint; x.fillText(msg('mastery'), 90, y); y += 18;
   const total = Math.max(1, (w.mastered || 0) + (w.learning || 0) + (w.new || 0));
   const seg = [[w.mastered, t.mastered], [w.learning, t.learning], [w.new, t.fresh]];
   x.save();
@@ -1104,7 +1122,11 @@ function buildReport(w, themeName) {
   x.restore();
   y += 50;
   x.font = font(500, 26);
-  const legend = [[`已掌握 ${w.mastered}`, t.mastered], [`学习中 ${w.learning}`, t.learning], [`新遇见 ${w.new}`, t.fresh]];
+  const legend = [
+    [msg('mastered') + ' ' + w.mastered, t.mastered],
+    [msg('learning') + ' ' + w.learning, t.learning],
+    [msg('fresh') + ' ' + w.new, t.fresh],
+  ];
   let lx = 90;
   for (const [txt, col] of legend) {
     x.fillStyle = col; x.beginPath(); x.roundRect(lx, y - 18, 16, 16, 8); x.fill();
@@ -1113,7 +1135,7 @@ function buildReport(w, themeName) {
   }
 
   y += 76;
-  x.font = font(600, 30); x.fillStyle = t.faint; x.fillText('本周最常遇见', 90, y); y += 34;
+  x.font = font(600, 30); x.fillStyle = t.faint; x.fillText(msg('mostSeen'), 90, y); y += 34;
   for (const e of (w.top_words || [])) {
     x.fillStyle = t.card; x.beginPath(); x.roundRect(70, y, 940, 112, 24); x.fill();
     x.fillStyle = t.fg; x.font = font(700, 42); x.fillText(e.word, 106, y + 52);
@@ -1128,13 +1150,13 @@ function buildReport(w, themeName) {
     y += 128;
   }
   if (!(w.top_words || []).length) {
-    x.font = font(400, 34); x.fillStyle = t.sub; x.fillText('这周还没有遇见生词，去读点英文吧', 90, y + 60);
+    x.font = font(400, 34); x.fillStyle = t.sub; x.fillText(msg('emptyWeek'), 90, y + 60, 900);
   }
 
   x.fillStyle = themeName === 'light' ? 'rgba(16,17,20,.85)' : 'rgba(255,255,255,.85)';
-  x.font = font(700, 34); x.fillText('Glance 瞥译', 90, H - 110);
+  x.font = font(700, 34); x.fillText(msg('signature'), 90, H - 110);
   x.fillStyle = t.faint; x.font = font(400, 26);
-  x.fillText('看懂此刻，记住遇见 · 单词是在真实生活里重逢记住的', 90, H - 66);
+  x.fillText(msg('motto'), 90, H - 66);
   return c.toDataURL('image/png');
 }
 function renderReport() {
@@ -1144,7 +1166,7 @@ function renderReport() {
 }
 $('#lex-report').onclick = async () => {
   try { weeklyData = await invoke('weekly_stats'); }
-  catch (err) { sayLex(`生成周报失败：${err}`); return; }
+  catch (err) { sayLex(msg('reportFailed', { error: errorText(err) })); return; }
   renderReport();
   $('#report-msg').textContent = '';
   showView('report');
@@ -1152,30 +1174,28 @@ $('#lex-report').onclick = async () => {
 // 浅色 / 深色：立即重绘画布，保存/复制的就是当前配色
 $('#report-theme').onclick = () => {
   reportTheme = reportTheme === 'dark' ? 'light' : 'dark';
-  $('#report-theme').textContent = reportTheme === 'dark' ? '浅色' : '深色';
+  $('#report-theme').textContent = reportTheme === 'dark' ? msg('light') : msg('dark');
   renderReport();
 };
 $('#report-back').onclick = () => openLexicon();
 $('#report-save').onclick = async () => {
   try {
     const r = await invoke('save_report', { pngBase64: reportData, date: today() });
-    $('#report-msg').textContent = r.copied
-      ? `已保存到 ${r.path}，图片也已复制，可以直接粘贴发出去`
-      : `已保存到 ${r.path}，但复制到剪贴板失败了，可以在 Finder 里手动复制`;
-  } catch (err) { $('#report-msg').textContent = String(err); }
+    $('#report-msg').textContent = msg(r.copied ? 'imageSaved' : 'imageNotCopied', { path: r.path });
+  } catch (err) { $('#report-msg').textContent = errorText(err); }
 };
 const sayLex = (msg) => { el.lexStats.textContent = msg; };
 $('#lex-export').onclick = async () => {
-  try { sayLex(`已导出到 ${await invoke('lexicon_export')}`); }
-  catch (err) { sayLex(String(err)); }
+  try { sayLex(msg('exported', { path: await invoke('lexicon_export') })); }
+  catch (err) { sayLex(errorText(err)); }
 };
 $('#lex-export-tsv').onclick = async () => {
-  try { sayLex(`已导出到 ${await invoke('lexicon_export_tsv')}`); }
-  catch (err) { sayLex(String(err)); }
+  try { sayLex(msg('exported', { path: await invoke('lexicon_export_tsv') })); }
+  catch (err) { sayLex(errorText(err)); }
 };
 $('#lex-backup').onclick = async () => {
-  try { sayLex(`备份已保存到 ${await invoke('export_backup')}`); }
-  catch (err) { sayLex(String(err)); }
+  try { sayLex(msg('backupSaved', { path: await invoke('export_backup') })); }
+  catch (err) { sayLex(errorText(err)); }
 };
 // 恢复备份：隐藏 file input 选 JSON → 合并/覆盖二选一 → 导入
 $('#lex-restore').onclick = () => el.restoreFile.click();
@@ -1187,7 +1207,7 @@ el.restoreFile.addEventListener('change', async (ev) => {
     pendingRestore = await f.text();
     el.restoreBar.hidden = false;
   } catch (err) {
-    sayLex(`读取文件失败：${err}`);
+    sayLex(msg('fileFailed', { error: errorText(err) }));
   }
 });
 $('#restore-cancel').onclick = () => { pendingRestore = null; el.restoreBar.hidden = true; };
@@ -1199,23 +1219,36 @@ const doRestore = async (merge) => {
   try {
     const r = await invoke('import_backup', { jsonContent: json, merge });
     await openLexicon();
-    sayLex(`备份已${merge ? '合并' : '覆盖'}恢复：词条新增 ${r.lexiconAdded} · 更新 ${r.lexiconUpdated} · 历史 +${r.historyAdded} 条`);
-  } catch (err) { sayLex(String(err)); }
+    sayLex(msg('restored', {
+      action: msg(merge ? 'merged' : 'replaced'), added: r.lexiconAdded,
+      updated: r.lexiconUpdated, history: r.historyAdded,
+    }));
+  } catch (err) { sayLex(errorText(err)); }
 };
 $('#restore-merge').onclick = () => doRestore(true);
 $('#restore-replace').onclick = () => doRestore(false);
 
 // ---------- 设置 ----------
+let savedOcrLanguages = ['auto'];
 function applyConfigToForm(cfg) {
+  savedOcrLanguages = normalizeOcrLanguages(cfg.ocr_languages);
+  $('#ui-lang').value = i18n.normalize(cfg.ui_lang);
   for (const [k, v] of Object.entries(cfg)) {
     const input = el.form.elements[k];
-    if (!input) continue;
+    if (!input || k === 'ui_lang') continue;
     if (input.type === 'checkbox') input.checked = !!v;
     else input.value = Array.isArray(v) ? (v[0] ?? '') : v;
   }
 }
 
 const activeProfile = () => profiles.find((p) => p.id === activeProfileId);
+function profileLabel(p) {
+  if (!p) return '';
+  if (p.id === 'default' && ['默认方案', 'Default profile'].includes(p.name)) return msg('defaultProfile');
+  const numbered = /^(?:Profile|方案) (\d+)$/.exec(p.name);
+  if (numbered) return msg('profileNumber', { number: numbered[1] });
+  return p.name || p.id;
+}
 
 function rebuildProfileSelect() {
   const sel = $('#profile-select');
@@ -1223,7 +1256,7 @@ function rebuildProfileSelect() {
   for (const p of profiles) {
     const o = document.createElement('option');
     o.value = p.id;
-    o.textContent = p.name || p.id;
+    o.textContent = profileLabel(p);
     sel.append(o);
   }
   sel.value = activeProfileId;
@@ -1243,7 +1276,7 @@ function syncProfilesFromConfig(cfg, { keepLocalEdits = false } = {}) {
   activeProfileId = cfg.active_profile_id || profiles[0]?.id || 'default';
   const act = activeProfile();
   if (act) act.api_key = cfg.api_key || '';
-  profileName = act?.name || '';
+  profileName = profileLabel(act);
   rebuildProfileSelect();
   renderProfileQuick();
 }
@@ -1261,21 +1294,49 @@ function captureFormIntoProfile() {
 
 function updateKeyHint() {
   $('#key-hint').textContent = isLocalEndpoint(el.form.elements.base_url.value)
-    ? '本机端点（Ollama 等）可留空，远程 Key 存在 macOS 钥匙串'
-    : '保存在 macOS 钥匙串';
+    ? msg('localHint')
+    : msg('keyHint');
 }
 
-async function persistConfig() {
+function applyLanguage(code) {
+  const next = i18n.normalize(code);
+  $('#ui-lang').value = next;
+  if (i18n.locale === next) return;
+  i18n.apply(next);
+  profileName = profileLabel(activeProfile());
+  el.status.title = [profileName, model].filter(Boolean).join(' · ');
+  renderPermission();
+  setDue(dueCount);
+  renderPin();
+  syncSpeakBtn();
+  if (!el.chip.hidden) setMode(mode);
+  if (!el.src.hidden) el.edit.textContent = msg('done');
+  if (!el.err.hidden) el.err.textContent = errorText(lastError);
+  if (!el.hits.hidden && lastHits) renderHits(lastHits);
+  if (!el.collected.hidden) renderCollected();
+  el.status.textContent = statusLabel();
+  $('#report-theme').textContent = msg(reportTheme === 'dark' ? 'light' : 'dark');
+  if (lastDiagnostics) renderDiag(lastDiagnostics);
+  updateKeyHint();
+}
+
+// Creating a profile also persists settings. Apply a pending language choice only on Save.
+async function persistConfig({ saveLanguage = false } = {}) {
   const cfg = readForm();
+  if (!saveLanguage) cfg.ui_lang = i18n.locale;
   const bad = validateSettings({
     base_url: cfg.base_url, model: cfg.model, temperature: el.form.elements.temperature.value,
+    allow_insecure_http: cfg.allow_insecure_http,
     hotkeys: [cfg.hotkey_capture, cfg.hotkey_clipboard, cfg.hotkey_lens],
   });
   if (bad) { say(bad, 'err'); return false; }
   try {
     await invoke('save_config', { config: cfg });
     model = cfg.model;
-    profileName = activeProfile()?.name || '';
+    profileName = profileLabel(activeProfile());
+    applyLanguage(cfg.ui_lang);
+    rebuildProfileSelect();
+    renderProfileQuick();
     // 表单空 Key 可能已被后端用钥匙串旧值回填：以 get_config 的实际状态判定引导卡
     const fresh = await invoke('get_config');
     needsSetup = !fresh.api_key && !isLocalEndpoint(fresh.base_url);
@@ -1284,7 +1345,7 @@ async function persistConfig() {
     renderEmpty();
     return true;
   } catch (err) {
-    say(String(err), 'err');
+    say(errorText(err), 'err');
     return false;
   }
 }
@@ -1298,9 +1359,9 @@ $('#profile-select').onchange = async (e) => {
     syncProfilesFromConfig(cfg, { keepLocalEdits: true });
     applyConfigToForm(cfg);
     updateKeyHint();
-    say(`已切换到「${activeProfile()?.name || id}」`, 'ok');
+    say(msg('switched', { name: profileLabel(activeProfile()) || id }), 'ok');
   } catch (err) {
-    say(String(err), 'err');
+    say(errorText(err), 'err');
     rebuildProfileSelect();
   }
 };
@@ -1311,7 +1372,7 @@ $('#btn-profile-new').onclick = async () => {
   // 新方案默认克隆当前表单，点下方预设可一键改填
   profiles.push({
     id: newProfileId(),
-    name: `方案 ${profiles.length + 1}`,
+    name: 'Profile ' + (profiles.length + 1),
     base_url: f.base_url.value.trim(),
     model: f.model.value.trim(),
     temperature: parseTemperature(f.temperature.value),
@@ -1321,7 +1382,7 @@ $('#btn-profile-new').onclick = async () => {
   activeProfileId = profiles.at(-1).id;
   if (await persistConfig()) {
     rebuildProfileSelect();
-    say(`已新建「${activeProfile()?.name}」，点预设可快速填入接口`, 'ok');
+    say(msg('profileAdded', { name: profileLabel(activeProfile()) }), 'ok');
   } else {
     profiles.pop();
     activeProfileId = prev;
@@ -1331,15 +1392,15 @@ $('#btn-profile-new').onclick = async () => {
 
 $('#btn-profile-del').onclick = async () => {
   if (profiles.length <= 1) return;
-  const name = activeProfile()?.name || activeProfileId;
+  const name = profileLabel(activeProfile()) || activeProfileId;
   try {
     const cfg = await invoke('delete_profile', { id: activeProfileId });
     syncProfilesFromConfig(cfg, { keepLocalEdits: true });
     applyConfigToForm(cfg);
     updateKeyHint();
-    say(`已删除「${name}」`, 'ok');
+    say(msg('profileRemoved', { name }), 'ok');
   } catch (err) {
-    say(String(err), 'err');
+    say(errorText(err), 'err');
   }
 };
 
@@ -1350,7 +1411,7 @@ document.querySelectorAll('.preset').forEach((b) => {
     el.form.elements.base_url.value = preset.base_url;
     el.form.elements.model.value = preset.model;
     updateKeyHint();
-    say(`已填入 ${preset.name} 的接口与模型，保存后生效`);
+    say(msg('presetFilled', { name: b.textContent }), 'ok');
   };
 });
 
@@ -1368,25 +1429,28 @@ async function openSettings() {
   invoke('get_diagnostics').then(renderDiag).catch(() => {});
 }
 
+let lastDiagnostics = null;
 function renderDiag(d) {
+  const { version, schema_version, last_ocr_ms, last_translate_ms, total_translations, last_error } = d;
+  lastDiagnostics = { version, schema_version, last_ocr_ms, last_translate_ms, total_translations, last_error };
   const stats = [`Glance v${d.version}`];
-  if (d.schema_version != null) stats.push(`数据模式 v${d.schema_version}`);
-  stats.push(`识别 ${d.last_ocr_ms != null ? d.last_ocr_ms + ' ms' : '—'}`);
-  stats.push(`翻译 ${d.last_translate_ms != null ? d.last_translate_ms + ' ms' : '—'}`);
-  stats.push(`累计翻译 ${d.total_translations} 次`);
+  if (d.schema_version != null) stats.push(msg('schema', { version: d.schema_version }));
+  stats.push(msg('ocrTime', { time: d.last_ocr_ms != null ? d.last_ocr_ms + ' ms' : '—' }));
+  stats.push(msg('translationTime', { time: d.last_translate_ms != null ? d.last_translate_ms + ' ms' : '—' }));
+  stats.push(msg('totalTranslations', { count: d.total_translations }));
   $('#diag-stats').textContent = stats.join(' · ');
   const err = $('#diag-error');
   err.hidden = !d.last_error;
-  err.textContent = d.last_error ? `最近错误：${d.last_error}` : '';
+  err.textContent = d.last_error ? msg('lastError', { error: errorText(d.last_error) }) : '';
 }
 
 $('#btn-open-logs').onclick = async () => {
-  try { await invoke('open_log_dir'); say('已在 Finder 中打开日志目录', 'ok'); }
-  catch (err) { say(String(err), 'err'); }
+  try { await invoke('open_log_dir'); say(msg('logsOpened'), 'ok'); }
+  catch (err) { say(errorText(err), 'err'); }
 };
 $('#btn-copy-diag').onclick = async () => {
-  try { await invoke('copy_diagnostics'); say('诊断信息已复制，可以直接粘贴', 'ok'); }
-  catch (err) { say(String(err), 'err'); }
+  try { await invoke('copy_diagnostics'); say(msg('diagCopied'), 'ok'); }
+  catch (err) { say(errorText(err), 'err'); }
 };
 
 function readForm() {
@@ -1396,8 +1460,10 @@ function readForm() {
     base_url: f.base_url.value.trim(),
     api_key: f.api_key.value.trim(),
     model: f.model.value.trim(),
+    ui_lang: i18n.normalize(f.ui_lang.value),
     target_lang: normalizeTargetLang(f.target_lang.value),
-    ocr_languages: [isValidOcrLanguage(f.ocr_languages.value) ? f.ocr_languages.value : 'auto'],
+    ocr_languages: f.ocr_languages.value === savedOcrLanguages[0]
+      ? savedOcrLanguages.slice() : [isValidOcrLanguage(f.ocr_languages.value) ? f.ocr_languages.value : 'auto'],
     temperature: parseTemperature(f.temperature.value),
     translation_style: normalizeTranslationStyle(f.translation_style.value),
     custom_prompt: sanitizeCustomPrompt(f.custom_prompt.value),
@@ -1422,30 +1488,34 @@ function say(text, cls = '') { el.msg.textContent = text; el.msg.className = 'ms
 
 el.form.onsubmit = async (e) => {
   e.preventDefault();
-  if (await persistConfig()) {
-    say('已保存', 'ok');
+  if (await persistConfig({ saveLanguage: true })) {
+    say(msg('saved'), 'ok');
     setTimeout(() => showView('main'), 500);
   }
 };
 
 $('#btn-test').onclick = async () => {
-  say('正在测试…');
-  try { say(await invoke('test_connection', { config: readForm() }), 'ok'); }
-  catch (err) { say(String(err), 'err'); }
+  say(msg('testing'));
+  try {
+    const config = readForm();
+    config.ui_lang = i18n.locale;
+    say(await invoke('test_connection', { config }), 'ok');
+  }
+  catch (err) { say(errorText(err), 'err'); }
 };
 $('#btn-cancel').onclick = () => showView('main');
 $('#toggle-key').onclick = (e) => {
   const i = el.form.elements.api_key;
   i.type = i.type === 'password' ? 'text' : 'password';
-  e.target.textContent = i.type === 'password' ? '显示' : '隐藏';
+  e.target.textContent = i.type === 'password' ? msg('show') : msg('hide');
 };
 
 el.form.elements.base_url.oninput = updateKeyHint;
 
 invoke('get_config').then((c) => {
+  applyLanguage(c.ui_lang);
   model = c.model;
   syncProfilesFromConfig(c);
-  profileName = (c.profiles || []).find((p) => p.id === c.active_profile_id)?.name || '';
   // 首次运行：没配 Key 且不是本机端点 → 空态亮出两步引导卡
   needsSetup = !c.api_key && !isLocalEndpoint(c.base_url);
   captureHotkey = c.hotkey_capture || captureHotkey;

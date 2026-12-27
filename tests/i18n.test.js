@@ -1,0 +1,266 @@
+// Exercise the scripts used by Tauri without loading a user profile or external service.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const messages = require('../ui/lib/messages.js');
+const i18n = require('../ui/lib/i18n.js');
+const H = require('../ui/lib/helpers.js');
+const read = file => fs.readFileSync(path.join(__dirname, '..', 'ui', file), 'utf8');
+const pages = ['index', 'lens', 'selector'];
+const attrs = tag => Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, v]));
+
+test('English HTML, three complete locales, matching named arguments and no missing keys', () => {
+  assert.deepEqual(i18n.locales, ['en', 'zh-CN', 'zh-TW']);
+  const keys = [...read('lib/messages.js').matchAll(/^    (\w+): \[/gm)].map(m => m[1]);
+  assert.equal(keys.length, Object.keys(messages).length, 'duplicate key');
+  const params = value => [...value.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+  for (const [key, row] of Object.entries(messages)) {
+    assert.equal(row.length, i18n.locales.length, key);
+    for (const value of row) {
+      assert.ok(value.trim(), key);
+      assert.deepEqual(params(value), params(row[0]), key);
+    }
+  }
+  const used = new Set();
+  for (const name of pages) {
+    const html = read(name + '.html');
+    assert.match(html, /<html lang="en">/);
+    const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
+    assert.deepEqual(scripts.slice(0, 2), ['lib/messages.js', 'lib/i18n.js']);
+    for (const file of scripts.slice(1)) {
+      for (const [, key] of read(file).matchAll(/\bmsg\('(\w+)'/g)) used.add(key);
+    }
+    for (const [, tag, content] of html.matchAll(/<([a-z]\w*\s[^>]+)>([^<]*)/g)) {
+      const a = attrs(tag);
+      for (const attr of ['title', 'aria-label', 'alt', 'placeholder']) {
+        if (a[attr] && /[a-z]/i.test(a[attr])) assert.ok(a['data-i18n-' + attr], a.id || attr);
+      }
+      for (const [mark, key] of Object.entries(a)) {
+        if (!mark.startsWith('data-i18n')) continue;
+        used.add(key);
+        const text = mark === 'data-i18n' ? content.trim() : a[mark.slice(10)];
+        assert.equal(text?.replaceAll('&amp;', '&'), messages[key]?.[0], key);
+      }
+    }
+  }
+  for (const key of used) assert.ok(Object.hasOwn(messages, key), key);
+  const select = read('index.html').match(/<select name="ui_lang"[^>]*>([\s\S]*?)<\/select>/)[1];
+  assert.deepEqual([...select.matchAll(/value="([^"]+)"/g)].map(m => m[1]), i18n.locales);
+  assert.doesNotMatch(select, /\bselected\b/);
+});
+
+test('locale fallback, dynamic labels, validation and literal interpolation', (t) => {
+  t.after(() => i18n.apply('en'));
+  for (const code of [undefined, '', 'auto', 'zh-HK', 'toString', null, 3]) {
+    i18n.apply(code);
+    assert.equal(i18n.locale, 'en');
+    assert.equal(H.ago(30, 40), 'Just now');
+    assert.equal(H.formatIntervalDays(1), '1 day');
+    assert.equal(H.formatIntervalDays(3), '3 days');
+  }
+  const name = 'x $& {name} <tag>';
+  assert.equal(i18n.msg('switched', { name }), 'Switched to “' + name + '”');
+  assert.equal(i18n.errorText('剪贴板里没有文字'), 'No text on the clipboard.');
+  assert.match(i18n.errorText('请求太频繁或额度不足（429）'), /429/);
+  for (const [i, lang] of i18n.locales.entries()) {
+    i18n.apply(lang);
+    assert.equal(H.ago(0, 20), messages.now[i]);
+    assert.equal(H.ECHO_GRADES[2].label, messages.good[i]);
+    assert.equal(H.echoModeLabel('recall'), messages.recall[i]);
+    assert.equal(H.screenPermissionStatus(true).label, messages.granted[i]);
+    assert.equal(H.validateSettings({ base_url: '' }), messages.missingUrl[i]);
+    assert.equal(H.endpointUrlError('http://example.invalid', false), messages.remoteHttp[i]);
+    assert.equal(H.endpointUrlError('http://example.invalid', true), null);
+    assert.equal(i18n.errorText('没有识别到文字。'), messages.noText[i]);
+  }
+});
+
+// Only the DOM operations needed by the three startup paths and settings form.
+function element(a = {}, text = '') {
+  const classes = new Set();
+  return {
+    ...a, value: a.value || '', textContent: text, dataset: { i18n: a['data-i18n'] },
+    style: { setProperty() {} }, focus() {}, addEventListener() {},
+    getAttribute(key) { return this[key]; },
+    setAttribute(key, value) { this[key] = value; },
+    classList: {
+      add: key => classes.add(key), remove: key => classes.delete(key), contains: key => classes.has(key),
+      toggle: (key, on) => on ? classes.add(key) : classes.delete(key),
+    },
+    append(...items) { this.textContent += items.map(x => x.textContent ?? x).join(''); },
+    replaceChildren(...items) { this.textContent = ''; this.append(...items); },
+  };
+}
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+async function start(page, state, overrides = {}) {
+  const html = read(page + '.html');
+  const nodes = [...html.matchAll(/<([a-z]\w*)([^>]*)>([^<]*)/g)].map(([, tag, rest, content]) => {
+    const node = element(attrs(rest), content.trim());
+    node.hidden = /\bhidden\b/.test(rest);
+    node.tagName = tag.toUpperCase();
+    return node;
+  });
+  const id = key => nodes.find(node => node.id === key);
+  const form = nodes.find(node => node.tagName === 'FORM');
+  if (form) form.elements = Object.fromEntries(nodes.filter(n => n.name).map(n => [n.name, n]));
+  const document = {
+    documentElement: nodes[0], body: element(), addEventListener() {},
+    createElement: () => element(), getElementById: id,
+    querySelector: selector => id(selector.slice(1)),
+    querySelectorAll: selector => selector.startsWith('[') ? nodes.filter(n => selector.slice(1, -1) in n) : [],
+  };
+  const listeners = {};
+  const handlers = {
+    get_config: () => structuredClone(state),
+    get_ui_lang: () => state.ui_lang,
+    save_config: ({ config }) => { Object.assign(state, structuredClone(config)); },
+    check_screen_permission: () => false, get_diagnostics: () => ({ version: 'test', total_translations: 0 }),
+    review_count: () => 2, lexicon_words: () => [], lens_get_prefs: () => null,
+    lens_selector_meta: () => ({ reselect: true, monitor_count: 2 }),
+    ...overrides,
+  };
+  const context = vm.createContext({
+    document, URL, console, localStorage: { getItem: () => null },
+    setTimeout: () => 1, clearTimeout() {}, focus() {}, addEventListener() {},
+    requestAnimationFrame: () => 1,
+    __TAURI__: {
+      event: { listen: async (name, cb) => { listeners[name] = cb; } },
+      core: { invoke: async (command, args) => handlers[command]?.(args) },
+    },
+  });
+  context.window = context;
+  for (const [, file] of html.matchAll(/<script src="([^"]+)"/g)) {
+    vm.runInContext(read(file), context, { filename: file });
+  }
+  await flush();
+  return {
+    document, id, form, locale: () => document.documentElement.lang,
+    emit: (event, payload) => listeners[event]({ payload }),
+    save: () => form.onsubmit({ preventDefault() {} }),
+  };
+}
+
+function config() {
+  const profile = { id: 'default', name: 'Default profile', model: 'example',
+    base_url: 'http://localhost:1234', temperature: 0.2 };
+  return {
+    ...profile, profiles: [profile], active_profile_id: profile.id, translation_style: 'balanced',
+    target_lang: 'ja', ocr_languages: ['en-US', 'de-DE'], lens_interval_ms: 800,
+    hotkey_capture: 'CommandOrControl+Shift+1', history_limit: 200,
+  };
+}
+
+test('a first launch and a legacy config use English, Save persists, Cancel and errors do not', async () => {
+  const state = config();
+  let main = await start('index', state);
+  assert.equal(main.locale(), 'en');
+  await main.emit('open-settings');
+  assert.equal(main.id('ui-lang').value, 'en');
+  main.id('ui-lang').value = 'zh-TW';
+  main.id('btn-cancel').onclick();
+  assert.equal(main.locale(), 'en');
+  assert.equal(state.ui_lang, undefined);
+  await main.emit('open-settings');
+  assert.equal(main.id('ui-lang').value, 'en');
+  for (const [locale, settings, hint] of [
+    ['zh-CN', '设置', '搜索'], ['zh-TW', '設定', '搜尋'], ['en', 'Settings', 'Search'],
+  ]) {
+    main.id('ui-lang').value = locale;
+    await main.save();
+    assert.equal(state.ui_lang, locale);
+    assert.equal(main.locale(), locale);
+    assert.equal(main.id('btn-settings')['aria-label'], settings);
+    assert.equal(main.id('lex-search').placeholder, hint);
+    assert.equal(state.target_lang, 'ja');
+    assert.deepEqual(state.ocr_languages, ['en-US', 'de-DE']);
+    main = await start('index', state);
+    assert.equal(main.locale(), locale);
+    await main.emit('open-settings');
+    assert.equal(main.id('ui-lang').value, locale);
+    assert.equal(main.id('btn-settings').title, settings + ' ⌘,');
+  }
+  const failed = await start('index', state, { save_config: () => { throw Error('write failed'); } });
+  await failed.emit('open-settings');
+  failed.id('ui-lang').value = 'zh-CN';
+  await failed.save();
+  assert.equal(failed.locale(), 'en');
+  assert.equal(state.ui_lang, 'en');
+  assert.match(failed.id('settings-msg').textContent, /write failed/);
+});
+
+test('live subtitle changes preserve the translated line and paused controls', async () => {
+  const lens = await start('lens', { ui_lang: 'zh-TW' });
+  assert.equal(lens.locale(), 'zh-TW');
+  lens.emit('lens', { kind: 'listening', app: 'Example' });
+  assert.equal(lens.id('live-text').textContent, '正在聽 Example');
+  lens.emit('lens', { kind: 'source', id: 1, text: 'Example' });
+  lens.emit('lens', { kind: 'delta', id: 1, text: 'Original line' });
+  lens.emit('lens', { kind: 'done', id: 1 });
+  lens.id('b-pause').onclick();
+  lens.emit('ui-language', 'en');
+  assert.equal(lens.id('tr').textContent, 'Original line');
+  assert.equal(lens.id('live-text').textContent, 'Paused');
+  assert.equal(lens.id('b-pause')['aria-label'], 'Resume Subtitle Lens');
+});
+
+test('a new language event wins over a stale selector startup response', async () => {
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const selector = await start('selector', {}, { get_ui_lang: () => pending });
+  selector.emit('ui-language', 'zh-TW');
+  resolve('en');
+  await flush();
+  assert.equal(selector.locale(), 'zh-TW');
+  assert.equal(selector.id('hint-title').textContent, '重新框選字幕區域');
+  assert.match(selector.id('hint-sub').textContent, /Tab 切換螢幕 · Esc 取消/);
+  selector.emit('ui-language', 'zh-CN');
+  assert.equal(selector.id('hint-title').textContent, '重新框选字幕区域');
+});
+
+test('switching languages relabels active results and permission errors without editing content', async () => {
+  const state = config();
+  const main = await start('index', state);
+  main.emit('glance', { kind: 'source', id: 1, text: 'An example', app: 'Reader', mode: 'dict', ocrMs: 25 });
+  main.emit('glance', { kind: 'delta', id: 1, text: '保持原文 {count}' });
+  main.emit('glance', { kind: 'done', id: 1, cached: true });
+  assert.equal(main.id('status').textContent, 'OCR 25 ms · Cache hit');
+  await main.emit('open-settings');
+  main.id('ui-lang').value = 'zh-TW';
+  await main.save();
+  assert.equal(main.id('status').textContent, '辨識 25 ms · 快取命中');
+  assert.equal(main.id('chip').textContent, '詞典');
+  assert.equal(main.id('translation').textContent, '保持原文 {count}');
+  assert.equal(main.id('source').value, 'An example');
+  main.emit('glance', { kind: 'error', id: 2, message: '尚未获得「屏幕录制」权限' });
+  assert.equal(main.id('error').textContent, messages.permissionHelp[2]);
+  assert.equal(main.id('error-perm-actions').hidden, false);
+  await main.emit('open-settings');
+  main.id('ui-lang').value = 'en';
+  await main.save();
+  assert.equal(main.id('error').textContent, messages.permissionHelp[0]);
+  assert.equal(main.id('error-perm-actions').hidden, false);
+});
+
+test('validation protects unsaved language, and explicit OCR changes remain available', async () => {
+  const state = config();
+  state.ui_lang = 'zh-CN';
+  const main = await start('index', state);
+  await main.emit('open-settings');
+  main.id('ui-lang').value = 'en';
+  main.form.elements.base_url.value = 'http://example.invalid';
+  main.form.elements.allow_insecure_http.checked = false;
+  await main.save();
+  assert.equal(main.id('settings-msg').textContent, messages.remoteHttp[1]);
+  assert.equal(state.ui_lang, 'zh-CN');
+  assert.equal(main.locale(), 'zh-CN');
+  main.form.elements.allow_insecure_http.checked = true;
+  main.form.elements.ocr_languages.value = 'fr-FR';
+  main.form.elements.target_lang.value = 'auto';
+  await main.save();
+  assert.equal(state.ui_lang, 'en');
+  assert.deepEqual(state.ocr_languages, ['fr-FR']);
+  assert.equal(state.target_lang, 'auto');
+});

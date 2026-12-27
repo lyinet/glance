@@ -467,7 +467,7 @@ async fn e2e_probe_connection_success_and_failures() {
     )])
     .await;
     let msg = crate::probe_connection(&cfg_for(&ok)).await.unwrap();
-    assert!(msg.contains("连接成功"), "{msg}");
+    assert!(msg.starts_with("Connected · "), "{msg}");
     assert!(msg.contains("连上了"), "{msg}");
 
     // 401：给出可行动的 Key 提示，且绝不泄露密钥

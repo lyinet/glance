@@ -1,6 +1,8 @@
 [package]
 name = "glance"
 version = "0.99.0"
+license = "MIT"
+repository = "https://github.com/lyinet/glance"
 description = "Glance 瞥译 - macOS screen OCR + LLM translator"
 edition = "2021"
 

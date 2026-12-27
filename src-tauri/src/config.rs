@@ -42,6 +42,9 @@ pub struct Config {
     pub base_url: String,
     pub api_key: String,
     pub model: String,
+    /// 界面语言独立于译文目标和 OCR。旧配置沿用 Config::default 的英文。
+    #[serde(deserialize_with = "deserialize_ui_lang")]
+    pub ui_lang: String,
     /// 目标语言代码：zh-CN / zh-TW / en / ja / ko / auto（中英自动互译）
     pub target_lang: String,
     /// OCR 识别语言：["auto"] 或多语言代码（en-US / ja-JP / ko-KR / zh-Hans / zh-Hant / fr-FR / de-DE / es-ES）
@@ -98,6 +101,7 @@ impl Default for Config {
             base_url: "https://api.openai.com/v1".into(),
             api_key: String::new(),
             model: "gpt-4o-mini".into(),
+            ui_lang: "en".into(),
             target_lang: "zh-CN".into(),
             ocr_languages: vec!["auto".into()],
             temperature: 0.2,
@@ -343,6 +347,12 @@ fn path() -> PathBuf {
     base.join("Library/Application Support/Glance/config.json")
 }
 
+// A malformed preference must not invalidate the rest of an existing configuration.
+fn deserialize_ui_lang<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(crate::ui_language::labels(value.as_str().unwrap_or_default()).code.into())
+}
+
 impl Config {
     pub fn load() -> Self {
         Self::load_at(&path())
@@ -379,6 +389,7 @@ impl Config {
     pub fn normalize(&mut self) {
         // 内存里的模式版本永远是当前版本：v0 升级、未来版本尽力载入都收敛到这里
         self.schema_version = crate::storage::CURRENT_SCHEMA_VERSION;
+        self.ui_lang = crate::ui_language::labels(&self.ui_lang).code.into();
         self.target_lang = normalize_target_lang(&self.target_lang).to_string();
         self.ocr_languages = normalize_ocr_languages(&self.ocr_languages);
         self.translation_style = normalize_translation_style(&self.translation_style).to_string();
@@ -388,7 +399,7 @@ impl Config {
         for (i, p) in self.profiles.iter_mut().enumerate() {
             p.id = p.id.trim().to_string();
             if p.name.trim().is_empty() {
-                p.name = format!("方案 {}", i + 1);
+                p.name = format!("Profile {}", i + 1);
             }
             p.base_url = p.base_url.trim().to_string();
             p.model = p.model.trim().to_string();
@@ -406,7 +417,7 @@ impl Config {
         if self.profiles.is_empty() {
             self.profiles.push(ProviderProfile {
                 id: "default".into(),
-                name: "默认方案".into(),
+                name: "Default profile".into(),
                 base_url: self.base_url.clone(),
                 model: self.model.clone(),
                 temperature: self.temperature,
@@ -604,6 +615,31 @@ mod keychain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ui_language_defaults_and_round_trips_independently() {
+        assert_eq!(Config::default().ui_lang, "en");
+        let invalid: Config = serde_json::from_str(r#"{"ui_lang":null,"target_lang":"ko"}"#).unwrap();
+        assert_eq!(invalid.ui_lang, "en");
+        assert_eq!(invalid.target_lang, "ko");
+        let old = r#"{"target_lang":"ja","ocr_languages":["en-US","de-DE"]}"#;
+        let mut cfg: Config = serde_json::from_str(old).unwrap();
+        cfg.normalize();
+        assert_eq!(cfg.ui_lang, "en");
+        for (input, expected) in [
+            ("zh-CN", "zh-CN"), ("zh-TW", "zh-TW"), ("en", "en"),
+            ("auto", "en"), ("", "en"), ("ja", "en"),
+        ] {
+            cfg.ui_lang = input.into();
+            cfg.normalize();
+            let json = serde_json::to_vec(&cfg).unwrap();
+            let mut reloaded: Config = serde_json::from_slice(&json).unwrap();
+            reloaded.normalize();
+            assert_eq!(reloaded.ui_lang, expected);
+            assert_eq!(reloaded.target_lang, "ja");
+            assert_eq!(reloaded.ocr_languages, ["en-US", "de-DE"]);
+        }
+    }
 
     fn ep(base: &str) -> String {
         Config {
