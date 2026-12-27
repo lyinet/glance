@@ -230,6 +230,10 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 
 基准预填 512 项，让两个版本交替读取相同的键，统计**每批平均单次耗时**的 p50 和 p95，单位为纳秒。未命中单独列出，不计 OCR、网络请求和界面渲染。
 
+运行 `./scripts/bench-recognition.sh`，比较 OCR 合行和字幕去重耗时。基线默认是 `5295cc07c75d`，也可用首个参数指定本地版本。先核对输出一致，再交替测量 3 × 101 批，报告每批平均单次耗时的 p50 和 p95，单位为纳秒。不计截屏、Vision 识别、翻译和渲染。
+
+[macOS CI 与签名门草案](docs/ci/README.md)尚未启用。分发检查只读核验已签名且附有公证票据的应用。
+
 ### 发布检查
 
 - 运行 Rust 和 Node 测试，要求 `cargo clippy --all-targets -- -D warnings` 零警告

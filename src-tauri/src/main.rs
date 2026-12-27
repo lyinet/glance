@@ -228,6 +228,10 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
     }
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
+        let stale = || state.generation.load(Ordering::SeqCst) != id;
+        if stale() {
+            return;
+        }
         let cfg = state.config.lock().clone();
         let started = Instant::now();
         // 只记模式与长度，原文和用户隐私文本不进日志
@@ -242,6 +246,9 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         };
 
         let finish = |full: &str| {
+            if stale() {
+                return;
+            }
             let app_name = state.last_app.lock().clone();
             state.history.lock().push(history::Record {
                 source: text.clone(),
@@ -267,6 +274,9 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         // 在发送事件、写历史和访问剪贴板之前释放缓存锁。
         let cached = state.cache.lock().get(&key);
         if let Some(hit) = cached {
+            if stale() {
+                return;
+            }
             log::info!("翻译命中缓存 mode={mode}");
             logging::record_translate_ms(0);
             emit(&app, UiEvent::Delta { id, text: hit.clone() });
@@ -282,7 +292,6 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         };
         let mut full = String::new();
         // 请求已过时（用户发起了新请求/收起窗口）就立刻停，重试也不白等
-        let stale = || state.generation.load(Ordering::SeqCst) != id;
         let res = translate::stream(&cfg, &text, tmode, target_lang, translate::STREAM_TIMEOUT, &stale, |d| {
             if stale() {
                 return false;
@@ -318,6 +327,9 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
 /// 新的一段屏幕文字：通知前端 → 认出老朋友 → 翻译
 fn ingest(app: &AppHandle, id: u64, text: String, ocr_ms: u64) {
     let state = app.state::<AppState>();
+    if state.generation.load(Ordering::SeqCst) != id {
+        return;
+    }
     let mode = auto_mode(&state.config.lock(), &text);
     let app_name = state.last_app.lock().clone();
     emit(app, UiEvent::Source { id, text: text.clone(), mode, ocr_ms, app: app_name.clone() });
@@ -390,6 +402,9 @@ fn start_capture(app: &AppHandle) {
         let ocr_ms = t0.elapsed().as_millis() as u64;
         logging::record_ocr_ms(ocr_ms);
         log::info!("OCR 完成 {ocr_ms} ms");
+        if state.generation.load(Ordering::SeqCst) != id {
+            return; // 已切到更新的截图或剪贴板请求，跳过合行、扫描和翻译
+        }
 
         let text = match lines {
             Ok(Ok(lines)) => textproc::merge(&lines),
@@ -1050,6 +1065,11 @@ fn lens_toggle(app: AppHandle) {
 }
 
 #[tauri::command]
+fn lens_ready(app: AppHandle, session: u64) {
+    lens::ready(app, session);
+}
+
+#[tauri::command]
 fn lens_region_selected(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
     lens::region_selected(&app, lens::LogicalRect { x, y, w, h });
 }
@@ -1177,6 +1197,7 @@ fn main() {
             export_backup,
             import_backup,
             lens_toggle,
+            lens_ready,
             lens_region_selected,
             lens_select_cancel,
             lens_selector_next_monitor,

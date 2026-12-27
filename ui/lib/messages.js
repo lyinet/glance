@@ -170,6 +170,7 @@
     test: ["Test connection", "测试连接", "測試連線"],
     save: ["Save", "保存", "儲存"],
     listening: ["Listening for subtitles", "正在听字幕", "正在聽字幕"],
+    lensStartFailed: ["Couldn’t start Subtitle Lens. Close it and try again.", "字幕镜启动失败，请关闭后再试。", "字幕鏡啟動失敗，請關閉後再試。"],
     toggleSource: ["Toggle source", "切换原文", "切換原文"],
     toggleSourceLabel: ["Show or hide source", "显示或隐藏原文", "顯示或隱藏原文"],
     smaller: ["Smaller text", "缩小字号", "縮小字級"],

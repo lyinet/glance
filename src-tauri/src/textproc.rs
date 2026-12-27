@@ -23,33 +23,26 @@ fn is_cjk_char(c: char) -> bool {
 
 /// 前一行结尾、下一行开头都是中/日文字符时，断行直接相接不补空格
 fn joins_without_space(prev: &str, next: &str) -> bool {
-    prev.trim_end().chars().last().map(is_cjk_char).unwrap_or(false)
-        && next.trim_start().chars().next().map(is_cjk_char).unwrap_or(false)
+    prev.chars().next_back().is_some_and(is_cjk_char)
+        && next.chars().next().is_some_and(is_cjk_char)
 }
 
 /// 把相邻的两行文字接回一行：
 /// - 行尾连字符 + 下一行小写开头 → 去连字符拼回单词
 /// - 中日文断行首尾相接 → 不塞空格
 /// - 其余（拉丁、谚文等）→ 中间补一个空格
-pub fn join_lines(prev: &str, next: &str) -> String {
-    let p = prev.trim_end();
+pub fn join_lines(prev: impl Into<String>, next: &str) -> String {
+    // merge 交出已有缓冲区的所有权，续行不会反复复制已拼好的整段。
+    let mut p = prev.into();
+    p.truncate(p.trim_end().len());
     let n = next.trim_start();
-    if p.is_empty() {
-        return n.to_string();
+    if p.ends_with('-') && n.chars().next().is_some_and(char::is_lowercase) {
+        p.pop();
+    } else if !p.is_empty() && !n.is_empty() && !joins_without_space(&p, n) {
+        p.push(' ');
     }
-    if n.is_empty() {
-        return p.to_string();
-    }
-    if p.ends_with('-') && n.chars().next().map(|c| c.is_lowercase()).unwrap_or(false) {
-        let mut s = p.strip_suffix('-').unwrap_or(p).to_string();
-        s.push_str(n);
-        return s;
-    }
-    if joins_without_space(p, n) {
-        format!("{p}{n}")
-    } else {
-        format!("{p} {n}")
-    }
+    p.push_str(n);
+    p
 }
 
 /// 一段文字里占主导的文字体系
@@ -117,15 +110,23 @@ pub fn resolve_target_lang(source_text: &str, configured_target: &str) -> &'stat
 /// - 中日文断行 → 直接相接；拉丁/谚文断行 → 空格
 /// - 短行（标题、列表、字幕）保留换行
 pub fn merge(lines: &[Line]) -> String {
-    if lines.is_empty() {
-        return String::new();
+    match lines {
+        [] => return String::new(),
+        [only] => return only.text.trim().to_owned(),
+        _ => {}
     }
-    let mut heights: Vec<f64> = lines.iter().map(|l| l.h).collect();
+    let mut heights = Vec::with_capacity(lines.len());
+    let mut max_w = 1e-6_f64;
+    let mut capacity = 0;
+    for line in lines {
+        heights.push(line.h);
+        max_w = max_w.max(line.w);
+        capacity += line.text.len() + 2; // 最长分隔符为两个换行
+    }
     heights.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     let med_h = heights[heights.len() / 2].max(1e-6);
-    let max_w = lines.iter().map(|l| l.w).fold(0.0, f64::max).max(1e-6);
 
-    let mut out = String::new();
+    let mut out = String::with_capacity(capacity);
     for (i, line) in lines.iter().enumerate() {
         let t = line.text.trim();
         if t.is_empty() {
@@ -154,7 +155,7 @@ pub fn merge(lines: &[Line]) -> String {
             out.push_str(t);
         } else {
             // 续行拼接：连字符修复、中日文不加空格、其余补空格
-            out = join_lines(&out, t);
+            out = join_lines(out, t);
         }
     }
     out
@@ -198,7 +199,8 @@ pub fn normalize(text: &str) -> String {
         .collect()
 }
 
-/// Levenshtein 编辑距离：单行滚动数组，列方向走短边——O(min(m,n)) 空间
+/// 保留完整编辑距离作为阈值判定的测试对照。
+#[cfg(test)]
 fn edit_distance(a: &[char], b: &[char]) -> usize {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let mut prev: Vec<usize> = (0..=short.len()).collect();
@@ -222,15 +224,77 @@ pub fn same_line(a: &str, b: &str) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }
-    // 零分配早退：长度差已超阈值（>1/5）时相似度必然不达标，DP 根本不进
-    let (na, nb) = (a.chars().take(300).count(), b.chars().take(300).count());
-    let longest = na.max(nb);
-    if na.abs_diff(nb) * 5 > longest {
+    // 保持原有的前 300 个 Unicode 字符上限。ASCII 字节可直接逐个比较。
+    const CAP: usize = 300;
+    let ab = &a.as_bytes()[..a.len().min(CAP)];
+    let bb = &b.as_bytes()[..b.len().min(CAP)];
+    let ascii = ab.is_ascii() && bb.is_ascii();
+    let capped_len = |s: &str| {
+        if s.len() <= CAP {
+            s.chars().count()
+        } else {
+            s.chars().take(CAP).count()
+        }
+    };
+    let (na, nb) = if ascii {
+        (ab.len(), bb.len())
+    } else {
+        (capped_len(a), capped_len(b))
+    };
+    // 先用完整字符数计算 12% 的阈值，长度差超限时无需分配。
+    let limit = na.max(nb) * 12 / 100;
+    if na.abs_diff(nb) > limit {
         return false;
     }
-    let (av, bv): (Vec<char>, Vec<char>) =
-        (a.chars().take(300).collect(), b.chars().take(300).collect());
-    edit_distance(&av, &bv) * 100 <= longest * 12
+    if ascii {
+        return similar(ab, bb, limit);
+    }
+    let mut av = Vec::with_capacity(na);
+    let mut bv = Vec::with_capacity(nb);
+    av.extend(a.chars().take(na));
+    bv.extend(b.chars().take(nb));
+    similar(&av, &bv, limit)
+}
+
+fn similar<T: Eq>(a: &[T], b: &[T], limit: usize) -> bool {
+    // 裁掉不影响编辑距离的公共首尾，常见的单字抖动无需进入动态规划。
+    let prefix = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[prefix..], &b[prefix..]);
+    let suffix = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (a, b) = (&a[..a.len() - suffix], &b[..b.len() - suffix]);
+    if a.len().max(b.len()) <= limit {
+        return true;
+    }
+    if limit == 0 {
+        return false;
+    }
+
+    // 距离不超过 limit 的路径一定在主对角线两侧 limit 格内。
+    let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
+    let mut row: Vec<_> = (0..=short.len()).collect();
+    for i in 1..=long.len() {
+        let first = i.saturating_sub(limit).max(1);
+        let last = (i + limit).min(short.len());
+        let mut diag = row[first - 1];
+        row[first - 1] = if first == 1 { i } else { limit + 1 };
+        let mut best = limit + 1;
+        for j in first..=last {
+            let above = row[j];
+            let cost = usize::from(long[i - 1] != short[j - 1]);
+            row[j] = (above.min(row[j - 1]) + 1).min(diag + cost);
+            best = best.min(row[j]);
+            diag = above;
+        }
+        if best > limit {
+            return false;
+        }
+    }
+    row[short.len()] <= limit
 }
 
 #[cfg(test)]
@@ -256,6 +320,68 @@ mod tests {
             merge(&lines),
             "The quick brown fox jumps over the extremely lazy dog.\n\nNew paragraph here."
         );
+    }
+
+    #[test]
+    fn merge_preserves_boundaries_and_reuses_the_buffer() {
+        assert_eq!(merge(&[l("  繁體中文  ", 0.8, 0.6)]), "繁體中文");
+        let mut out = String::with_capacity(128);
+        out.push_str("  pre-  ");
+        let allocation = out.as_ptr();
+        for next in ["  view", "简体", "中文", "日本語", "  ", "Done. "] {
+            out = join_lines(out, next);
+        }
+        assert_eq!(out, "  preview 简体中文日本語 Done. ");
+        assert_eq!(out.as_ptr(), allocation);
+        let lines: Vec<_> = (0..400)
+            .map(|i| l("  wrapped line  ", 0.9 - i as f64 * 0.06, 1.0))
+            .collect();
+        assert_eq!(merge(&lines), vec!["wrapped line"; 400].join(" "));
+    }
+
+    #[test]
+    fn subtitle_threshold_matches_full_unicode_distance() {
+        fn check(a: &str, b: &str) {
+            let av: Vec<_> = a.chars().take(300).collect();
+            let bv: Vec<_> = b.chars().take(300).collect();
+            let expected = edit_distance(&av, &bv) * 100 <= av.len().max(bv.len()) * 12;
+            assert_eq!(same_line(a, b), expected, "lengths {} / {}", av.len(), bv.len());
+            assert_eq!(same_line(b, a), expected);
+        }
+        for n in [0usize, 1, 8, 9, 16, 17, 25, 50, 299, 300, 301] {
+            for changes in [n * 12 / 100, n * 12 / 100 + 1] {
+                let prefix = "a".repeat(n.saturating_sub(changes));
+                check(&"a".repeat(n), &format!("{prefix}{}", "b".repeat(changes)));
+                check(&"a".repeat(n), &prefix);
+            }
+        }
+        check(&format!("{}語", "a".repeat(300)), &"a".repeat(300));
+        check(&"界".repeat(301), &format!("{}字", "界".repeat(300)));
+        // 固定种子覆盖相同首尾、中间插删、替换及超出带宽的不同句。
+        let mut seed = 17u32;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 8) as usize % n
+        };
+        for alphabet in ["abcd", "ab語简體🦀"] {
+            let alphabet: Vec<_> = alphabet.chars().collect();
+            for _ in 0..320 {
+                let a: Vec<_> = (0..next(86)).map(|_| alphabet[next(alphabet.len())]).collect();
+                let mut b = a.clone();
+                for _ in 0..next(18) {
+                    let i = next(b.len() + 1);
+                    let c = alphabet[next(alphabet.len())];
+                    match next(3) {
+                        0 if i < b.len() => {
+                            b.remove(i);
+                        }
+                        1 if i < b.len() => b[i] = c,
+                        _ => b.insert(i, c),
+                    }
+                }
+                check(&a.iter().collect::<String>(), &b.iter().collect::<String>());
+            }
+        }
     }
     #[test]
     fn term_detection() {

@@ -95,7 +95,7 @@ function element(a = {}, text = '') {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-async function start(page, state, overrides = {}) {
+async function start(page, state, overrides = {}, lensListenerReady) {
   const html = read(page + '.html');
   const nodes = [...html.matchAll(/<([a-z]\w*)([^>]*)>([^<]*)/g)].map(([, tag, rest, content]) => {
     const node = element(attrs(rest), content.trim());
@@ -126,8 +126,12 @@ async function start(page, state, overrides = {}) {
     document, URL, console, localStorage: { getItem: () => null },
     setTimeout: () => 1, clearTimeout() {}, focus() {}, addEventListener() {},
     requestAnimationFrame: () => 1,
+    __GLANCE_LENS_SESSION__: 42,
     __TAURI__: {
-      event: { listen: async (name, cb) => { listeners[name] = cb; } },
+      event: { listen: async (name, cb) => {
+        if (name === 'lens') await lensListenerReady;
+        listeners[name] = cb;
+      } },
       core: { invoke: async (command, args) => handlers[command]?.(args) },
     },
   });
@@ -142,6 +146,40 @@ async function start(page, state, overrides = {}) {
     save: () => form.onsubmit({ preventDefault() {} }),
   };
 }
+
+test('lens waits for the listener and drops buffered text on line or region changes', async () => {
+  let ready;
+  const listening = new Promise(resolve => { ready = resolve; });
+  const starts = [];
+  const lens = await start('lens', {}, {
+    lens_ready: ({ session }) => starts.push(session),
+  }, listening);
+  assert.deepEqual(starts, []);
+  ready();
+  await flush();
+  assert.deepEqual(starts, [42]);
+  const send = (kind, id, text) => lens.emit('lens', { kind, id, text });
+  send('source', 1, 'One');
+  send('delta', 1, 'stale');
+  send('source', 2, 'Two');
+  send('delta', 1, 'late');
+  send('delta', 2, 'new');
+  send('done', 2);
+  assert.equal(lens.id('tr').textContent, 'new');
+  send('delta', 2, 'buffered');
+  send('listening');
+  send('done', 2);
+  assert.equal(lens.id('tr').textContent, 'Translations appear here when subtitles are detected.');
+});
+
+test('lens startup failure follows the interface language', async () => {
+  const lens = await start('lens', {}, { lens_ready: () => { throw new Error(); } });
+  assert.match(lens.id('tr').textContent, /Couldn’t start/);
+  lens.emit('ui-language', 'zh-CN');
+  assert.match(lens.id('tr').textContent, /字幕镜启动失败/);
+  lens.emit('ui-language', 'zh-TW');
+  assert.match(lens.id('tr').textContent, /字幕鏡啟動失敗/);
+});
 
 function config() {
   const profile = { id: 'default', name: 'Default profile', model: 'example',

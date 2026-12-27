@@ -17,6 +17,7 @@ function renderLensLabels() {
   // Do not overwrite translated subtitles when the interface language changes.
   if (hint) {
     tr.textContent = hint.kind === 'listening' ? msg('waiting')
+      : hint.kind === 'startFailed' ? msg('lensStartFailed')
       : (hint.kind === 'error' ? '⚠︎ ' : '') + errorText(hint.message);
   }
 }
@@ -83,12 +84,15 @@ const flush = () => { raf = 0; if (pending) { tr.append(pending); pending = ''; 
 listen('lens', ({ payload: e }) => {
   switch (e.kind) {
     case 'listening':
+      current = 0;
+      pending = '';
       sourceApp = e.app || '';
       hint = e;
       tr.className = 'tr hint';
       renderLensLabels();
       break;
     case 'source':
+      pending = '';
       hint = null;
       current = e.id;
       renderSource(e.text);
@@ -125,7 +129,12 @@ listen('lens', ({ payload: e }) => {
       renderLensLabels();
       break;
   }
-});
+}).then(() => invoke('lens_ready', { session: window.__GLANCE_LENS_SESSION__ }))
+  .catch(() => {
+    hint = { kind: 'startFailed' };
+    tr.className = 'tr hint';
+    renderLensLabels();
+  });
 
 $('#b-close').onclick = () => invoke('lens_stop');
 $('#b-resel').onclick = () => invoke('lens_reselect');

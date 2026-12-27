@@ -192,6 +192,10 @@ Run `./scripts/bench-cache.sh` from the repository root to compare the working t
 
 The benchmark fills 512 slots, then alternates both versions over identical reads. It reports p50 and p95 of **batch averages** in ns per read, with misses reported separately. It excludes OCR, network requests and rendering.
 
+Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle deduplication with `5295cc07c75d` or a local revision passed as the first argument. It checks output equality and reports p50 and p95 of batch averages in ns per call over 3 × 101 alternating batches. Screen capture, Vision, translation and rendering are excluded.
+
+The [macOS CI and signature drafts](docs/ci/README.md) are inactive. The distribution check inspects a signed, stapled app without modifying it.
+
 ### Release checks
 
 - Run Rust and Node tests and require a clean `cargo clippy --all-targets -- -D warnings` run.

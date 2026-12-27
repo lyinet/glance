@@ -20,7 +20,7 @@ else
 fi
 
 step "cargo check（非 test 构建：防止 dev-deps 特性合并掩盖缺失特性）"
-if (cd src-tauri && cargo check); then
+if (cd src-tauri && cargo check --locked); then
   echo "cargo check: PASS"
 else
   echo "cargo check: FAIL"
@@ -28,7 +28,7 @@ else
 fi
 
 step "cargo clippy --all-targets -- -D warnings"
-if (cd src-tauri && cargo clippy --all-targets -- -D warnings); then
+if (cd src-tauri && cargo clippy --locked --all-targets -- -D warnings); then
   echo "clippy: PASS"
 else
   echo "clippy: FAIL"
@@ -36,7 +36,7 @@ else
 fi
 
 step "cargo test"
-if (cd src-tauri && cargo test); then
+if (cd src-tauri && cargo test --locked); then
   echo "cargo test: PASS"
 else
   echo "cargo test: FAIL"

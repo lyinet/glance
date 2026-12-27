@@ -1,0 +1,25 @@
+# Draft. Copy to .github/workflows only after review.
+name: macOS checks
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_BUILD_JOBS: '1'
+  RUST_TEST_THREADS: '1'
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: rustup component add clippy
+      - run: ./scripts/verify.sh
+      - run: cargo install tauri-cli --version '^2' --locked
+      - run: ./scripts/package-check.sh --bundle

@@ -30,6 +30,8 @@ pub struct LogicalRect {
 #[derive(Default)]
 pub struct LensState {
     session: AtomicU64,
+    /// 只有新窗口注册完事件监听后才可消费一次该会话。
+    pending_start: AtomicU64,
     running: AtomicBool,
     paused: AtomicBool,
     /// 重框途中：采样暂停、会话保留，框完接着盯
@@ -395,6 +397,7 @@ pub fn region_selected(app: &AppHandle, local: LogicalRect) {
 fn start(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
     let st = app.state::<AppState>();
     let session = st.lens.session.fetch_add(1, Ordering::SeqCst) + 1;
+    st.lens.pending_start.store(session, Ordering::SeqCst);
     st.lens.running.store(true, Ordering::SeqCst);
     st.lens.paused.store(false, Ordering::SeqCst);
     *st.lens.region.lock() = region;
@@ -416,6 +419,7 @@ fn start(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
     }
     let lang = crate::ui_language::labels(&app.state::<AppState>().config.lock().ui_lang);
     let built = WebviewWindowBuilder::new(app, "lens", WebviewUrl::App("lens.html".into()))
+        .initialization_script(format!("window.__GLANCE_LENS_SESSION__ = {session};"))
         .title(lang.lens_title)
         .decorations(false)
         .transparent(true)
@@ -443,17 +447,31 @@ fn start(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
         Err(e) => {
             log::error!("字幕镜窗口创建失败: {e}");
             st.lens.running.store(false, Ordering::SeqCst);
-            return;
         }
     }
+}
 
-    let app2 = app.clone();
+fn take_start(lens: &LensState, session: u64) -> bool {
+    session != 0
+        && lens.running.load(Ordering::SeqCst)
+        && lens.session.load(Ordering::SeqCst) == session
+        && lens
+            .pending_start
+            .compare_exchange(session, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+}
+
+pub fn ready(app: AppHandle, session: u64) {
+    if !take_start(&app.state::<AppState>().lens, session) {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
-        // 等前端监听就绪
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let name = app2.state::<AppState>().lens.app_name.lock().clone();
-        emit(&app2, LensEvent::Listening { app: name });
-        run_loop(app2, session).await;
+        let st = app.state::<AppState>();
+        if loop_gate(&st.lens, session) == Gate::Dead {
+            return;
+        }
+        emit(&app, LensEvent::Listening { app: st.lens.app_name_clone() });
+        run_loop(app, session).await;
     });
 }
 
@@ -462,9 +480,9 @@ fn apply_region(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
     let st = app.state::<AppState>();
     *st.lens.region.lock() = region;
     *st.lens.region_monitor.lock() = monitor;
-    st.lens.reselecting.store(false, Ordering::SeqCst);
     // 打断正在翻译的旧行（区域都换了，旧结果没意义）
     st.lens.line.fetch_add(1, Ordering::SeqCst);
+    st.lens.reselecting.store(false, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("lens") {
         let (w, x, y) = bar_geometry(region, monitor);
         let _ = win.set_position(LogicalPosition::new(x, y));
@@ -613,30 +631,56 @@ fn loop_gate(lens: &LensState, session: u64) -> Gate {
     }
 }
 
+fn line_canceled(lens: &LensState, session: u64, id: u64) -> bool {
+    lens.session.load(Ordering::SeqCst) != session || lens.line.load(Ordering::SeqCst) != id
+}
+
+// 重框可能在一次 await 内开始且结束，单看 paused/reselecting 会漏掉旧区域。
+fn frame_gate(lens: &LensState, session: u64, id: u64) -> Gate {
+    match loop_gate(lens, session) {
+        Gate::Alive if lens.line.load(Ordering::SeqCst) != id => Gate::Skip,
+        gate => gate,
+    }
+}
+
 async fn run_loop(app: AppHandle, session: u64) {
     let st = app.state::<AppState>();
     // 整会话复用同一个临时帧文件；循环退出时守卫的 Drop 负责清掉
     let tmp = session_frame(session);
-    let mut last_hash = 0u64;
+    let mut first = true;
+    let mut line_id = st.lens.line.load(Ordering::SeqCst);
+    let mut last_hash = None;
     let mut tracker = SubtitleTracker::default();
     let mut empty_ticks = 0u32;
     let mut hinted = false;
 
     loop {
-        let base = st
-            .config
-            .lock()
-            .lens_interval_ms
-            .clamp(config::LENS_INTERVAL_MIN, config::LENS_INTERVAL_MAX);
-        let wait = sample_interval(base, tracker.idle());
-        tokio::time::sleep(Duration::from_millis(wait)).await;
+        // 监听就绪后立即采首帧。失败、暂停和空帧也必须走下一轮退避。
+        if !first {
+            let base = st
+                .config
+                .lock()
+                .lens_interval_ms
+                .clamp(config::LENS_INTERVAL_MIN, config::LENS_INTERVAL_MAX);
+            let wait = sample_interval(base, tracker.idle());
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+        }
+        first = false;
         match loop_gate(&st.lens, session) {
             Gate::Dead => break,
             Gate::Skip => continue,
             Gate::Alive => {}
         }
 
-        // 每轮重读区域：「重框」确认后立刻盯新区域
+        // 重框会递增行号，新区域与旧区域的帧、去重历史和上下文互不复用。
+        let current = st.lens.line.load(Ordering::SeqCst);
+        if current != line_id {
+            line_id = current;
+            last_hash = None;
+            tracker = SubtitleTracker::default();
+            empty_ticks = 0;
+            hinted = false;
+        }
         let region = *st.lens.region.lock();
         let rarg = region_arg(region);
         let ok = tokio::process::Command::new("/usr/sbin/screencapture")
@@ -647,7 +691,7 @@ async fn run_loop(app: AppHandle, session: u64) {
             .map(|s| s.success())
             .unwrap_or(false);
         // screencapture 是外部进程，返回时会话可能已停/暂停/重框：先过闸口
-        match loop_gate(&st.lens, session) {
+        match frame_gate(&st.lens, session, line_id) {
             Gate::Dead => break,
             Gate::Skip => continue,
             Gate::Alive => {}
@@ -657,12 +701,16 @@ async fn run_loop(app: AppHandle, session: u64) {
             continue;
         }
         let Ok(bytes) = tokio::fs::read(tmp.path()).await else { continue };
+        match frame_gate(&st.lens, session, line_id) {
+            Gate::Dead => break,
+            Gate::Skip => continue,
+            Gate::Alive => {}
+        }
         let hash = frame_hash(&bytes);
-        if hash == last_hash {
+        if Some(hash) == last_hash {
             tracker.note_idle();
             continue;
         }
-        last_hash = hash;
         tracker.wake(); // 画面有变化：立即回到基础采样率
 
         let p = tmp.path().to_path_buf();
@@ -680,11 +728,13 @@ async fn run_loop(app: AppHandle, session: u64) {
         };
         // OCR 动辄几百毫秒：出结果前会话失效就整帧丢弃，不许再碰
         // SubtitleTracker / 词典扫描 / LensEvent / 翻译任务
-        match loop_gate(&st.lens, session) {
+        match frame_gate(&st.lens, session, line_id) {
             Gate::Dead => break,
             Gate::Skip => continue,
             Gate::Alive => {}
         }
+        // 只有成功识别且仍有效的帧才可复用，失败后同一画面仍会重试。
+        last_hash = Some(hash);
         let text = textproc::merge(&lines).replace("\n\n", "\n");
         let norm = textproc::normalize(&text);
         if norm.len() < 2 {
@@ -702,7 +752,16 @@ async fn run_loop(app: AppHandle, session: u64) {
         empty_ticks = 0;
         let Some(ctx) = tracker.accept(&text, &norm) else { continue };
 
-        let id = st.lens.line.fetch_add(1, Ordering::SeqCst) + 1;
+        let id = line_id + 1;
+        if st
+            .lens
+            .line
+            .compare_exchange(line_id, id, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            continue;
+        }
+        line_id = id;
         emit(&app, LensEvent::Source { id, text: text.clone() });
 
         let app_name = st.lens.app_name.lock().clone();
@@ -728,30 +787,44 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
     }
     tauri::async_runtime::spawn(async move {
         let st = app.state::<AppState>();
+        let canceled = || line_canceled(&st.lens, session, id);
+        if canceled() {
+            return;
+        }
         let cfg = st.config.lock().clone();
         // "auto" 时按这句字幕的文字体系解析目标语言，并计入缓存键
         let target_lang = textproc::resolve_target_lang(&text, &cfg.target_lang);
         let key = crate::cache_key(&cfg, target_lang, &text, "subtitle");
         let cached = st.cache.lock().get(&key);
         if let Some(hit) = cached {
+            if canceled() {
+                return;
+            }
             logging::record_translate_ms(0);
             emit(&app, LensEvent::Delta { id, text: hit });
             emit(&app, LensEvent::Done { id });
             return;
         }
-        let alive = || st.lens.line.load(Ordering::SeqCst) == id && st.lens.session.load(Ordering::SeqCst) == session;
         let started = std::time::Instant::now();
         let mut full = String::new();
-        let res = translate::stream(&cfg, &text, translate::Mode::Subtitle { previous }, target_lang, translate::STREAM_TIMEOUT, &alive, |d| {
-            if !alive() {
-                return false;
-            }
-            full.push_str(d);
-            emit(&app, LensEvent::Delta { id, text: d.to_string() });
-            true
-        })
+        let res = translate::stream(
+            &cfg,
+            &text,
+            translate::Mode::Subtitle { previous },
+            target_lang,
+            translate::STREAM_TIMEOUT,
+            canceled,
+            |d| {
+                if canceled() {
+                    return false;
+                }
+                full.push_str(d);
+                emit(&app, LensEvent::Delta { id, text: d.to_string() });
+                true
+            },
+        )
         .await;
-        if !alive() {
+        if canceled() {
             // 被新字幕打断：已经拿到完整结果的才缓存
             return;
         }
@@ -961,6 +1034,41 @@ mod tests {
     }
 
     // ---------- 会话失效闸口（截屏 / OCR 返回后必须再过一遍） ----------
+
+    #[test]
+    fn ready_is_consumed_once_only_by_the_current_window() {
+        let lens = LensState::default();
+        assert!(!take_start(&lens, 0));
+        lens.session.store(3, Ordering::SeqCst);
+        lens.pending_start.store(3, Ordering::SeqCst);
+        assert!(!take_start(&lens, 3));
+        lens.running.store(true, Ordering::SeqCst);
+        assert!(!take_start(&lens, 1));
+        assert!(take_start(&lens, 3));
+        assert!(!take_start(&lens, 3));
+        lens.pending_start.store(4, Ordering::SeqCst);
+        lens.session.store(5, Ordering::SeqCst);
+        assert!(!take_start(&lens, 4));
+    }
+
+    #[test]
+    fn live_translation_continues_and_stale_frames_are_dropped() {
+        let lens = LensState::default();
+        lens.session.store(4, Ordering::SeqCst);
+        lens.line.store(8, Ordering::SeqCst);
+        assert!(!line_canceled(&lens, 4, 8));
+        assert_eq!(frame_gate(&lens, 4, 8), Gate::Alive);
+        lens.paused.store(true, Ordering::SeqCst);
+        assert_eq!(frame_gate(&lens, 4, 8), Gate::Skip);
+        lens.line.store(9, Ordering::SeqCst);
+        lens.paused.store(false, Ordering::SeqCst);
+        assert_eq!(frame_gate(&lens, 4, 8), Gate::Skip);
+        assert!(line_canceled(&lens, 4, 8));
+        assert!(!line_canceled(&lens, 4, 9));
+        lens.session.store(5, Ordering::SeqCst);
+        assert!(line_canceled(&lens, 4, 9));
+        assert_eq!(frame_gate(&lens, 4, 9), Gate::Dead);
+    }
 
     #[test]
     fn gate_dead_when_session_superseded() {

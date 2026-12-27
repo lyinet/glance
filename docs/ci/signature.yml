@@ -1,0 +1,27 @@
+# Draft. A trusted calling workflow provides an already signed and stapled ZIP.
+name: Glance.app distribution signature
+on:
+  workflow_call:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  signature:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: glance-signed-macos
+          path: ${{ runner.temp }}/incoming
+      - name: Check the final app
+        env:
+          GLANCE_TEAM_ID: ${{ vars.GLANCE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d "$RUNNER_TEMP/glance.XXXXXXXX")
+          ditto -x -k "$RUNNER_TEMP/incoming/Glance.zip" "$out"
+          ./scripts/check-signature.sh "$out/Glance.app"
