@@ -5,20 +5,56 @@ const vm = require('node:vm');
 const read = file => fs.readFileSync(path.join(__dirname, '..', 'ui', file), 'utf8');
 const attrs = tag => Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)].map(([, k, v]) => [k, v]));
 
-// Only the DOM operations needed by the three startup paths and settings form.
+// Only the DOM operations needed by the startup paths, settings and wordbook.
 function element(a = {}, text = '') {
-  const classes = new Set();
+  const classes = new Set((a.class || '').split(' ').filter(Boolean));
   return {
-    ...a, value: a.value || '', textContent: text, dataset: { i18n: a['data-i18n'] },
+    ...a, value: a.value || '', children: [],
+    dataset: { i18n: a['data-i18n'], tab: a['data-tab'], filter: a['data-filter'] },
+    get className() { return [...classes].join(' '); },
+    set className(value) {
+      classes.clear();
+      for (const name of value.split(' ')) if (name) classes.add(name);
+    },
+    get firstElementChild() { return this.children[0]; },
+    get lastElementChild() { return this.children.at(-1); },
+    get textContent() { return text; },
+    set textContent(value) { text = value; this.children = []; },
     style: { setProperty() {} }, focus() {}, addEventListener() {},
+    scrollIntoView() {},
+    click() { return this.onclick({ target: this, detail: 0 }); },
+    closest(selector) { return selector.split(', ').some(c => classes.has(c.slice(1))) ? this : null; },
+    contains(node) { return this === node || this.children.some(child => child.contains(node)); },
+    remove() { this.parent.children = this.parent.children.filter(n => n !== this); },
     getAttribute(key) { return this[key]; },
     setAttribute(key, value) { this[key] = value; },
     classList: {
       add: key => classes.add(key), remove: key => classes.delete(key), contains: key => classes.has(key),
-      toggle: (key, on) => on ? classes.add(key) : classes.delete(key),
+      toggle: (key, on = !classes.has(key)) => on ? classes.add(key) : classes.delete(key),
     },
-    append(...items) { this.textContent += items.map(x => x.textContent ?? x).join(''); },
+    append(...items) {
+      for (const x of items) {
+        if (typeof x === 'object') { x.parent = this; this.children.push(x); }
+        text += x.textContent ?? x;
+      }
+    },
     replaceChildren(...items) { this.textContent = ''; this.append(...items); },
+    querySelectorAll(selector) {
+      const key = selector.slice(1);
+      const found = [];
+      for (const child of this.children) {
+        if (child.classList.contains(key)) found.push(child);
+        found.push(...child.querySelectorAll(selector));
+      }
+      return found;
+    },
+    querySelector(selector) {
+      for (const child of this.children) {
+        if (child.classList.contains(selector.slice(1))) return child;
+        const match = child.querySelector(selector);
+        if (match) return match;
+      }
+    },
   };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -34,11 +70,22 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
   const id = key => nodes.find(node => node.id === key);
   const form = nodes.find(node => node.tagName === 'FORM');
   if (form) form.elements = Object.fromEntries(nodes.filter(n => n.name).map(n => [n.name, n]));
+  const events = {};
   const document = {
-    documentElement: nodes[0], body: element(), addEventListener() {},
-    createElement: () => element(), getElementById: id,
+    documentElement: nodes[0], body: element(),
+    addEventListener(name, handler) { events[name] = handler; },
+    createElement(tag) {
+      const node = element({ tagName: tag.toUpperCase() });
+      node.focus = () => { document.activeElement = node; };
+      return node;
+    },
+    createDocumentFragment: () => element(), getElementById: id,
     querySelector: selector => id(selector.slice(1)),
-    querySelectorAll: selector => selector.startsWith('[') ? nodes.filter(n => selector.slice(1, -1) in n) : [],
+    querySelectorAll(selector) {
+      if (selector === '.seg button') return nodes.filter(n => n.dataset.tab);
+      if (selector === '#lex-filters .fpill') return nodes.filter(n => n.dataset.filter);
+      return selector.startsWith('[') ? nodes.filter(n => selector.slice(1, -1) in n) : [];
+    },
   };
   const listeners = {};
   const frames = [];
@@ -53,6 +100,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
   };
   const context = vm.createContext({
     document, URL, console, localStorage: { getItem: () => null },
+    Option: function (label, value) { return element({ value }, label); },
     setTimeout: () => 1, clearTimeout() {}, focus() {}, addEventListener() {},
     requestAnimationFrame: callback => frames.push(callback),
     __GLANCE_LENS_SESSION__: 42,
@@ -71,6 +119,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
   await flush();
   return {
     document, window: context, id, form, locale: () => document.documentElement.lang,
+    keydown: key => events.keydown({ key, preventDefault() {} }),
     renderFrame: () => frames.splice(0).forEach(callback => callback()),
     emit: (event, payload) => listeners[event]({ payload }),
     save: () => form.onsubmit({ preventDefault() {} }),

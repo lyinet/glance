@@ -210,8 +210,11 @@
   }
 
   // 遇见本里出现过的全部标签（排序后的去重清单，喂给标签筛选下拉）
-  const lexiconAllTags = (entries) =>
-    [...new Set(entries.flatMap((e) => e.tags || []))].sort((a, b) => a.localeCompare(b));
+  function lexiconAllTags(entries) {
+    const tags = new Set();
+    for (const e of entries) for (const tag of e.tags || []) tags.add(tag);
+    return [...tags].sort((a, b) => a.localeCompare(b));
+  }
 
   // 词条过滤：filter = all | starred | due | archived；tag 精确匹配；
   // query 搜 word/gloss/definition/note/tags

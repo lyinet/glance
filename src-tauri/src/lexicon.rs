@@ -2,7 +2,7 @@
 //! 之后它每一次出现在你的屏幕上（网页、视频字幕、PDF、游戏……），Glance 都会认出来，
 //! 记下「第几次遇见」和遇见时的那句话——你的屏幕就是你的课本。
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -672,9 +672,10 @@ impl Lexicon {
     }
 
     pub fn list(&self) -> Vec<Entry> {
-        let mut v: Vec<Entry> = self.entries.values().cloned().collect();
+        // 只移动引用，排好序再复制词条及其释义、标签和例句。
+        let mut v: Vec<_> = self.entries.values().collect();
         v.sort_by_key(|e| std::cmp::Reverse(e.last_seen));
-        v
+        v.into_iter().cloned().collect()
     }
 
     pub fn remove(&mut self, word: &str) {
@@ -840,11 +841,37 @@ impl Lexicon {
 
     /// 到期待回响的词（最早到期的在前）；已归档的词不参与回响
     pub fn due(&self, limit: usize) -> Vec<Entry> {
-        let t = now();
-        let mut v: Vec<Entry> = self.entries.values().filter(|e| !e.archived && !e.mastered() && e.due <= t).cloned().collect();
-        v.sort_by_key(|e| e.due);
-        v.truncate(limit);
-        v
+        if limit == 0 {
+            return Vec::new();
+        }
+        // 堆顶是入选词中最晚到期的一项。序号保留旧稳定排序的同秒顺序。
+        let mut latest = now();
+        let mut queue = BinaryHeap::with_capacity(limit.min(self.entries.len()));
+        for (i, (k, e)) in self.entries.iter().enumerate() {
+            if e.due > latest || e.archived || e.mastered() {
+                continue;
+            }
+            if queue.len() < limit {
+                queue.push((e.due, i, k));
+                if queue.len() < limit {
+                    continue;
+                }
+            } else if let Some(mut last) = queue.peek_mut() {
+                *last = (e.due, i, k);
+            }
+            // 队列已满，后来的同秒词条不能挤掉已入选者。
+            if let Some(&(due, _, _)) = queue.peek() {
+                if due == 0 {
+                    break;
+                }
+                latest = due - 1;
+            }
+        }
+        queue
+            .into_sorted_vec()
+            .into_iter()
+            .map(|(_, _, k)| self.entries[k].clone())
+            .collect()
     }
 
     pub fn due_count(&self) -> usize {
@@ -920,7 +947,6 @@ impl Lexicon {
         let t = now();
         let today = day_key(t);
         let mut s = EchoStats {
-            due_count: self.due_count(),
             today_reviewed: self.daily_counts.get(&today).copied().unwrap_or(0),
             daily_goal: self.daily_goal,
             current_streak: self.streak_ending(day_num(&today).unwrap_or(0)),
@@ -934,7 +960,12 @@ impl Lexicon {
             s.total_active += 1;
             if e.mastered() {
                 s.mastered_count += 1;
-            } else if e.reviews + e.echoes == 0 {
+                continue;
+            }
+            if e.due <= t {
+                s.due_count += 1;
+            }
+            if e.reviews == 0 && e.echoes == 0 {
                 s.new_count += 1;
             } else {
                 s.learning_count += 1;
@@ -1664,6 +1695,40 @@ mod tests {
         let e = l.toggle_archive("leverage").unwrap();
         assert!(!e.archived);
         assert!(l.toggle_star("ghost").is_none());
+    }
+
+    #[test]
+    fn wordbook_and_bounded_queue_match_stable_full_sort() {
+        let mut l = lex();
+        assert!(l.list().is_empty());
+        assert!(l.due(30).is_empty());
+        for i in 0..257 {
+            let mut e = entry(&format!("word-{i}"), "gloss", "definition");
+            e.last_seen = (i * 23) % 17;
+            e.due = if i % 7 == 0 { u64::MAX } else { (i * 11) % 5 };
+            e.archived = i % 13 == 0;
+            e.stage = (i % 10) as u8;
+            l.entries.insert(e.word.clone(), e);
+        }
+        let mut all: Vec<_> = l.entries.values().cloned().collect();
+        let mut due = all.clone();
+        all.sort_by_key(|e| std::cmp::Reverse(e.last_seen));
+        assert_eq!(
+            serde_json::to_vec(&l.list()).unwrap(),
+            serde_json::to_vec(&all).unwrap()
+        );
+        due.retain(|e| !e.archived && e.stage < 8 && e.due <= now());
+        due.sort_by_key(|e| e.due);
+        assert_eq!(l.due_count(), due.len());
+        assert_eq!(l.echo_stats().due_count, due.len());
+        for limit in [0, 1, 29, 30, 31, due.len(), usize::MAX] {
+            let expected = &due[..limit.min(due.len())];
+            assert_eq!(
+                serde_json::to_vec(&l.due(limit)).unwrap(),
+                serde_json::to_vec(expected).unwrap(),
+                "limit={limit}"
+            );
+        }
     }
 
     #[test]
