@@ -8,6 +8,7 @@ mod cache;
 mod capture;
 mod capture_bench;
 mod hotkey_bench;
+mod hotkeys;
 mod config;
 mod dictionary;
 mod ui_language;
@@ -34,7 +35,7 @@ use cache::Cache;
 use config::Config;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -72,8 +73,9 @@ pub struct AppState {
     pub lens: lens::LensState,
     history: Mutex<history::History>,
     tray_items: Mutex<Option<TrayItems>>,
-    /// 当前生效的全局快捷键（快捷键串, 动作编号），注册失败时用来回滚
-    active_hotkeys: Mutex<Vec<(String, u8)>>,
+    active_hotkeys: Mutex<Vec<hotkeys::Binding<Shortcut>>>,
+    hotkey_recording: AtomicU32,
+    hotkey_errors: Mutex<Vec<String>>,
 }
 
 #[derive(Clone, Serialize)]
@@ -573,80 +575,145 @@ fn open_lexicon(app: &AppHandle) {
     let _ = app.emit_to("main", "open-lexicon", ());
 }
 
-/// 校验 + 去重快捷键配置，返回需要注册的 (快捷键串, 动作编号)。
-/// 空串跳过；格式错误或重复时一个都不注册（老快捷键不受影响）。
-fn plan_hotkeys(cfg: &Config) -> Result<Vec<(String, u8)>, String> {
-    let slots = [
-        (&cfg.hotkey_capture, "截图翻译", 0u8),
-        (&cfg.hotkey_clipboard, "翻译剪贴板", 1u8),
-        (&cfg.hotkey_lens, "字幕镜", 2u8),
-    ];
-    let mut plan: Vec<(String, u8, Shortcut)> = vec![];
-    for (accel, name, which) in slots {
-        let accel = accel.trim();
-        if accel.is_empty() {
-            continue;
+fn inspect_hotkeys(cfg: &Config) -> hotkeys::Plan<Shortcut> {
+    // Compare parsed accelerators, including aliases and the macOS Command mapping.
+    static RESERVED: std::sync::OnceLock<Vec<Shortcut>> = std::sync::OnceLock::new();
+    let reserved = RESERVED.get_or_init(|| {
+        let mut keys = vec!["CommandOrControl+Q".to_string()];
+        for modifier in ["CommandOrControl", "Control"] {
+            for code in [
+                "1", "2", "3", "4", "R", "P", "B", "E", "S", "C", "F", "Comma", "Enter",
+            ] {
+                keys.push(format!("{modifier}+{code}"));
+            }
         }
-        let sc = accel
-            .parse::<Shortcut>()
-            .map_err(|_| format!("「{name}」的快捷键 {accel} 不是有效的按键组合"))?;
-        if plan.iter().any(|(_, _, s)| *s == sc) {
-            return Err(format!(
-                "快捷键 {accel} 被重复设置了，请给每个功能分配不同的按键"
-            ));
-        }
-        plan.push((accel.to_string(), which, sc));
-    }
-    Ok(plan.into_iter().map(|(a, w, _)| (a, w)).collect())
+        keys.iter().filter_map(|key| key.parse().ok()).collect()
+    });
+    hotkeys::plan(
+        [&cfg.hotkey_capture, &cfg.hotkey_clipboard, &cfg.hotkey_lens],
+        |text| text.parse().ok(),
+        reserved,
+    )
 }
 
-/// 把一条快捷键绑定到对应动作
+fn plan_hotkeys(cfg: &Config) -> Result<Vec<hotkeys::Binding<Shortcut>>, String> {
+    inspect_hotkeys(cfg).checked()
+}
+
 fn bind_hotkey(app: &AppHandle, accel: &str, which: u8) -> Result<(), String> {
-    // The mode is fixed at launch. Keep clock reads off the normal shortcut path.
     let timed = which == 0 && app.state::<AppState>().hotkey_bench.is_some();
+    let recorded = accel.to_string();
     app.global_shortcut()
         .on_shortcut(accel, move |app, _sc, ev| {
-            if ev.state() == ShortcutState::Pressed {
-                match which {
-                    0 => start_capture(app, timed.then(Instant::now)),
-                    1 => start_clipboard(app),
-                    _ => lens::toggle(app),
-                }
+            if ev.state() != ShortcutState::Pressed {
+                return;
+            }
+            let session = app
+                .state::<AppState>()
+                .hotkey_recording
+                .load(Ordering::Acquire);
+            if session != 0 {
+                let _ = app.emit_to("main", "hotkey-recorded", (session, recorded.as_str()));
+                return;
+            }
+            match which {
+                0 => start_capture(app, timed.then(Instant::now)),
+                1 => start_clipboard(app),
+                _ => lens::toggle(app),
             }
         })
         .map_err(|e| e.to_string())
 }
 
-fn register_hotkeys(app: &AppHandle, cfg: &Config) -> Result<(), String> {
-    // 先验证：非法或重复的快捷键直接报错，现有快捷键一个都不动
-    let plan = plan_hotkeys(cfg)?;
-    let st = app.state::<AppState>();
-    let prev = st.active_hotkeys.lock().clone();
-    let gs = app.global_shortcut();
-    let _ = gs.unregister_all();
-    let mut registered: Vec<(String, u8)> = vec![];
-    for (accel, which) in &plan {
-        if let Err(e) = bind_hotkey(app, accel, *which) {
-            // 回滚：摘掉刚注册的，恢复上一套能用的快捷键
-            for (a, _) in &registered {
-                let _ = gs.unregister(a.as_str());
+fn update_tray_hotkeys(state: &AppState, active: &[hotkeys::Binding<Shortcut>]) {
+    let items = state.tray_items.lock().clone();
+    if let Some(items) = items {
+        for (slot, item) in [items.capture, items.clipboard, items.lens]
+            .iter()
+            .enumerate()
+        {
+            let key = active
+                .iter()
+                .find(|b| b.slot as usize == slot)
+                .map(|b| b.text.as_str());
+            if item.set_accelerator(key).is_err() {
+                let _ = item.set_accelerator(None::<&str>);
+                log::warn!("Could not update tray accelerator for slot {slot}");
             }
-            for (a, w) in &prev {
-                let _ = bind_hotkey(app, a, *w);
-            }
-            log::warn!("快捷键 {accel} 注册失败（{e}），已回滚到上一套可用快捷键");
-            return Err(format!(
-                "快捷键 {accel} 注册失败（可能被其他应用占用）：{e}"
-            ));
         }
-        registered.push((accel.clone(), *which));
     }
-    log::info!(
-        "全局快捷键注册成功：{}",
-        registered.iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>().join(", ")
+}
+
+fn startup_hotkeys(app: &AppHandle, cfg: &Config) {
+    let state = app.state::<AppState>();
+    let mut plan = inspect_hotkeys(cfg);
+    let mut active = state.active_hotkeys.lock();
+    for binding in plan.bindings {
+        if bind_hotkey(app, &binding.text, binding.slot).is_ok() {
+            active.push(binding);
+        } else {
+            plan.failures.push(format!("shortcutFailed:{}", binding.slot));
+        }
+    }
+    if !plan.failures.is_empty() {
+        log::warn!("Some global shortcuts are unavailable at startup");
+    }
+    *state.hotkey_errors.lock() = plan.failures;
+    update_tray_hotkeys(&state, &active);
+}
+
+fn register_hotkeys<T>(
+    app: &AppHandle,
+    next: Vec<hotkeys::Binding<Shortcut>>,
+    persist: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let state = app.state::<AppState>();
+    let mut active = state.active_hotkeys.lock();
+    let changed = *active != next;
+    let result = hotkeys::apply(
+        &mut active,
+        next,
+        |binding, bind| {
+            if bind {
+                bind_hotkey(app, &binding.text, binding.slot).is_ok()
+            } else {
+                app.global_shortcut()
+                    .unregister(binding.text.as_str())
+                    .is_ok()
+            }
+        },
+        persist,
     );
-    *st.active_hotkeys.lock() = registered;
-    Ok(())
+    let restore_failed = matches!(&result, Err(error) if error == "hotkeyRestoreFailed");
+    if result.is_ok() || restore_failed {
+        let mut errors = state.hotkey_errors.lock();
+        errors.clear();
+        if restore_failed {
+            errors.push("hotkeyRestoreFailed".into());
+        }
+        drop(errors);
+        if changed {
+            update_tray_hotkeys(&state, &active);
+        }
+    }
+    result
+}
+
+#[tauri::command]
+fn set_hotkey_recording(state: State<AppState>, session: u32, active: bool) {
+    if active {
+        state.hotkey_recording.store(session, Ordering::Release);
+    } else {
+        // A late cancellation must not stop a newer recording.
+        let _ = state.hotkey_recording.compare_exchange(
+            session, 0, Ordering::AcqRel, Ordering::Acquire,
+        );
+    }
+}
+
+#[tauri::command]
+fn hotkey_status(state: State<AppState>) -> Vec<String> {
+    state.hotkey_errors.lock().clone()
 }
 
 // ---------------- 前端调用的命令 ----------------
@@ -704,11 +771,11 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
         config::validate_endpoint_url(&p.base_url, config.allow_insecure_http)?;
     }
     config::validate_endpoint_url(&config.base_url, config.allow_insecure_http)?;
-    register_hotkeys(&app, &config)?;
+    let plan = plan_hotkeys(&config)?;
     let lang = ui_language::labels(&config.ui_lang);
     let autostart = config.launch_at_login;
     let history_limit = config.history_limit;
-    let language_changed = {
+    let language_changed = register_hotkeys(&app, plan, || {
         let mut current = state.config.lock();
         // Read the latest Lens edits under the same lock as the write.
         settings::preserve_appearance(&mut config, &current);
@@ -716,8 +783,8 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
         let changed = current.ui_lang != config.ui_lang;
         state.window_policy.set_hide_on_blur(config.hide_on_blur);
         *current = config;
-        changed
-    };
+        Ok(changed)
+    })?;
     apply_autostart(&app, autostart);
     state.history.lock().set_limit(history_limit);
     if language_changed {
@@ -1467,10 +1534,14 @@ fn main() {
             history: Mutex::new(history::History::load_with_limit(config.history_limit)),
             tray_items: Mutex::new(None),
             active_hotkeys: Mutex::new(Vec::new()),
+            hotkey_recording: AtomicU32::new(0),
+            hotkey_errors: Mutex::new(Vec::new()),
         })
         .invoke_handler(tauri::generate_handler![
             get_config,
             get_ui_lang,
+            set_hotkey_recording,
+            hotkey_status,
             save_config,
             export_settings,
             preview_settings,
@@ -1540,9 +1611,9 @@ fn main() {
 
             // 菜单栏
             let lang = ui_language::labels(&config.ui_lang);
-            let cap = MenuItem::with_id(app, "capture", lang.capture, true, Some(config.hotkey_capture.as_str()))?;
-            let clip = MenuItem::with_id(app, "clipboard", lang.clipboard, true, Some(config.hotkey_clipboard.as_str()))?;
-            let lens_item = MenuItem::with_id(app, "lens", lang.lens, true, Some(config.hotkey_lens.as_str()))?;
+            let cap = MenuItem::with_id(app, "capture", lang.capture, true, None::<&str>)?;
+            let clip = MenuItem::with_id(app, "clipboard", lang.clipboard, true, None::<&str>)?;
+            let lens_item = MenuItem::with_id(app, "lens", lang.lens, true, None::<&str>)?;
             let book = MenuItem::with_id(app, "lexicon", lang.book, true, None::<&str>)?;
             let review = MenuItem::with_id(app, "review", lang.review, true, None::<&str>)?;
             let settings = MenuItem::with_id(app, "settings", lang.settings, true, None::<&str>)?;
@@ -1581,9 +1652,12 @@ fn main() {
                 platform::make_overlay(&win, platform::Level::Normal);
                 let h = handle.clone();
                 win.on_window_event(move |ev| {
-                    if matches!(ev, WindowEvent::Focused(false))
-                        && h.state::<AppState>().window_policy.should_hide_on_blur()
-                    {
+                    if matches!(ev, WindowEvent::Focused(false)) {
+                        let state = h.state::<AppState>();
+                        state.hotkey_recording.store(0, Ordering::Release);
+                        if !state.window_policy.should_hide_on_blur() {
+                            return;
+                        }
                         if let Some(win) = main_window(&h).filter(platform::can_hide_after_blur) {
                             let _ = win.hide();
                         }
@@ -1613,9 +1687,7 @@ fn main() {
                 }
             });
 
-            if let Err(e) = register_hotkeys(&handle, &config) {
-                log::error!("{e}");
-            }
+            startup_hotkeys(&handle, &config);
             // 首次运行或权限缺失时直接亮出主窗口：两步引导卡覆盖接口配置与屏幕录制授权，
             // 不再抢跑 open-settings（本机 Ollama / LM Studio 端点不要求 API Key）
             let needs_setup = config.api_key.is_empty() && !config::is_local_endpoint(&config.base_url);
@@ -1642,7 +1714,7 @@ mod tests {
     fn hotkey_plan_accepts_defaults() {
         let plan = plan_hotkeys(&Config::default()).unwrap();
         assert_eq!(
-            plan,
+            plan.into_iter().map(|b| (b.text, b.slot)).collect::<Vec<_>>(),
             vec![
                 ("CommandOrControl+Shift+1".to_string(), 0),
                 ("CommandOrControl+Shift+2".to_string(), 1),
@@ -1659,7 +1731,9 @@ mod tests {
             ..Config::default()
         };
         let plan = plan_hotkeys(&cfg).unwrap();
-        assert_eq!(plan, vec![("CommandOrControl+Shift+1".to_string(), 0)]);
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].text, "CommandOrControl+Shift+1");
+        assert_eq!(plan[0].slot, 0);
     }
 
     #[test]
@@ -1669,7 +1743,23 @@ mod tests {
             ..Config::default()
         };
         let err = plan_hotkeys(&cfg).unwrap_err();
-        assert!(err.contains("重复"), "{err}");
+        assert_eq!(err, "duplicateShortcut:1");
+    }
+
+    #[test]
+    fn hotkey_plan_reserves_local_routes_and_quit() {
+        for shortcut in [
+            "CommandOrControl+Q",
+            "Control+P",
+            "CommandOrControl+Digit4",
+            "Control+Enter",
+        ] {
+            let cfg = Config {
+                hotkey_lens: shortcut.into(),
+                ..Config::default()
+            };
+            assert_eq!(plan_hotkeys(&cfg).unwrap_err(), "hotkeyReserved:2");
+        }
     }
 
     #[test]
@@ -1751,7 +1841,7 @@ mod tests {
             ..Config::default()
         };
         let err = plan_hotkeys(&cfg).unwrap_err();
-        assert!(err.contains("截图翻译"), "{err}");
+        assert_eq!(err, "invalidShortcut:0");
 
         cfg.hotkey_capture = "Shift+".into();
         assert!(plan_hotkeys(&cfg).is_err());

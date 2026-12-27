@@ -9,7 +9,7 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
   previewIntervals, formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
-  resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs,
+  resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs, hotkeyIssues, normalizeHotkey, recordedHotkey,
   filterHistory, guessSpeechLang, screenPermissionStatus,
 } = window.GlanceHelpers;
 
@@ -54,7 +54,11 @@ const ocrNames = new Map([
 let backState = null;     // 点词查询前的整句结果，用于「返回整句」
 let curView = 'main';     // 当前视图：main | settings | lexicon | review | report
 let needsSetup = false;   // 接口还没配好（无 Key 且非本机端点）→ 空态显示两步引导
-let captureHotkey = 'CommandOrControl+Shift+1'; // 当前生效的框选快捷键（引导卡片要显示）
+const defaultHotkeys = [1, 2, 3].map(n => 'CommandOrControl+Shift+' + n);
+let activeHotkeys = defaultHotkeys;
+let inactiveHotkeys = [];
+let hotkeyNotice = '';
+let hotkeyStatusPending = true;
 let screenPerm = null;    // 屏幕录制权限：null=还没查 true/false=已授权与否
 
 const i18n = window.GlanceI18n;
@@ -481,7 +485,7 @@ el.src.oninput = () => {
   renderSourceLanguage();
 };
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) speech.clear();
+  if (document.hidden) { speech.clear(); stopRecording(); }
 });
 window.addEventListener('pagehide', speech.clear);
 
@@ -523,7 +527,7 @@ el.collect.onclick = async () => {
   }
 };
 
-const hideWindow = () => { speech.clear(); invoke('hide_window'); };
+const hideWindow = () => { stopRecording(); speech.clear(); invoke('hide_window'); };
 
 // ---------- 快捷方案切换：>1 个模型方案时出现在底栏 ----------
 function renderProfileQuick() {
@@ -595,6 +599,9 @@ async function updatePin(toggle) {
 // 焦点在 input/textarea/select 里时，除 Esc 与 ⌘↩ 外快捷键全部让位（不抢输入语义）；
 // Esc 走分层解析：弹层/编辑器 → 返回整句 → 回主视图 → 隐藏窗口，一层只退一步。
 document.addEventListener('keydown', (e) => {
+  if (recording) { recordKeydown(e); return; }
+  // Let modified global chords pass through without firing any local action.
+  if (e.altKey || (e.metaKey && e.ctrlKey)) return;
   const meta = e.metaKey || e.ctrlKey;
   const k = e.key.toLowerCase();
   if (shouldSuppressShortcut(document.activeElement?.tagName, e.key, meta)) return;
@@ -609,7 +616,7 @@ document.addEventListener('keydown', (e) => {
       if (g) { e.preventDefault(); grade(g.id); return; }
     }
   }
-  if (e.key === 'Escape') {
+  if (e.key === 'Escape' && !meta) {
     e.preventDefault();
     switch (resolveEscAction({
       editorOpen: !el.src.hidden,
@@ -655,6 +662,7 @@ document.addEventListener('keydown', (e) => {
     document.activeElement.click();
     return;
   }
+  if (e.shiftKey) return;
   if (meta && e.key === 'Enter' && document.activeElement === el.src) {
     e.preventDefault(); toggleEdit(false); retranslate(); return;
   }
@@ -677,7 +685,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- 视图 ----------
 function showView(v) {
-  if (curView === 'settings') resetTransfer();
+  if (curView === 'settings') { stopRecording(); resetTransfer(); }
   if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
@@ -703,10 +711,16 @@ function renderEmpty() {
   $('#onb-settings').hidden = !needsSetup;
 }
 
-// 把 "CommandOrControl+Shift+1" 画成一排 kbd
-function renderOnbHotkey() {
+// Keep the onboarding card and Lens tooltip tied to applied shortcuts, never an unsaved draft.
+function renderHotkeys(config) {
+  if (config) activeHotkeys = hotkeyRows.map(({ input }, i) => config[input.name] ?? defaultHotkeys[i]);
+  const [capture, , lens] = activeHotkeys.map((key, slot) =>
+    hotkeyNotice === 'hotkeyRestoreFailed' || inactiveHotkeys.some(error => error.endsWith(':' + slot)) ? '' : key);
   el.onbHotkey.textContent = '';
-  for (const g of hotkeyGlyphs(captureHotkey)) el.onbHotkey.append(elem('kbd', '', g));
+  for (const glyph of hotkeyGlyphs(capture)) el.onbHotkey.append(elem('kbd', '', glyph));
+  $('#onb-capture-keys').hidden = !capture;
+  $('#onb-capture-menu').hidden = !!capture;
+  $('#btn-lens').title = [msg('lens'), hotkeyGlyphs(lens).join('')].filter(Boolean).join(' ');
 }
 
 // ---------- 屏幕录制权限：引导卡与诊断面板共用一份实时状态 ----------
@@ -1477,7 +1491,119 @@ $('#restore-replace').onclick = () => doRestore(false);
 
 // ---------- 设置 ----------
 let savedOcrLanguages = ['auto'];
+// The recorder only edits the draft. Existing global shortcuts can arrive through the
+// native callback instead of keydown, so route those presses here while recording.
+const hotkeyRows = ['capture', 'clipboard', 'lens'].map(name => ({
+  input: el.form.elements['hotkey_' + name],
+  record: $(`#hotkey-${name}-record`),
+  clear: $(`#hotkey-${name}-clear`),
+  error: $(`#hotkey-${name}-error`),
+}));
+let recording = null;
+let recordingSession = 0;
+
+// Keep a native failure attached to the exact shortcut that was tried. Editing
+// another row must not erase it. A retry may now succeed without any edits.
+function attachFailure(error, values) {
+  const match = /^(shortcutFailed|shortcutReleaseFailed|invalidShortcut|duplicateShortcut|hotkeyReserved):([0-2])$/.exec(error);
+  if (!match) return false;
+  const slot = Number(match[2]);
+  hotkeyRows[slot].failure = { reason: match[1], value: values[slot] };
+  return true;
+}
+
+function showStartupFailures() {
+  for (const row of hotkeyRows) row.failure = null;
+  for (const error of inactiveHotkeys) {
+    // Local duplicate warnings depend on both values. Recompute on every edit.
+    if (!error.startsWith('duplicateShortcut:')) attachFailure(error, activeHotkeys);
+  }
+}
+
+function checkHotkeys({ focus = false, retry = false } = {}) {
+  const values = hotkeyRows.map(row => row.input.value);
+  const issues = hotkeyIssues(values);
+  hotkeyRows.forEach((row, i) => {
+    if (retry || row.failure?.value !== values[i]) row.failure = null;
+    if (!issues[i] && row.failure) {
+      issues[i] = msg(row.failure.reason, { shortcut: normalizeHotkey(values[i]) || values[i] });
+    }
+    const listening = row === recording;
+    row.record.setAttribute('aria-pressed', String(listening));
+    row.record.textContent = listening ? msg('cancel') : msg('hotkeyRecord');
+    row.input.setAttribute('aria-invalid', String(!!issues[i]));
+    row.error.classList.toggle('listening', listening);
+    row.error.textContent = listening ? msg('hotkeyListening') : issues[i];
+  });
+  const first = issues.findIndex(Boolean);
+  if (focus && first !== -1) {
+    hotkeyRows[first].input.focus();
+    hotkeyRows[first].input.scrollIntoView({ block: 'center' });
+  }
+  return first !== -1;
+}
+
+function stopRecording() {
+  if (!recording) return;
+  recording = null;
+  invoke('set_hotkey_recording', { active: false, session: recordingSession }).catch(() => {});
+  checkHotkeys();
+}
+function acceptRecording(value) {
+  if (!recording) return;
+  recording.input.value = value;
+  stopRecording();
+}
+function recordKeydown(e) {
+  if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) { stopRecording(); return; }
+  e.preventDefault();
+  if (e.repeat || e.isComposing) return;
+  if (e.key === 'Escape' && !e.metaKey && !e.ctrlKey && !e.altKey) { stopRecording(); return; }
+  if (['Control', 'Meta', 'Shift', 'Alt', 'AltGraph'].includes(e.key)) return;
+  const value = recordedHotkey(e);
+  if (value) acceptRecording(value);
+  else recording.error.textContent = msg('hotkeyInvalid');
+}
+listen('hotkey-recorded', ({ payload }) => {
+  if (!recording || !Array.isArray(payload) || payload[0] !== recordingSession) return;
+  const value = normalizeHotkey(payload[1]);
+  if (value) acceptRecording(value);
+});
+window.addEventListener('blur', stopRecording);
+window.addEventListener('pagehide', stopRecording);
+document.addEventListener('pointerdown', e => {
+  if (recording && e.target !== recording.record) stopRecording();
+});
+hotkeyRows.forEach(row => {
+  row.input.oninput = () => { stopRecording(); checkHotkeys(); };
+  row.record.onclick = () => {
+    const cancel = recording === row;
+    stopRecording();
+    if (cancel) return;
+    recording = row;
+    row.record.focus();
+    checkHotkeys();
+    const session = ++recordingSession;
+    invoke('set_hotkey_recording', { active: true, session }).catch(() => {
+      if (recording !== row || recordingSession !== session) return;
+      stopRecording();
+      row.error.textContent = msg('hotkeyRecordFailed');
+    });
+  };
+  row.clear.onclick = () => {
+    stopRecording();
+    row.input.value = '';
+    checkHotkeys();
+  };
+});
+$('#hotkey-defaults').onclick = () => {
+  stopRecording();
+  hotkeyRows.forEach(({ input }, i) => { input.value = defaultHotkeys[i]; });
+  checkHotkeys();
+};
+
 function applyConfigToForm(cfg) {
+  stopRecording();
   savedOcrLanguages = normalizeOcrLanguages(cfg.ocr_languages);
   $('#ui-lang').value = i18n.normalize(cfg.ui_lang);
   for (const [k, v] of Object.entries(cfg)) {
@@ -1486,6 +1612,8 @@ function applyConfigToForm(cfg) {
     if (input.type === 'checkbox') input.checked = !!v;
     else input.value = Array.isArray(v) ? (v[0] ?? '') : v;
   }
+  if ('hotkey_capture' in cfg) showStartupFailures();
+  checkHotkeys();
 }
 
 const activeProfile = () => profiles.find((p) => p.id === activeProfileId);
@@ -1550,6 +1678,8 @@ function applyLanguage(code) {
   $('#ui-lang').value = next;
   if (i18n.locale === next) return;
   i18n.apply(next);
+  renderHotkeys();
+  checkHotkeys();
   renderSourceLanguage();
   profileName = profileLabel(activeProfile());
   renderPermission();
@@ -1571,17 +1701,25 @@ function applyLanguage(code) {
 // Creating a profile also persists settings. Apply a pending language choice only on Save.
 async function persistConfig({ saveLanguage = false } = {}) {
   if (applyingSettings) return false;
+  stopRecording();
+  const submittedKeys = hotkeyRows.map(row => row.input.value);
+  if (checkHotkeys({ focus: true, retry: true })) return false;
   resetTransfer();
   const cfg = readForm();
+  for (const { input } of hotkeyRows) cfg[input.name] = normalizeHotkey(cfg[input.name]);
   if (!saveLanguage) cfg.ui_lang = i18n.locale;
   const bad = validateSettings({
     base_url: cfg.base_url, model: cfg.model, temperature: el.form.elements.temperature.value,
     allow_insecure_http: cfg.allow_insecure_http,
-    hotkeys: [cfg.hotkey_capture, cfg.hotkey_clipboard, cfg.hotkey_lens],
   });
   if (bad) { say(bad, 'err'); return false; }
   try {
     await invoke('save_config', { config: cfg });
+    hotkeyStatusPending = false;
+    inactiveHotkeys = [];
+    hotkeyNotice = '';
+    renderHotkeys(cfg);
+    if (statusNotice === 'hotkeyUnavailable' || statusNotice === 'hotkeyRestoreFailed') showNotice('');
     model = cfg.model;
     profileName = profileLabel(activeProfile());
     applyLanguage(cfg.ui_lang);
@@ -1590,12 +1728,21 @@ async function persistConfig({ saveLanguage = false } = {}) {
     // 表单空 Key 可能已被后端用钥匙串旧值回填：以 get_config 的实际状态判定引导卡
     const fresh = await invoke('get_config');
     needsSetup = !fresh.api_key && !isLocalEndpoint(fresh.base_url);
-    captureHotkey = fresh.hotkey_capture || captureHotkey;
-    renderOnbHotkey();
+    renderHotkeys(fresh);
     renderEmpty();
     return true;
   } catch (err) {
-    say(errorText(err), 'err');
+    if (err === 'hotkeyRestoreFailed') {
+      hotkeyStatusPending = false;
+      hotkeyNotice = err;
+      renderHotkeys();
+      showNotice(err);
+      say(msg(err), 'err');
+    } else if (attachFailure(String(err), submittedKeys)) {
+      if (!checkHotkeys({ focus: true })) say(msg('hotkeyDraftChanged'), 'err');
+    } else {
+      say(errorText(err), 'err');
+    }
     return false;
   }
 }
@@ -1669,10 +1816,11 @@ async function openSettings() {
   resetTransfer();
   const cfg = await invoke('get_config');
   syncProfilesFromConfig(cfg);
+  renderHotkeys(cfg);
   applyConfigToForm(cfg);
   updateKeyHint();
-  el.msg.textContent = '';
-  el.msg.className = 'msg';
+  if (hotkeyNotice) say(msg(hotkeyNotice), 'err');
+  else say('');
   showView('settings');
   el.settings.scrollTop = 0;
   el.form.elements.base_url.focus({ preventScroll: true });
@@ -1922,14 +2070,25 @@ $('#toggle-key').onclick = (e) => {
 el.form.elements.base_url.oninput = updateKeyHint;
 
 updatePin(false);
+invoke('hotkey_status').then(errors => {
+  if (!hotkeyStatusPending || !Array.isArray(errors) || !errors.length) return;
+  inactiveHotkeys = errors;
+  hotkeyNotice = errors.includes('hotkeyRestoreFailed') ? 'hotkeyRestoreFailed' : 'hotkeyUnavailable';
+  renderHotkeys();
+  showNotice(hotkeyNotice);
+  if (curView === 'settings') {
+    showStartupFailures();
+    checkHotkeys();
+    say(msg(hotkeyNotice), 'err');
+  }
+}).catch(() => {});
 invoke('get_config').then((c) => {
   applyLanguage(c.ui_lang);
   model = c.model;
   syncProfilesFromConfig(c);
   // 首次运行：没配 Key 且不是本机端点 → 空态亮出两步引导卡
   needsSetup = !c.api_key && !isLocalEndpoint(c.base_url);
-  captureHotkey = c.hotkey_capture || captureHotkey;
-  renderOnbHotkey();
+  renderHotkeys(c);
   renderEmpty();
 });
 refreshPermission();

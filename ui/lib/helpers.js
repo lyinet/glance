@@ -376,16 +376,85 @@
 
   const isValidModel = (m) => { const v = String(m || '').trim(); return !!v && !/\s/.test(v); };
 
-  // 快捷键：必须是 Mod+Key 形式，分隔符两侧不允许空段，段内不允许空格
-  function isValidHotkey(hk) {
-    const s = String(hk || '').trim();
-    if (!s) return false;
-    return s.split('+').every((t) => /^[^\s+]+$/.test(t.trim()));
+  // Glance targets macOS. Keep Control distinct from Command, including in pasted accelerators.
+  const HOTKEY_MODS = ['CommandOrControl', 'Control', 'Alt', 'Shift'];
+  const MOD_ALIAS = new Map([
+    ...['commandorcontrol', 'cmdorctrl', 'cmdorcontrol', 'commandorctrl', 'cmd', 'command', 'meta', 'super'].map(m => [m, HOTKEY_MODS[0]]),
+    ['ctrl', 'Control'], ['control', 'Control'], ['option', 'Alt'], ['alt', 'Alt'], ['shift', 'Shift'],
+  ]);
+  const KEY_ALIAS = new Map([
+    ['esc', 'Escape'], ['return', 'Enter'], ['up', 'ArrowUp'], ['down', 'ArrowDown'],
+    ['left', 'ArrowLeft'], ['right', 'ArrowRight'], ['del', 'Delete'],
+    [',', 'Comma'], ['.', 'Period'], ['/', 'Slash'], ['-', 'Minus'], ['=', 'Equal'],
+    [';', 'Semicolon'], ["'", 'Quote'], ['`', 'Backquote'], ['[', 'BracketLeft'],
+    [']', 'BracketRight'], ['\\', 'Backslash'],
+  ]);
+  for (const code of [
+    ...KEY_ALIAS.values(), 'Space', 'Tab', 'Backspace', 'Home', 'End', 'Insert', 'PageUp', 'PageDown',
+    'CapsLock', 'NumLock', 'ScrollLock', 'PrintScreen', 'Pause', 'IntlBackslash',
+    'NumpadAdd', 'NumpadSubtract', 'NumpadMultiply', 'NumpadDivide', 'NumpadDecimal', 'NumpadEnter',
+    'NumpadEqual', 'NumpadComma', 'AudioVolumeMute', 'AudioVolumeDown', 'AudioVolumeUp',
+    'MediaPlayPause', 'MediaStop', 'MediaTrackNext', 'MediaTrackPrevious',
+  ]) KEY_ALIAS.set(code.toLowerCase(), code);
+
+  function hotkeyCode(raw) {
+    const k = raw.toLowerCase();
+    if (/^(?:key)?[a-z]$|^(?:digit)?[0-9]$/.test(k)) return k.slice(-1).toUpperCase();
+    if (/^f(?:[1-9]|1\d|2[0-4])$/.test(k)) return k.toUpperCase();
+    if (/^numpad\d$/.test(k)) return 'Numpad' + k.slice(-1);
+    return KEY_ALIAS.get(k);
   }
 
-  // 规范化用于去重比较：大小写不敏感、修饰键顺序不敏感
-  const normalizeHotkey = (hk) =>
-    isValidHotkey(hk) ? String(hk).split('+').map((t) => t.trim().toLowerCase()).sort().join('+') : '';
+  function normalizeHotkey(hk) {
+    const parts = String(hk ?? '').trim().split('+');
+    if (parts.length > 5) return '';
+    const key = hotkeyCode(parts.pop().trim());
+    if (!key) return '';
+    const mods = new Set();
+    for (const part of parts) {
+      const mod = MOD_ALIAS.get(part.trim().toLowerCase());
+      if (!mod || mods.has(mod)) return '';
+      mods.add(mod);
+    }
+    // Avoid taking over normal typing globally. Allow standalone function/media keys.
+    if (mods.size === Number(mods.has('Shift')) && !/^(F\d|Media|Audio)/.test(key)) return '';
+    return [...HOTKEY_MODS.filter(m => mods.has(m)), key].join('+');
+  }
+  const isValidHotkey = hk => !!normalizeHotkey(hk);
+
+  const LOCAL_KEYS = new Set(['1', '2', '3', '4', 'R', 'P', 'B', 'E', 'S', 'C', 'F', 'Comma', 'Enter']);
+  const HOTKEY_LABELS = ['capture', 'clipShortcut', 'lens'];
+  function hotkeyIssues(hotkeys) {
+    const issues = hotkeys.map(() => '');
+    const seen = new Map();
+    hotkeys.forEach((raw, i) => {
+      const shortcut = String(raw ?? '').trim();
+      if (!shortcut) return;
+      const key = normalizeHotkey(shortcut);
+      if (!key) { issues[i] = msg('hotkeyInvalid'); return; }
+      const [mod, code, extra] = key.split('+');
+      if (seen.has(key)) {
+        const first = seen.get(key);
+        const conflict = other => msg('hotkeyConflict', { action: msg(HOTKEY_LABELS[other]) });
+        issues[first] = conflict(i);
+        issues[i] = conflict(first);
+      } else {
+        seen.set(key, i);
+        if (key === 'CommandOrControl+Q' || (!extra && (mod === 'CommandOrControl' || mod === 'Control') && LOCAL_KEYS.has(code))) {
+          issues[i] = msg('hotkeyReserved');
+        }
+      }
+    });
+    return issues;
+  }
+
+  function recordedHotkey(event) {
+    const code = hotkeyCode(event.code || event.key);
+    if (!code) return '';
+    const { metaKey, ctrlKey, altKey, shiftKey } = event;
+    const mods = HOTKEY_MODS.filter((_, i) => [metaKey, ctrlKey, altKey, shiftKey][i]);
+    return normalizeHotkey([...mods, code].join('+'));
+  }
 
   // 返回错误文案；通过则返回 null。快捷键留空合法（等于不注册）
   function validateSettings(f) {
@@ -398,16 +467,7 @@
       if (!Number.isFinite(n)) return msg('tempError');
       if (n < 0 || n > 2) return msg('tempError');
     }
-    const seen = new Set();
-    for (const h of f.hotkeys || []) {
-      const s = String(h ?? '').trim();
-      if (!s) continue;
-      if (!isValidHotkey(s)) return msg('invalidShortcut', { shortcut: s });
-      const n = normalizeHotkey(s);
-      if (seen.has(n)) return msg('duplicateShortcut', { shortcut: s });
-      seen.add(n);
-    }
-    return null;
+    return hotkeyIssues(f.hotkeys || []).find(Boolean) || null;
   }
 
   // ---------- 键盘优先：分层 Esc 与快捷键路由 ----------
@@ -458,7 +518,8 @@
     return s.split('+').map((t) => {
       const k = t.trim();
       if (!k) return '';
-      return HOTKEY_GLYPHS[k.toLowerCase()] || (k.length === 1 ? k.toUpperCase() : k);
+      const code = MOD_ALIAS.get(k.toLowerCase()) || hotkeyCode(k) || k;
+      return HOTKEY_GLYPHS[code.toLowerCase().replace(/^arrow/, '')] || code;
     }).filter(Boolean);
   }
 
@@ -474,7 +535,7 @@
     clamp, parseNumber, parseTemperature, escapeHtml, joinStatus,
     WORD_RE, wordTokens, lemmas, isKnownWord, sentenceAt, wordRangeIn, cloze,
     ago, todayStr,
-    isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, validateSettings, endpointUrlError,
+    isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, hotkeyIssues, recordedHotkey, validateSettings, endpointUrlError,
     OCR_LANGUAGE_CODES, TARGET_LANGUAGE_CODES,
     isValidOcrLanguage, isValidTargetLang, normalizeOcrLanguages, normalizeTargetLang,
     PROFILE_PRESETS, TRANSLATION_STYLES, isValidTranslationStyle, normalizeTranslationStyle,

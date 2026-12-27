@@ -9,6 +9,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | 模块 | 职责 |
 |---|---|
 | `main.rs` | 入口。托盘菜单、全局快捷键注册/回滚（`plan_hotkeys`/`bind_hotkey`）、窗口显示/定位、所有 `#[tauri::command]`、翻译流水线编排（generation 抢占号）、`AppState` 定义 |
+| `hotkeys.rs` | `plan` 按解析后的组合检查三个动作，`Plan::checked` 拒绝带冲突的保存，`apply` 增量注册并在失败时逆序恢复。 |
 | `config.rs` | `Config` schema 与加载/保存（`save` 原子写 + 权限 600）、多方案 `ProviderProfile` 管理（bootstrap/switch/remove，顶层字段始终镜像激活方案）、接口地址校验（`validate_endpoint_url`：拒控制字符/内嵌凭证/非 HTTP(S)，http:// 仅限本机端点）、OCR/目标语言白名单、内置 `keychain` 模块（`SERVICE = "app.glance.translator"`，账户 `api_key` 与 `profile:<id>`；`#[cfg(test)]` 下全部桩化绝不碰真钥匙串） |
 | `storage.rs` | 通用落盘原语：`atomic_write`（临时文件 + rename，崩溃不留半截）、`stray_tmps` 启动清理、`detect_schema_version`、各文件 `parse_*` 的多形态识别、`backup_before_migration`（`.v0.pre-migrate.bak` 逐字节留档）、未来版本快照（`.future-v<n>.bak`）后尽力读、损坏文件 `.corrupt.<ts>` 改名留档 |
 | `translation_request.rs` | 主窗和字幕共用 `Mode`、实际温度和带版本的请求标记。更改内置提示词时更新标记版本。内存键保留原文，本机历史只增存可选的 `cache_tag` 并复核原文与模式。标记用于查找，工具链改变哈希实现后允许未命中。 |
@@ -60,6 +61,14 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
   + `panic_audit` 文本审计 + `verify.sh` `-D warnings`）；唯一例外是
   `main()` 的 Tauri Builder `.expect`（入口失败只能退出）。
   用户文本一切按 `chars()`/char-boundary 处理，不写字节切片。
+
+## 全局快捷键
+
+- `ui/lib/helpers.js` 按 macOS 区分 ⌘ 与 ⌃，统一修饰键顺序、别名及物理键码。空值停用。普通字母等须搭配 ⌘、⌃ 或 ⌥。三项之间的重复和窗口保留键在输入时标出，保存时用插件的 `Shortcut` 再验证。其他程序占用只在系统拒绝注册时可知。
+- `ui/main.js` 的录制只改表单。原生回调在录制期间将已注册的组合送到主窗口，携带本次录制编号。迟到的事件或取消不会改动下一行。失焦、隐藏或离开设置时结束录制。
+- `startup_hotkeys` 单独尝试每个有效且无歧义的绑定。`hotkey_status` 返回失败类型及槽位，菜单栏和主窗口仅提示已生效的组合。快捷键留在本机，不随设置文件迁移。
+- `register_hotkeys` 在 `active_hotkeys` 锁内串行操作。先申请全新组合，再释放已变更的旧键、重绑交换的动作，最后在配置锁内写盘。注册、释放或写盘失败均逆序撤销已完成的操作。撤销也失败时保留已知的实际绑定并提示重试。快捷键回调只读录制编号，避免重入注册锁。
+- `scripts/bench-hotkeys.sh` 使用模拟注册表对照旧版全量重绑和当前增量更新，另测真实前端校验。每批操作结束后校验返回值、绑定、调用次数或错误位置。真实全局键响应需在 macOS 上验证。
 
 ## 安全边界
 

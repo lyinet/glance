@@ -57,7 +57,7 @@
           </li>
           <li>
             <span class="n">2</span>
-            <span class="step-txt"><span data-i18n="grant">Allow Screen Recording in macOS</span> <span id="onb-perm" class="perm-tag" data-i18n="checking">Checking…</span> <span data-i18n="thenPress">Then press</span> <span id="onb-hotkey" class="onb-keys"></span> <span data-i18n="toSelect">to select text.</span></span>
+            <span class="step-txt"><span data-i18n="grant">Allow Screen Recording in macOS</span> <span id="onb-perm" class="perm-tag" data-i18n="checking">Checking…</span> <span id="onb-capture-keys"><span data-i18n="thenPress">Then press</span> <span id="onb-hotkey" class="onb-keys"></span> <span data-i18n="toSelect">to select text.</span></span><span id="onb-capture-menu" hidden data-i18n="captureWithoutKey">Choose Capture and Translate from the menu bar.</span></span>
             <div id="onb-perm-actions" class="onb-actions" hidden>
               <button id="onb-perm-open" class="ghost primary" hidden data-i18n="systemSettings">Open System Settings</button>
               <button id="onb-perm-reveal" class="ghost" hidden data-i18n="revealApp">Show Glance.app</button>
@@ -310,11 +310,33 @@
       </label>
       <label><span data-i18n="extra">Additional preferences</span> <small data-i18n="extraHint">Optional, e.g. computer terminology or informal tone</small><textarea name="extra_prompt" rows="2"></textarea></label>
 
-      <h3><span data-i18n="hotkeys">Shortcuts</span> <small data-i18n="hotkeyHint">e.g. CommandOrControl+Shift+1 or Alt+Space</small></h3>
-      <div class="row">
-        <label><span data-i18n="capture">Capture screen</span><input name="hotkey_capture" /></label>
-        <label><span data-i18n="clipShortcut">Clipboard</span><input name="hotkey_clipboard" /></label>
-        <label><span data-i18n="lens">Subtitle Lens</span><input name="hotkey_lens" /></label>
+      <div class="hotkey-heading">
+        <h3 id="hotkey-title" data-i18n="hotkeys">Shortcuts</h3>
+        <button type="button" id="hotkey-defaults" class="ghost" data-i18n="hotkeyDefaults">Restore defaults</button>
+      </div>
+      <div class="hotkeys" role="group" aria-labelledby="hotkey-title">
+        <div class="hotkey-hint" data-i18n="hotkeyHint">Record or type a shortcut such as Alt+Space. Clear to disable. Save to check availability and apply.</div>
+        <div class="hotkey-row" role="group" aria-labelledby="hotkey-capture-label">
+          <label id="hotkey-capture-label" for="hotkey-capture" data-i18n="capture">Capture screen</label>
+          <input id="hotkey-capture" name="hotkey_capture" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Disabled" data-i18n-placeholder="hotkeyOff" aria-describedby="hotkey-capture-error" />
+          <button type="button" id="hotkey-capture-record" class="ghost" aria-pressed="false" data-i18n="hotkeyRecord">Record</button>
+          <button type="button" id="hotkey-capture-clear" class="ghost" data-i18n="hotkeyClear">Clear</button>
+          <div id="hotkey-capture-error" class="hotkey-error" role="status"></div>
+        </div>
+        <div class="hotkey-row" role="group" aria-labelledby="hotkey-clipboard-label">
+          <label id="hotkey-clipboard-label" for="hotkey-clipboard" data-i18n="clipShortcut">Clipboard</label>
+          <input id="hotkey-clipboard" name="hotkey_clipboard" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Disabled" data-i18n-placeholder="hotkeyOff" aria-describedby="hotkey-clipboard-error" />
+          <button type="button" id="hotkey-clipboard-record" class="ghost" aria-pressed="false" data-i18n="hotkeyRecord">Record</button>
+          <button type="button" id="hotkey-clipboard-clear" class="ghost" data-i18n="hotkeyClear">Clear</button>
+          <div id="hotkey-clipboard-error" class="hotkey-error" role="status"></div>
+        </div>
+        <div class="hotkey-row" role="group" aria-labelledby="hotkey-lens-label">
+          <label id="hotkey-lens-label" for="hotkey-lens" data-i18n="lens">Subtitle Lens</label>
+          <input id="hotkey-lens" name="hotkey_lens" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Disabled" data-i18n-placeholder="hotkeyOff" aria-describedby="hotkey-lens-error" />
+          <button type="button" id="hotkey-lens-record" class="ghost" aria-pressed="false" data-i18n="hotkeyRecord">Record</button>
+          <button type="button" id="hotkey-lens-clear" class="ghost" data-i18n="hotkeyClear">Clear</button>
+          <div id="hotkey-lens-error" class="hotkey-error" role="status"></div>
+        </div>
       </div>
 
       <h3 data-i18n="offlineDictionary">Offline dictionary</h3>

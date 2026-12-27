@@ -220,6 +220,18 @@ button.solid:hover { filter: brightness(1.15); }
 .settings .preset-row { display: flex; flex-wrap: wrap; gap: 6px; margin: -2px 0 10px; }
 .settings label.check { display: flex; align-items: center; gap: 10px; color: var(--fg); font-size: 13.5px; padding: 2px 0; }
 .settings label.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--hot); box-shadow: none; }
+.hotkey-heading { display: flex; align-items: center; justify-content: space-between; margin: 18px 0 6px; }
+.settings .hotkey-heading h3 { margin: 0; }
+.hotkey-hint, .hotkey-error { font-size: 12px; line-height: 1.45; color: var(--fg-2); }
+.hotkey-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px 6px; align-items: center; margin: 12px 0; }
+.settings .hotkey-row label, .hotkey-error { grid-column: 1 / -1; margin: 0; }
+.hotkey-row input { min-width: 0; font-size: 12px; }
+.hotkey-row button { padding: 0 10px; }
+.hotkey-row button[aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+.hotkey-error:empty { display: none; }
+.hotkey-error { overflow-wrap: anywhere; color: var(--danger); }
+.hotkey-error.listening { color: var(--fg-2); }
+.hotkey-row input[aria-invalid="true"] { box-shadow: inset 0 0 0 1.5px var(--danger); }
 #settings-transfer-msg:empty { display: none; }
 #settings-transfer-msg { overflow-wrap: anywhere; word-break: normal; }
 #settings-changes { font-size: 12.5px; line-height: 1.6; padding-left: 18px; margin: 6px 0; }

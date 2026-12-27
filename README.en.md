@@ -162,6 +162,10 @@ Run `./scripts/bench-window.sh` offline with a local Cargo cache of `parking_lot
 
 ## Shortcuts
 
+In **Settings → Shortcuts**, customize the global shortcuts for screen capture, clipboard translation and Subtitle Lens. Click **Record** and press a combination, or press Esc to cancel. You can also type `Alt+K`, `Cmd+Shift+9` or `F6`. **Clear** disables one action. **Restore defaults** fills in ⌘⇧1, ⌘⇧2 and ⌘⇧3. Click **Save** to apply changes on this Mac.
+
+Glance flags duplicate assignments and conflicts with its window shortcuts as you edit. Save checks availability with macOS. If a combination is busy, change it or free it and retry. A failed save attempts to restore the previous bindings. At launch, unavailable shortcuts are skipped. All actions remain accessible from the menu bar.
+
 <details>
 <summary><strong>Open the full shortcut table</strong></summary>
 
@@ -230,6 +234,8 @@ Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers us
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
+
+Run `./scripts/bench-hotkeys.sh` with Bash, Rust and Node.js for a short offline benchmark. Rust compares full and incremental registration in a mock registry for an unchanged save, one edit and a busy key. Brackets count successful removals, successful registrations and failures, in that order. Node.js checks three fields for valid input, aliases that duplicate another shortcut and conflicts with window shortcuts. Each case reports p50 and p95 of batch means over 101 timed batches of 128 after 10 warm-ups. System registration, disk writes, IPC and rendering are excluded.
 
 Run `./scripts/bench-result.sh` with Bash, Git and Node.js for a short offline result card benchmark. It alternates the local revision `471d80c95376` and the working tree for 20 warm-up pairs and 101 measured pairs. It reports p50 / p95 in µs for building a 480-word card, refreshing on focus, and replaying 64 simulated frame updates with scrolling after the first chunk. It also checks node counts. The default uses a mock DOM. Run `./scripts/bench-result.sh --html result.html` with a new filename and open the standalone page in a browser to include synchronous layout (5 warm-up pairs and 31 measured pairs). Neither mode measures painting, frame rate or IPC.
 
