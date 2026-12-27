@@ -240,6 +240,8 @@ Run `./scripts/bench-translation.sh --stream` for a short offline first-text ben
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
 
+Run `node --single-threaded --test --test-isolation=none --test-concurrency=1 tests/i18n.test.js` to audit English defaults, Simplified and Traditional Chinese, placeholders and accessible labels in the main window, Subtitle Lens and area selector. English is the first-launch default. A saved choice takes precedence. Run `./scripts/bench-i18n.sh` with Bash, Git, Node.js and local revision `5da9674e106f` to compare plain messages, interpolation and language changes across the three pages offline. The simulated DOM excludes native rendering.
+
 Run `./scripts/bench-navigation.sh` with Bash, Git and Node.js for an offline comparison with commit `7386dd3f478f` (required locally). It reports time per arrow key and full-list queries for 40 and 400 synthetic history entries. Timing covers the key handlers and a simulated DOM, excluding layout, paint and screen reader output.
 
 Run `./scripts/bench-theme.sh` with Bash and Node.js for a short offline window theme benchmark. It measures manual switches, following the system, ignoring system changes in a fixed mode and changing preference without changing colors. It reports p50 / p95 of batch means in nanoseconds per event and counts writes to the root element and storage. It runs the real handlers with a mock DOM and in-memory storage. Disk I/O, layout and painting are excluded.

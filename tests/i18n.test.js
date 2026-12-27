@@ -1,24 +1,96 @@
 // Exercise the scripts used by Tauri without loading a user profile or external service.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { read, attrs, flush, start } = require('./ui-harness.js');
+const { read, flush, start } = require('./ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const i18n = require('../ui/lib/i18n.js');
 const H = require('../ui/lib/helpers.js');
 const pages = ['index', 'lens', 'selector'];
 
-test('English HTML, three complete locales, matching named arguments and no missing keys', () => {
-  assert.deepEqual(i18n.locales, ['en', 'zh-CN', 'zh-TW']);
-  const keys = [...read('lib/messages.js').matchAll(/^    (\w+): \[/gm)].map(m => m[1]);
-  assert.equal(keys.length, Object.keys(messages).length, 'duplicate key');
-  const params = value => [...value.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
-  for (const [key, row] of Object.entries(messages)) {
-    assert.equal(row.length, i18n.locales.length, key);
-    for (const value of row) {
-      assert.ok(value.trim(), key);
-      assert.deepEqual(params(value), params(row[0]), key);
+const params = value => [...value.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
+const markers = ['title', 'aria-label', 'alt', 'placeholder'];
+const autonyms = new Map([['en', 'English'], ['zh-CN', '简体中文'], ['zh-TW', '繁體中文']]);
+const providers = new Map([['openai', 'OpenAI'], ['deepseek', 'DeepSeek'], ['ollama', 'Ollama']]);
+
+function invariant(tag, a, text) {
+  return (tag === 'kbd' && ['⌘E', '⌘C', 'Esc', 'Tab'].includes(text))
+    || (tag === 'option' && a.lang === a.value && autonyms.get(a.lang) === text)
+    || (tag === 'button' && providers.get(a['data-preset']) === text)
+    || (tag === 'button' && ((a.id === 'b-smaller' && text === 'A−') || (a.id === 'b-bigger' && text === 'A+')));
+}
+
+// The three pages are plain HTML. Check text after closing tags as well as the
+// first child. A textContent marker on a parent would erase its child controls.
+function auditPage(html, page, used = new Set()) {
+  const stack = [];
+  const decode = s => s.replaceAll('&amp;', '&').replaceAll('&quot;', '"')
+    .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&#39;', "'");
+  const check = (key, text, where) => {
+    assert.ok(Object.hasOwn(messages, key), where + ' unknown message ' + key);
+    used.add(key);
+    assert.equal(params(messages[key][0]).length, 0, where + ' needs interpolation');
+    assert.ok(text != null && decode(text) === messages[key][0], where + ' English fallback ' + key);
+  };
+  const source = html.replace(/<!--[\s\S]*?-->|<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  for (const [token] of source.matchAll(/<(?:"[^"]*"|'[^']*'|[^'">])*>|[^<]+/g)) {
+    if (token.startsWith('<!')) continue;
+    if (token.startsWith('</')) {
+      const parent = stack.pop();
+      assert.equal(parent?.tag, token.slice(2, -1).trim(), page);
+      if (parent.key != null) check(parent.key, parent.text.trim(), parent.where);
+    } else if (token.startsWith('<')) {
+      const tag = token.match(/^<([\w-]+)/)[1];
+      const a = Object.fromEntries([...token.matchAll(/\s([\w-]+)\s*=\s*(["'])(.*?)\2/gs)]
+        .map(([, name, , value]) => [name, value]));
+      const where = page + ' ' + (a.id || tag);
+      assert.equal(stack.at(-1)?.key, undefined, where + ' inside translated text');
+      for (const name of Object.keys(a).filter(k => k.startsWith('data-i18n'))) {
+        assert.ok(name === 'data-i18n' || markers.some(attr => name === 'data-i18n-' + attr), where + ' invalid marker');
+      }
+      for (const attr of markers) {
+        const key = a['data-i18n-' + attr];
+        if (key != null || /\p{L}/u.test(a[attr] || '')) check(key, a[attr], where + ' ' + attr);
+      }
+      if (token.endsWith('/>') || /^(meta|link|input|img|br|hr|source|wbr)$/.test(tag)) {
+        assert.equal(a['data-i18n'], undefined, where);
+      } else {
+        stack.push({ tag, a, where, key: a['data-i18n'], text: '' });
+      }
+    } else if (token.trim()) {
+      const parent = stack.at(-1);
+      if (parent.key != null) parent.text += token;
+      else if (/\p{L}/u.test(decode(token))) {
+        assert.ok(invariant(parent.tag, parent.a, token.trim()), parent.where + ' unmarked text');
+      }
     }
   }
+  assert.equal(stack.length, 0, page);
+}
+
+test('three complete locales, matching parameters and literal substitution for every row', (t) => {
+  t.after(() => i18n.apply('en'));
+  assert.deepEqual(i18n.locales, [...autonyms.keys()]);
+  const keys = [...read('lib/messages.js').matchAll(/^    (\w+): \[/gm)].map(m => m[1]);
+  assert.deepEqual(keys, Object.keys(messages), 'duplicate or malformed key');
+  for (const [key, row] of Object.entries(messages)) {
+    assert.equal(row.length, i18n.locales.length, key);
+    const names = params(row[0]);
+    const args = Object.fromEntries(names.map(name => [name, '$&{' + name + '}']));
+    for (const [i, code] of i18n.locales.entries()) {
+      const value = row[i];
+      assert.ok(value.trim() && value === value.trim(), key);
+      assert.deepEqual(params(value), names, key);
+      assert.doesNotMatch(value.replace(/\{\w+\}/g, ''), /[{}]/, key);
+      if (i === 0) assert.doesNotMatch(value, /\p{Script=Han}/u, key);
+      else assert.notEqual(value, row[0], key);
+      i18n.apply(code);
+      assert.equal(i18n.msg(key, args), value.replace(/\{(\w+)\}/g, (_, n) => args[n]), key);
+    }
+  }
+});
+
+test('all three pages mark visible copy and use English fallbacks and valid message keys', () => {
+  const files = new Set();
   const used = new Set();
   for (const name of pages) {
     const html = read(name + '.html');
@@ -26,26 +98,69 @@ test('English HTML, three complete locales, matching named arguments and no miss
     const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
     if (name === 'index') assert.equal(scripts.shift(), 'lib/theme.js');
     assert.deepEqual(scripts.slice(0, 2), ['lib/messages.js', 'lib/i18n.js']);
-    for (const file of scripts.slice(1)) {
-      for (const [, key] of read(file).matchAll(/\bmsg\('(\w+)'/g)) used.add(key);
-    }
-    for (const [, tag, content] of html.matchAll(/<([a-z]\w*\s[^>]+)>([^<]*)/g)) {
-      const a = attrs(tag);
-      for (const attr of ['title', 'aria-label', 'alt', 'placeholder']) {
-        if (a[attr] && /[a-z]/i.test(a[attr])) assert.ok(a['data-i18n-' + attr], a.id || attr);
-      }
-      for (const [mark, key] of Object.entries(a)) {
-        if (!mark.startsWith('data-i18n')) continue;
-        used.add(key);
-        const text = mark === 'data-i18n' ? content.trim() : a[mark.slice(10)];
-        assert.equal(text?.replaceAll('&amp;', '&'), messages[key]?.[0], key);
-      }
-    }
+    for (const file of scripts.slice(1)) files.add(file);
+    auditPage(html, name, used);
   }
-  for (const key of used) assert.ok(Object.hasOwn(messages, key), key);
+  // Indirect choices include status callbacks, native error identifiers and
+  // conditional msg() calls. Give each a name so deleting its row also fails.
+  const indirect = [
+    'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable', 'duplicateShortcut', 'shortcutFailed',
+    'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed', 'settingsExportFailed',
+    'settingsFontSize', 'settingsSource', 'settingsOn', 'settingsOff', 'hide',
+    'dict', 'translating', 'lookingUp', 'explaining', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed',
+    'imageSaved', 'imageNotCopied', 'merged', 'replaced',
+    'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',
+    'badRequest', 'authError', 'notFound', 'rateLimit', 'serviceError', 'canceled',
+    'visionFailed', 'providerError', 'captureFailed', 'clipboardFailed',
+  ];
+  const scripts = [...files].map(read).join('\n');
+  for (const [, , key] of scripts.matchAll(/\bmsg\(\s*(['"`])(\w+)\1/g)) used.add(key);
+  for (const key of indirect) {
+    assert.match(scripts, new RegExp('\\b' + key + '\\b'), key);
+    used.add(key);
+  }
+  assert.deepEqual([...used].sort(), Object.keys(messages).sort(), 'unknown or unaccounted message');
   const select = read('index.html').match(/<select name="ui_lang"[^>]*>([\s\S]*?)<\/select>/)[1];
   assert.deepEqual([...select.matchAll(/value="([^"]+)"/g)].map(m => m[1]), i18n.locales);
   assert.doesNotMatch(select, /\bselected\b/);
+});
+
+test('the page audit rejects missing copy, invalid bindings and stale English', () => {
+  for (const html of [
+    '<p>忘记翻译</p>', '<p><kbd>Esc</kbd> Cancel</p>', '<input placeholder="缺少提示">',
+    '<button aria-label="Save"></button>', '<button data-i18n-title="show"></button>',
+    '<img alt="Save" data-i18n-alt="missing">', '<p data-i18n="show">Hide</p>',
+    '<span data-i18n="encounter">Seen ×{count}</span>', '<span data-i18n-typo="show"></span>',
+    '<button data-i18n="show">Show<kbd>Esc</kbd></button>',
+  ]) assert.throws(() => auditPage(html, 'fixture'), assert.AssertionError);
+});
+
+test('native error labels follow the interface and leave external details literal', (t) => {
+  t.after(() => i18n.apply('en'));
+  const detail = 'Example {error} $&';
+  for (const [i, code] of i18n.locales.entries()) {
+    i18n.apply(code);
+    for (const [text, key] of [
+      ['NSPasteboard 拒绝写入文本', 'copyFailed'], ['接口地址不是合法的 URL', 'invalidUrl'], ['明文 HTTP 会暴露', 'remoteHttp'],
+      ['还没有设置 API Key', 'checkProfile'], ['无效的回响评分 9', 'invalidGrade'],
+      ['无法打开系统设置（open 退出码 1）', 'openSettingsFailed'],
+      ['OCR 仅支持 macOS', 'macOnly'], ['屏幕录制权限设置仅支持 macOS', 'macOnly'],
+    ]) assert.equal(i18n.errorText(text), messages[key][i], key);
+    for (const [prefix, key] of [
+      ['Vision 识别失败: ', 'visionFailed'], ['接口错误: ', 'providerError'],
+      ['截图失败：', 'captureFailed'], ['读取剪贴板失败：', 'clipboardFailed'],
+    ]) assert.equal(i18n.errorText(prefix + detail), messages[key][i].replace('{error}', () => detail));
+    for (const [text, key, status] of [
+      ['接口返回 418：' + detail, 'serviceError', '418'],
+      ['API Key 无效或权限不足（403）', 'authError', '403'],
+      ['服务端错误（502），请稍后再试', 'serviceError', '502'],
+    ]) {
+      const label = messages[key][i].replace('{status}', status);
+      assert.equal(i18n.errorText(text), code === 'zh-CN' ? text : label);
+    }
+    assert.equal(i18n.errorText('Upstream（400）'), 'Upstream（400）');
+    assert.equal(i18n.errorText(detail), detail);
+  }
 });
 
 test('locale fallback, dynamic labels, validation and literal interpolation', (t) => {
@@ -260,6 +375,46 @@ test('a first launch and a legacy config use English, Save persists, Cancel and 
   assert.equal(failed.locale(), 'en');
   assert.equal(state.ui_lang, 'en');
   assert.match(failed.id('settings-msg').textContent, /write failed/);
+});
+
+test('a language change preserves the visibility action in Settings', async () => {
+  const main = await start('index', config());
+  await main.emit('open-settings');
+  const toggle = main.id('toggle-key');
+  toggle.click();
+  assert.equal(toggle.textContent, messages.hide[0]);
+  for (const code of ['zh-CN', 'zh-TW', 'en']) {
+    main.id('ui-lang').value = code;
+    await main.save();
+    assert.equal(toggle.textContent, messages.hide[i18n.locales.indexOf(code)]);
+  }
+  toggle.click();
+  assert.equal(toggle.textContent, messages.show[0]);
+});
+
+test('the source toggle and window titles follow live language changes', async () => {
+  const lens = await start('lens', { ui_lang: 'en' });
+  const selector = await start('selector', { ui_lang: 'en' });
+  for (const [i, code] of i18n.locales.entries()) {
+    for (const [view, key] of [[lens, 'lens'], [selector, 'selectArea']]) {
+      await view.emit('ui-language', code);
+      const title = view.document.querySelectorAll('[data-i18n]').find(n => n.tagName === 'TITLE');
+      assert.equal(title.textContent, messages[key][i]);
+    }
+    assert.equal(lens.id('b-src').textContent, messages.lensSource[i]);
+    assert.equal(lens.id('b-src')['aria-label'], messages.toggleSourceLabel[i]);
+  }
+});
+
+test('an active Lens error is translated again without interpolating the service detail', async () => {
+  const lens = await start('lens', { ui_lang: 'en' });
+  const detail = 'Example {error} $&';
+  lens.emit('lens', { kind: 'source', id: 8, text: 'Example' });
+  lens.emit('lens', { kind: 'error', id: 8, message: '接口错误: ' + detail });
+  for (const [i, code] of i18n.locales.entries()) {
+    await lens.emit('ui-language', code);
+    assert.equal(lens.id('tr').textContent, '⚠︎ ' + messages.providerError[i].replace('{error}', () => detail));
+  }
 });
 
 test('live subtitle changes preserve the translated line and paused controls', async () => {

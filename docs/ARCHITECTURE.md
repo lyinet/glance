@@ -91,6 +91,12 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 `lib/helpers.js`（纯函数，Node 单测直测）。无打包器、无依赖：
 `tauri.conf.json` 的 `frontendDist: ../ui` 直接进包，改完即用。
 
+三个窗口共享 `lib/messages.js`，按英文、简中、繁中排列。`lib/i18n.js` 的 `apply` 选择语言列并刷新正文和属性。
+`msg` 在没有参数时直接返回模板，传参时只替换一遍。动态按钮切换动作时须同步更新绑定或在语言切换后重绘。
+`tests/i18n.test.js` 核对 HTML 可见文字、属性、英文初始值、消息参数和引用。间接选择的键在 `indirect` 中列出，
+新键应有调用或明确的间接来源。固定写法限于语言自称、服务品牌、按键和字号符号。
+`scripts/bench-i18n.sh` 用同一份当前词表和独立模拟页面，交替测量基线与工作区，计时后逐项校验结果。
+
 主窗口在样式表之前加载 `lib/theme.js`，同步读取本机 `localStorage` 中的 `glance-theme`。
 缺失、非法值和读取失败均跟随系统。保存的是 `system`、`light` 或 `dark`，根元素的 `data-theme` 只表示实际明暗。
 仅在明暗变化时更新根属性。系统事件不写偏好，写入失败仍保留本次选择并显示提示。

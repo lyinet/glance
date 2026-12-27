@@ -5,20 +5,21 @@
     ? require('./messages.js') : root.GlanceMessages;
   const locales = ['en', 'zh-CN', 'zh-TW'];
   const normalize = (code) => locales.includes(code) ? code : 'en';
-  let locale = 'en';
+  let column = 0;
 
   // Substitute once. Values may be arbitrary text from a document or a profile.
-  function msg(key, values = {}) {
+  function msg(key, values) {
     const row = messages[key];
-    const template = row?.[locales.indexOf(locale)] ?? row?.[0] ?? key;
+    const template = row?.[column] ?? row?.[0] ?? key;
+    if (!values) return template;
     return template.replace(/\{(\w+)\}/g, (match, name) =>
       Object.hasOwn(values, name) ? String(values[name]) : match);
   }
 
   function apply(code, doc = root.document) {
-    locale = normalize(code);
+    column = locales.indexOf(normalize(code));
     if (!doc) return;
-    doc.documentElement.lang = locale;
+    doc.documentElement.lang = locales[column];
     for (const node of doc.querySelectorAll('[data-i18n]')) {
       node.textContent = msg(node.dataset.i18n);
     }
@@ -43,6 +44,11 @@
     if (!changed) update(initial);
   }
 
+  const errorPrefixes = [
+    ['截图失败：', 'captureFailed'], ['读取剪贴板失败：', 'clipboardFailed'],
+    ['Vision 识别失败: ', 'visionFailed'], ['接口错误: ', 'providerError'],
+  ];
+
   // Legacy commands return text. Only classify known application errors, never
   // translate a success payload, OCR text, a wordbook entry or a provider reply.
   function errorText(error) {
@@ -63,10 +69,22 @@
     if (text === '这个词不在遇见本里') return msg('missingWordEntry');
     if (text.startsWith('没有识别到文字')) return msg('noText');
     if (text.startsWith('还没看到字幕')) return msg('noSubtitles');
-    if (text.startsWith('截图失败：')) return msg('captureFailed', { error: text.slice(5) });
-    if (text.startsWith('读取剪贴板失败：')) return msg('clipboardFailed', { error: text.slice(8) });
-    if (locale === 'zh-CN') return text;
-    const status = text.match(/^(?:[^（\n]{1,28}（|接口返回 )(\d{3})(?:）|$| )/);
+    for (const [prefix, id] of errorPrefixes) {
+      if (text.startsWith(prefix)) return msg(id, { error: text.slice(prefix.length) });
+    }
+    if (text === '接口地址不是合法的 URL') return msg('invalidUrl');
+    if (text.startsWith('明文 HTTP 会暴露')) return msg('remoteHttp');
+    if (text.startsWith('还没有设置 API Key')) return msg('checkProfile');
+    if (text === 'NSPasteboard 拒绝写入文本') return msg('copyFailed');
+    if (text.startsWith('无效的回响评分 ')) return msg('invalidGrade');
+    if (text.startsWith('无法打开系统设置（')) return msg('openSettingsFailed');
+    if (['OCR 仅支持 macOS', '屏幕录制权限设置仅支持 macOS', 'Finder 定位仅支持 macOS',
+      '剪贴板写入仅支持 macOS'].includes(text)) return msg('macOnly');
+    if (locales[column] === 'zh-CN') return text;
+    // Only translate the application's HTTP headings. Keep the existing
+    // status-only display for localized errors and leave unknown replies alone.
+    const status = text.match(/^(?:请求被拒绝|API Key 无效或权限不足|接口地址或模型不存在|服务端处理超时|请求太频繁或额度不足|服务端错误)（(\d{3})）/)
+      || text.match(/^接口返回 (\d{3})(?=$|：| )/);
     if (status) {
       const code = status[1];
       return msg(({ 400: 'badRequest', 401: 'authError', 403: 'authError', 404: 'notFound',
@@ -92,7 +110,7 @@
     return text;
   }
 
-  const api = { locales, normalize, msg, apply, followLanguage, errorText, get locale() { return locale; } };
+  const api = { locales, normalize, msg, apply, followLanguage, errorText, get locale() { return locales[column]; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GlanceI18n = api;
 })(globalThis);

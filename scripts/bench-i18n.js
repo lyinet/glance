@@ -1,0 +1,82 @@
+// Offline only. Both implementations use the current catalog and the same HTML.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const { read, start } = require('../tests/ui-harness.js');
+const messages = require('../ui/lib/messages.js');
+const locales = ['en', 'zh-CN', 'zh-TW'];
+
+function load(source) {
+  const context = { GlanceMessages: messages };
+  vm.runInNewContext(source, context);
+  return context.GlanceI18n;
+}
+const versions = [load(fs.readFileSync(0, 'utf8')), load(read('lib/i18n.js'))];
+const catalog = Object.entries(messages).map(([key, row]) => {
+  const args = Object.fromEntries([...row[0].matchAll(/\{(\w+)\}/g)].map(([, name]) => [name, name + ' $&']));
+  return { key, args, expected: row.map(text => text.replace(/\{(\w+)\}/g, (_, name) => args[name])) };
+});
+
+function measure(name, count, run, verify, prepare = () => {}) {
+  const samples = [[], []];
+  for (let i = -20; i < 101; i++) {
+    const column = (i + 20) % locales.length;
+    for (const v of [i & 1, 1 - (i & 1)]) {
+      prepare(versions[v], column);
+      const begin = process.hrtime.bigint();
+      run(versions[v], column, v);
+      const ns = Number(process.hrtime.bigint() - begin);
+      verify(column, v);
+      if (i >= 0) samples[v].push(ns / count);
+    }
+  }
+  const [before, after] = samples.map(list => list.sort((a, b) => a - b));
+  const pair = list => [list[50], list[95]].map(n => n.toFixed(2)).join('/');
+  console.log(name, 'p50/p95 ns', pair(before), '->', pair(after), 'p50', (before[50] / after[50]).toFixed(2) + 'x');
+}
+
+async function openPages() {
+  const docs = [];
+  const bindings = [];
+  for (const page of ['index', 'lens', 'selector']) {
+    const { document } = await start(page, { ui_lang: 'en', profiles: [], base_url: 'http://localhost' });
+    docs.push(document);
+    for (const attr of ['textContent', 'title', 'aria-label', 'placeholder', 'alt']) {
+      const marker = attr === 'textContent' ? 'data-i18n' : 'data-i18n-' + attr;
+      for (const node of document.querySelectorAll('[' + marker + ']')) {
+        bindings.push({ node, attr, row: messages[node[marker]] });
+      }
+    }
+  }
+  return { docs, bindings };
+}
+
+async function main() {
+  const pages = [await openPages(), await openPages()];
+  const size = pages[0].bindings.length;
+  assert.ok(size > 0);
+  assert.equal(size, pages[1].bindings.length);
+  console.log('5da9674e106f -> workspace |', catalog.length, 'keys |', size, 'bindings | 20 + 101 pairs');
+  for (const formatted of [false, true]) {
+    const rows = catalog.filter(item => Boolean(Object.keys(item.args).length) === formatted);
+    const results = new Array(rows.length * 8);
+    measure((formatted ? 'formatted' : 'plain') + ' (' + rows.length + ')', results.length, api => {
+      let index = 0;
+      for (let j = 0; j < 8; j++) {
+        for (const item of rows) {
+          results[index++] = formatted ? api.msg(item.key, item.args) : api.msg(item.key);
+        }
+      }
+    }, column => {
+      for (let k = 0; k < results.length; k++) assert.equal(results[k], rows[k % rows.length].expected[column]);
+    }, (api, column) => api.apply(locales[column]));
+  }
+  measure('apply (3 pages)', 1, (api, column, v) => {
+    for (const doc of pages[v].docs) api.apply(locales[column], doc);
+  }, (column, v) => {
+    for (const doc of pages[v].docs) assert.equal(doc.documentElement.lang, locales[column]);
+    for (const { node, attr, row } of pages[v].bindings) assert.equal(node[attr], row[column]);
+  });
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

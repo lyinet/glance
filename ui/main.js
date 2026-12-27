@@ -2237,10 +2237,12 @@ $('#btn-test').onclick = async () => {
   catch (err) { say(errorText(err), 'err'); }
 };
 $('#btn-cancel').onclick = () => showView('main');
-$('#toggle-key').onclick = (e) => {
+$('#toggle-key').onclick = () => {
   const i = el.form.elements.api_key;
   i.type = i.type === 'password' ? 'text' : 'password';
-  e.target.textContent = i.type === 'password' ? msg('show') : msg('hide');
+  const button = $('#toggle-key');
+  button.dataset.i18n = i.type === 'password' ? 'show' : 'hide';
+  button.textContent = msg(button.dataset.i18n);
 };
 
 el.form.elements.base_url.oninput = updateKeyHint;

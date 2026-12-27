@@ -277,6 +277,8 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 
 新结果从顶部显示。点词或查看讲解后返回整句，译文区和原文区会回到先前的滚动位置。重新获焦或收词时只更新有变化的高亮，保留原文选区。
 
+运行 `node --single-threaded --test --test-isolation=none --test-concurrency=1 tests/i18n.test.js` 审计主窗口、字幕镜和框选页的英文初始文案、简繁中文、占位符与无障碍标签。首次启动默认英文，保存的语言优先。用 `./scripts/bench-i18n.sh`（Bash、Git、Node.js）离线对照普通文案、参数替换和三页切换，需本地有基线 `5da9674e106f`。模拟 DOM 不含原生绘制。
+
 使用 `./scripts/bench-navigation.sh`（Bash、Git、Node.js）离线对照 `7386dd3f478f`，测量 40 和 400 条模拟历史记录中上下键的单次耗时分位数与整表查询次数。需保留该提交。计时仅覆盖按键处理和模拟 DOM，不含布局、绘制及读屏。
 
 运行 `./scripts/bench-theme.sh`（Bash、Node.js）离线短测窗口主题。四组依次为手动切换、跟随系统、固定主题时系统变色、仅偏好变化但颜色相同。输出每批平均单次耗时的 p50 / p95（纳秒）及每次事件的根节点和存储写入次数。使用真实处理函数、模拟 DOM 和内存存储，不含实际写盘、布局和绘制。
