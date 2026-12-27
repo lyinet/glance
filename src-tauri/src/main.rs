@@ -6,6 +6,7 @@
 
 mod cache;
 mod capture;
+mod capture_bench;
 mod config;
 mod ui_language;
 mod history;
@@ -55,6 +56,7 @@ pub struct AppState {
     generation: AtomicU64,
     pinned: AtomicBool,
     busy_capture: AtomicBool,
+    capture_bench: Option<Mutex<capture_bench::Bench>>,
     pub cache: Mutex<Cache>,
     pub lexicon: Mutex<lexicon::Lexicon>,
     /// 最近一次截图时的前台应用（遇见本记录「在哪里遇见」）
@@ -70,7 +72,14 @@ pub struct AppState {
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum UiEvent {
     Recognizing { id: u64 },
-    Source { id: u64, text: String, mode: &'static str, ocr_ms: u64, app: String },
+    Source {
+        id: u64,
+        text: String,
+        mode: &'static str,
+        ocr_ms: Option<u64>, // None 是剪贴板或点词，Some(0) 仍是一次截图
+        app: String,
+        capture_bench: bool,
+    },
     Delta { id: u64, text: String },
     Retranslating { id: u64 },
     Done { id: u64, ms: u64, cached: bool, from_history: bool },
@@ -327,14 +336,20 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
 }
 
 /// 新的一段屏幕文字：通知前端 → 认出老朋友 → 翻译
-fn ingest(app: &AppHandle, id: u64, text: String, ocr_ms: u64) {
+fn ingest(app: &AppHandle, id: u64, text: String, ocr_ms: Option<u64>) {
     let state = app.state::<AppState>();
     if state.generation.load(Ordering::SeqCst) != id {
         return;
     }
     let mode = auto_mode(&state.config.lock(), &text);
     let app_name = state.last_app.lock().clone();
-    emit(app, UiEvent::Source { id, text: text.clone(), mode, ocr_ms, app: app_name.clone() });
+    let capture_bench = ocr_ms.is_some() && state.capture_bench.is_some();
+    emit(app, UiEvent::Source {
+        id, text: text.clone(), mode, ocr_ms, app: app_name.clone(), capture_bench,
+    });
+    if capture_bench {
+        return; // 仅测本地识别和首帧，跳过遇见本和翻译
+    }
     let hits = state.lexicon.lock().scan(&text, &app_name);
     if !hits.is_empty() {
         let echoed = hits.iter().any(|h| h.echoed);
@@ -371,6 +386,7 @@ fn start_capture(app: &AppHandle) {
             emit(&app, UiEvent::Error { id, message: platform::SCREEN_PERMISSION_HINT.into() });
             return;
         }
+        let started = Instant::now();
         let shot = capture::interactive().await;
         state.busy_capture.store(false, Ordering::SeqCst);
         let guard = match shot {
@@ -392,6 +408,9 @@ fn start_capture(app: &AppHandle) {
             }
         };
         let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        if let Some(bench) = &state.capture_bench {
+            bench.lock().begin(id, started, platform::seconds_since_left_up(), Instant::now());
+        }
         show_on_main(&app);
         emit(&app, UiEvent::Recognizing { id });
 
@@ -426,7 +445,7 @@ fn start_capture(app: &AppHandle) {
             });
             return;
         }
-        ingest(&app, id, text, ocr_ms);
+        ingest(&app, id, text, Some(ocr_ms));
     });
 }
 
@@ -449,7 +468,7 @@ fn start_clipboard(app: &AppHandle) {
             emit(&app, UiEvent::Error { id, message: "剪贴板里没有文字".into() });
             return;
         }
-        ingest(&app, id, text.trim().to_string(), 0);
+        ingest(&app, id, text.trim().to_string(), None);
     });
 }
 
@@ -654,6 +673,17 @@ fn cancel(state: State<AppState>) {
 #[tauri::command]
 fn capture_now(app: AppHandle) {
     start_capture(&app);
+}
+
+#[tauri::command]
+fn capture_source_frame(state: State<AppState>, id: u64) {
+    let frame = Instant::now();
+    if let Some(bench) = &state.capture_bench {
+        let mut bench = bench.lock();
+        if state.generation.load(Ordering::SeqCst) == id {
+            bench.finish(id, frame);
+        }
+    }
 }
 
 /// 屏幕录制权限只读预检：true = 已授权（非 macOS 平台恒 true，只查不弹窗）
@@ -1136,7 +1166,9 @@ fn lens_lookup(app: AppHandle, state: State<AppState>, word: String, context: St
     let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
     *state.last_app.lock() = state.lens.app_name_clone();
     show_near_cursor(&app);
-    emit(&app, UiEvent::Source { id, text: word.clone(), mode: "dict", ocr_ms: 0, app: state.last_app.lock().clone() });
+    emit(&app, UiEvent::Source {
+        id, text: word.clone(), mode: "dict", ocr_ms: None, app: state.last_app.lock().clone(), capture_bench: false,
+    });
     run_translation(app.clone(), id, word, "dict", Some(context));
 }
 
@@ -1170,6 +1202,8 @@ fn main() {
             generation: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
             busy_capture: AtomicBool::new(false),
+            capture_bench: (std::env::var("GLANCE_BENCH_CAPTURE").as_deref() == Ok("1"))
+                .then(|| Mutex::new(capture_bench::Bench::default())),
             cache: Mutex::new(Cache::new(CACHE_CAP)),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
             last_app: Mutex::new(String::new()),
@@ -1187,6 +1221,7 @@ fn main() {
             retranslate,
             cancel,
             capture_now,
+            capture_source_frame,
             check_screen_permission,
             open_screen_permission_settings,
             reveal_app_in_finder,

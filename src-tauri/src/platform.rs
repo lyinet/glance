@@ -98,6 +98,21 @@ extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     /// CGRequestScreenCaptureAccess()：把当前应用登记进屏幕录制列表；符合系统条件时弹原生授权框。
     fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGEventSourceSecondsSinceLastEventType(state: i32, event: u32) -> f64;
+}
+
+/// Only used for the opt-in capture benchmark. No event tap or pointer coordinates.
+#[cfg(target_os = "macos")]
+pub fn seconds_since_left_up() -> f64 {
+    const COMBINED_SESSION: i32 = 0;
+    const LEFT_MOUSE_UP: u32 = 2;
+    // SAFETY: CoreGraphics takes two scalar enum values and returns a time interval.
+    unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION, LEFT_MOUSE_UP) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn seconds_since_left_up() -> f64 {
+    f64::NAN
 }
 
 /// 屏幕录制权限的只读预检：已授权返回 true，非 macOS 平台恒 true

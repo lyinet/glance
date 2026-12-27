@@ -77,28 +77,66 @@ function elem(tag, cls, text) {
 }
 
 // ---------- 遇见本词形匹配（与后端一致，实现在 lib/helpers.js） ----------
-const isKnown = (w) => isKnownWord(w, known);
 const refreshKnown = () => invoke('lexicon_words').then((w) => { known = new Set(w); renderSource(); });
 
+const DEFER_WORDS_AT = 512;
+const isKnown = word => known.size > 0 && (known.has(word.toLowerCase()) || isKnownWord(word, known));
+let pendingWords = null;
 // 原文渲染为可点击的单词
-function renderSource() {
+function renderSource(capture = false) {
+  if (pendingWords) return; // 首帧期间词表可能刷新，下一帧统一用最新的词表
+  if (!/[A-Za-z]/.test(sourceText)) {
+    el.srcView.textContent = sourceText;
+    return;
+  }
+  const long = sourceText.length >= DEFER_WORDS_AT;
+  // rAF 在绘制前执行。长截图先显示完整纯文本，隔一帧再建逐词节点。
+  if (capture && long) {
+    el.srcView.textContent = sourceText;
+    const ticket = pendingWords = {};
+    requestAnimationFrame(() => {
+      if (pendingWords !== ticket) return;
+      requestAnimationFrame(function decorate() {
+        if (pendingWords !== ticket) return;
+        // 重建节点会清掉刚选中的原文，等用户结束选择再补点词。
+        const selection = window.getSelection?.();
+        if (selection && !selection.isCollapsed && el.srcView.contains(selection.anchorNode)) {
+          document.addEventListener('selectionchange', decorate, { once: true });
+          return;
+        }
+        pendingWords = null;
+        renderSource();
+      });
+    });
+    return;
+  }
+  renderWords(long && known.size ? new Map() : null);
+}
+
+function renderWords(matches) {
   el.srcView.textContent = '';
   for (const t of wordTokens(sourceText)) {
     if (!t.word) { el.srcView.append(t.text); continue; }
     const s = document.createElement('span');
-    s.className = 'w' + (isKnown(t.text) ? ' known' : '');
+    let match = matches?.get(t.text);
+    if (match === undefined) {
+      match = isKnown(t.text);
+      matches?.set(t.text, match);
+    }
+    s.className = 'w' + (match ? ' known' : '');
     s.textContent = t.text;
     s.onclick = () => lookupWord(t.text.replace(/[’']s$/, ''), sentenceAt(sourceText, t.start));
     el.srcView.append(s);
   }
 }
 
-function setSource(text, app) {
+function setSource(text, app, capture = false) {
+  pendingWords = null;
   sourceText = text; sourceApp = app ?? sourceApp;
   el.src.value = text;
   el.srcApp.textContent = sourceApp || '';
   el.srcApp.hidden = !sourceApp;
-  renderSource();
+  renderSource(capture);
 }
 
 function setMode(m) {
@@ -191,9 +229,20 @@ listen('glance', ({ payload: e }) => {
       showView('main');
       backState = null; el.back.hidden = true;
       resetResult();
-      ocrMs = e.ocrMs;
-      setSource(e.text, e.app);
+      ocrMs = e.ocrMs ?? 0;
+      setSource(e.text, e.app, e.ocrMs != null);
       setMode(e.mode);
+      if (e.captureBench) {
+        el.skeleton.hidden = true;
+        setStatus(() => ocrLabel() || '');
+        requestAnimationFrame(() => {
+          if (current === e.id && curView === 'main' && !document.hidden && !el.result.hidden
+              && !el.srcView.hidden && sourceText === e.text && sourceText.trim()) {
+            invoke('capture_source_frame', { id: e.id });
+          }
+        });
+        break;
+      }
       el.skeleton.hidden = false;
       setStatus(() => joinStatus(ocrLabel(), busyLabel(mode)));
       break;
