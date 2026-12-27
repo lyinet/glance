@@ -123,8 +123,11 @@ function rememberWord(word) {
 }
 
 // 原文渲染为可点击的单词
+let sourceStop = null;
 function renderSource(capture = false) {
   wordGroups.clear();
+  sourceStop = null;
+  el.srcView.tabIndex = sourceText ? 0 : -1;
   if (!/[A-Za-z]/.test(sourceText)) {
     el.srcView.textContent = sourceText;
     return;
@@ -157,9 +160,34 @@ function onSourceWord() {
   lookupWord(this.textContent.replace(/[’']s$/, ''), sentenceAt(sourceText, this.wordStart));
 }
 
+function focusWord() {
+  if (sourceStop === this) return;
+  if (sourceStop) sourceStop.tabIndex = -1;
+  sourceStop = this;
+  this.tabIndex = 0;
+}
+
+function wordKey(e, word) {
+  let target;
+  switch (e.key) {
+    case 'ArrowLeft': target = word.previousElementSibling; break;
+    case 'ArrowRight': target = word.nextElementSibling; break;
+    case 'Home': target = el.srcView.firstElementChild; break;
+    case 'End': target = el.srcView.lastElementChild; break;
+    case 'Enter': case ' ':
+      e.preventDefault();
+      if (!e.repeat) word.click();
+      return;
+    default: return;
+  }
+  e.preventDefault();
+  target?.focus();
+}
+
 function renderWords() {
   const nodes = wordTokens(sourceText);
   const makeSpan = document.createElement.bind(document, 'span');
+  let index = 0;
   for (let i = 0; i < nodes.length; i++) {
     const t = nodes[i];
     if (!t.word) { nodes[i] = t.text; continue; }
@@ -172,10 +200,16 @@ function renderWords() {
     span.className = group.match ? 'w known' : 'w';
     span.textContent = t.text;
     span.wordStart = t.start;
+    span.wordIndex = index++;
+    span.setAttribute('role', 'button');
+    span.tabIndex = sourceStop ? -1 : 0;
+    sourceStop ??= span;
+    span.onfocus = focusWord;
     span.onclick = onSourceWord;
     group.spans.push(span);
     nodes[i] = span;
   }
+  if (sourceStop) el.srcView.tabIndex = -1;
   // 常见长度只跨一次 DOM 边界。超长粘贴分批放入片段，避免超出参数数量限制。
   const batch = 4096;
   if (nodes.length <= batch) {
@@ -228,6 +262,7 @@ function resetResult({ keepHits = false, restored = false } = {}) {
   $('#error-perm-actions').hidden = true;
   el.collected.hidden = true;
   if (!keepHits) el.hits.hidden = true;
+  el.tr.setAttribute('aria-busy', String(!restored));
   el.tr.textContent = '';
   el.tr.classList.remove('streaming', 'fade');
   el.copy.disabled = true;
@@ -255,6 +290,7 @@ function showError(error) {
   lastError = String(error);
   pending = '';
   el.tr.textContent = '';
+  el.tr.setAttribute('aria-busy', 'false');
   el.copy.disabled = true;
   el.explain.disabled = true;
   el.skeleton.hidden = true;
@@ -272,7 +308,8 @@ function renderHits(hits) {
   const chips = document.createElement('div');
   chips.className = 'chips';
   hits.slice(0, 8).forEach((h, i) => {
-    const c = document.createElement('span');
+    const c = document.createElement('button');
+    c.hitIndex = i;
     c.className = 'hit' + (h.encounters >= 3 ? ' hot' : '');
     c.style.animationDelay = i * 50 + 'ms';
     c.title = msg('encounter', { count: h.encounters });
@@ -311,6 +348,7 @@ listen('glance', ({ payload: e }) => {
       setSource(e.text, e.app, e.ocrMs != null, e.ocrMs != null ? e.detectedLanguage : null);
       setMode(e.mode);
       if (e.captureBench) {
+        el.tr.setAttribute('aria-busy', 'false');
         el.skeleton.hidden = true;
         setStatus(() => ocrLabel() || '');
         requestAnimationFrame(() => {
@@ -351,6 +389,7 @@ listen('glance', ({ payload: e }) => {
     case 'done':
       if (e.id !== current || !el.err.hidden) return;
       flush();
+      el.tr.setAttribute('aria-busy', 'false');
       el.skeleton.hidden = true;
       el.tr.classList.remove('streaming');
       if (e.cached) el.tr.classList.add('fade');
@@ -391,7 +430,10 @@ const retranslate = (forceMode) => {
 };
 
 function snapshot() {
+  const active = document.activeElement;
   return {
+    wordIndex: active?.wordIndex, hitIndex: active?.hitIndex,
+    fromExplain: active === el.explain,
     text: sourceText, app: sourceApp, language: sourceLanguage, mode,
     tr: el.tr.textContent + pending, hits: el.hits.hidden ? null : lastHits,
     top: el.result.scrollTop, sourceTop: el.srcView.scrollTop,
@@ -405,6 +447,7 @@ function lookupWord(word, context) {
   setSource(word);
   setMode('dict');
   request(word, 'dict', context);
+  (backState ? el.back : el.tr).focus({ preventScroll: true });
 }
 
 function restoreResult(b, status) {
@@ -419,6 +462,11 @@ function restoreResult(b, status) {
   el.copy.disabled = !b.tr.trim();
   el.explain.disabled = b.mode === 'explain' || !b.text.trim();
   setStatus(status);
+  let target = el.tr;
+  if (b.wordIndex != null) target = el.srcView.children[b.wordIndex] ?? el.tr;
+  else if (b.hitIndex != null) target = el.hits.firstElementChild?.children[b.hitIndex] ?? el.tr;
+  else if (b.fromExplain && !el.explain.disabled) target = el.explain;
+  target.focus({ preventScroll: true });
   // 必须在原文、译文和命中词都装回后恢复，避免被临时的短内容截断。
   el.srcView.scrollTop = b.sourceTop ?? 0;
   el.result.scrollTop = b.top ?? 0;
@@ -447,7 +495,10 @@ function toggleEdit(on = el.src.hidden) {
   el.src.hidden = !on; el.srcView.hidden = on; el.retr.hidden = !on;
   el.edit.textContent = on ? msg('done') : msg('edit');
   if (on) el.src.focus();
-  else setSource(el.src.value, undefined, false, el.src.value === sourceText ? sourceLanguage : null);
+  else {
+    setSource(el.src.value, undefined, false, el.src.value === sourceText ? sourceLanguage : null);
+    el.edit.focus();
+  }
 }
 
 // ---------- 朗读：macOS 原生 speechSynthesis ----------
@@ -565,7 +616,12 @@ $('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('ma
 el.pin.onclick = () => updatePin(true);
 $('#btn-settings').onclick = () => (el.settings.hidden ? openSettings() : showView('main'));
 el.copy.onclick = () => copyText(el.tr.textContent.trim(), el.copy);
-el.explain.onclick = () => { if (!backState) backState = snapshot(); el.back.hidden = false; request(sourceText.trim(), 'explain'); };
+el.explain.onclick = () => {
+  if (!backState) backState = snapshot();
+  el.back.hidden = false;
+  request(sourceText.trim(), 'explain');
+  el.back.focus();
+};
 $('#btn-copy-src').onclick = () => copyText(sourceText.trim());
 el.retr.onclick = () => { toggleEdit(false); retranslate(); };
 el.edit.onclick = () => toggleEdit();
@@ -599,15 +655,21 @@ async function updatePin(toggle) {
 // 焦点在 input/textarea/select 里时，除 Esc 与 ⌘↩ 外快捷键全部让位（不抢输入语义）；
 // Esc 走分层解析：弹层/编辑器 → 返回整句 → 回主视图 → 隐藏窗口，一层只退一步。
 document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (recording) { recordKeydown(e); return; }
   // Let modified global chords pass through without firing any local action.
   if (e.altKey || (e.metaKey && e.ctrlKey)) return;
   const meta = e.metaKey || e.ctrlKey;
   const k = e.key.toLowerCase();
-  if (shouldSuppressShortcut(document.activeElement?.tagName, e.key, meta)) return;
+  const active = document.activeElement;
+  if (shouldSuppressShortcut(active?.tagName, e.key, meta)) return;
   // 回响视图内的单键操作：空格揭晓 / ←→ 翻遇见记录 / 1-4 评分
-  if (curView === 'review' && !meta) {
-    if (e.key === ' ' && !rvRevealed) { e.preventDefault(); reveal(); return; }
+  if (curView === 'review' && !meta && !e.shiftKey) {
+    if (e.key === ' ' && rvCur && !rvRevealed && active?.tagName !== 'BUTTON') {
+      e.preventDefault();
+      if (!e.repeat) reveal();
+      return;
+    }
     if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && rvMode === 'cloze' && rvSights.length > 1) {
       e.preventDefault(); cycleSight(e.key === 'ArrowRight' ? 1 : -1); return;
     }
@@ -618,14 +680,19 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.key === 'Escape' && !meta) {
     e.preventDefault();
+    if (e.repeat) return;
+    if (curView === 'settings' && !$('#settings-preview').hidden) {
+      $('#settings-discard').click();
+      return;
+    }
     switch (resolveEscAction({
-      editorOpen: !el.src.hidden,
-      modalOpen: !el.restoreBar.hidden,
+      editorOpen: curView === 'main' && !el.src.hidden,
+      modalOpen: curView === 'lexicon' && !el.restoreBar.hidden,
       view: curView,
       drilledDown: curView === 'main' && !!backState,
     })) {
       case 'close-overlay':
-        if (!el.restoreBar.hidden) { pendingRestore = null; el.restoreBar.hidden = true; }
+        if (curView === 'lexicon') $('#restore-cancel').click();
         else if (curView === 'report') openLexicon();
         else toggleEdit(false);
         break;
@@ -635,34 +702,15 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  // 遇见本/历史列表：↑↓ 在条目间移动焦点，Enter 展开/收起
-  if (curView === 'lexicon' && !meta && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-    const items = [...el.lexList.querySelectorAll('.lex-item')];
-    if (items.length) {
-      e.preventDefault();
-      const i = items.indexOf(document.activeElement);
-      if (lexTab === 'words' && !el.lexPages.hidden && i >= 0) {
-        const down = e.key === 'ArrowDown';
-        if (i === (down ? items.length - 1 : 0)) {
-          const pages = Math.ceil(lexResults.length / LEX_PAGE_SIZE);
-          renderLexPage((lexPage + (down ? 1 : -1) + pages) % pages);
-          (down ? el.lexList.firstElementChild : el.lexList.lastElementChild).focus();
-          return;
-        }
-      }
-      const next = i < 0
-        ? (e.key === 'ArrowDown' ? 0 : items.length - 1)
-        : (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-      items[next].focus();
-    }
-    return;
-  }
-  if (curView === 'lexicon' && !meta && e.key === 'Enter' && document.activeElement?.classList?.contains('lex-item')) {
-    e.preventDefault();
-    document.activeElement.click();
-    return;
-  }
   if (e.shiftKey) return;
+  if (!meta && curView === 'main' && active?.classList.contains('w')) {
+    wordKey(e, active);
+    return;
+  }
+  if (!meta && curView === 'lexicon') {
+    navigateLibrary(e, active);
+    return;
+  }
   if (meta && e.key === 'Enter' && document.activeElement === el.src) {
     e.preventDefault(); toggleEdit(false); retranslate(); return;
   }
@@ -673,7 +721,7 @@ document.addEventListener('keydown', (e) => {
   if (k === 'r') { e.preventDefault(); invoke('capture_now'); }
   else if (k === 'p') { e.preventDefault(); if (!e.repeat) updatePin(true); }
   else if (k === 'b') { e.preventDefault(); curView === 'lexicon' ? showView('main') : openLexicon(); }
-  else if (k === 'e') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
+  else if (k === 'e' && curView === 'main') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
   else if (k === 's') { e.preventDefault(); if (curView === 'main' && !e.repeat) speakSource(); }
   else if (e.key === ',') { e.preventDefault(); openSettings(); }
   else if (k === 'c') {
@@ -684,12 +732,26 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- 视图 ----------
+let mainReturn = null;
 function showView(v) {
+  const previous = curView;
+  if (previous === 'main' && v !== 'main') mainReturn = document.activeElement;
   if (curView === 'settings') { stopRecording(); resetTransfer(); }
   if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
   $('#btn-book').classList.toggle('on', v === 'lexicon');
+  $('#btn-book').setAttribute('aria-pressed', String(v === 'lexicon'));
+  $('#btn-settings').setAttribute('aria-pressed', String(v === 'settings'));
+  if (v === 'main' && previous !== v) {
+    const target = mainReturn;
+    mainReturn = null;
+    target?.focus({ preventScroll: true });
+    if (!target || document.activeElement !== target || target === document.body) {
+      (el.result.hidden ? $('#btn-capture') : el.tr).focus({ preventScroll: true });
+    }
+  }
+  if (v === 'report') $('#report-back').focus();
 }
 
 // ⌘1-4 / ⌘, 直达视图：⌘2 遇见本词条、⌘4 直达历史页签
@@ -778,25 +840,108 @@ const LEX_PAGE_SIZE = 40;
 // 同一批词条翻页或筛选后仍能继续编辑，重新加载后允许旧草稿随词条回收。
 const lexDrafts = new WeakMap();
 let lexResults = [], lexPage = 0;
-el.lexPrev.onclick = () => renderLexPage(lexPage - 1);
-el.lexNext.onclick = () => renderLexPage(lexPage + 1);
+el.lexPrev.onclick = () => renderLexPage(lexPage - 1, null, 0);
+el.lexNext.onclick = () => renderLexPage(lexPage + 1, null, 0);
 let histFilter = 'all';   // 历史筛选：all | pinned | dict(查词) | translate(句译)
 let histClearTimer = 0;   // 「清空未固定历史」两段确认：非 0 = 已第一次点击待确认
+const lexTabs = document.querySelectorAll('.seg button');
+let currentEntry = null;
+
+// Keep only the current row and its actions in the Tab sequence. Editors stay
+// reachable while expanded. Never rescan the list for a single arrow press.
+function selectEntry(item) {
+  if (currentEntry === item) return;
+  if (currentEntry) for (const control of currentEntry.stops) control.tabIndex = -1;
+  currentEntry = item;
+  for (const control of item.stops) control.tabIndex = 0;
+}
+
+function appendEntry(item, key, actions) {
+  item.setAttribute('role', 'listitem');
+  item.entryKey = key;
+  item.entryIndex = el.lexList.children.length;
+  item.stops = [item.firstElementChild, ...actions];
+  for (const control of item.stops) {
+    control.tabIndex = currentEntry ? -1 : 0;
+    control.onfocus = () => selectEntry(item);
+  }
+  currentEntry ??= item;
+  el.lexList.append(item);
+}
+
+// After deletion choose the next item at the same position, or the new last
+// item. After a reorder, follow the record itself. Leave filter focus alone.
+function resetEntries(list, keyOf, move = null) {
+  const old = document.activeElement?.closest?.('.lex-item');
+  currentEntry = null;
+  el.lexList.textContent = '';
+  if (!list.length) {
+    if (old) el.lexSearch.focus();
+    return null;
+  }
+  if (move !== null) return move < 0 ? list.length - 1 : move;
+  if (!old) return null;
+  const index = list.findIndex(entry => keyOf(entry) === old.entryKey);
+  return index < 0 ? Math.min(old.entryIndex, list.length - 1) : index;
+}
+
+function navigateLibrary(e, active) {
+  const key = e.key;
+  if (active?.dataset?.tab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) {
+    e.preventDefault();
+    const tab = key === 'Home' ? lexTabs[0] : key === 'End' ? lexTabs[1]
+      : active === lexTabs[0] ? lexTabs[1] : lexTabs[0];
+    if (tab !== active) { tab.focus(); tab.click(); }
+    return;
+  }
+  const end = key === 'Home' || key === 'End';
+  if (!end && key !== 'ArrowUp' && key !== 'ArrowDown') return;
+  const item = active?.closest('.lex-item');
+  if (!el.lexList.firstElementChild || (end && !item)) return;
+  e.preventDefault();
+  const forward = key === 'ArrowDown' || key === 'Home';
+  const sibling = forward ? item?.nextElementSibling : item?.previousElementSibling;
+  if (!end && item && !sibling && lexTab === 'words' && !el.lexPages.hidden) {
+    const pages = Math.ceil(lexResults.length / LEX_PAGE_SIZE);
+    renderLexPage((lexPage + (forward ? 1 : -1) + pages) % pages, null, forward ? 0 : -1);
+    return;
+  }
+  const edge = forward ? el.lexList.firstElementChild : el.lexList.lastElementChild;
+  (end || !sibling ? edge : sibling).firstElementChild.focus();
+}
+
 // 切换 遇见本/历史 页签；render=true 时顺带重取历史并重绘（⌘4 直达历史走这里）
 async function setLexTab(tab, { render = false } = {}) {
   lexTab = tab;
-  document.querySelectorAll('.seg button').forEach((x) => x.classList.toggle('on', x.dataset.tab === tab));
+  lexTabs.forEach(x => {
+    const selected = x.dataset.tab === tab;
+    x.classList.toggle('on', selected);
+    x.setAttribute('aria-selected', String(selected));
+    x.tabIndex = selected ? 0 : -1;
+  });
+  for (const node of [$('#lex-panel'), el.lexList]) node.setAttribute('aria-labelledby', 'tab-' + tab);
   if (render) {
-    if (lexTab === 'history') histEntries = await invoke('history_list');
+    if (tab === 'history') {
+      const entries = await invoke('history_list');
+      if (lexTab !== tab) return;
+      histEntries = entries;
+    }
     renderLexicon();
   }
 }
-document.querySelectorAll('.seg button').forEach((b) => (b.onclick = () => setLexTab(b.dataset.tab, { render: true })));
+lexTabs.forEach(b => (b.onclick = () => setLexTab(b.dataset.tab, { render: true })));
+
+function selectFilter(selector, selected) {
+  document.querySelectorAll(selector).forEach(button => {
+    button.classList.toggle('on', button === selected);
+    button.setAttribute('aria-pressed', String(button === selected));
+  });
+}
 
 // 筛选胶囊 / 标签下拉 / 排序下拉
 document.querySelectorAll('#lex-filters .fpill').forEach((b) => (b.onclick = () => {
   lexFilter = b.dataset.filter;
-  document.querySelectorAll('#lex-filters .fpill').forEach((x) => x.classList.toggle('on', x === b));
+  selectFilter('#lex-filters .fpill', b);
   renderLexicon();
 }));
 el.lexSort.onchange = () => { lexSort = el.lexSort.value; renderLexicon(); };
@@ -815,7 +960,7 @@ function rebuildTagFilter() {
 // 历史筛选胶囊
 document.querySelectorAll('#hist-filters .fpill').forEach((b) => (b.onclick = () => {
   histFilter = b.dataset.hfilter;
-  document.querySelectorAll('#hist-filters .fpill').forEach((x) => x.classList.toggle('on', x === b));
+  selectFilter('#hist-filters .fpill', b);
   renderHistory();
 }));
 
@@ -851,10 +996,11 @@ el.histExport.onclick = async () => {
 };
 
 function renderHistory() {
+  if (lexTab !== 'history') return;
   el.lexPages.hidden = true;
   const list = filterHistory(histEntries, { query: el.lexSearch.value, filter: histFilter });
   el.lexEmpty.hidden = true;
-  el.lexList.textContent = '';
+  const focus = resetEntries(list, h => h.id);
   if (!histEntries.length) { el.lexStats.textContent = msg('noHistory'); return; }
   const pinnedN = histEntries.filter((h) => h.pinned).length;
   el.lexStats.textContent = joinStatus(msg('historyStats', { count: histEntries.length }),
@@ -863,7 +1009,9 @@ function renderHistory() {
   for (const h of list) {
     const item = document.createElement('div');
     item.className = 'lex-item hist-item' + (h.pinned ? ' pinned' : '');
-    item.tabIndex = 0; // ↑↓ 键盘导航可落焦
+    const toggle = elem('button', 'entry-toggle');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.append(elem('span', 'src', h.source), elem('span', 'res', h.result));
     const meta = elem('div', 'meta');
     const metaTxt = elem('span', 'txt', joinStatus(modeLabel(h.mode), h.app, ago(h.ts)));
     const acts = elem('span', 'h-acts');
@@ -887,22 +1035,26 @@ function renderHistory() {
         renderHistory();
       } catch (err) { el.lexStats.textContent = errorText(err); }
     };
-    acts.append(pinBtn, delBtn);
-    meta.append(metaTxt, acts);
-    item.append(
-      elem('div', 'src', h.source),
-      elem('div', 'res', h.result),
-      meta,
-    );
-    item.onclick = () => item.classList.toggle('open');
-    item.ondblclick = () => {
+    const open = () => {
       showView('main');
       restoreResult({
         text: h.source, app: h.app, tr: h.result, mode: h.mode === 'subtitle' ? 'translate' : h.mode,
       }, () => ago(h.ts));
     };
-    el.lexList.append(item);
+    const openBtn = elem('button', 'h-act', msg('openRecord'));
+    openBtn.onclick = ev => { ev.stopPropagation(); open(); };
+    acts.append(openBtn, pinBtn, delBtn);
+    meta.append(metaTxt, acts);
+    item.append(toggle, meta);
+    item.onclick = () => {
+      selectEntry(item);
+      item.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(item.classList.contains('open')));
+    };
+    item.ondblclick = ev => { if (!ev?.target.closest('.h-acts')) open(); };
+    appendEntry(item, h.id, [openBtn, pinBtn, delBtn]);
   }
+  if (focus !== null) el.lexList.children[focus].firstElementChild.focus();
 }
 
 async function deleteEntry(word) {
@@ -964,7 +1116,7 @@ function renderWordStats() {
 }
 
 // 先在完整词表上筛选和排序，翻页只为当前范围建卡片。
-function renderLexPage(page, reopen = null) {
+function renderLexPage(page, reopen = null, move = null) {
   const total = lexResults.length;
   lexPage = Math.max(0, Math.min(page, Math.ceil(total / LEX_PAGE_SIZE) - 1));
   const start = lexPage * LEX_PAGE_SIZE;
@@ -973,19 +1125,19 @@ function renderLexPage(page, reopen = null) {
   el.lexPrev.disabled = start === 0;
   el.lexNext.disabled = end === total;
   el.lexRange.textContent = el.lexPages.hidden ? '' : msg('wordRange', { first: start + 1, last: end, total });
-  el.lexList.textContent = '';
+  const visible = lexResults.slice(start, end);
+  const focus = resetEntries(visible, e => e.word, move);
   el.lexList.scrollTop = 0;
-  for (const e of lexResults.slice(start, end)) {
-    el.lexList.append(wordCard(e, e.word === reopen));
-  }
+  for (const e of visible) appendWordCard(e, e.word === reopen);
+  if (focus !== null) el.lexList.children[focus].firstElementChild.focus();
   if (reopen) el.lexList.querySelector('.open')?.scrollIntoView({ block: 'nearest' });
 }
 
-function wordCard(e, expanded) {
+function appendWordCard(e, expanded) {
   const item = elem('div', 'lex-item' + (e.archived ? ' archived' : ''));
-  item.tabIndex = 0;
   item.dataset.word = e.word;
-  const row = elem('div', 'row1');
+  const row = elem('button', 'entry-toggle row1');
+  row.setAttribute('aria-expanded', 'false');
   const star = elem('span', 'star' + (e.starred ? ' on' : ''), e.starred ? '★' : '');
   const count = elem('span', 'count', msg('seen', { count: e.encounters, when: ago(e.last_seen) }));
   if (e.encounters >= 3) count.classList.add('hot');
@@ -995,13 +1147,16 @@ function wordCard(e, expanded) {
   for (let i = 0; i < 8; i++) { const d = document.createElement('i'); if (i < e.stage) d.className = 'on'; st.append(d); }
   row.append(star, elem('span', 'word', e.word), st, elem('span', 'gloss', e.gloss), count);
   const tagrow = elem('div', 'tagrow');
+  const actions = [];
   for (const t of e.tags || []) {
-    const chip = document.createElement('span');
+    const chip = document.createElement('button');
     chip.className = 'tagchip';
     chip.textContent = `#${t}`;
     chip.title = msg('filterBy');
+    chip.setAttribute('aria-label', msg('filterBy') + ' #' + t);
     chip.onclick = (ev) => { ev.stopPropagation(); lexTag = t; renderLexicon(); };
     tagrow.append(chip);
+    actions.push(chip);
   }
   if (e.archived) tagrow.append(elem('span', 'tagchip arch', msg('archived')));
   const ctx = elem('div', 'ctx');
@@ -1015,18 +1170,20 @@ function wordCard(e, expanded) {
   del.setAttribute('aria-label', msg('removeWord', { word: e.word }));
   del.onclick = () => deleteEntry(e.word);
   item.append(row, tagrow, ctx, del);
+  appendEntry(item, e.word, [...actions, del]);
 
   // 首次展开才创建编辑器和全部例句，同页收起再展开保留草稿。
   const toggle = () => {
     if (!item.querySelector('.edit')) appendWordDetails(item, e);
     item.classList.toggle('open');
+    row.setAttribute('aria-expanded', String(item.classList.contains('open')));
   };
   item.onclick = (ev) => {
     if (ev.target.closest('.del, .edit')) return;
+    selectEntry(item);
     if (ev.detail === 0 || !window.getSelection()?.toString()) toggle();
   };
   if (expanded) toggle();
-  return item;
 }
 
 function appendWordDetails(item, e) {
@@ -1117,10 +1274,14 @@ function appendWordDetails(item, e) {
 }
 
 async function openLexicon() {
+  const from = curView;
   lexEntries = await invoke('lexicon_list');
   if (lexTab === 'history') histEntries = await invoke('history_list');
   showView('lexicon');
   renderLexicon();
+  if (from === 'report') $('#lex-report').focus();
+  else if (from === 'review') $('#lex-review').focus();
+  else lexTabs[lexTab === 'history' ? 1 : 0].focus();
 }
 el.lexSearch.oninput = () => renderLexicon();
 
@@ -1211,6 +1372,8 @@ function nextCard() {
   rvRevealed = false;
   renderRvTop();
   if (rvIndex >= rvQueue.length) {
+    rvCur = null;
+    rvSights = [];
     $('#rv-card').hidden = true;
     document.querySelector('.review .rv-actions').hidden = true;
     done.hidden = false;
@@ -1236,6 +1399,7 @@ function nextCard() {
       );
       done.append(elem('p', 'big', '0'), elem('p', '', msg('nothingDue')), sub);
     }
+    if (curView === 'review') done.focus();
     return;
   }
   done.hidden = true;
@@ -1248,6 +1412,7 @@ function nextCard() {
   $('#rv-show').hidden = false;
   $('#rv-grades').hidden = true;
   renderPrompt();
+  if (curView === 'review') $('#rv-show').focus();
 }
 
 // 翻遇见记录：cloze 模式、多句时可用（←/→ 同效）
@@ -1268,6 +1433,7 @@ function reveal() {
   $('#rv-show').hidden = true;
   const grades = $('#rv-grades');
   grades.hidden = false;
+  $('#rv-answer').focus();
   // 评分按钮下标 = 各自的下次间隔：优先后端预览，失败退回本地镜像计算
   (async () => {
     let pv;
@@ -1467,11 +1633,16 @@ el.restoreFile.addEventListener('change', async (ev) => {
   try {
     pendingRestore = await f.text();
     el.restoreBar.hidden = false;
+    $('#restore-merge').focus();
   } catch (err) {
     sayLex(msg('fileFailed', { error: errorText(err) }));
   }
 });
-$('#restore-cancel').onclick = () => { pendingRestore = null; el.restoreBar.hidden = true; };
+$('#restore-cancel').onclick = () => {
+  pendingRestore = null;
+  el.restoreBar.hidden = true;
+  $('#lex-restore').focus();
+};
 const doRestore = async (merge) => {
   if (pendingRestore == null) return;
   const json = pendingRestore;
@@ -1823,7 +1994,7 @@ async function openSettings() {
   else say('');
   showView('settings');
   el.settings.scrollTop = 0;
-  el.form.elements.base_url.focus({ preventScroll: true });
+  $('#ui-lang').focus();
   refreshPermission();
   refreshDictionary(false);
   invoke('get_diagnostics').then(renderDiag).catch(() => {});
@@ -1903,7 +2074,10 @@ $('#settings-export').onclick = async () => {
     if (request === transferRequest) transferStatus(msg(err === 'missingHome' ? err : 'settingsExportFailed'), true);
   }
 };
-$('#settings-discard').onclick = resetTransfer;
+$('#settings-discard').onclick = () => {
+  resetTransfer();
+  $('#settings-import').focus();
+};
 $('#settings-import').onclick = () => {
   resetTransfer();
   $('#settings-file').click();
@@ -1929,6 +2103,7 @@ $('#settings-apply').onclick = async () => {
   if (!pendingSettings || applyingSettings) return;
   const preview = pendingSettings;
   const request = resetTransfer();
+  $('#settings-import').focus();
   if (hasPreferenceDraft(preview.current)) return transferStatus(msg('settingsDraft'), true);
   applyingSettings = true;
   el.form.inert = true;
@@ -1946,6 +2121,7 @@ $('#settings-apply').onclick = async () => {
   } finally {
     applyingSettings = false;
     el.form.inert = false;
+    if (curView === 'settings' && request === transferRequest) $('#settings-import').focus();
   }
 };
 

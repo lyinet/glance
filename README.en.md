@@ -180,6 +180,9 @@ Glance flags duplicate assignments and conflicts with its window shortcuts as yo
 | Retranslate edited source | <kbd>⌘↩</kbd> |
 | Search in Lexicon | <kbd>⌘F</kbd> |
 | Echo reveal / navigate / grade | <kbd>Space</kbd> / <kbd>←→</kbd> / <kbd>1–4</kbd> |
+| Look up a source word | <kbd>Tab</kbd> into the text, <kbd>← →</kbd> to choose a word, <kbd>Enter</kbd> or Space to look it up, <kbd>Esc</kbd> to return to that word |
+| Wordbook and history | <kbd>← →</kbd> switch tabs, <kbd>↑ ↓</kbd> move between entries, <kbd>Home</kbd> and <kbd>End</kbd> jump to the first and last entries on the page |
+| Entry actions | <kbd>Enter</kbd> or Space to expand or collapse, <kbd>Tab</kbd> for tags, Delete, or Open translation |
 | Live Lens monitor switching | <kbd>Tab</kbd> on multi-monitor setups |
 | Layered escape | <kbd>Esc</kbd>: overlay → sentence → main view → hide |
 
@@ -236,6 +239,8 @@ Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers us
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
+
+Run `./scripts/bench-navigation.sh` with Bash, Git and Node.js for an offline comparison with commit `7386dd3f478f` (required locally). It reports time per arrow key and full-list queries for 40 and 400 synthetic history entries. Timing covers the key handlers and a simulated DOM, excluding layout, paint and screen reader output.
 
 Run `./scripts/bench-theme.sh` with Bash and Node.js for a short offline window theme benchmark. It measures manual switches, following the system, ignoring system changes in a fixed mode and changing preference without changing colors. It reports p50 / p95 of batch means in nanoseconds per event and counts writes to the root element and storage. It runs the real handlers with a mock DOM and in-memory storage. Disk I/O, layout and painting are excluded.
 

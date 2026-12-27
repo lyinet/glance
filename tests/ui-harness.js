@@ -10,7 +10,8 @@ function element(a = {}, text = '') {
   const classes = new Set((a.class || '').split(' ').filter(Boolean));
   return {
     ...a, value: a.value || '', children: [], scrollTop: 0,
-    dataset: { i18n: a['data-i18n'], tab: a['data-tab'], filter: a['data-filter'] },
+    dataset: { i18n: a['data-i18n'], tab: a['data-tab'], filter: a['data-filter'],
+      hfilter: a['data-hfilter'], grade: a['data-grade'] },
     get className() { return [...classes].join(' '); },
     set className(value) {
       classes.clear();
@@ -22,8 +23,18 @@ function element(a = {}, text = '') {
     set textContent(value) { text = value; this.children = []; this.lastChild = null; },
     style: { setProperty() {} }, focus() {}, addEventListener() {},
     scrollIntoView() {},
-    click() { return this.onclick({ target: this, detail: 0 }); },
-    closest(selector) { return selector.split(', ').some(c => classes.has(c.slice(1))) ? this : null; },
+    click() {
+      const event = { target: this, detail: 0, stopPropagation() { this.stopped = true; } };
+      let result;
+      for (let node = this; node && !event.stopped; node = node.parent) {
+        if (node.onclick) result = node.onclick(event);
+      }
+      return result;
+    },
+    closest(selector) {
+      if (selector.split(', ').some(c => classes.has(c.slice(1)))) return this;
+      return this.parent?.closest(selector) ?? null;
+    },
     contains(node) { return this === node || this.children.some(child => child.contains(node)); },
     remove() { this.parent.children = this.parent.children.filter(n => n !== this); },
     getAttribute(key) { return this[key]; },
@@ -42,6 +53,8 @@ function element(a = {}, text = '') {
           x.textContent = '';
         } else if (typeof x === 'object') {
           x.parent = this;
+          x.previousElementSibling = this.lastElementChild;
+          if (x.previousElementSibling) x.previousElementSibling.nextElementSibling = x;
           this.children.push(x);
           this.lastChild = x;
           text += x.textContent;
@@ -66,7 +79,7 @@ function element(a = {}, text = '') {
     },
     querySelector(selector) {
       for (const child of this.children) {
-        if (child.classList.contains(selector.slice(1))) return child;
+        if (child.classList.contains(selector.slice(1)) || child.tagName === selector.toUpperCase()) return child;
         const match = child.querySelector(selector);
         if (match) return match;
       }
@@ -79,11 +92,24 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript,
   const html = read(page + '.html');
   const nodes = [...html.matchAll(/<([a-z]\w*)([^>]*)>([^<]*)/g)].map(([, tag, rest, content]) => {
     const node = element(attrs(rest), content.trim());
-    node.hidden = /\bhidden\b/.test(rest);
+    node.hidden = /\shidden(?:\s|$)/.test(rest);
+    if (node.tabindex != null) node.tabIndex = Number(node.tabindex);
     node.tagName = tag.toUpperCase();
     return node;
   });
   const id = key => nodes.find(node => node.id === key);
+  const grades = nodes.filter(n => n.dataset.grade);
+  if (id('rv-bar')) {
+    id('rv-bar').append(element());
+    for (const grade of grades) grade.append(element({ tagName: 'SMALL' }));
+    id('rv-grades').append(...grades);
+  }
+  function focus() {
+    if (document.activeElement === this) return;
+    document.activeElement = this;
+    this.onfocus?.();
+  }
+  for (const node of nodes) node.focus = focus;
   const form = nodes.find(node => node.tagName === 'FORM');
   if (form) form.elements = Object.fromEntries(nodes.filter(n => n.name).map(n => [n.name, n]));
   const events = {};
@@ -93,15 +119,20 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript,
     dispatchEvent(event) { events[event.type]?.(event); },
     createElement(tag) {
       const node = element({ tagName: tag.toUpperCase() });
-      node.focus = () => { document.activeElement = node; };
+      node.focus = focus;
       return node;
     },
     createDocumentFragment: () => element({ nodeType: 11 }), getElementById: id,
     getElementsByName: name => nodes.filter(node => node.name === name),
-    querySelector: selector => id(selector.slice(1)),
+    querySelector(selector) {
+      if (selector === '.review .rv-actions') return nodes.find(n => n.classList.contains('rv-actions'));
+      return id(selector.slice(1));
+    },
     querySelectorAll(selector) {
       if (selector === '.seg button') return nodes.filter(n => n.dataset.tab);
       if (selector === '#lex-filters .fpill') return nodes.filter(n => n.dataset.filter);
+      if (selector === '#hist-filters .fpill') return nodes.filter(n => n.dataset.hfilter);
+      if (selector === '.rv-grade') return grades;
       return selector.startsWith('[') ? nodes.filter(n => selector.slice(1, -1) in n) : [];
     },
   };
@@ -146,7 +177,14 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript,
   await flush();
   return {
     document, window: context, id, form, locale: () => document.documentElement.lang,
-    keydown: key => events.keydown({ key, preventDefault() {} }),
+    keydown(key, flags = {}) {
+      const event = { key, preventDefault() { this.defaultPrevented = true; }, ...flags };
+      const active = document.activeElement;
+      events.keydown(event);
+      if (!event.defaultPrevented && !event.isComposing && !event.metaKey && !event.ctrlKey &&
+          !event.altKey && active?.tagName === 'BUTTON' && ['Enter', ' '].includes(key)) active.click();
+      return !!event.defaultPrevented;
+    },
     renderFrame: () => frames.splice(0).forEach(callback => callback()),
     emit: (event, payload) => listeners[event]({ payload }),
     save: () => form.onsubmit({ preventDefault() {} }),

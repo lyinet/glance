@@ -191,6 +191,9 @@ test('startup failures show the slot, suppress stale hints and disappear after r
 test('recording is isolated from local shortcuts, modified variants stay distinct', async () => {
   let captures = 0;
   const page = await open(settings(), { capture_now: () => { captures++; } });
+  assert.equal(page.document.activeElement, page.id('ui-lang'));
+  assert.equal(press(page, 'r', 'KeyR', { metaKey: true }), false);
+  page.id('btn-cancel').focus();
   assert.equal(press(page, 'R', 'KeyR', { metaKey: true, shiftKey: true }), false);
   assert.equal(press(page, 'r', 'KeyR', { metaKey: true }), true);
   assert.equal(captures, 1);

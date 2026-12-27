@@ -95,14 +95,14 @@ test('sort, query, tag and due filters run before paging, with empty and exact p
 test('wordbook keyboard navigation crosses pages, wraps and retains focus', async () => {
   const { id, document, keydown } = await openBook(entries(41));
   const list = id('lex-list');
-  list.lastElementChild.focus();
+  list.lastElementChild.firstElementChild.focus();
   for (const [key, index] of [['ArrowDown', 40], ['ArrowDown', 0], ['ArrowUp', 40], ['ArrowUp', 39]]) {
     keydown(key);
-    assert.equal(document.activeElement.dataset.word, 'word-' + String(index).padStart(3, '0'));
-    assert.ok(list.children.includes(document.activeElement));
+    assert.equal(document.activeElement.closest('.lex-item').dataset.word, 'word-' + String(index).padStart(3, '0'));
+    assert.ok(list.children.includes(document.activeElement.closest('.lex-item')));
   }
   keydown('Enter');
-  assert.ok(document.activeElement.classList.contains('open'));
+  assert.ok(document.activeElement.closest('.lex-item').classList.contains('open'));
 });
 
 test('editing reopens on the right page, deleting the final row clamps the page', async () => {

@@ -1,0 +1,311 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { start, flush, read, attrs } = require('./ui-harness.js');
+const messages = require('../ui/lib/messages.js');
+
+const locales = ['en', 'zh-CN', 'zh-TW'];
+const word = (name, index = 0) => ({
+  word: name, gloss: 'meaning', definition: 'term\nexplanation', last_seen: 100 - index,
+  stage: 0, due: 0, encounters: 1, tags: ['tag-' + index], sightings: [],
+});
+const records = n => Array.from({ length: n }, (_, id) =>
+  ({ id, source: 'text ' + id, result: 'result ' + id, mode: 'translate', ts: 10 - id, pinned: false }));
+const stop = items => items.filter(x => x.tabIndex === 0);
+
+async function app(ui_lang = 'en', handlers = {}) {
+  return start('index', { ui_lang }, {
+    lexicon_list: () => ['alpha', 'beta', 'gamma'].map(word),
+    history_list: () => records(3),
+    retranslate: () => 2,
+    ...handlers,
+  });
+}
+const source = (page, text, id = 1) => page.emit('glance', { id, kind: 'source', text, mode: 'translate' });
+
+test('main view names, descriptions and controls resolve to unique IDs, with no positive tabindex', () => {
+  const html = read('index.html');
+  const tags = [...html.matchAll(/<[a-z]\w*\b([^>]+)>/g)].map(m => attrs(m[1]));
+  const ids = tags.map(t => t.id).filter(Boolean);
+  assert.equal(ids.length, new Set(ids).size);
+  for (const t of tags) {
+    assert.ok(!(Number(t.tabindex) > 0));
+    for (const key of ['aria-labelledby', 'aria-describedby', 'aria-controls']) {
+      if (t[key]) for (const name of t[key].split(' ')) assert.ok(ids.includes(name), name);
+    }
+  }
+  for (const t of tags.filter(t => t.id?.startsWith('view-'))) assert.ok(t['data-i18n-aria-label']);
+  assert.match(read('style.css'), /\.lex-item:focus-within \.del/);
+});
+
+test('one Tab stop across words, arrow boundaries, contextual lookup, Esc restores the exact duplicate', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const calls = [];
+    const page = await app(lang, { retranslate: args => { calls.push(args); return 2; } });
+    const { id, document, keydown } = page;
+    source(page, 'First test. Last test.');
+    const view = id('source-view');
+    assert.equal(id('source')['aria-label'], messages.sourceText[i]);
+    assert.equal(view.title, messages.wordHint[i]);
+    assert.deepEqual(stop(view.children), [view.children[0]]);
+    view.firstElementChild.focus();
+    for (const [key, index] of [['ArrowLeft', 0], ['End', 3], ['ArrowRight', 3],
+      ['Home', 0], ['ArrowRight', 1], ['ArrowRight', 2], ['ArrowRight', 3]]) {
+      assert.ok(keydown(key));
+      assert.equal(document.activeElement, view.children[index]);
+      assert.equal(view.children[index].role, 'button');
+      assert.deepEqual(stop(view.children), [document.activeElement]);
+    }
+    for (const flags of [{ isComposing: true }, { shiftKey: true }, { altKey: true }, { metaKey: true }]) {
+      assert.equal(keydown('Home', flags), false);
+      assert.equal(document.activeElement, view.lastElementChild);
+    }
+    view.scrollTop = 54;
+    keydown('Enter');
+    await flush();
+    assert.equal(calls[0].text, 'test');
+    assert.match(calls[0].context, /Last test/);
+    assert.equal(document.activeElement, id('btn-back'));
+    keydown('Escape');
+    assert.equal(document.activeElement, view.children[3]);
+    assert.deepEqual(stop(view.children), [view.children[3]]);
+    assert.equal(view.scrollTop, 54);
+    keydown(' ');
+    assert.equal(calls.length, 2);
+  }
+});
+
+test('plain source, stream completion and errors, hit actions, and editor focus', async () => {
+  const page = await app();
+  const { id, document, keydown, emit } = page;
+  source(page, '文字');
+  assert.equal(id('source-view').tabIndex, 0);
+  assert.equal(id('translation')['aria-busy'], 'true');
+  emit('glance', { kind: 'delta', id: 1, text: 'text' });
+  assert.equal(id('translation')['aria-busy'], 'true');
+  emit('glance', { kind: 'done', id: 1 });
+  assert.equal(id('translation')['aria-busy'], 'false');
+  id('btn-edit').click();
+  assert.equal(document.activeElement, id('source'));
+  assert.equal(keydown('Escape', { isComposing: true }), false);
+  assert.equal(keydown('ArrowLeft'), false);
+  keydown('Escape');
+  assert.equal(document.activeElement, id('btn-edit'));
+  emit('glance', { kind: 'hits', id: 1, hits: [word('alpha'), word('beta')] });
+  const hit = () => id('hits').firstElementChild.children[1];
+  assert.equal(hit().tagName, 'BUTTON');
+  hit().focus();
+  keydown('Enter');
+  await flush();
+  keydown('Escape');
+  assert.equal(document.activeElement, hit());
+  source(page, 'another', 3);
+  emit('glance', { kind: 'error', id: 3, message: 'error' });
+  assert.equal(id('translation')['aria-busy'], 'false');
+});
+
+test('tabs, list controls and filters announce state and support keyboard-only access in all locales', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const { id, document, keydown, emit } = await app(lang);
+    id('btn-book').focus();
+    await emit('open-lexicon');
+    const list = id('lex-list'), tabs = document.querySelectorAll('.seg button');
+    assert.equal(document.activeElement, tabs[0]);
+    assert.equal(id('list-keys').textContent, messages.listKeys[i]);
+    assert.deepEqual(stop(tabs), [tabs[0]]);
+    keydown('ArrowLeft');
+    await flush();
+    assert.equal(document.activeElement, tabs[1]);
+    assert.equal(tabs[1]['aria-selected'], 'true');
+    assert.equal(tabs[0]['aria-selected'], 'false');
+    assert.equal(id('lex-panel')['aria-labelledby'], tabs[1].id);
+    const filter = document.querySelectorAll('#hist-filters .fpill');
+    filter[1].click();
+    assert.equal(filter[1]['aria-pressed'], 'true');
+    assert.equal(filter[0]['aria-pressed'], 'false');
+    filter[0].click();
+    keydown('ArrowDown');
+    const row = list.firstElementChild;
+    assert.equal(document.activeElement, row.firstElementChild);
+    assert.equal(row.role, 'listitem');
+    keydown(' ');
+    assert.equal(row.firstElementChild['aria-expanded'], 'true');
+    keydown('Enter');
+    assert.equal(row.firstElementChild['aria-expanded'], 'false');
+    const open = row.querySelector('.h-act');
+    assert.equal(open.textContent, messages.openRecord[i]);
+    open.focus();
+    keydown('Enter');
+    assert.equal(id('view-main').hidden, false);
+    assert.equal(id('translation').textContent, 'result 0');
+    assert.equal(document.activeElement, id('translation'));
+  }
+});
+
+test('Home/End stay within a page, Tab reaches tags and delete, text inputs keep their keys', async () => {
+  const { id, document, keydown, emit } = await app();
+  await emit('open-lexicon');
+  const list = id('lex-list');
+  keydown('ArrowDown');
+  keydown('End');
+  assert.equal(document.activeElement, list.lastElementChild.firstElementChild);
+  keydown('Home');
+  const first = list.firstElementChild;
+  assert.equal(document.activeElement, first.firstElementChild);
+  assert.equal(first.firstElementChild.tagName, 'BUTTON');
+  assert.equal(first.querySelector('.del').tabIndex, 0);
+  assert.equal(list.lastElementChild.querySelector('.del').tabIndex, -1);
+  keydown('Enter');
+  assert.equal(first.firstElementChild['aria-expanded'], 'true');
+  first.querySelector('.e-note').focus();
+  for (const key of ['Home', 'End', 'ArrowUp', 'ArrowDown', 'Enter', ' ']) assert.equal(keydown(key), false);
+  const tag = first.querySelector('.tagchip');
+  assert.equal(tag.tagName, 'BUTTON');
+  tag.focus();
+  keydown(' ');
+  assert.equal(list.children.length, 1);
+  assert.equal(document.activeElement, list.firstElementChild.firstElementChild);
+  list.firstElementChild.querySelector('.del').focus();
+  keydown('Enter');
+  await flush();
+  assert.equal(document.activeElement, list.firstElementChild.firstElementChild);
+});
+
+test('history follows pinned identities and focuses a neighbor or search after deletion', async () => {
+  let data = records(3);
+  const { id, document, emit, keydown } = await app('en', {
+    history_list: () => structuredClone(data),
+    history_toggle_pin: ({ id }) => {
+      const pinned = data.splice(data.findIndex(h => h.id === id), 1)[0];
+      data.unshift(pinned);
+      return pinned.pinned = true;
+    },
+    history_delete: ({ id }) => { data = data.filter(h => h.id !== id); },
+  });
+  await emit('open-lexicon');
+  await id('tab-history').click();
+  const list = id('lex-list');
+  const act = async i => {
+    const action = document.activeElement.closest('.lex-item').querySelectorAll('.h-act')[i];
+    action.focus();
+    await action.click();
+  };
+  keydown('ArrowUp');
+  await act(1);
+  assert.equal(document.activeElement, list.firstElementChild.firstElementChild);
+  assert.equal(document.activeElement.querySelector('.src').textContent, 'text 2');
+  await act(2);
+  assert.equal(document.activeElement.querySelector('.src').textContent, 'text 0');
+  keydown('End');
+  await act(2);
+  assert.equal(document.activeElement, list.firstElementChild.firstElementChild);
+  await act(2);
+  assert.equal(document.activeElement, id('lex-search'));
+});
+
+test('Esc unwinds only the visible view, preserves an editor and restores the launcher', async () => {
+  const page = await app();
+  const { document, keydown, id } = page;
+  source(page, 'alpha');
+  id('btn-edit').click();
+  await id('btn-settings').click();
+  assert.equal(document.activeElement, id('ui-lang'));
+  assert.equal(id('btn-settings')['aria-pressed'], 'true');
+  assert.equal(keydown('Escape', { keyCode: 229 }), false);
+  keydown('Escape');
+  assert.equal(document.activeElement, id('source'));
+  assert.equal(id('source').hidden, false);
+  keydown('Escape', { repeat: true });
+  assert.equal(id('source').hidden, false);
+  keydown('Escape');
+  assert.equal(document.activeElement, id('btn-edit'));
+  id('btn-book').focus();
+  await id('btn-book').click();
+  assert.equal(id('btn-book')['aria-pressed'], 'true');
+  keydown('Escape');
+  assert.equal(document.activeElement, id('btn-book'));
+  assert.equal(id('btn-book')['aria-pressed'], 'false');
+});
+
+test('review leaves Space on buttons, moves focus on reveal and grade, and stops on completion', async () => {
+  const stats = { today_reviewed: 1, daily_goal: 15, current_streak: 2 };
+  const grades = [];
+  const { id, document, keydown, emit } = await app('en', {
+    lexicon_due: () => ['alpha', 'beta'].map(word),
+    echo_stats: () => stats, echo_review_grade: args => { grades.push(args.grade); return stats; },
+  });
+  await emit('open-review');
+  assert.equal(document.activeElement, id('rv-show'));
+  id('rv-mode').focus();
+  assert.equal(keydown(' '), false);
+  assert.equal(id('rv-answer').hidden, true);
+  id('rv-show').focus();
+  keydown(' ');
+  assert.equal(document.activeElement, id('rv-answer'));
+  keydown('2');
+  await flush();
+  assert.equal(document.activeElement, id('rv-show'));
+  keydown('Enter');
+  document.querySelectorAll('.rv-grade')[2].focus();
+  keydown(' ');
+  await flush();
+  assert.deepEqual(grades, ['hard', 'good']);
+  assert.equal(document.activeElement, id('rv-done'));
+  keydown(' ');
+  assert.equal(document.activeElement, id('rv-done'));
+});
+
+test('arrow navigation uses sibling links without querying the whole history', async () => {
+  const { id, emit, keydown, document } = await app('en', { history_list: () => records(120) });
+  await emit('open-lexicon');
+  await id('tab-history').click();
+  const list = id('lex-list');
+  list.querySelectorAll = () => assert.fail('unexpected full list query');
+  for (const [key, index] of [['ArrowUp', 119], ['ArrowDown', 0], ['ArrowDown', 1], ['End', 119], ['Home', 0]]) {
+    keydown(key);
+    assert.equal(document.activeElement, list.children[index].firstElementChild);
+    assert.equal(stop(list.children.map(item => item.firstElementChild)).length, 1);
+  }
+});
+
+test('a late history reply cannot replace the wordbook after using Home on the tab strip', async () => {
+  let resolveHistory;
+  const data = new Promise(resolve => { resolveHistory = resolve; });
+  const { id, document, keydown, emit } = await app('en', { history_list: () => data });
+  await emit('open-lexicon');
+  keydown('End');
+  assert.equal(document.activeElement, id('tab-history'));
+  keydown('Home');
+  resolveHistory(records(5));
+  await flush();
+  assert.equal(document.activeElement, id('tab-words'));
+  assert.equal(id('lex-list').firstElementChild.dataset.word, 'alpha');
+  assert.equal(id('lex-panel')['aria-labelledby'], 'tab-words');
+  const filter = document.querySelectorAll('#lex-filters .fpill');
+  filter[1].click();
+  assert.equal(filter[0]['aria-pressed'], 'false');
+  assert.equal(filter[1]['aria-pressed'], 'true');
+});
+
+test('long captures defer decoration and retain a single focus stop and keyboard lookup across batches', async () => {
+  const main = await app();
+  const { id, document, keydown, renderFrame, emit } = main;
+  const text = 'word '.repeat(2070) + 'last';
+  emit('glance', { kind: 'source', mode: 'translate', text, ocrMs: 10, id: 1 });
+  const view = id('source-view');
+  assert.equal(view.tabIndex, 0);
+  renderFrame();
+  renderFrame();
+  assert.equal(view.tabIndex, -1);
+  assert.equal(view.children.length, 2071);
+  view.firstElementChild.focus();
+  keydown('End');
+  assert.equal(document.activeElement, view.lastElementChild);
+  keydown('ArrowLeft');
+  assert.equal(document.activeElement, view.children[2069]);
+  assert.equal(stop(view.children).length, 1);
+  keydown('Enter');
+  await flush();
+  keydown('Escape');
+  assert.equal(document.activeElement, view.children[2069]);
+  assert.equal(view.textContent, text);
+});
