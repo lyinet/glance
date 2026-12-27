@@ -16,6 +16,7 @@ const {
 const el = {
   empty: $('#empty'), result: $('#result'), skeleton: $('#skeleton'),
   tr: $('#translation'), err: $('#error'), src: $('#source'), srcView: $('#source-view'), srcApp: $('#src-app'),
+  srcLanguage: $('#src-language'),
   chip: $('#chip'), status: $('#status'), copy: $('#btn-copy'), explain: $('#btn-explain'), pin: $('#btn-pin'),
   mode: $('#btn-mode'), edit: $('#btn-edit'), retr: $('#btn-retranslate'), back: $('#btn-back'),
   speak: $('#btn-speak'), collect: $('#btn-collect'), profileQuick: $('#profile-quick'),
@@ -44,6 +45,11 @@ let frameQueued = false;
 let known = new Set();    // 遇见本里的词
 let sourceText = '';
 let sourceApp = '';
+let sourceLanguage = null;
+const ocrNames = new Map([
+  ['en-US', 'english'], ['ja-JP', 'japanese'], ['ko-KR', 'korean'], ['zh-Hans', 'zhCN'],
+  ['zh-Hant', 'zhTW'], ['fr-FR', 'french'], ['de-DE', 'german'], ['es-ES', 'spanish'],
+]);
 let backState = null;     // 点词查询前的整句结果，用于「返回整句」
 let curView = 'main';     // 当前视图：main | settings | lexicon | review | report
 let needsSetup = false;   // 接口还没配好（无 Key 且非本机端点）→ 空态显示两步引导
@@ -139,10 +145,19 @@ function renderWords(matches) {
   }
 }
 
-function setSource(text, app, capture = false) {
+function renderSourceLanguage() {
+  const label = el.srcLanguage;
+  const name = ocrNames.get(sourceLanguage);
+  label.textContent = name ? msg('detectedLanguage', { language: msg(name) }) : '';
+  label.hidden = !name;
+}
+
+function setSource(text, app, capture = false, language = null) {
   speech.stop();
   pendingWords = null;
   sourceText = text; sourceApp = app ?? sourceApp;
+  sourceLanguage = language;
+  renderSourceLanguage();
   el.src.value = text;
   el.srcApp.textContent = sourceApp || '';
   el.srcApp.hidden = !sourceApp;
@@ -243,7 +258,7 @@ listen('glance', ({ payload: e }) => {
       backState = null; el.back.hidden = true;
       resetResult();
       ocrMs = e.ocrMs ?? 0;
-      setSource(e.text, e.app, e.ocrMs != null);
+      setSource(e.text, e.app, e.ocrMs != null, e.ocrMs != null ? e.detectedLanguage : null);
       setMode(e.mode);
       if (e.captureBench) {
         el.skeleton.hidden = true;
@@ -328,7 +343,7 @@ const retranslate = (forceMode) => {
 };
 
 function snapshot() {
-  return { text: sourceText, app: sourceApp, tr: el.tr.textContent, mode, hits: el.hits.hidden ? null : lastHits };
+  return { text: sourceText, app: sourceApp, language: sourceLanguage, tr: el.tr.textContent, mode, hits: el.hits.hidden ? null : lastHits };
 }
 
 // 点单词：带语境查词典，可一键返回整句
@@ -345,7 +360,7 @@ el.back.onclick = () => {
   const b = backState; backState = null; el.back.hidden = true;
   invoke('cancel');
   resetResult();
-  setSource(b.text, b.app);
+  setSource(b.text, b.app, false, b.language);
   setMode(b.mode);
   el.tr.textContent = b.tr; el.tr.classList.add('fade');
   if (b.hits) renderHits(b.hits); // 重新绑定点击（innerHTML 会丢掉事件）
@@ -371,7 +386,8 @@ function copyText(text, btn) {
 function toggleEdit(on = el.src.hidden) {
   el.src.hidden = !on; el.srcView.hidden = on; el.retr.hidden = !on;
   el.edit.textContent = on ? msg('done') : msg('edit');
-  if (on) el.src.focus(); else setSource(el.src.value);
+  if (on) el.src.focus();
+  else setSource(el.src.value, undefined, false, el.src.value === sourceText ? sourceLanguage : null);
 }
 
 // ---------- 朗读：macOS 原生 speechSynthesis ----------
@@ -403,7 +419,11 @@ function speakSource() {
   speech.start(text);
 }
 el.speak.onclick = speakSource;
-el.src.oninput = speech.stop;
+el.src.oninput = () => {
+  speech.stop();
+  sourceLanguage = null;
+  renderSourceLanguage();
+};
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) speech.clear();
 });
@@ -1458,6 +1478,7 @@ function applyLanguage(code) {
   $('#ui-lang').value = next;
   if (i18n.locale === next) return;
   i18n.apply(next);
+  renderSourceLanguage();
   profileName = profileLabel(activeProfile());
   renderPermission();
   setDue(dueCount);

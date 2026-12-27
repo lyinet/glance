@@ -84,6 +84,7 @@ enum UiEvent {
         text: String,
         mode: &'static str,
         ocr_ms: Option<u64>, // None 是剪贴板或点词，Some(0) 仍是一次截图
+        detected_language: Option<&'static str>,
         app: String,
         capture_bench: bool,
     },
@@ -391,7 +392,13 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
 }
 
 /// 新的一段屏幕文字：通知前端 → 认出老朋友 → 翻译
-fn ingest(app: &AppHandle, id: u64, text: String, ocr_ms: Option<u64>) {
+fn ingest(
+    app: &AppHandle,
+    id: u64,
+    text: String,
+    ocr_ms: Option<u64>,
+    detected_language: Option<&'static str>,
+) {
     let state = app.state::<AppState>();
     if state.generation.load(Ordering::SeqCst) != id {
         return;
@@ -400,7 +407,7 @@ fn ingest(app: &AppHandle, id: u64, text: String, ocr_ms: Option<u64>) {
     let app_name = state.last_app.lock().clone();
     let capture_bench = ocr_ms.is_some() && state.capture_bench.is_some();
     emit(app, UiEvent::Source {
-        id, text: text.clone(), mode, ocr_ms, app: app_name.clone(), capture_bench,
+        id, text: text.clone(), mode, ocr_ms, detected_language, app: app_name.clone(), capture_bench,
     });
     if capture_bench {
         return; // 仅测本地识别和首帧，跳过遇见本和翻译
@@ -481,18 +488,32 @@ fn start_capture(app: &AppHandle, pressed: Option<Instant>) {
         let t0 = Instant::now();
         // guard 活到 OCR 结束：无论哪个分支离开作用域，临时 PNG 都随 Drop 删除
         let p2 = guard.path().to_path_buf();
-        let ocr_langs = state.config.lock().ocr_languages.clone();
-        let lines =
-            tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p2, &ocr_langs)).await;
-        let ocr_ms = t0.elapsed().as_millis() as u64;
-        logging::record_ocr_ms(ocr_ms);
-        log::info!("OCR 完成 {ocr_ms} ms");
+        let languages = ocr::Languages::resolve(&state.config.lock().ocr_languages);
+        let worker = app.clone();
+        let recognition = tauri::async_runtime::spawn_blocking(move || {
+            let lines = ocr::recognize(&p2, &languages);
+            let ocr_ms = t0.elapsed().as_millis() as u64;
+            logging::record_ocr_ms(ocr_ms);
+            log::info!("OCR 完成 {ocr_ms} ms");
+            let lines = lines?;
+            if worker.state::<AppState>().generation.load(Ordering::SeqCst) != id {
+                return Ok::<_, anyhow::Error>(None);
+            }
+            let text = textproc::merge(&lines);
+            let detected = if languages.automatic() {
+                ocr::detected_language(&text)
+            } else {
+                None
+            };
+            Ok(Some((text, ocr_ms, detected)))
+        }).await;
         if state.generation.load(Ordering::SeqCst) != id {
-            return; // 已切到更新的截图或剪贴板请求，跳过合行、扫描和翻译
+            return; // 合行和语言检测期间也可能被新请求取代
         }
 
-        let text = match lines {
-            Ok(Ok(lines)) => textproc::merge(&lines),
+        let (text, ocr_ms, detected) = match recognition {
+            Ok(Ok(Some(result))) => result,
+            Ok(Ok(None)) => return,
             Ok(Err(e)) => {
                 log::warn!("OCR 识别失败: {e}");
                 return emit(&app, UiEvent::Error { id, message: e.to_string() });
@@ -509,7 +530,7 @@ fn start_capture(app: &AppHandle, pressed: Option<Instant>) {
             });
             return;
         }
-        ingest(&app, id, text, Some(ocr_ms));
+        ingest(&app, id, text, Some(ocr_ms), detected);
     });
 }
 
@@ -532,7 +553,7 @@ fn start_clipboard(app: &AppHandle) {
             emit(&app, UiEvent::Error { id, message: "剪贴板里没有文字".into() });
             return;
         }
-        ingest(&app, id, text.trim().to_string(), None);
+        ingest(&app, id, text.trim().to_string(), None, None);
     });
 }
 
@@ -1367,7 +1388,8 @@ fn lens_lookup(app: AppHandle, state: State<AppState>, word: String, context: St
     *state.last_app.lock() = state.lens.app_name_clone();
     show_near_cursor(&app);
     emit(&app, UiEvent::Source {
-        id, text: word.clone(), mode: "dict", ocr_ms: None, app: state.last_app.lock().clone(), capture_bench: false,
+        id, text: word.clone(), mode: "dict", ocr_ms: None, detected_language: None,
+        app: state.last_app.lock().clone(), capture_bench: false,
     });
     run_translation(app.clone(), id, word, "dict", Some(context));
 }

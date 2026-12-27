@@ -430,3 +430,26 @@ test('pack status stays current across delayed replies, language changes and loa
   await main.id('btn-dictionary-folder').onclick();
   assert.equal(main.id('settings-msg').textContent, messages.dictionaryFolderError[2]);
 });
+
+test('all OCR estimates follow the interface language without changing the saved auto setting', async () => {
+  const state = { ...config(), ocr_languages: ['auto'] };
+  const main = await start('index', state);
+  const names = {
+    'en-US': 'english', 'zh-Hans': 'zhCN', 'zh-Hant': 'zhTW', 'ja-JP': 'japanese',
+    'ko-KR': 'korean', 'fr-FR': 'french', 'de-DE': 'german', 'es-ES': 'spanish',
+  };
+  let id = 0;
+  for (const [i, lang] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+    if (i) {
+      await main.emit('open-settings');
+      main.id('ui-lang').value = lang;
+      await main.save();
+      assert.deepEqual(state.ocr_languages, ['auto']);
+      assert.equal(main.id('src-language').textContent, messages.detectedLanguage[i].replace('{language}', messages.spanish[i]));
+    }
+    for (const [detectedLanguage, key] of Object.entries(names)) {
+      main.emit('glance', { kind: 'source', id: ++id, text: 'sample', mode: 'translate', ocrMs: 3, detectedLanguage });
+      assert.equal(main.id('src-language').textContent, messages.detectedLanguage[i].replace('{language}', messages[key][i]));
+    }
+  }
+});

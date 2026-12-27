@@ -70,7 +70,11 @@
     </div>
 
     <div id="result" class="result" hidden>
-      <div class="meta"><span id="src-app" class="app"></span><span id="collected" class="collected" role="status" aria-live="polite" hidden></span></div>
+      <div class="meta">
+        <span id="src-app" class="app"></span>
+        <span id="src-language" hidden></span>
+        <span id="collected" class="collected" role="status" aria-live="polite" hidden></span>
+      </div>
       <button id="btn-back" class="back" hidden data-i18n="backSentence">‹ Back to sentence</button>
       <div id="skeleton" class="skeleton" hidden aria-hidden="true">
         <i></i><i></i><i style="width:62%"></i>
@@ -269,7 +273,7 @@
       </datalist>
 
       <h3 data-i18n="translation">Translation</h3>
-      <label><span data-i18n="ocr">OCR language</span><small data-i18n="ocrHint">Text in screenshots and subtitles</small>
+      <label><span data-i18n="ocr">OCR language</span><small data-i18n="ocrHint">Auto-detect works locally on screenshots and subtitles. Choose a language if recognition is inaccurate.</small>
         <select name="ocr_languages">
           <option value="auto" data-i18n="ocrAuto">Auto-detect</option>
           <option value="en-US" data-i18n="english">English</option>

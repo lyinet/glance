@@ -571,6 +571,7 @@ async fn run_loop(app: AppHandle, session: u64) {
     let mut first = true;
     let mut line_id = st.lens.line.load(Ordering::SeqCst);
     let mut last_hash = None;
+    let mut ocr_languages = st.config.lock().ocr_languages.clone();
     let mut tracker = SubtitleTracker::default();
     let mut empty_ticks = 0u32;
     let mut hinted = false;
@@ -593,9 +594,17 @@ async fn run_loop(app: AppHandle, session: u64) {
             Gate::Alive => {}
         }
 
-        // 重框会递增行号，新区域与旧区域的帧、去重历史和上下文互不复用。
+        // 相同像素切换识别语言也要重新 OCR，旧识别结果不能参与新语言的去重。
+        let languages_changed = {
+            let cfg = st.config.lock();
+            let changed = cfg.ocr_languages != ocr_languages;
+            if changed {
+                ocr_languages.clone_from(&cfg.ocr_languages);
+            }
+            changed
+        };
         let current = st.lens.line.load(Ordering::SeqCst);
-        if current != line_id {
+        if current != line_id || languages_changed {
             line_id = current;
             last_hash = None;
             tracker = SubtitleTracker::default();
@@ -635,7 +644,7 @@ async fn run_loop(app: AppHandle, session: u64) {
         tracker.wake(); // 画面有变化：立即回到基础采样率
 
         let p = tmp.path().to_path_buf();
-        let ocr_langs = st.config.lock().ocr_languages.clone();
+        let ocr_langs = ocr::Languages::resolve(&ocr_languages);
         let lines = match tauri::async_runtime::spawn_blocking(move || ocr::recognize(&p, &ocr_langs)).await {
             Ok(Ok(l)) => l,
             Ok(Err(e)) => {
@@ -653,6 +662,9 @@ async fn run_loop(app: AppHandle, session: u64) {
             Gate::Dead => break,
             Gate::Skip => continue,
             Gate::Alive => {}
+        }
+        if st.config.lock().ocr_languages != ocr_languages {
+            continue;
         }
         // 只有成功识别且仍有效的帧才可复用，失败后同一画面仍会重试。
         last_hash = Some(hash);

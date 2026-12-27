@@ -102,3 +102,43 @@ test('capture benchmark acknowledges only a visible current source, once and by 
   assert.deepEqual(main.frames, [{ id: 4 }]);
   assert.deepEqual(main.lookups, []);
 });
+
+test('language estimate belongs to one capture, including sub-millisecond and stale events', async () => {
+  const main = await setup();
+  const label = main.id('src-language');
+  main.source(2, '今日はいい天気です', { detectedLanguage: 'ja-JP', ocrMs: 0 });
+  assert.equal(label.hidden, false);
+  assert.equal(label.textContent, 'Likely Japanese');
+  main.source(1, 'alt', { detectedLanguage: 'de-DE' });
+  assert.equal(label.textContent, 'Likely Japanese');
+  for (const [i, options] of [
+    { detectedLanguage: 'unknown' }, { detectedLanguage: 'fr-FR', ocrMs: null },
+    { detectedLanguage: '__proto__' }, {}, { detectedLanguage: null },
+  ].entries()) {
+    main.source(i + 3, 'sample', options);
+    assert.equal(label.hidden, true);
+    assert.equal(label.textContent, '');
+  }
+  main.source(8, 'Bonjour', { detectedLanguage: 'fr-FR' });
+  main.emit('glance', { kind: 'recognizing', id: 9 });
+  assert.equal(label.hidden, true);
+});
+
+test('word lookup hides the estimate, returning restores it and editing clears it', async () => {
+  const main = await setup();
+  const label = main.id('src-language');
+  main.source(1, 'Hello world', { detectedLanguage: 'en-US' });
+  main.words[0].onclick();
+  assert.equal(label.hidden, true);
+  main.id('btn-back').onclick();
+  assert.equal(label.textContent, 'Likely English');
+  main.id('btn-edit').onclick();
+  main.id('btn-edit').onclick();
+  assert.equal(label.textContent, 'Likely English');
+  main.id('btn-edit').onclick();
+  main.id('source').value = 'Bonjour';
+  main.id('source').oninput();
+  assert.equal(label.hidden, true);
+  main.id('btn-edit').onclick();
+  assert.equal(label.hidden, true);
+});

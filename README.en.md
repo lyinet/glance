@@ -91,6 +91,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries, persiste
 
 Glance opens in English on first launch. In **Settings → Interface language**, choose **English**, **简体中文** or **繁體中文**, then click **Save**. The choice takes effect immediately and persists across restarts. Translation and OCR languages are set separately.
 
+**Settings → OCR language** defaults to **Auto-detect**. Screenshots and Subtitle Lens use Apple Vision on your Mac. When automatic detection is unavailable, Glance uses the available language hints. In automatic mode, screenshot results show the likely language beside the source app. Short, mixed or ambiguous text may have no label. If recognition is inaccurate, pick a language and save. Subtitle Lens will check the same frame again. Interface language and translation target are separate settings.
+
 ### Prerequisites
 
 - macOS **11+**
@@ -246,6 +248,8 @@ To measure **shortcut to selection ready** on macOS, grant Screen Recording acce
 Timing starts in the shortcut callback and stops at the first new on-screen selector window detected for the capture process or its helper. This estimates readiness. It cannot confirm the first displayed frame or acceptance of input. `total_us` includes app preparation, the baseline window scan (`scan_us`), process launch and the wait for the overlay (4 ms poll interval plus scheduling and query time). Early exits, mouse presses and missing window signals within 2 s of launch are skipped. Each batch reports nearest-rank p50 and p95 in µs (p95 is the maximum for 10 samples). Quit and relaunch normally when done.
 
 On macOS, quit any running instance, run `./scripts/bench-capture.sh --live` and use the screenshot shortcut to select the same synthetic text repeatedly. Avoid extra clicks after releasing the left button. In this mode automatic screenshot processing stops at source display, skipping vocabulary scans and translation. The last left-button release during capture estimates selection time. Timing ends when Rust receives the first visible source frame’s `requestAnimationFrame` acknowledgement, including return IPC. Actual screen presentation may differ. The terminal reports capture, capture-ready to acknowledgement and total time, with p50 / p95 in µs every 20 valid samples. Cancellations, OCR failures, invalid releases and stale acknowledgements are excluded. Quit and restart normally to restore translation.
+
+Run `./scripts/bench-ocr.sh` with Bash, Git and Rust for a short offline OCR language benchmark. It alternates automatic and manual request setup against `4f7b9b35dabd` and separately checks language estimates on synthetic text. Each case warms up for 10 batches and measures 101 batches of 128 calls. Results are p50 / p95 of batch averages in nanoseconds. Capabilities and model candidates are simulated. Timings exclude capture, Vision OCR and system model inference.
 
 Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle deduplication with `5295cc07c75d` or a local revision passed as the first argument. It checks output equality and reports p50 and p95 of batch averages in ns per call over 3 × 101 alternating batches. Screen capture, Vision, translation and rendering are excluded.
 
