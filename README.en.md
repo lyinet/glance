@@ -8,9 +8,9 @@
 
 [![macOS 11+](https://img.shields.io/badge/macOS-11%2B-0D101B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lyinet/glance)
 [![Rust + Tauri 2](https://img.shields.io/badge/Rust%20%2B%20Tauri-2-4D7CFE?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/lyinet/glance)
-[![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/glance/releases)
+[![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/lumen-finder/releases)
 [![MIT License](https://img.shields.io/badge/License-MIT-1E9E5A?style=for-the-badge)](LICENSE)
-[![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/glance/releases)
+[![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/lumen-finder/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/lyinet/glance?style=for-the-badge&logo=github&label=Stars)](https://github.com/lyinet/glance/stargazers)
 
 [Features](#features) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Shortcuts](#shortcuts) · [Development](#development)
@@ -121,7 +121,7 @@ cd src-tauri
 cargo tauri dev
 ```
 
-You can also inspect [Releases](https://github.com/lyinet/glance/releases) or [Tags](https://github.com/lyinet/glance/tags). The current source line is **v0.99.0 Release Candidate**.
+You can also inspect [Releases](https://github.com/lyinet/lumen-finder/releases) or [Tags](https://github.com/lyinet/glance/tags). The current source line is **v0.99.0 Release Candidate**.
 
 ### First run and screen access
 
@@ -146,6 +146,10 @@ Dictionary mode checks the resolved target first, including when you click a wor
 Click **Listen** or press ⌘S to start. Press it again to stop. Glance splits text at sentences and line breaks, estimates the language of each segment and sends one segment at a time to the system voice. It prefers spaces or punctuation when splitting long sentences. Editing or switching the source or leaving the result view stops playback.
 
 Replay starts from the beginning. The window keeps segment text and language choices for up to eight recent sources in memory. Sources longer than 8,192 UTF-16 code units are split on demand and skip the cache. Hiding the window clears the cache. Glance saves no audio.
+
+### Check for updates
+
+**Settings → Software updates** shows your installed version. Choose **Check for updates** to compare it with the latest public stable release on [GitHub](https://github.com/lyinet/lumen-finder/releases). Glance only checks on request. It sends no translation text, screenshots, or service settings. If your build is ahead, you can keep it. **View GitHub releases** opens your browser for manual download and installation.
 
 ### Sync settings between Macs
 
@@ -243,6 +247,8 @@ Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers us
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
+
+Run `./scripts/bench-updates.sh` offline with Bash, Node.js and Cargo with `serde`, `serde_json`, `semver` and their dependencies cached. It tests the release decoder, then reports p50 and p95 in µs per check for 4 and 64 KiB responses and for localized success and rate-limit messages. Each scenario uses 21 warm-up and 101 timed batches of 16 checks. The UI uses simulated commands and DOM. Timings exclude network, IPC, painting and browser launch.
 
 Run `./scripts/bench-onboarding.sh` with Bash, Git, Node.js and local revision `997c0798e4d9`. The offline benchmark rotates through all three languages. It times the first denied render in fresh windows (3 warm-up pairs, 21 measured), then unchanged denial, unchanged approval and alternating access (21 warm-up pairs and 101 measured pairs of 16 checks each). It reports p50/p95 and status text writes using a simulated DOM and permission checks. It excludes app startup, native calls, system prompts and painting.
 

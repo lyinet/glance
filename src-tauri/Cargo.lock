@@ -1355,6 +1355,7 @@ dependencies = [
  "parking_lot",
  "reqwest 0.12.28",
  "security-framework",
+ "semver",
  "serde",
  "serde_json",
  "tauri",

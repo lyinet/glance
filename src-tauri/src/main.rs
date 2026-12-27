@@ -24,6 +24,7 @@ mod storage;
 mod textproc;
 mod translate;
 mod translation_request;
+mod updates;
 mod window_policy;
 
 #[cfg(test)]
@@ -1375,6 +1376,40 @@ fn open_dictionary_dir() -> Result<(), ()> {
         .map_err(|_| ())
 }
 
+/// Manual check only. Never reuse the translation client, its headers or its settings.
+#[tauri::command]
+async fn check_for_updates() -> Result<updates::VersionCheck, updates::CheckError> {
+    use updates::CheckError::Network;
+    let client = reqwest::Client::builder()
+        .user_agent("Glance")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| Network)?;
+    let mut response = client
+        .get(updates::LATEST_RELEASE)
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|_| Network)?;
+    let mut body = updates::ReleaseBody::new(response.status().as_u16(), response.content_length())?;
+    while let Some(chunk) = response.chunk().await.map_err(|_| Network)? {
+        body.append(&chunk)?;
+    }
+    body.compare(env!("CARGO_PKG_VERSION"))
+}
+
+/// Only the fixed project page can be opened, even if a release contains other links.
+#[tauri::command]
+async fn open_releases() -> Result<(), ()> {
+    let status = tokio::process::Command::new("/usr/bin/open")
+        .arg(updates::RELEASES_PAGE)
+        .status()
+        .await
+        .map_err(|_| ())?;
+    status.success().then_some(()).ok_or(())
+}
+
 /// 在 Finder 里打开日志目录（不存在就先建好）
 #[tauri::command]
 fn open_log_dir() -> Result<String, String> {
@@ -1598,6 +1633,8 @@ fn main() {
             lexicon_add_manual,
             save_report,
             get_diagnostics,
+            check_for_updates,
+            open_releases,
             open_log_dir,
             open_dictionary_dir,
             dictionary_status,

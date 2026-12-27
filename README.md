@@ -8,9 +8,9 @@
 
 [![macOS 11+](https://img.shields.io/badge/macOS-11%2B-0D101B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lyinet/glance)
 [![Rust + Tauri 2](https://img.shields.io/badge/Rust%20%2B%20Tauri-2-4D7CFE?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/lyinet/glance)
-[![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/glance/releases)
+[![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/lumen-finder/releases)
 [![MIT 许可证](https://img.shields.io/badge/License-MIT-1E9E5A?style=for-the-badge)](LICENSE)
-[![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/glance/releases)
+[![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/lumen-finder/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/lyinet/glance?style=for-the-badge&logo=github&label=Stars)](https://github.com/lyinet/glance/stargazers)
 
 [核心特性](#核心特性) · [为什么选择 Glance](#为什么选择-glance) · [工作原理](#工作原理) · [快速上手](#快速上手) · [快捷键](#快捷键大全) · [开发与构建](#开发与构建)
@@ -156,7 +156,7 @@ cd src-tauri
 cargo tauri dev
 ```
 
-也可以浏览 [Releases](https://github.com/lyinet/glance/releases) 或 [Tags](https://github.com/lyinet/glance/tags) 页面查看发布状态；当前源码线是 **v0.99.0 Release Candidate**。
+也可以浏览 [Releases](https://github.com/lyinet/lumen-finder/releases) 或 [Tags](https://github.com/lyinet/glance/tags) 页面查看发布状态；当前源码线是 **v0.99.0 Release Candidate**。
 
 ### 首次启动与屏幕权限
 
@@ -181,6 +181,10 @@ cargo tauri dev
 点「朗读」或按 ⌘S 开始，再按一次停止。Glance 按句子和换行分段，为每段推测发音语言，上一段结束后才提交下一段。长句优先在空格或标点处分开。修改或切换原文、离开结果页都会停读。
 
 重播从头开始。窗口内存最多保留最近 8 段原文的分段和语言信息，每篇最多 8,192 个 UTF-16 码元。更长的原文边读边分段，跳过缓存。隐藏窗口时清空缓存。Glance 不保存朗读音频。
+
+### 检查更新
+
+在**设置 → 软件更新**查看当前版本。点击**检查更新**才会查询 [GitHub](https://github.com/lyinet/lumen-finder/releases) 最新公开正式版，不发送翻译原文、截图或服务设置。如果当前版本更高，可继续使用。点击**查看 GitHub 发布页**会打开浏览器，下载与安装由你手动完成。
 
 ### 在 Mac 之间同步设置
 
@@ -278,6 +282,8 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 运行 `./scripts/bench-translation.sh --stream` 离线短测流式翻译首字延迟。需要 Git、Bash、Node.js 和已缓存 `serde_json` 及其依赖的 Cargo。每个场景交替对测 501 组，基线为 `db71ff43b693`，可在命令末尾指定其他本地版本。Rust 报告从开始解析合成 SSE 到首次回调非空白译文的 p50/p95（纳秒）。主窗口单独测量从收到该增量到写入模拟 DOM 的 JS 耗时（微秒），并统计需要帧回调的次数（`deferred`）。帧由脚本手动推进。两项均不含网络、模型推理、IPC、等帧和屏幕绘制时间。
 
 新结果从顶部显示。点词或查看讲解后返回整句，译文区和原文区会回到先前的滚动位置。重新获焦或收词时只更新有变化的高亮，保留原文选区。
+
+运行 `./scripts/bench-updates.sh` 离线短测更新检查。需要 Bash、Node.js 和已缓存 `serde`、`serde_json`、`semver` 及其依赖的 Cargo。先验证版本解析，再分别测 4 和 64 KiB 响应处理、三语新版本提示和限流提示。每组预热 21 批、计时 101 批，每批 16 次，报告批均单次耗时 p50 与 p95，单位 µs。界面使用模拟命令和 DOM，不计联网、原生通信、绘制及打开浏览器。
 
 运行 `./scripts/bench-onboarding.sh` 离线短测首次引导和权限复查。需要 Bash、Git、Node.js 和本地基线 `997c0798e4d9`。三语轮换，首次未授权渲染预热 3 对、计时 21 对。未授权不变、已授权不变、交替授权各预热 21 对、计时 101 对，每批 16 次。报告 p50/p95 和状态文字写入次数。仅测模拟 DOM 和模拟权限查询，不含应用启动、系统弹窗、原生通信或绘制。
 

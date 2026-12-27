@@ -13,6 +13,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | `config.rs` | `Config` schema 与加载/保存（`save` 原子写 + 权限 600）、多方案 `ProviderProfile` 管理（bootstrap/switch/remove，顶层字段始终镜像激活方案）、接口地址校验（`validate_endpoint_url`：拒控制字符/内嵌凭证/非 HTTP(S)，http:// 仅限本机端点）、OCR/目标语言白名单、内置 `keychain` 模块（`SERVICE = "app.glance.translator"`，账户 `api_key` 与 `profile:<id>`；`#[cfg(test)]` 下全部桩化绝不碰真钥匙串） |
 | `storage.rs` | 通用落盘原语：`atomic_write`（临时文件 + rename，崩溃不留半截）、`stray_tmps` 启动清理、`detect_schema_version`、各文件 `parse_*` 的多形态识别、`backup_before_migration`（`.v0.pre-migrate.bak` 逐字节留档）、未来版本快照（`.future-v<n>.bak`）后尽力读、损坏文件 `.corrupt.<ts>` 改名留档 |
 | `translation_request.rs` | 主窗和字幕共用 `Mode`、实际温度和带版本的请求标记。更改内置提示词时更新标记版本。内存键保留原文，本机历史只增存可选的 `cache_tag` 并复核原文与模式。标记用于查找，工具链改变哈希实现后允许未命中。 |
+| `updates.rs` | 限制 GitHub 响应大小，解析正式发布标签，用 SemVer 比较本机与发布版本，向界面返回版本号和枚举状态。 |
 | `cache.rs` | 翻译结果 LRU，容量 512。`HashMap` 将键映射到 `Vec` 槽位，下标组成双向环。重复访问最新项直接返回译文副本，满时复用最旧槽位。主窗和字幕在发送事件前释放缓存锁 |
 | `capture.rs` | `/usr/sbin/screencapture -i -x -o` 框选与 `-l` 窗口模式；`TempFileGuard`（PID+原子计数命名，Drop 必删）；`CaptureOutcome` 四分类（Captured/Cancelled/PermissionDenied/Failed）；剪贴板文本/PNG |
 | `ocr.rs`、`ocr/language.rs`、`ocr/apple.rs` | 截图和字幕镜共用 Vision Accurate。自动模式缓存支持语言交集，按 revision 和 selector 启用自动检测，显式语言优先。仅自动截图取合行后前 512 个字符，明显假名或谚文直接判断，其余使用本机 Natural Language 候选（阈值 0.70）。可选 `detectedLanguage` 仅用于原文提示，不写历史、不改变翻译目标。字幕镜切换识别语言后丢弃旧帧缓存及去重上下文。 |
@@ -136,6 +137,20 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 `flush` 将相邻帧的译文追加到同一文本节点，合并上限为 4096 个 UTF-16 码元，单个更大的增量原样插入。
 `snapshot` 记录待显示的尾段和两层滚动位置，`restoreResult` 在内容装回后恢复位置。
 流式更新不读取布局或写入滚动位置。`scripts/bench-result.sh` 默认测模拟 DOM，可用 `--html` 生成离线布局对照页。
+
+### 手动检查更新
+
+打开设置时从现有 `get_diagnostics` 读取应用版本。只有点击检查才会调用无参数的
+`check_for_updates`。独立客户端查询 `https://api.github.com/repos/lyinet/lumen-finder/releases/latest`，
+不使用翻译配置，不跟随重定向，超时 10 秒。按声明长度和分块累计长度双重限制响应体，最多 256 KiB。
+拒绝草稿、预发布和无效标签。可选 v 或 V 前缀，比较时忽略构建元数据。
+404 表示未找到公开正式版，403/429 提示请求受限，其余请求失败可手动重试。
+检查期间拦截重复点击。保留会话内的最近结果，切换语言只重绘文案。
+`open_releases` 仅在点击时用系统浏览器打开固定发布页，忽略响应中的所有链接，不下载或安装。
+
+`./scripts/bench-updates.sh` 串行验证真实解析模块并测量合成响应的分块接收、解析和比较。
+另测三语轮换时按钮处理到结果提示的耗时，计时外检查状态和调用次数。
+每组预热 21 批、计时 101 批，每批 16 次。模拟 IPC 和 DOM，不包含真实网络、绘制或启动浏览器。
 
 ## 测试与门禁
 

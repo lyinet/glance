@@ -19,6 +19,7 @@ tauri = { version = "2", features = ["tray-icon", "macos-private-api", "image-pn
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+semver = "1"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 # macros 必须在主依赖里：生产代码用 tokio::select!（SSE 读取与取消轮询竞速），

@@ -426,6 +426,17 @@
         </div>
       </div>
 
+      <h3 id="updates-title"><span data-i18n="softwareUpdates">Software updates</span> <small id="installed-version"></small></h3>
+      <div class="updates" role="group" aria-labelledby="updates-title">
+        <div class="diag-stats" id="updates-hint" data-i18n="updatesHint">Check GitHub for stable releases on demand. Download and install updates manually.</div>
+        <div class="diag-actions">
+          <button type="button" id="btn-check-updates" class="ghost primary" aria-describedby="updates-hint update-status" data-i18n="checkUpdates">Check for updates</button>
+          <button type="button" id="btn-releases" class="ghost" aria-describedby="releases-error" data-i18n="viewReleases">View GitHub releases</button>
+        </div>
+        <div id="update-status" role="status" aria-atomic="true" class="msg"></div>
+        <div id="releases-error" role="status" class="msg err"></div>
+      </div>
+
       <h3><span data-i18n="diagnostics">Diagnostics and logs</span> <small data-i18n="logHint">Redacted logs stay on this Mac</small></h3>
       <div class="diag">
         <div id="diag-stats" class="diag-stats"></div>

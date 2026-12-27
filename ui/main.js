@@ -2051,6 +2051,7 @@ function applyLanguage(code) {
   renderStatus();
   $('#report-theme').textContent = msg(reportTheme === 'dark' ? 'light' : 'dark');
   if (lastDiagnostics) renderDiag(lastDiagnostics);
+  renderUpdates();
   if (packStatus) renderDictionary();
   updateKeyHint();
 }
@@ -2351,11 +2352,88 @@ $('#btn-dictionary-folder').onclick = async () => {
   catch { say(msg('dictionaryFolderError'), 'err'); }
 };
 
+// Checks belong to this app session, independent of the editable profile and form.
+const updateButton = $('#btn-check-updates');
+const releasesButton = $('#btn-releases');
+const updateStatus = $('#update-status');
+let installedVersion = '';
+let updateNotice = () => '';
+let checkingUpdates = false, openingReleases = false, releasesFailed = false;
+
+function renderInstalledVersion() {
+  $('#installed-version').textContent = installedVersion ? msg('installedVersion', { version: installedVersion }) : '';
+}
+
+function renderUpdates() {
+  renderInstalledVersion();
+  updateStatus.textContent = updateNotice();
+  $('#releases-error').textContent = releasesFailed ? msg('releasesFailed') : '';
+}
+
+updateButton.onclick = async () => {
+  if (checkingUpdates) return;
+  checkingUpdates = true;
+  // Keep keyboard focus on the button while the status region announces progress.
+  updateButton.setAttribute('aria-disabled', 'true');
+  updateNotice = () => msg('updateChecking');
+  updateStatus.className = 'msg';
+  updateStatus.textContent = updateNotice();
+  try {
+    const result = await invoke('check_for_updates');
+    if (typeof result?.current !== 'string' || !result.current ||
+        typeof result.latest !== 'string' || !result.latest) throw 'invalid';
+    const { current, latest, status } = result;
+    switch (status) {
+      case 'available': updateNotice = () => msg('updateAvailable', { latest }); break;
+      case 'current': updateNotice = () => msg('updateCurrent', { latest }); break;
+      case 'ahead': updateNotice = () => msg('updateAhead', { latest }); break;
+      default: throw 'invalid';
+    }
+    if (installedVersion !== current) {
+      installedVersion = current;
+      renderInstalledVersion();
+    }
+    updateStatus.className = 'msg ok';
+  } catch (error) {
+    switch (error) {
+      case 'unavailable': updateNotice = () => msg('updateUnavailable'); break;
+      case 'limited': updateNotice = () => msg('updateLimited'); break;
+      case 'invalid': updateNotice = () => msg('updateInvalid'); break;
+      default: updateNotice = () => msg('updateFailed');
+    }
+    updateStatus.className = 'msg err';
+  } finally {
+    checkingUpdates = false;
+    updateButton.setAttribute('aria-disabled', 'false');
+    updateStatus.textContent = updateNotice();
+  }
+};
+
+releasesButton.onclick = async () => {
+  if (openingReleases) return;
+  openingReleases = true;
+  releasesButton.setAttribute('aria-disabled', 'true');
+  releasesFailed = false;
+  $('#releases-error').textContent = '';
+  try { await invoke('open_releases'); }
+  catch {
+    releasesFailed = true;
+    $('#releases-error').textContent = msg('releasesFailed');
+  } finally {
+    openingReleases = false;
+    releasesButton.setAttribute('aria-disabled', 'false');
+  }
+};
+
 let lastDiagnostics = null;
 function renderDiag(d) {
   const { version, schema_version, last_ocr_ms, last_translate_ms, total_translations, last_error } = d;
   lastDiagnostics = { version, schema_version, last_ocr_ms, last_translate_ms, total_translations, last_error };
-  const stats = [`Glance v${d.version}`];
+  if (!installedVersion && version) {
+    installedVersion = version;
+    renderInstalledVersion();
+  }
+  const stats = [];
   if (d.schema_version != null) stats.push(msg('schema', { version: d.schema_version }));
   stats.push(msg('ocrTime', { time: d.last_ocr_ms != null ? d.last_ocr_ms + ' ms' : '—' }));
   stats.push(msg('translationTime', { time: d.last_translate_ms != null ? d.last_translate_ms + ' ms' : '—' }));
