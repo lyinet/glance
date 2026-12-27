@@ -17,6 +17,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | `ocr.rs` | `objc2-vision`：`VNRecognizeTextRequest` 多语言识别（`recognitionLanguages`）、`accurate` 档、输出带几何框的 `Line`；非 macOS 桩 |
 | `textproc.rs` | 纯函数层：行合并（行距/连字符/CJK 空格规则）、`looks_like_term` 词典判定、字幕 `normalize`、Levenshtein 编辑距离（短边滚动数组）、脚本检测、`resolve_target_lang` |
 | `translate.rs` | `stream()` 主流程：共享 `reqwest::Client` 连接池（`OnceLock`，构建失败返回 `Option`）、SSE 增量解析（跨 TCP 帧 UTF-8 安全）、`tokio::select!` 取消竞速、429/5xx 重试 + `Retry-After`、整体 600s/空闲 120s 超时、非流式回退、`probe_connection` 测连、HTTP/传输错误中文分类 |
+| `selection.rs`、`lens/displays.rs` | 字幕选区几何与显示器适配。AppKit 屏幕和光标以主屏顶部为基准转成全局逻辑点。`ui/lib/selection.js` 将拖选端点从 CSS 视口映射到屏内逻辑点。Tab 更新序号，提交时复查屏幕与实际窗口，确认后复用 `-R` 参数。 |
 | `lens.rs` | 字幕镜会话状态机：selector 遮罩（多屏轮换 `selector_next_monitor`、重框 `lens_reselect`）→ 周期截屏（可降频）→ `spawn_blocking` OCR → 编辑距离去重 → 上下文翻译 → 浮条 `lens.html`；遇见本扫描与点词查 |
 | `lexicon.rs` | 词条 `Entry`（sightings 上限、tags、starred/archived）、词形还原变体表、短语倒排索引 `phrase_index`、SM-2 四档评分（Again/Hard/Good/Easy → ease/interval/due）、`daily_counts` streak、`push_sighting`、CSV/TSV(含挖空)/BackupBundle 导入导出、周报统计 |
 | `history.rs` | `VecDeque<Record>`：稳定 `id`（载入补发，`saturating_add` 防溢出）、`pinned` 永不淘汰、容量截断最旧未固定、`schema_version=1` 信封 |
@@ -41,7 +42,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 ## 并发与锁模型
 
 - `AppState` 全部共享状态走 `parking_lot::Mutex`（无锁中毒）：`config`、`cache`、
-  `lexicon`、`history`、lens 子状态（monitors/monitor_idx/app_name 等）。
+  `lexicon`、`history`、lens 子状态（selector/region_arg/region_monitor/app_name 等）。
   锁粒度细：单字段一锁，临界区只做内存操作与短拷贝，**持锁期间绝不 await**。
 - 抢占代：`generation: AtomicU64`——新翻译/新字幕请求 +1，旧 SSE 流的
   `canceled()` 闭包比对代际号即停，免显式取消句柄；`pinned`/`busy_capture`

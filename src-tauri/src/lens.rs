@@ -7,25 +7,18 @@
 //! - 连续一段时间没新字幕就自动放慢采样
 //! - 新字幕到来立刻打断旧的翻译请求；重复台词命中缓存
 //!
-//! 坐标系约定：框选遮罩、screencapture -R、窗口 position/size 全部使用
-//! 屏幕逻辑点。显示器 position/size 是物理像素，统一除以 scale_factor
-//! 换成逻辑点（Retina ÷2、分数缩放 ÷1.5、负原点副屏照常成立）。
+//! 屏幕、光标和 -R 使用同一套全局逻辑点。macOS 在 AppKit 中整屏定位，
+//! Retina 倍率只用于显示像素尺寸，不参与截图坐标换算。
+mod displays;
+
+use crate::selection::{preferred_index, Display, LogicalRect, Selector, MIN_H, MIN_W};
 use crate::{capture, config, lexicon, logging, ocr, platform, textproc, translate, AppState};
 use parking_lot::Mutex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder};
-
-/// 屏幕逻辑点坐标系下的矩形（screencapture -R 与窗口定位共用）
-#[derive(Debug, Clone, Copy, Deserialize, Serialize, Default)]
-pub struct LogicalRect {
-    pub x: f64,
-    pub y: f64,
-    pub w: f64,
-    pub h: f64,
-}
 
 #[derive(Default)]
 pub struct LensState {
@@ -39,11 +32,9 @@ pub struct LensState {
     /// 重框前要恢复的暂停状态（用户本来就暂停时别再放回去跑）
     resume_paused: AtomicBool,
     line: AtomicU64,
-    /// 框选遮罩可落脚的显示器（逻辑点）与当前遮罩所在下标
-    monitors: Mutex<Vec<LogicalRect>>,
-    monitor_idx: Mutex<usize>,
-    /// 正在盯的字幕区域与其所在显示器（逻辑点）
-    region: Mutex<LogicalRect>,
+    selector: Mutex<Selector>,
+    /// 仅在选区变动时生成 -R 参数，逐帧直接交给命令复制。
+    region_arg: Mutex<String>,
     region_monitor: Mutex<LogicalRect>,
     app_name: Mutex<String>,
 }
@@ -64,6 +55,12 @@ enum LensEvent {
 #[derive(Clone, Serialize)]
 pub struct SelectorMeta {
     pub monitor_count: usize,
+    pub revision: u32,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f64,
+    pub min_width: f64,
+    pub min_height: f64,
     pub reselect: bool,
 }
 
@@ -99,67 +96,12 @@ pub fn toggle(app: &AppHandle) {
 
 // ---------------- 坐标换算（纯函数，可测） ----------------
 
-/// 显示器物理像素边界 → 屏幕逻辑点
-fn logical_monitor_rect(px: i32, py: i32, pw: u32, ph: u32, scale_factor: f64) -> LogicalRect {
-    let sf = if scale_factor.is_finite() && scale_factor > 0.0 { scale_factor } else { 1.0 };
-    LogicalRect {
-        x: px as f64 / sf,
-        y: py as f64 / sf,
-        w: pw as f64 / sf,
-        h: ph as f64 / sf,
-    }
-}
-
-/// 物理像素点落在哪台显示器里（cursor_position 返回的是物理像素）
-fn monitor_index_at(monitors: &[(i32, i32, u32, u32)], x: f64, y: f64) -> Option<usize> {
-    monitors.iter().position(|&(px, py, pw, ph)| {
-        x >= px as f64 && x < px as f64 + pw as f64 && y >= py as f64 && y < py as f64 + ph as f64
-    })
-}
-
-/// 逻辑点是否落在矩形内（右/下边界开区间）
-fn rect_contains(r: LogicalRect, x: f64, y: f64) -> bool {
-    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
-}
-
-/// 遮罩上的框选坐标 → 屏幕逻辑点坐标
-fn to_absolute(local: LogicalRect, monitor: LogicalRect) -> LogicalRect {
-    LogicalRect { x: monitor.x + local.x, y: monitor.y + local.y, w: local.w, h: local.h }
-}
-
-/// 字幕区域下限（逻辑点）：再小就没有可识别的字幕了
-const MIN_REGION_W: f64 = 16.0;
-const MIN_REGION_H: f64 = 12.0;
-
-/// 把框选结果裁进显示器边界：越界部分切掉，退化/太小的区域丢弃
-fn clamp_region(abs: LogicalRect, monitor: LogicalRect) -> Option<LogicalRect> {
-    let x = abs.x.max(monitor.x);
-    let y = abs.y.max(monitor.y);
-    let w = (abs.x + abs.w).min(monitor.x + monitor.w) - x;
-    let h = (abs.y + abs.h).min(monitor.y + monitor.h) - y;
-    if w >= MIN_REGION_W && h >= MIN_REGION_H {
-        Some(LogicalRect { x, y, w, h })
-    } else {
-        None
-    }
-}
-
-/// screencapture -R 的区域参数：四舍五入、宽高至少 1
-fn region_arg(r: LogicalRect) -> String {
-    format!(
-        "{},{},{},{}",
-        r.x.round() as i64,
-        r.y.round() as i64,
-        r.w.round().max(1.0) as i64,
-        r.h.round().max(1.0) as i64
-    )
-}
-
 /// 译文条放在字幕区域正下方；下方放不下就放上方。返回 (宽, x, y)
 fn bar_geometry(region: LogicalRect, monitor: LogicalRect) -> (f64, f64, f64) {
     let w = region.w.clamp(420.0, 980.0).min(monitor.w - 24.0);
     let mut x = region.x + region.w / 2.0 - w / 2.0;
-    x = x.clamp(monitor.x + 12.0, monitor.x + monitor.w - w - 12.0);
+    let left = monitor.x + 12.0;
+    x = x.clamp(left, (monitor.x + monitor.w - w - 12.0).max(left));
     let mut y = region.y + region.h + 10.0;
     if y + 132.0 > monitor.y + monitor.h - 8.0 {
         y = region.y - 132.0 - 10.0;
@@ -211,7 +153,14 @@ fn session_frame(session: u64) -> capture::TempFileGuard {
 
 /// 第一步：盖一层半透明遮罩，让用户框出字幕所在区域
 pub fn begin_select(app: &AppHandle) {
-    open_selector(app, None);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = handle.get_webview_window("selector") {
+            let _ = win.set_focus();
+        } else {
+            open_selector(&handle, None);
+        }
+    });
 }
 
 /// 运行中「重框」：暂停采样，遮罩优先落在现有区域所在屏；
@@ -238,122 +187,86 @@ fn open_selector(app: &AppHandle, prefer: Option<LogicalRect>) {
     if !front.is_empty() && front != "Glance" {
         *st.lens.app_name.lock() = front;
     }
-    let monitors = app.available_monitors().unwrap_or_default();
-    if monitors.is_empty() {
-        resume_from_select(app);
+    let Some(layout) = displays::layout(app) else {
+        cancel_select(app);
         return;
-    }
-    // 物理像素边界 → 逻辑点，同一坐标系后面不再换算
-    let rects: Vec<LogicalRect> = monitors
-        .iter()
-        .map(|m| {
-            logical_monitor_rect(
-                m.position().x,
-                m.position().y,
-                m.size().width,
-                m.size().height,
-                m.scale_factor(),
-            )
-        })
-        .collect();
-    let phys: Vec<(i32, i32, u32, u32)> = monitors
-        .iter()
-        .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
-        .collect();
-
-    let idx = prefer
-        .and_then(|r| {
-            rects
-                .iter()
-                .position(|m| rect_contains(*m, r.x + r.w / 2.0, r.y + r.h / 2.0))
-        })
-        .or_else(|| {
-            app.cursor_position()
-                .ok()
-                .and_then(|c| monitor_index_at(&phys, c.x, c.y))
-        })
-        .or_else(|| {
-            app.primary_monitor().ok().flatten().and_then(|p| {
-                monitors
-                    .iter()
-                    .position(|m| *m.position() == *p.position() && *m.size() == *p.size())
-            })
-        })
-        .unwrap_or(0);
-
-    {
-        let mut ms = st.lens.monitors.lock();
-        *ms = rects.clone();
-        *st.lens.monitor_idx.lock() = idx.min(ms.len() - 1);
-    }
-    place_selector(app, rects[idx]);
-    // 重框途中遮罩创建失败：恢复原区域继续，别卡在暂停态
-    if app.get_webview_window("selector").is_none() {
-        resume_from_select(app);
-    }
-}
-
-/// 把框选遮罩铺到指定显示器（已存在就挪过去，不存在就创建）
-fn place_selector(app: &AppHandle, r: LogicalRect) {
-    if let Some(w) = app.get_webview_window("selector") {
-        let _ = w.set_position(LogicalPosition::new(r.x, r.y));
-        let _ = w.set_size(LogicalSize::new(r.w, r.h));
-        let _ = w.set_focus();
-        return;
-    }
-    let built = WebviewWindowBuilder::new(app, "selector", WebviewUrl::App("selector.html".into()))
-        .title("Glance")
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        .position(r.x, r.y)
-        .inner_size(r.w, r.h)
-        .focused(true)
-        .visible(true)
-        .build();
-    match built {
-        Ok(win) => {
-            platform::make_overlay(&win, platform::Level::Selector);
-            let _ = win.set_focus();
-        }
-        Err(e) => log::error!("字幕镜框选窗口创建失败: {e}"),
-    }
-}
-
-/// 遮罩上的 Tab：把框选层挪到下一台显示器（多屏才轮得动）
-pub fn selector_next_monitor(app: &AppHandle) {
-    let st = app.state::<AppState>();
-    let r = {
-        let monitors = st.lens.monitors.lock();
-        if monitors.len() < 2 {
-            return;
-        }
-        let mut idx = st.lens.monitor_idx.lock();
-        *idx = (*idx + 1) % monitors.len();
-        monitors[*idx]
     };
-    place_selector(app, r);
+    let idx = preferred_index(&layout.displays, prefer, layout.cursor);
+    let Some(display) = layout.displays.get(idx).copied() else {
+        cancel_select(app);
+        return;
+    };
+    st.lens.selector.lock().open(layout.displays, idx);
+    if !place_selector(app, display) {
+        cancel_select(app);
+    }
 }
 
-/// 遮罩页自检：显示器数量与重框标志决定提示语
-pub fn selector_meta(app: &AppHandle) -> SelectorMeta {
-    let st = app.state::<AppState>();
-    let n = st.lens.monitors.lock().len();
-    let monitor_count = if n > 0 {
-        n
+fn place_selector(app: &AppHandle, display: Display) -> bool {
+    let r = display.bounds;
+    let win = if let Some(win) = app.get_webview_window("selector") {
+        win
     } else {
-        app.available_monitors().map(|m| m.len()).unwrap_or(1)
+        let built = WebviewWindowBuilder::new(app, "selector", WebviewUrl::App("selector.html".into()))
+            .title("Glance")
+            .decorations(false)
+            .transparent(true)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .shadow(false)
+            .position(r.x, r.y)
+            .inner_size(r.w, r.h)
+            .visible(false)
+            .build();
+        match built {
+            Ok(win) => {
+                platform::make_overlay(&win, platform::Level::Selector);
+                win
+            }
+            Err(e) => {
+                log::error!("字幕镜框选窗口创建失败: {e}");
+                return false;
+            }
+        }
     };
-    SelectorMeta {
-        monitor_count,
-        reselect: st.lens.reselecting.load(Ordering::SeqCst),
+    if !displays::align(&win, display, true) || win.show().is_err() {
+        return false;
     }
+    let _ = win.set_focus();
+    true
+}
+
+/// Tab 切屏后把新屏幕参数和序号一起交给遮罩。旧序号不能再次推进。
+pub fn selector_next_monitor(app: &AppHandle, revision: u32) -> Option<SelectorMeta> {
+    let st = app.state::<AppState>();
+    let next = st.lens.selector.lock().next(revision);
+    if let Some(display) = next {
+        if !place_selector(app, display) {
+            // 屏幕可能已拔掉，按当前布局重建；失败则恢复原暂停状态。
+            open_selector(app, None);
+        }
+    }
+    selector_meta(app)
+}
+
+pub fn selector_meta(app: &AppHandle) -> Option<SelectorMeta> {
+    let st = app.state::<AppState>();
+    let (revision, display, monitor_count) = st.lens.selector.lock().current()?;
+    Some(SelectorMeta {
+        monitor_count,
+        revision,
+        width: display.bounds.w,
+        height: display.bounds.h,
+        scale: display.scale,
+        min_width: MIN_W,
+        min_height: MIN_H,
+        reselect: st.lens.reselecting.load(Ordering::SeqCst),
+    })
 }
 
 fn close_selector(app: &AppHandle) {
+    app.state::<AppState>().lens.selector.lock().close();
     if let Some(w) = app.get_webview_window("selector") {
         let _ = w.destroy();
     }
@@ -377,21 +290,26 @@ fn resume_from_select(app: &AppHandle) {
 // ---------------- 启动 / 热更新 / 停止 ----------------
 
 /// 第二步：用户框好了（坐标相对遮罩窗口，单位是逻辑点）
-pub fn region_selected(app: &AppHandle, local: LogicalRect) {
-    close_selector(app);
+pub fn region_selected(app: &AppHandle, revision: u32, local: LogicalRect) -> bool {
     let st = app.state::<AppState>();
-    let monitor = st.lens.current_monitor();
-    let region = monitor.and_then(|m| clamp_region(to_absolute(local, m), m));
+    let selected = st.lens.selector.lock().selected(revision, local);
+    let Some((region, display)) = selected else {
+        return false;
+    };
+    let Some(win) = app.get_webview_window("selector") else {
+        return false;
+    };
+    if !displays::align(&win, display, false) {
+        open_selector(app, Some(display.bounds));
+        return false;
+    }
+    close_selector(app);
     if st.lens.reselecting.load(Ordering::SeqCst) {
-        match (monitor, region) {
-            (Some(m), Some(r)) => apply_region(app, r, m),
-            _ => resume_from_select(app), // 区域退化：回老区域继续盯
-        }
-        return;
+        apply_region(app, region, display.bounds);
+    } else {
+        start(app, region, display.bounds);
     }
-    if let (Some(m), Some(r)) = (monitor, region) {
-        start(app, r, m);
-    }
+    true
 }
 
 fn start(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
@@ -400,7 +318,7 @@ fn start(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
     st.lens.pending_start.store(session, Ordering::SeqCst);
     st.lens.running.store(true, Ordering::SeqCst);
     st.lens.paused.store(false, Ordering::SeqCst);
-    *st.lens.region.lock() = region;
+    *st.lens.region_arg.lock() = region.region_arg();
     *st.lens.region_monitor.lock() = monitor;
     log::info!(
         "字幕镜启动 session={session} 区域={}x{} @{},{}",
@@ -481,7 +399,7 @@ pub fn ready(app: AppHandle, session: u64) {
 /// 重框确认：换成新区域、把译文条挪过去、解除暂停继续盯（会话与窗口都保留）
 fn apply_region(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
     let st = app.state::<AppState>();
-    *st.lens.region.lock() = region;
+    *st.lens.region_arg.lock() = region.region_arg();
     *st.lens.region_monitor.lock() = monitor;
     // 打断正在翻译的旧行（区域都换了，旧结果没意义）
     let id = st.lens.line.fetch_add(1, Ordering::SeqCst) + 1;
@@ -684,10 +602,10 @@ async fn run_loop(app: AppHandle, session: u64) {
             empty_ticks = 0;
             hinted = false;
         }
-        let region = *st.lens.region.lock();
-        let rarg = region_arg(region);
-        let ok = tokio::process::Command::new("/usr/sbin/screencapture")
-            .args(["-x", "-o", "-t", "png", "-R", &rarg])
+        let mut capture = tokio::process::Command::new("/usr/sbin/screencapture");
+        capture.args(["-x", "-o", "-t", "png", "-R"]);
+        capture.arg(st.lens.region_arg.lock().as_str());
+        let ok = capture
             .arg(tmp.path())
             .status()
             .await
@@ -849,12 +767,6 @@ impl LensState {
     pub fn app_name_clone(&self) -> String {
         self.app_name.lock().clone()
     }
-
-    /// 遮罩当前所在显示器的逻辑边界
-    fn current_monitor(&self) -> Option<LogicalRect> {
-        let monitors = self.monitors.lock();
-        monitors.get(*self.monitor_idx.lock()).copied()
-    }
 }
 
 #[cfg(test)]
@@ -863,82 +775,6 @@ mod tests {
 
     fn r(x: f64, y: f64, w: f64, h: f64) -> LogicalRect {
         LogicalRect { x, y, w, h }
-    }
-
-    // ---------- 坐标换算 ----------
-
-    #[test]
-    fn monitor_rect_physical_to_logical() {
-        // 1x 主屏：原样
-        let m = logical_monitor_rect(0, 0, 1920, 1080, 1.0);
-        assert_eq!([m.x, m.y, m.w, m.h], [0.0, 0.0, 1920.0, 1080.0]);
-        // 2x Retina 主屏：物理 ÷2
-        let m = logical_monitor_rect(0, 0, 2880, 1800, 2.0);
-        assert_eq!([m.x, m.y, m.w, m.h], [0.0, 0.0, 1440.0, 900.0]);
-        // 1x 副屏在主屏左侧：负原点保留
-        let m = logical_monitor_rect(-1920, 0, 1920, 1080, 1.0);
-        assert_eq!([m.x, m.y, m.w, m.h], [-1920.0, 0.0, 1920.0, 1080.0]);
-        // 1.5x 分数缩放
-        let m = logical_monitor_rect(0, 0, 3840, 2160, 1.5);
-        assert_eq!([m.x, m.y, m.w, m.h], [0.0, 0.0, 2560.0, 1440.0]);
-        // 2x Retina 副屏负原点：物理 -2560 → 逻辑 -1280
-        let m = logical_monitor_rect(-2560, 180, 2560, 1440, 2.0);
-        assert_eq!([m.x, m.y, m.w, m.h], [-1280.0, 90.0, 1280.0, 720.0]);
-        // 非法 scale_factor 兜底 1x
-        assert_eq!(logical_monitor_rect(0, 0, 100, 100, 0.0).w, 100.0);
-        assert_eq!(logical_monitor_rect(0, 0, 100, 100, f64::NAN).w, 100.0);
-    }
-
-    #[test]
-    fn monitor_index_at_physical_point() {
-        let mons = [(0, 0, 1440, 900), (-1920, 0, 1920, 1080)];
-        assert_eq!(monitor_index_at(&mons, 100.0, 100.0), Some(0));
-        assert_eq!(monitor_index_at(&mons, -100.0, 50.0), Some(1));
-        assert_eq!(monitor_index_at(&mons, 1439.0, 899.0), Some(0));
-        // 右/下缘开区间之外 → 落空
-        assert_eq!(monitor_index_at(&mons, 1440.0, 0.0), None);
-        assert_eq!(monitor_index_at(&mons, 5000.0, 0.0), None);
-    }
-
-    #[test]
-    fn rect_contains_edges() {
-        let m = r(-1920.0, 0.0, 1920.0, 1080.0);
-        assert!(rect_contains(m, -1920.0, 0.0));
-        assert!(rect_contains(m, -1.0, 1079.0));
-        assert!(!rect_contains(m, 0.0, 0.0)); // 右缘开区间
-        assert!(!rect_contains(m, -1921.0, 0.0));
-    }
-
-    #[test]
-    fn clamp_region_cuts_overflow() {
-        let m = r(0.0, 0.0, 1440.0, 900.0);
-        // 区域拖出右/下边界 → 裁回屏内
-        let c = clamp_region(r(1400.0, 880.0, 100.0, 60.0), m).unwrap();
-        assert_eq!([c.x, c.y, c.w, c.h], [1400.0, 880.0, 40.0, 20.0]);
-        // 左上越界 → 裁到原点
-        let c = clamp_region(r(-50.0, -20.0, 200.0, 100.0), m).unwrap();
-        assert_eq!([c.x, c.y, c.w, c.h], [0.0, 0.0, 150.0, 80.0]);
-        // 完全落屏外 → 丢弃
-        assert!(clamp_region(r(2000.0, 0.0, 100.0, 40.0), m).is_none());
-        assert!(clamp_region(r(0.0, 0.0, 0.0, 0.0), m).is_none());
-    }
-
-    #[test]
-    fn clamp_region_rejects_tiny() {
-        let m = r(0.0, 0.0, 1440.0, 900.0);
-        assert!(clamp_region(r(100.0, 100.0, 15.9, 40.0), m).is_none()); // <16 宽
-        assert!(clamp_region(r(100.0, 100.0, 40.0, 11.9), m).is_none()); // <12 高
-        assert!(clamp_region(r(100.0, 100.0, 16.0, 12.0), m).is_some()); // 下限合法
-    }
-
-    #[test]
-    fn clamp_region_on_negative_monitor() {
-        // 负原点副屏上的裁切（坐标系整体左移）
-        let m = r(-1920.0, 0.0, 1920.0, 1080.0);
-        let c = clamp_region(r(-100.0, 500.0, 200.0, 60.0), m).unwrap();
-        assert_eq!([c.x, c.y, c.w, c.h], [-100.0, 500.0, 100.0, 60.0]);
-        // 完全在主屏上 → 对这块副屏来说是屏外
-        assert!(clamp_region(r(100.0, 500.0, 200.0, 60.0), m).is_none());
     }
 
     #[test]
@@ -964,19 +800,6 @@ mod tests {
         // 长度差异（采样点相同）也靠长度因子区分开
         let longer = vec![0xABu8; 200 * 1024 + 1];
         assert_ne!(frame_hash(&big), frame_hash(&longer));
-    }
-
-    #[test]
-    fn region_arg_rounds_and_clamps() {
-        assert_eq!(region_arg(r(10.4, 20.6, 100.5, 30.2)), "10,21,101,30");
-        assert_eq!(region_arg(r(0.0, 0.0, 0.0, 0.0)), "0,0,1,1");
-        assert_eq!(region_arg(r(-3.6, 4.4, 0.4, 0.6)), "-4,4,1,1");
-    }
-
-    #[test]
-    fn local_region_maps_to_monitor_origin() {
-        let abs = to_absolute(r(10.0, 20.0, 100.0, 40.0), r(-1440.0, 25.0, 1440.0, 900.0));
-        assert_eq!([abs.x, abs.y, abs.w, abs.h].map(|v| v as i64), [-1430, 45, 100, 40]);
     }
 
     #[test]

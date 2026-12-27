@@ -17,6 +17,7 @@ mod lexicon;
 mod logging;
 mod ocr;
 mod platform;
+mod selection;
 mod settings;
 mod storage;
 mod textproc;
@@ -1301,8 +1302,8 @@ fn lens_ready(app: AppHandle, session: u64) {
 }
 
 #[tauri::command]
-fn lens_region_selected(app: AppHandle, x: f64, y: f64, w: f64, h: f64) {
-    lens::region_selected(&app, lens::LogicalRect { x, y, w, h });
+fn lens_region_selected(app: AppHandle, revision: u32, x: f64, y: f64, w: f64, h: f64) -> bool {
+    lens::region_selected(&app, revision, selection::LogicalRect { x, y, w, h })
 }
 
 #[tauri::command]
@@ -1312,13 +1313,13 @@ fn lens_select_cancel(app: AppHandle) {
 
 /// 框选遮罩上按 Tab：把遮罩挪到下一台显示器
 #[tauri::command]
-fn lens_selector_next_monitor(app: AppHandle) {
-    lens::selector_next_monitor(&app);
+fn lens_selector_next_monitor(app: AppHandle, revision: u32) -> Option<lens::SelectorMeta> {
+    lens::selector_next_monitor(&app, revision)
 }
 
 /// 遮罩页自检信息（显示器数量决定 Tab 提示是否出现）
 #[tauri::command]
-fn lens_selector_meta(app: AppHandle) -> lens::SelectorMeta {
+fn lens_selector_meta(app: AppHandle) -> Option<lens::SelectorMeta> {
     lens::selector_meta(&app)
 }
 

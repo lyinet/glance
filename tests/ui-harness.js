@@ -88,7 +88,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
       return selector.startsWith('[') ? nodes.filter(n => selector.slice(1, -1) in n) : [];
     },
   };
-  const listeners = {};
+  const listeners = {}, windowEvents = {};
   const frames = [];
   const handlers = {
     get_config: () => structuredClone(state),
@@ -96,13 +96,19 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
     save_config: ({ config }) => { Object.assign(state, structuredClone(config)); },
     check_screen_permission: () => false, get_diagnostics: () => ({ version: 'test', total_translations: 0 }),
     review_count: () => 2, lexicon_words: () => [], lens_get_prefs: () => null,
-    lens_selector_meta: () => ({ reselect: true, monitor_count: 2 }),
+    lens_selector_meta: () => ({
+      reselect: true, monitor_count: 2, revision: 1, width: 1440, height: 900,
+      scale: 2, min_width: 24, min_height: 12,
+    }),
     ...overrides,
   };
   const context = vm.createContext({
     document, URL, console, localStorage: { getItem: () => null, setItem() {} },
     Option: function (label, value) { return element({ value }, label); },
-    setTimeout: () => 1, clearTimeout() {}, focus() {}, addEventListener() {},
+    setTimeout: () => 1, clearTimeout() {}, focus() {},
+    innerWidth: 1440, innerHeight: 900,
+    addEventListener(name, handler) { (windowEvents[name] ??= []).push(handler); },
+    dispatchEvent(event) { for (const handler of windowEvents[event.type] || []) handler(event); },
     requestAnimationFrame: callback => frames.push(callback),
     __GLANCE_LENS_SESSION__: 42,
     __TAURI__: {

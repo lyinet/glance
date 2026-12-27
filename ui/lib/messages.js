@@ -377,6 +377,7 @@
     paused: ["Paused", "已暂停", "已暫停"],
     resume: ["Resume", "继续", "繼續"],
     resumeLens: ["Resume Subtitle Lens", "继续字幕镜", "繼續字幕鏡"],
+    selectionSize: ["{w} × {h} pt · {pw} × {ph} px", "{w} × {h} 点 · {pw} × {ph} 像素", "{w} × {h} 點 · {pw} × {ph} 像素"],
     switchMonitor: ["Switch displays ·", "切换屏幕 ·", "切換螢幕 ·"],
     // Native messages
     responseLimit: ["The service response exceeded the size limit.", "服务响应大小超过上限。", "服務回應大小超過上限。"],

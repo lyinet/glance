@@ -5,9 +5,9 @@
     font: 13px -apple-system, "PingFang SC", sans-serif; }
   #dim { position: fixed; inset: 0; background: rgba(8, 10, 20, .38); transition: background .15s; }
   body.dragging #dim { background: transparent; }
-  #box { position: fixed; display: none; border: 1.5px solid rgba(255,255,255,.95); border-radius: 12px;
+  #box { box-sizing: border-box; position: fixed; display: none; border: 1.5px solid rgba(255,255,255,.95); border-radius: 2px;
     box-shadow: 0 0 0 9999px rgba(12, 8, 24, .40), 0 0 0 4px rgba(255,106,69,.35), 0 0 30px rgba(255,255,255,.18) inset; }
-  #size { position: absolute; right: 0; top: -24px; color: #fff; font-size: 11px; background: rgba(22,18,32,.7); padding: 2px 8px; border-radius: 9px; }
+  #size { white-space: nowrap; pointer-events: none; position: absolute; right: 0; top: -24px; color: #fff; font-size: 11px; background: rgba(22,18,32,.7); padding: 2px 8px; border-radius: 9px; }
   #hint { position: fixed; left: 50%; top: 38%; transform: translate(-50%, -50%); color: #fff; text-align: center; pointer-events: none;
     text-shadow: 0 1px 8px rgba(0,0,0,.6); }
   #hint b { display: block; font-size: 24px; font-weight: 700; margin-bottom: 8px; }
@@ -21,5 +21,6 @@
 <div id="hint"><b id="hint-title" data-i18n="selectArea">Select the subtitle area</b><span id="hint-sub"><span data-i18n="drag">Drag to select ·</span> <kbd>Esc</kbd> <span data-i18n="cancel">Cancel</span></span></div>
 <script src="lib/messages.js"></script>
 <script src="lib/i18n.js"></script>
+<script src="lib/selection.js"></script>
 <script src="selector.js"></script>
 </body></html>
