@@ -58,14 +58,16 @@ const ocrLabel = () => ocrMs ? msg('ocrTime', { time: ocrMs + ' ms' }) : null;
 
 // A language change can happen while the result is still on screen.
 let statusLabel = () => '';
+let speechNotice = '';
 let statusFromDictionary = false;
 let lastError = '';
 let collectedCount = null;
 function renderStatus() {
-  el.status.textContent = statusLabel();
+  el.status.textContent = speechNotice ? msg(speechNotice) : statusLabel();
   el.status.title = statusFromDictionary ? 'dictionary.tsv' : [profileName, model].filter(Boolean).join(' · ');
 }
 function setStatus(label, fromDictionary = false) {
+  speechNotice = '';
   statusLabel = label;
   statusFromDictionary = fromDictionary;
   renderStatus();
@@ -138,6 +140,7 @@ function renderWords(matches) {
 }
 
 function setSource(text, app, capture = false) {
+  speech.stop();
   pendingWords = null;
   sourceText = text; sourceApp = app ?? sourceApp;
   el.src.value = text;
@@ -228,7 +231,6 @@ listen('glance', ({ payload: e }) => {
       break;
     case 'recognizing':
       current = e.id; backState = null; el.back.hidden = true;
-      stopSpeaking();
       showView('main');
       resetResult();
       el.skeleton.hidden = false;
@@ -237,7 +239,6 @@ listen('glance', ({ payload: e }) => {
       break;
     case 'source':
       current = e.id;
-      stopSpeaking();
       showView('main');
       backState = null; el.back.hidden = true;
       resetResult();
@@ -374,35 +375,39 @@ function toggleEdit(on = el.src.hidden) {
 }
 
 // ---------- 朗读：macOS 原生 speechSynthesis ----------
-let speaking = false;
+const speech = window.GlanceSpeech.createQueue({
+  guessLanguage: guessSpeechLang,
+  onChange: syncSpeakBtn,
+  onError: () => showSpeechNotice('speechFailed'),
+});
+function showSpeechNotice(key) {
+  speechNotice = key;
+  renderStatus();
+}
 function syncSpeakBtn() {
+  const { speaking } = speech;
   el.speak.classList.toggle('on', speaking);
   el.speak.textContent = speaking ? msg('stop') : msg('speak');
   el.speak.setAttribute('aria-label', speaking ? msg('stopReading') : msg('speakLabel'));
-}
-function stopSpeaking() {
-  if (window.speechSynthesis) window.speechSynthesis.cancel();
-  speaking = false;
-  syncSpeakBtn();
+  el.speak.title = speaking ? msg('stopReading') : msg('speakTip');
 }
 function speakSource() {
+  if (speech.speaking) { speech.stop(); return; }
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-    setStatus(() => msg('noSpeech'));
+    showSpeechNotice('noSpeech');
     return;
   }
-  if (speaking) { stopSpeaking(); return; }
   const text = (el.src.hidden ? sourceText : el.src.value).trim();
-  if (!text) { setStatus(() => msg('noSource')); return; }
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = guessSpeechLang(text);
-  const off = () => { speaking = false; syncSpeakBtn(); };
-  u.onend = off; u.onerror = off;
-  window.speechSynthesis.cancel();
-  window.speechSynthesis.speak(u);
-  speaking = true;
-  syncSpeakBtn();
+  if (!text) { showSpeechNotice('noSource'); return; }
+  if (speechNotice) showSpeechNotice('');
+  speech.start(text);
 }
 el.speak.onclick = speakSource;
+el.src.oninput = speech.stop;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) speech.clear();
+});
+window.addEventListener('pagehide', speech.clear);
 
 // ---------- 手动收词：划词短语 / 短原文直接进遇见本 ----------
 el.collect.onclick = async () => {
@@ -443,7 +448,7 @@ el.collect.onclick = async () => {
   }
 };
 
-const hideWindow = () => { stopSpeaking(); invoke('hide_window'); };
+const hideWindow = () => { speech.clear(); invoke('hide_window'); };
 
 // ---------- 快捷方案切换：>1 个模型方案时出现在底栏 ----------
 function renderProfileQuick() {
@@ -573,7 +578,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'p') { e.preventDefault(); togglePin(); }
   else if (k === 'b') { e.preventDefault(); curView === 'lexicon' ? showView('main') : openLexicon(); }
   else if (k === 'e') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
-  else if (k === 's') { e.preventDefault(); if (curView === 'main') speakSource(); }
+  else if (k === 's') { e.preventDefault(); if (curView === 'main' && !e.repeat) speakSource(); }
   else if (e.key === ',') { e.preventDefault(); openSettings(); }
   else if (k === 'c') {
     // 没有选中文字时，⌘C 直接复制整段译文
@@ -584,6 +589,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- 视图 ----------
 function showView(v) {
+  if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
   $('#btn-book').classList.toggle('on', v === 'lexicon');

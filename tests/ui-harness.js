@@ -74,6 +74,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
   const document = {
     documentElement: nodes[0], body: element(),
     addEventListener(name, handler) { events[name] = handler; },
+    dispatchEvent(event) { events[event.type]?.(event); },
     createElement(tag) {
       const node = element({ tagName: tag.toUpperCase() });
       node.focus = () => { document.activeElement = node; };

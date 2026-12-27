@@ -137,6 +137,12 @@ Use one UTF-8 file without a header. Put the target code (`zh-CN`, `zh-TW`, `en`
 
 Dictionary mode checks the resolved target first, including when you click a word in context. The definition is fixed, independent of the sentence. A hit bypasses the service and translation history. Auto-copy and saving to the wordbook still apply. **On a miss or load error**, Glance can use cached translations, history and the selected service. To prevent that, enable **Use only the offline pack in dictionary mode** and save. This setting defaults to off. Sentence translation, explanations and subtitle translation can still use the service.
 
+### Read the source aloud
+
+Click **Listen** or press ⌘S to start. Press it again to stop. Glance splits text at sentences and line breaks, estimates the language of each segment and sends one segment at a time to the system voice. It prefers spaces or punctuation when splitting long sentences. Editing or switching the source or leaving the result view stops playback.
+
+Replay starts from the beginning. The window keeps segment text and language choices for up to eight recent sources in memory. Sources longer than 8,192 UTF-16 code units are split on demand and skip the cache. Hiding the window clears the cache. Glance saves no audio.
+
 ## Shortcuts
 
 <details>
@@ -207,6 +213,8 @@ Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers us
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 The wordbook filters and sorts the full collection, then displays 40 entries per page. Use ↑ / ↓ to move across pages and Enter to open the editor and all examples. Reopen an entry after changing pages to resume unsaved edits while the wordbook stays open.
+
+Run `./scripts/bench-tts.sh` with Bash and Node.js for a short offline speech queue benchmark. It compares an empty cache with replay for a short sentence, 64 multilingual sentences and 8,000 unpunctuated Chinese characters. Each case warms up for 10 pairs and alternates order for 101 timed pairs. It checks text, language, order and cache use, and reports p50 / p95 in µs for the first submission and the full queue. The mock engine excludes audible startup, playback and UI rendering.
 
 Run `./scripts/bench-dictionary.sh` with Bash and `rustc`. It uses 1,000, 20,000 and 100,000 synthetic entries. After one warm-up, 21 loads measure file reads, validation and indexing in µs with warm filesystem caches. Exact hits, normalized hits and misses report ns per lookup over 101 batches of 128 after five warm-ups. The script checks results outside timing and reports p50/p95. It excludes IPC, rendering and network requests.
 

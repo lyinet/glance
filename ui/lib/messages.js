@@ -226,6 +226,7 @@
     stop: ["Stop", "停止", "停止"],
     stopReading: ["Stop reading", "停止朗读", "停止朗讀"],
     noSpeech: ["Reading aloud is unavailable on this device.", "这台设备不支持朗读。", "這台裝置不支援朗讀。"],
+    speechFailed: ["Couldn’t read the text aloud. Try again.", "朗读失败，请重试。", "朗讀失敗，請重試。"],
     noSource: ["There’s no source text to read.", "没有可朗读的原文。", "沒有可朗讀的原文。"],
     selectWord: ["Select a word in the source or look up a word or phrase first.", "请先在原文中选词，或查询一个单词或短语。", "請先在原文中選詞，或查詢一個單字或片語。"],
     switched: ["Switched to “{name}”", "已切换到「{name}」", "已切換到「{name}」"],
