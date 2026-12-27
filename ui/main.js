@@ -33,6 +33,7 @@ const el = {
 };
 
 let current = 0;          // 当前请求编号
+let restoredResult = false; // 返回整句或打开历史后，不接收已离开的请求的尾帧
 let mode = 'translate';   // translate | dict | explain
 let ocrMs = 0;
 let model = '';
@@ -92,14 +93,34 @@ function elem(tag, cls, text) {
 }
 
 // ---------- 遇见本词形匹配（与后端一致，实现在 lib/helpers.js） ----------
-const refreshKnown = () => invoke('lexicon_words').then((w) => { known = new Set(w); renderSource(); });
+const refreshKnown = () => invoke('lexicon_words').then((w) => {
+  known = new Set(w);
+  refreshHighlights();
+});
 
 const DEFER_WORDS_AT = 512;
 const isKnown = word => known.size > 0 && (known.has(word.toLowerCase()) || isKnownWord(word, known));
 let pendingWords = null;
+// 只为当前原文保留索引。词表变化时不替换文本节点，保留选区与阅读位置。
+const wordGroups = new Map();
+function refreshHighlights() {
+  for (const [word, group] of wordGroups) {
+    const match = isKnown(word);
+    if (match === group.match) continue;
+    group.match = match;
+    for (const span of group.spans) span.classList.toggle('known', match);
+  }
+}
+
+function rememberWord(word) {
+  if (known.has(word)) return;
+  known.add(word);
+  refreshHighlights();
+}
+
 // 原文渲染为可点击的单词
 function renderSource(capture = false) {
-  if (pendingWords) return; // 首帧期间词表可能刷新，下一帧统一用最新的词表
+  wordGroups.clear();
   if (!/[A-Za-z]/.test(sourceText)) {
     el.srcView.textContent = sourceText;
     return;
@@ -125,23 +146,40 @@ function renderSource(capture = false) {
     });
     return;
   }
-  renderWords(long && known.size ? new Map() : null);
+  renderWords();
 }
 
-function renderWords(matches) {
-  el.srcView.textContent = '';
-  for (const t of wordTokens(sourceText)) {
-    if (!t.word) { el.srcView.append(t.text); continue; }
-    const s = document.createElement('span');
-    let match = matches?.get(t.text);
-    if (match === undefined) {
-      match = isKnown(t.text);
-      matches?.set(t.text, match);
+function onSourceWord() {
+  lookupWord(this.textContent.replace(/[’']s$/, ''), sentenceAt(sourceText, this.wordStart));
+}
+
+function renderWords() {
+  const nodes = wordTokens(sourceText);
+  const makeSpan = document.createElement.bind(document, 'span');
+  for (let i = 0; i < nodes.length; i++) {
+    const t = nodes[i];
+    if (!t.word) { nodes[i] = t.text; continue; }
+    let group = wordGroups.get(t.text);
+    if (!group) {
+      group = { match: isKnown(t.text), spans: [] };
+      wordGroups.set(t.text, group);
     }
-    s.className = 'w' + (match ? ' known' : '');
-    s.textContent = t.text;
-    s.onclick = () => lookupWord(t.text.replace(/[’']s$/, ''), sentenceAt(sourceText, t.start));
-    el.srcView.append(s);
+    const span = makeSpan();
+    span.className = group.match ? 'w known' : 'w';
+    span.textContent = t.text;
+    span.wordStart = t.start;
+    span.onclick = onSourceWord;
+    group.spans.push(span);
+    nodes[i] = span;
+  }
+  // 常见长度只跨一次 DOM 边界。超长粘贴分批放入片段，避免超出参数数量限制。
+  const batch = 4096;
+  if (nodes.length <= batch) {
+    el.srcView.replaceChildren(...nodes);
+  } else {
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < nodes.length; i += batch) fragment.append(...nodes.slice(i, i + batch));
+    el.srcView.replaceChildren(fragment);
   }
 }
 
@@ -173,9 +211,15 @@ function setMode(m) {
   el.tr.classList.toggle('explain', m === 'explain');
 }
 
-function resetResult({ keepHits = false } = {}) {
+function resetResult({ keepHits = false, restored = false } = {}) {
+  restoredResult = restored;
+  if (!restored) {
+    el.result.scrollTop = 0;
+    el.srcView.scrollTop = 0;
+  }
   el.empty.hidden = true;
   el.result.hidden = false;
+  el.skeleton.hidden = restored;
   el.err.hidden = true;
   $('#error-perm-actions').hidden = true;
   el.collected.hidden = true;
@@ -190,7 +234,10 @@ function resetResult({ keepHits = false } = {}) {
 
 function flush() {
   if (!pending) return;
-  el.tr.append(pending);
+  // 译文仅含文本。合并相邻帧，限制每次追加需要复制的旧文本长度。
+  const tail = el.tr.lastChild;
+  if (tail && tail.length + pending.length <= 4096) tail.appendData(pending);
+  else el.tr.append(pending);
   pending = '';
 }
 
@@ -239,7 +286,7 @@ function renderHits(hits) {
 }
 
 listen('glance', ({ payload: e }) => {
-  if (e.id < current) return; // 过期事件
+  if (e.id < current || (restoredResult && e.id === current)) return;
   switch (e.kind) {
     case 'retranslating':
       current = e.id;
@@ -248,7 +295,6 @@ listen('glance', ({ payload: e }) => {
       current = e.id; backState = null; el.back.hidden = true;
       showView('main');
       resetResult();
-      el.skeleton.hidden = false;
       setSource('', '');
       setStatus(() => msg('recognizing'));
       break;
@@ -271,7 +317,6 @@ listen('glance', ({ payload: e }) => {
         });
         break;
       }
-      el.skeleton.hidden = false;
       setStatus(() => joinStatus(ocrLabel(), busyLabel(mode)));
       break;
     case 'hits':
@@ -279,7 +324,7 @@ listen('glance', ({ payload: e }) => {
       break;
     case 'collected':
       if (e.id !== current) return;
-      known.add(e.word); renderSource();
+      rememberWord(e.word);
       collectedCount = e.isNew ? null : e.encounters;
       renderCollected();
       el.collected.classList.toggle('hot', !e.isNew && e.encounters >= 3);
@@ -330,7 +375,6 @@ async function request(text, forceMode, context) {
   resetResult({ keepHits: forceMode === 'explain' });
   ocrMs = 0;
   if (forceMode) setMode(forceMode);
-  el.skeleton.hidden = false;
   setStatus(() => busyLabel(forceMode || mode));
   const id = await invoke('retranslate', { text, mode: forceMode ?? mode, context: context ?? null });
   current = Math.max(current, id);
@@ -343,7 +387,11 @@ const retranslate = (forceMode) => {
 };
 
 function snapshot() {
-  return { text: sourceText, app: sourceApp, language: sourceLanguage, tr: el.tr.textContent, mode, hits: el.hits.hidden ? null : lastHits };
+  return {
+    text: sourceText, app: sourceApp, language: sourceLanguage, mode,
+    tr: el.tr.textContent + pending, hits: el.hits.hidden ? null : lastHits,
+    top: el.result.scrollTop, sourceTop: el.srcView.scrollTop,
+  };
 }
 
 // 点单词：带语境查词典，可一键返回整句
@@ -355,17 +403,25 @@ function lookupWord(word, context) {
   request(word, 'dict', context);
 }
 
-el.back.onclick = () => {
-  if (!backState) return;
-  const b = backState; backState = null; el.back.hidden = true;
+function restoreResult(b, status) {
+  backState = null;
+  el.back.hidden = true;
   invoke('cancel');
-  resetResult();
+  resetResult({ restored: true });
   setSource(b.text, b.app, false, b.language);
   setMode(b.mode);
   el.tr.textContent = b.tr; el.tr.classList.add('fade');
-  if (b.hits) renderHits(b.hits); // 重新绑定点击（innerHTML 会丢掉事件）
-  el.copy.disabled = !b.tr.trim(); el.explain.disabled = false;
-  setStatus(() => '');
+  if (b.hits) renderHits(b.hits);
+  el.copy.disabled = !b.tr.trim();
+  el.explain.disabled = b.mode === 'explain' || !b.text.trim();
+  setStatus(status);
+  // 必须在原文、译文和命中词都装回后恢复，避免被临时的短内容截断。
+  el.srcView.scrollTop = b.sourceTop ?? 0;
+  el.result.scrollTop = b.top ?? 0;
+}
+
+el.back.onclick = () => {
+  if (backState) restoreResult(backState, () => '');
 };
 
 function copyText(text, btn) {
@@ -457,8 +513,7 @@ el.collect.onclick = async () => {
       sentence: sourceText.trim(),
       app: sourceApp,
     });
-    known.add(e.word);
-    renderSource();
+    rememberWord(e.word);
     collectedCount = null;
     renderCollected();
     el.collected.classList.remove('hot');
@@ -826,15 +881,19 @@ function renderHistory() {
       meta,
     );
     item.onclick = () => item.classList.toggle('open');
-    item.ondblclick = () => { showView('main'); resetResult(); setSource(h.source, h.app); setMode(h.mode === 'subtitle' ? 'translate' : h.mode);
-      el.tr.textContent = h.result; el.copy.disabled = false; el.explain.disabled = false; setStatus(() => ago(h.ts)); };
+    item.ondblclick = () => {
+      showView('main');
+      restoreResult({
+        text: h.source, app: h.app, tr: h.result, mode: h.mode === 'subtitle' ? 'translate' : h.mode,
+      }, () => ago(h.ts));
+    };
     el.lexList.append(item);
   }
 }
 
 async function deleteEntry(word) {
   await invoke('lexicon_delete', { word });
-  known.delete(word);
+  if (known.delete(word)) refreshHighlights();
   lexEntries = lexEntries.filter((x) => x.word !== word);
   renderLexicon({ page: lexPage });
 }

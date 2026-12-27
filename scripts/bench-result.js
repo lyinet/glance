@@ -1,0 +1,162 @@
+// The same event trace runs against a minimal DOM or two local, isolated browser pages.
+const { readFileSync, writeFileSync } = require('node:fs');
+const { start, read } = require('../tests/ui-harness.js');
+const [js, css] = readFileSync(0, 'utf8').split('\0');
+if (!js || !css) throw new Error('./scripts/bench-result.sh');
+const old = file => file === 'main.js' ? js : css;
+
+async function compare(before, after, label, warmup, samples) {
+  const source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
+  const chunk = 'A line of text. 一行译文。這是譯文。\n'.repeat(2);
+  const check = (ok, step) => { if (!ok) throw new Error('Mismatch / 校验失败 / 驗證失敗 · ' + step); };
+  async function sample(app, id) {
+    const { view, result, tr, emit, frame, layout } = app;
+    const start = performance.now();
+    emit({ kind: 'source', mode: 'translate', text: source, id });
+    layout();
+    const build = performance.now() - start;
+    check(view.textContent === source && view.children.length === 480, 'source');
+    const original = Array.from(view.children);
+    const highlight = id % 2 === 1;
+    check(original[0].className === (highlight ? 'w' : 'w known'), 'initial');
+    view.scrollTop = 48;
+    app.words = highlight ? ['river'] : [];
+    const refreshStart = performance.now();
+    app.focus();
+    await Promise.resolve();
+    layout();
+    const refresh = performance.now() - refreshStart;
+    let replaced = 0;
+    for (let i = 0; i < original.length; i++) {
+      const span = view.children[i];
+      if (span !== original[i]) replaced++;
+      check(span.className === (i % 6 === 0 && highlight ? 'w known' : 'w'), 'highlight');
+    }
+    check(view.textContent === source, 'focus');
+    emit({ kind: 'delta', id, text: chunk });
+    check(tr.textContent === chunk, 'first');
+    let scrollOK = true;
+    const streamStart = performance.now();
+    for (let i = 1; i <= 64; i++) {
+      emit({ kind: 'delta', id, text: chunk });
+      frame();
+      // Read back after the write so a browser must resolve the scroll range.
+      if (i >= 8) {
+        const top = i % 2 ? 48 : 96;
+        result.scrollTop = top;
+        if (Math.abs(layout() - top) > 1) scrollOK = false;
+      }
+    }
+    emit({ kind: 'done', id, ms: 1 });
+    layout();
+    const stream = performance.now() - streamStart;
+    check(tr.textContent === chunk.repeat(65) && scrollOK && Math.abs(result.scrollTop - 96) <= 1, 'stream');
+    return { build, refresh, stream, replaced, nodes: app.nodes() };
+  }
+  const rows = [[], []];
+  for (let i = 1; i <= warmup + samples; i++) {
+    for (const side of i % 2 ? [0, 1] : [1, 0]) {
+      const row = await sample(side ? after : before, i);
+      check(row.replaced === (side ? 0 : 480) && row.nodes === (side ? 1 : 65), 'nodes');
+      if (side) check(Math.abs(after.view.scrollTop - 48) <= 1, 'source scroll');
+      if (i > warmup) rows[side].push(row);
+    }
+  }
+  const stats = (list, key) => {
+    const data = list.map(r => r[key]).sort((a, b) => a - b);
+    return [0.5, 0.95].map(p => (1000 * data[Math.ceil(p * data.length) - 1]).toFixed(2)).join('/');
+  };
+  const names = {
+    build: 'Build / 首建 / 首次建立', refresh: 'Refresh / 刷新 / 重新整理',
+    stream: 'Stream + scroll / 流式滚动 / 串流捲動',
+    replaced: 'Replaced words / 替换词节点 / 替換詞節點', nodes: 'Text nodes / 译文节点 / 譯文節點',
+  };
+  return [label + ' · ' + warmup + ' + ' + samples + ' · µs p50/p95 · baseline → current / 基线 → 当前 / 基線 → 目前',
+    ...['build', 'refresh', 'stream'].map(k => names[k] + '  ' + rows.map(r => stats(r, k)).join(' → ')),
+    ...['replaced', 'nodes'].map(k => names[k] + '  ' + rows.map(r => r[0][k]).join(' → ')),
+  ].join('\n');
+}
+
+async function mock(script) {
+  const app = { words: [] };
+  const main = await start('index', {}, { lexicon_words: () => app.words }, undefined, script);
+  // Avoid charging every word for the test harness's unrelated form and event machinery.
+  const create = main.document.createElement;
+  class Word {
+    get classList() { return this; }
+    toggle(name, on) { this.className = on ? 'w ' + name : 'w'; }
+  }
+  main.document.createElement = tag => tag === 'span' ? new Word() : create(tag);
+  const tr = main.id('translation'), result = main.id('result');
+  const append = tr.append.bind(tr);
+  let nodes = 0;
+  tr.append = text => { nodes++; append(text); };
+  return Object.assign(app, {
+    view: main.id('source-view'), result, tr,
+    emit(event) {
+      if (event.kind === 'source') nodes = 0;
+      main.emit('glance', event);
+    },
+    frame: main.renderFrame, focus: () => main.window.dispatchEvent({ type: 'focus' }),
+    nodes: () => nodes, layout: () => result.scrollTop,
+  });
+}
+
+// Optional standalone HTML. No service, user configuration or browser automation required.
+function installMock() {
+  const handlers = {}, frames = [];
+  const app = window.bench = { words: [] };
+  window.requestAnimationFrame = cb => frames.push(cb);
+  window.__TAURI__ = {
+    event: { listen: async (name, cb) => { handlers[name] = cb; } },
+    core: { invoke: async name => name === 'lexicon_words' ? app.words : name === 'get_config' ? {} : 0 },
+  };
+  const result = document.getElementById('result');
+  const tr = document.getElementById('translation');
+  Object.assign(app, {
+    view: document.getElementById('source-view'), result, tr,
+    emit: payload => handlers.glance({ payload }),
+    frame: () => frames.splice(0).forEach(cb => cb()),
+    focus: () => window.dispatchEvent(new Event('focus')),
+    nodes: () => tr.childNodes.length, layout: () => result.scrollTop,
+  });
+}
+
+async function browser(pages) {
+  const apps = [];
+  for (const page of pages) {
+    const frame = document.createElement('iframe');
+    frame.width = 460;
+    frame.height = 420;
+    const loaded = new Promise(done => { frame.onload = done; });
+    frame.srcdoc = page;
+    document.body.append(frame);
+    await loaded;
+    apps.push(frame.contentWindow.bench);
+  }
+  return compare(apps[0], apps[1], 'DOM + layout / 布局 / 佈局', 5, 31);
+}
+
+function page(version) {
+  const script = code => '<script>' + code.replace(/<\/script/gi, '<\\/script') + '</script>';
+  return read('index.html')
+    .replace('<link rel="stylesheet" href="style.css" />', () => '<style>' + version('style.css') + '</style>')
+    .replace(/<script src="([^"]+)"><\/script>/g, (_, file) => file === 'main.js'
+      ? script('(' + installMock + ')()') + script(version(file)) : script(read(file)));
+}
+
+async function run() {
+  if (process.argv[2] === '--html') {
+    const pages = JSON.stringify([page(old), page(read)]).replace(/</g, '\\u003c');
+    const html = '<!doctype html><meta charset="utf-8"><title>Glance</title><pre id="stats"></pre>' +
+      '<script>const output = document.getElementById("stats");' + compare + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
+      'error => output.textContent = String(error))</script>';
+    writeFileSync(process.argv[3], html, { flag: 'wx' });
+    return;
+  }
+  const before = await mock(old('main.js'));
+  const after = await mock(read('main.js'));
+  console.log(await compare(before, after, 'JS · mock DOM / 模拟 / 模擬', 20, 101));
+}
+
+run().catch(error => { console.error(error.message); process.exitCode = 1; });

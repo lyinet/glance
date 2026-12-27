@@ -9,7 +9,7 @@ const attrs = tag => Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)]
 function element(a = {}, text = '') {
   const classes = new Set((a.class || '').split(' ').filter(Boolean));
   return {
-    ...a, value: a.value || '', children: [],
+    ...a, value: a.value || '', children: [], scrollTop: 0,
     dataset: { i18n: a['data-i18n'], tab: a['data-tab'], filter: a['data-filter'] },
     get className() { return [...classes].join(' '); },
     set className(value) {
@@ -19,7 +19,7 @@ function element(a = {}, text = '') {
     get firstElementChild() { return this.children[0]; },
     get lastElementChild() { return this.children.at(-1); },
     get textContent() { return text; },
-    set textContent(value) { text = value; this.children = []; },
+    set textContent(value) { text = value; this.children = []; this.lastChild = null; },
     style: { setProperty() {} }, focus() {}, addEventListener() {},
     scrollIntoView() {},
     click() { return this.onclick({ target: this, detail: 0 }); },
@@ -29,13 +29,29 @@ function element(a = {}, text = '') {
     getAttribute(key) { return this[key]; },
     setAttribute(key, value) { this[key] = value; },
     classList: {
-      add: key => classes.add(key), remove: key => classes.delete(key), contains: key => classes.has(key),
+      add: key => classes.add(key), remove: (...keys) => keys.forEach(key => classes.delete(key)),
+      contains: key => classes.has(key),
       toggle: (key, on = !classes.has(key)) => on ? classes.add(key) : classes.delete(key),
     },
     append(...items) {
       for (const x of items) {
-        if (typeof x === 'object') { x.parent = this; this.children.push(x); }
-        text += x.textContent ?? x;
+        if (x.nodeType === 11) {
+          text += x.textContent;
+          for (const child of x.children) { child.parent = this; this.children.push(child); }
+          this.lastChild = x.lastChild;
+          x.textContent = '';
+        } else if (typeof x === 'object') {
+          x.parent = this;
+          this.children.push(x);
+          this.lastChild = x;
+          text += x.textContent;
+        } else {
+          text += x;
+          this.lastChild = {
+            length: String(x).length,
+            appendData(value) { this.length += value.length; text += value; },
+          };
+        }
       }
     },
     replaceChildren(...items) { this.textContent = ''; this.append(...items); },
@@ -80,7 +96,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
       node.focus = () => { document.activeElement = node; };
       return node;
     },
-    createDocumentFragment: () => element(), getElementById: id,
+    createDocumentFragment: () => element({ nodeType: 11 }), getElementById: id,
     querySelector: selector => id(selector.slice(1)),
     querySelectorAll(selector) {
       if (selector === '.seg button') return nodes.filter(n => n.dataset.tab);

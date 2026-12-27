@@ -82,6 +82,12 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 `lib/helpers.js`（纯函数，Node 单测直测）。无打包器、无依赖：
 `tauri.conf.json` 的 `frontendDist: ../ui` 直接进包，改完即用。
 
+主窗口的结果卡片用 `renderWords` 批量插入文本和词节点，`wordGroups` 只索引当前原文。
+词表变化由 `refreshHighlights` 按词形更新样式。长截图仍先显示纯文本，选区释放后再分词。
+`flush` 将相邻帧的译文追加到同一文本节点，合并上限为 4096 个 UTF-16 码元，单个更大的增量原样插入。
+`snapshot` 记录待显示的尾段和两层滚动位置，`restoreResult` 在内容装回后恢复位置。
+流式更新不读取布局或写入滚动位置。`scripts/bench-result.sh` 默认测模拟 DOM，可用 `--html` 生成离线布局对照页。
+
 ## 测试与门禁
 
 `./scripts/verify.sh`：版本同步（Cargo.toml ↔ tauri.conf.json ↔ Cargo.lock）→

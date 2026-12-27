@@ -145,9 +145,10 @@ button.icon.round svg { width: 15px; height: 15px; }
 
 .source { margin-top: 12px; }
 .source-view { font-size: 14px; line-height: 1.65; color: var(--fg-2); white-space: pre-wrap; word-break: break-word; max-height: 168px; overflow-y: auto; }
-.source-view .w { cursor: pointer; border-radius: 5px; padding: 0 1px; transition: background .12s, color .12s; }
+/* 点词与收词仅改变绘制，不让词间距或字重改变长文换行。 */
+.source-view .w { cursor: pointer; border-radius: 5px; transition: background .12s, color .12s; }
 .source-view .w:hover { background: var(--chip-2); color: var(--fg); }
-.source-view .w.known { color: var(--fg); font-weight: 500; background: var(--chip); padding: 0 3px; }
+.source-view .w.known { color: var(--fg); background: var(--chip); box-shadow: 0 0 0 2px var(--chip); }
 .source-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: flex-end; margin-top: 6px; opacity: 0; transition: opacity .15s; }
 .result:hover .source-actions, .source-actions:focus-within, #source:not([hidden]) ~ .source-actions { opacity: 1; }
 .source-actions .hint { flex: 1 0 100%; font-size: 12px; color: var(--fg-3); }
