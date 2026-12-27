@@ -1,0 +1,292 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { start, flush } = require('./ui-harness.js');
+const messages = require('../ui/lib/messages.js');
+const { locales } = require('../ui/lib/i18n.js');
+
+async function setup(ui_lang, overrides = {}) {
+  const calls = [];
+  const profile = { id: 'default', name: 'Local', model: 'example', base_url: 'http://localhost', temperature: 0 };
+  const page = await start('index', { ...profile, ui_lang, profiles: [profile], active_profile_id: profile.id }, {
+    retranslate: args => { calls.push({ ...args }); return 1 + calls.length; }, ...overrides,
+  });
+  const event = (kind, id, props) => page.emit('glance', { kind, id, ...props });
+  const source = (text = 'Read this sentence.', mode = 'translate', id = 1) =>
+    event('source', id, { text, mode, app: 'Reader', ocrMs: 15, detectedLanguage: 'en-US' });
+  const fail = (message, id = 1) => event('error', id, { message });
+  return { ...page, calls, event, source, fail, retry: page.id('btn-err-retry') };
+}
+
+test('manual retry clears a failed stream, ignores old frames and runs only once in every locale', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const { id, calls, source, event, fail, retry, renderFrame, document, keydown, locale } = await setup(i ? lang : undefined);
+    assert.equal(locale(), lang);
+    source();
+    event('delta', 1, { text: 'partial' });
+    event('delta', 1, { text: ' queued' });
+    fail('translationUnavailable');
+    assert.equal(id('error').textContent, messages.translationUnavailable[i]);
+    assert.equal(retry.textContent, messages.retryRequest[i]);
+    assert.equal(retry.hidden, false);
+    assert.equal(id('btn-err-settings').hidden, true);
+    assert.equal(calls.length, 0);
+    keydown('Enter', { metaKey: true, isComposing: true });
+    keydown('Enter', { metaKey: true, repeat: true });
+    assert.equal(calls.length, 0);
+    assert.equal(keydown('Enter', { metaKey: true }), true);
+    retry.click();
+    assert.deepEqual(calls, [{ text: 'Read this sentence.', mode: 'translate', context: null }]);
+    assert.equal(document.activeElement, id('translation'));
+    assert.equal(id('translation')['aria-busy'], 'true');
+    event('delta', 1, { text: 'late' });
+    fail('translationIncomplete');
+    event('done', 1);
+    renderFrame();
+    assert.equal(id('error').hidden, true);
+    assert.equal(id('skeleton').hidden, false);
+    assert.equal(id('translation').textContent, '');
+    event('retranslating', 2);
+    event('delta', 2, { text: 'complete' });
+    event('done', 2, { cached: true });
+    await flush();
+    assert.equal(id('translation').textContent, 'complete');
+    assert.equal(id('translation')['aria-busy'], 'false');
+    assert.equal(id('btn-copy').disabled, false);
+    assert.equal(id('error-actions').hidden, true);
+    assert.equal(id('source').value, 'Read this sentence.');
+  }
+});
+
+test('retry preserves word context, explanation mode and the original back target', async () => {
+  for (const mode of ['dict', 'explain']) {
+    const { calls, source, event, fail, id, retry } = await setup();
+    source();
+    event('delta', 1, { text: 'whole' });
+    event('done', 1);
+    if (mode === 'dict') id('source-view').children[1].click();
+    else id('btn-explain').click();
+    event('retranslating', 2);
+    fail('translationIncomplete', 2);
+    await retry.click();
+    assert.equal(calls[0].mode, mode);
+    if (mode === 'dict') assert.match(calls[0].context, /Read this sentence/);
+    assert.deepEqual(calls[1], calls[0]);
+    id('btn-back').click();
+    fail('translationUnavailable', 3);
+    assert.equal(id('translation').textContent, 'whole');
+    assert.equal(id('error').hidden, true);
+  }
+});
+
+test('editing a failed lookup sends the edit without its old context, never an empty submission', async () => {
+  const { calls, source, event, fail, id, keydown, retry } = await setup();
+  source();
+  id('source-view').firstElementChild.click();
+  event('retranslating', 2);
+  fail('连接超时', 2);
+  id('btn-edit').click();
+  id('source').value = '  revised  ';
+  keydown('Enter', { metaKey: true });
+  assert.deepEqual(calls[1], { text: 'revised', mode: 'dict', context: null });
+  event('retranslating', 3);
+  fail('translationUnavailable', 3);
+  id('btn-edit').click();
+  id('source').value = '    ';
+  id('btn-edit').click();
+  retry.click();
+  assert.equal(calls.length, 2);
+  assert.equal(retry.hidden, true);
+});
+
+test('only actionable errors offer settings, editing or capture, independent of external text', async () => {
+  const { source, fail, id, retry, calls } = await setup();
+  source();
+  for (const message of ['接口返回 401', '接口地址或模型不存在（404）', 'dictionaryMissing', 'dictionaryInvalid', 'TLS/证书错误']) {
+    fail(message);
+    assert.equal(id('btn-err-settings').hidden, false, message);
+    assert.equal(retry.hidden, false, message);
+  }
+  for (const message of ['服务端错误（503）', '请求太频繁或额度不足（429）', '接口错误: plain 屏幕录制（401）']) {
+    fail(message);
+    assert.equal(id('btn-err-settings').hidden, true);
+    assert.equal(id('error-perm-actions').hidden, true);
+    assert.equal(retry.hidden, false);
+  }
+  fail('文本超过 50,000 字上限，请分段翻译');
+  assert.equal(id('error').textContent, messages.sourceTooLong[0]);
+  assert.equal(retry.hidden, true);
+  assert.equal(id('btn-err-edit').hidden, false);
+  id('btn-err-edit').click();
+  assert.equal(id('source').hidden, false);
+  assert.equal(calls.length, 0);
+});
+
+test('settings relabel a failed request without resending, then allow an explicit retry', async () => {
+  const { source, fail, id, calls, retry, keydown, save } = await setup();
+  source();
+  fail('接口返回 403');
+  await id('btn-err-settings').click();
+  assert.equal(id('view-settings').hidden, false);
+  keydown('Enter', { metaKey: true });
+  id('ui-lang').value = 'zh-TW';
+  await save();
+  assert.equal(id('error').textContent, messages.authError[2].replace('{status}', '403'));
+  assert.equal(retry.textContent, messages.retryRequest[2]);
+  assert.equal(calls.length, 0);
+  // The harness does not advance the delayed return after Save.
+  keydown('Escape');
+  await retry.click();
+  assert.equal(calls.length, 1);
+});
+
+test('a rejected command ends the busy state and a later retry can finish before its acknowledgement', async () => {
+  let attempt = 0, resolve;
+  const { source, event, fail, id, retry } = await setup('zh-CN', {
+    retranslate() {
+      if (++attempt === 1) throw new Error('internal detail');
+      return new Promise(done => { resolve = done; });
+    },
+  });
+  source();
+  fail('translationIncomplete');
+  await retry.click();
+  assert.equal(id('error').textContent, messages.requestFailed[1]);
+  assert.equal(id('translation')['aria-busy'], 'false');
+  assert.equal(id('skeleton').hidden, true);
+  assert.equal(retry.hidden, false);
+  const pending = retry.click();
+  event('retranslating', 3);
+  event('delta', 3, { text: 'saved' });
+  event('done', 3, { cached: true, fromHistory: true });
+  resolve(3);
+  await pending;
+  assert.equal(id('translation').textContent, 'saved');
+  assert.equal(id('status').textContent, messages.fromHistory[1]);
+  assert.equal(id('error').hidden, true);
+});
+
+test('a late command rejection cannot replace a newer source or a restored sentence', async () => {
+  for (const restore of [true, false]) {
+    let reject;
+    const { source, event, fail, id, retry } = await setup('en', {
+      retranslate: () => new Promise((_, fail) => { reject = fail; }),
+    });
+    source();
+    event('delta', 1, { text: 'whole' });
+    event('done', 1);
+    id('source-view').firstElementChild.click();
+    if (restore) id('btn-back').click();
+    else source('Next', 'translate', 3);
+    reject(new Error('late'));
+    await flush();
+    event('retranslating', 2);
+    fail('translationIncomplete', 2);
+    assert.equal(id('error').hidden, true);
+    assert.equal(retry.hidden, true);
+    assert.equal(id('source').value, restore ? 'Read this sentence.' : 'Next');
+    assert.equal(id('translation').textContent, restore ? 'whole' : '');
+  }
+});
+
+test('Back restores the failed sentence and its retry after a word lookup', async () => {
+  const { source, event, fail, id, calls, retry } = await setup();
+  source();
+  fail('translationUnavailable');
+  id('source-view').firstElementChild.click();
+  event('retranslating', 2);
+  id('btn-back').click();
+  assert.equal(id('error').hidden, false);
+  assert.equal(id('error').textContent, messages.translationUnavailable[0]);
+  await retry.click();
+  assert.deepEqual(calls[1], { text: 'Read this sentence.', mode: 'translate', context: null });
+});
+
+test('a failed new capture or clipboard read cannot retry a previous source', async () => {
+  let captures = 0;
+  const { source, event, fail, id, retry, keydown, calls } = await setup('en', { capture_now: () => { captures++; } });
+  source();
+  id('btn-edit').click();
+  fail('剪贴板里没有文字', 2);
+  assert.equal(id('source').value, '');
+  assert.equal(id('source-box').hidden, true);
+  assert.equal(id('chip').hidden, true);
+  assert.equal(id('btn-back').hidden, true);
+  assert.equal(id('btn-err-capture').hidden, true);
+  fail('尚未获得「屏幕录制」权限', 3);
+  assert.equal(id('error-perm-actions').hidden, false);
+  assert.equal(retry.hidden, true);
+  event('recognizing', 4);
+  fail('没有识别到文字。', 4);
+  assert.equal(id('btn-err-capture').hidden, false);
+  id('btn-err-capture').click();
+  assert.equal(captures, 1);
+  keydown('Enter', { metaKey: true });
+  retry.click();
+  assert.equal(calls.length, 0);
+  source('Next', 'translate', 5);
+  assert.equal(id('source-box').hidden, false);
+  assert.equal(id('source').hidden, true);
+  assert.equal(id('error-actions').hidden, true);
+  assert.equal(id('error-perm-actions').hidden, true);
+});
+
+test('recovery failures keep the original alert and allow a second attempt in every locale', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const reject = () => { throw new Error('internal detail'); };
+    const { source, id, fail, retry, calls } = await setup(lang, {
+      open_screen_permission_settings: reject, reveal_app_in_finder: reject, capture_now: reject,
+    });
+    fail('没有识别到文字。');
+    for (const [button, key] of [
+      ['btn-err-open-perm', 'openSettingsFailed'], ['btn-err-reveal-app', 'revealFailed'],
+      ['btn-err-capture', 'captureStartFailed'],
+    ]) {
+      await id(button).click();
+      assert.equal(id('status').textContent, messages[key][i]);
+      assert.equal(id('error').textContent, messages.noText[i]);
+      assert.equal(id(button).disabled, false);
+    }
+    fail('剪贴板里没有文字', 2);
+    assert.equal(id('error').textContent, messages.clipboardEmpty[i] + ' ' + messages.clipboardHint[i]);
+    source('Unknown', 'dict', 3);
+    fail('dictionaryMiss', 3);
+    assert.equal(retry.hidden, true);
+    id('btn-err-edit').click();
+    id('source').value = 'Revised';
+    id('btn-edit').click();
+    assert.equal(retry.hidden, false);
+    await retry.click();
+    assert.deepEqual(calls, [{ text: 'Revised', mode: 'dict', context: null }]);
+  }
+});
+
+test('a failed settings action is single-flight and cannot overwrite a newer result', async () => {
+  let attempts = 0, reject, resolve;
+  const { id, source, fail, event } = await setup('en', {
+    get_config() {
+      if (attempts++ === 0) return { ui_lang: 'en' };
+      return new Promise((done, fail) => { resolve = done; reject = fail; });
+    },
+  });
+  source();
+  fail('接口返回 401');
+  const button = id('btn-err-settings');
+  const first = button.click();
+  button.click();
+  assert.equal(attempts, 2);
+  reject(new Error('internal detail'));
+  await first;
+  assert.equal(id('status').textContent, messages.settingsUnavailable[0]);
+  for (const next of [2, 3]) {
+    const opening = button.click();
+    source('Next', 'translate', next);
+    event('done', next, { cached: true });
+    if (next === 2) reject(new Error('late'));
+    else resolve({ ui_lang: 'en' });
+    await opening;
+    assert.equal(id('view-settings').hidden, true);
+    assert.equal(id('status').textContent, 'OCR 15 ms · ' + messages.cached[0]);
+    assert.equal(button.disabled, false);
+    fail('接口返回 401', next);
+  }
+});

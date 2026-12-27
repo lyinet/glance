@@ -151,7 +151,7 @@ button.icon.round svg { width: 15px; height: 15px; }
 .skeleton { display: grid; gap: 12px; padding: 14px 0 16px; }
 .skeleton i { display: block; height: 16px; border-radius: 8px; background: linear-gradient(90deg, var(--line) 0%, var(--chip-2) 50%, var(--line) 100%); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
 @keyframes shimmer { to { background-position: -200% 0; } }
-.error { margin-top: 10px; padding: 12px 14px; border-radius: 14px; background: rgba(210,54,27,.10); color: var(--danger); font-size: 13px; user-select: text; white-space: pre-wrap; }
+.error { margin-top: 10px; padding: 12px 14px; border-radius: 14px; background: rgba(210,54,27,.10); color: var(--danger); font-size: 13px; line-height: 1.5; user-select: text; white-space: pre-wrap; overflow-wrap: anywhere; }
 .error-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 
 .source { margin-top: 12px; }

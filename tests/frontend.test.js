@@ -768,7 +768,9 @@ test('权限缺失 UI 行为接线：引导卡、顶部横幅、错误动作与 
   assert.match(js, /needsSetup \|\| screenPerm === false/);
   assert.match(js, /renderEmpty\(\);[\s\S]*?async function refreshPermission/);
   assert.match(js, /settings-perm-banner.*p\.ok !== false/);
-  assert.match(js, /error-perm-actions.*屏幕录制/);
+  const { errorInfo } = require('../ui/lib/i18n.js');
+  assert.equal(errorInfo('尚未获得「屏幕录制」权限').action, 'permission');
+  assert.equal(errorInfo('接口错误: 屏幕录制').action, undefined);
   assert.match(js, /invoke\('reveal_app_in_finder'\)/);
   assert.match(js, /scrollTop = 0/);
   assert.match(js, /focus\(\{ preventScroll: true \}\)/);

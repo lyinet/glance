@@ -82,6 +82,12 @@
       </div>
       <div id="translation" role="region" aria-busy="false" class="translation" tabindex="0" aria-live="polite" aria-label="Translation" data-i18n-aria-label="translationResult"></div>
       <div id="error" class="error" role="alert" hidden></div>
+      <div id="error-actions" class="error-actions" hidden>
+        <button id="btn-err-settings" class="ghost" hidden data-i18n="goSettings">Open Settings</button>
+        <button id="btn-err-edit" class="ghost primary" hidden data-i18n="editSource">Edit source</button>
+        <button id="btn-err-capture" class="ghost primary" hidden data-i18n="captureTip">Capture again ⌘R</button>
+        <button id="btn-err-retry" class="ghost primary" hidden aria-keyshortcuts="Meta+Enter" aria-describedby="error" data-i18n="retryRequest">Retry ⌘↩</button>
+      </div>
       <div id="error-perm-actions" class="error-actions" hidden>
         <button id="btn-err-open-perm" class="ghost primary" data-i18n="systemSettings">Open System Settings</button>
         <button id="btn-err-reveal-app" class="ghost" data-i18n="revealApp">Show Glance.app</button>

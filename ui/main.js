@@ -16,6 +16,8 @@ const {
 const el = {
   empty: $('#empty'), result: $('#result'), skeleton: $('#skeleton'),
   tr: $('#translation'), err: $('#error'), src: $('#source'), srcView: $('#source-view'), srcApp: $('#src-app'),
+  sourceBox: $('#source-box'), errorActions: $('#error-actions'), permissionActions: $('#error-perm-actions'),
+  retry: $('#btn-err-retry'), fixSettings: $('#btn-err-settings'), editSource: $('#btn-err-edit'), recapture: $('#btn-err-capture'),
   srcLanguage: $('#src-language'),
   chip: $('#chip'), status: $('#status'), copy: $('#btn-copy'), explain: $('#btn-explain'), pin: $('#btn-pin'),
   mode: $('#btn-mode'), edit: $('#btn-edit'), retr: $('#btn-retranslate'), back: $('#btn-back'),
@@ -33,6 +35,7 @@ const el = {
 };
 
 let current = 0;          // 当前请求编号
+let activeRequest = null; // Only the displayed translation owns a retry, including its word context.
 let restoredResult = false; // 返回整句或打开历史后，不接收已离开的请求的尾帧
 let mode = 'translate';   // translate | dict | explain
 let ocrMs = 0;
@@ -250,6 +253,8 @@ function setMode(m) {
 }
 
 function resetResult({ keepHits = false, restored = false } = {}) {
+  activeRequest = null;
+  lastError = '';
   restoredResult = restored;
   if (!restored) {
     el.result.scrollTop = 0;
@@ -259,7 +264,10 @@ function resetResult({ keepHits = false, restored = false } = {}) {
   el.result.hidden = false;
   el.skeleton.hidden = restored;
   el.err.hidden = true;
-  $('#error-perm-actions').hidden = true;
+  el.err.textContent = '';
+  el.errorActions.hidden = el.permissionActions.hidden = true;
+  el.retry.hidden = true;
+  el.sourceBox.hidden = false;
   el.collected.hidden = true;
   if (!keepHits) el.hits.hidden = true;
   el.tr.setAttribute('aria-busy', String(!restored));
@@ -286,6 +294,20 @@ function flushFrame() {
   if (el.skeleton.hidden) flush();
 }
 
+function renderError() {
+  const { text, action } = i18n.errorInfo(lastError);
+  el.err.textContent = action === 'clipboard' ? text + ' ' + msg('clipboardHint') : text;
+  el.permissionActions.hidden = action !== 'permission' && action !== 'noText';
+  el.recapture.hidden = action !== 'capture' && action !== 'noText';
+  el.fixSettings.hidden = action !== 'settings';
+  const hasSource = activeRequest && el.src.hidden;
+  const canSubmit = hasSource && sourceText.trim().length > 0;
+  const corrected = action === 'edit' && canSubmit && sourceText !== activeRequest.text;
+  el.editSource.hidden = !hasSource || action !== 'edit' || corrected;
+  el.retry.hidden = !canSubmit || !(action == null || action === 'settings' || corrected);
+  el.errorActions.hidden = el.retry.hidden && el.editSource.hidden && el.fixSettings.hidden && el.recapture.hidden;
+}
+
 function showError(error) {
   lastError = String(error);
   pending = '';
@@ -296,9 +318,22 @@ function showError(error) {
   el.skeleton.hidden = true;
   el.tr.classList.remove('streaming');
   el.err.hidden = false;
-  el.err.textContent = errorText(lastError);
-  $('#error-perm-actions').hidden = !lastError.includes('屏幕录制');
+  if (el.src.hidden) el.result.scrollTop = 0;
+  el.sourceBox.hidden = !activeRequest;
+  renderError();
   setStatus(() => '');
+}
+
+// Clipboard and capture can fail before a source event. Never offer an
+// earlier sentence (or an open editor) as the input for that failure.
+function beginInput(id) {
+  current = id;
+  backState = null;
+  el.back.hidden = el.chip.hidden = true;
+  el.src.hidden = el.retr.hidden = true;
+  el.srcView.hidden = false;
+  el.edit.textContent = msg('edit');
+  resetResult();
 }
 
 let lastHits = null;
@@ -327,23 +362,24 @@ function renderHits(hits) {
 }
 
 listen('glance', ({ payload: e }) => {
-  if (e.id < current || (restoredResult && e.id === current)) return;
+  // Between clicking Retry and the new ID arriving, the old stream may
+  // still have queued events. A restored card also rejects its old stream.
+  if (e.id < current || (e.id === current && (restoredResult || activeRequest?.id === null))) return;
   switch (e.kind) {
     case 'retranslating':
-      current = e.id;
+      // Back can win the race with the first event of a word lookup.
+      if (restoredResult) current = e.id;
+      else if (activeRequest?.id === null) activeRequest.id = current = e.id;
       break;
     case 'recognizing':
-      current = e.id; backState = null; el.back.hidden = true;
       showView('main');
-      resetResult();
+      beginInput(e.id);
       setSource('', '');
       setStatus(() => msg('recognizing'));
       break;
     case 'source':
-      current = e.id;
       showView('main');
-      backState = null; el.back.hidden = true;
-      resetResult();
+      beginInput(e.id);
       ocrMs = e.ocrMs ?? 0;
       setSource(e.text, e.app, e.ocrMs != null, e.ocrMs != null ? e.detectedLanguage : null);
       setMode(e.mode);
@@ -359,6 +395,7 @@ listen('glance', ({ payload: e }) => {
         });
         break;
       }
+      activeRequest = { id: e.id, text: e.text, mode, context: null };
       setStatus(() => joinStatus(ocrLabel(), busyLabel(mode)));
       break;
     case 'hits':
@@ -400,9 +437,11 @@ listen('glance', ({ payload: e }) => {
         : e.cached ? msg('cached') : modeLabel(mode) + ' ' + e.ms + ' ms'), e.fromDictionary);
       break;
     case 'error':
-      current = e.id;
       showView('main');
-      if (el.result.hidden) resetResult();
+      if (e.id !== current || el.result.hidden) {
+        beginInput(e.id);
+        setSource('', '');
+      }
       showError(e.message);
       break;
   }
@@ -419,15 +458,33 @@ async function request(text, forceMode, context) {
   ocrMs = 0;
   if (forceMode) setMode(forceMode);
   setStatus(() => busyLabel(forceMode || mode));
-  const id = await invoke('retranslate', { text, mode: forceMode ?? mode, context: context ?? null });
-  current = Math.max(current, id);
+  const args = { text, mode, context: context ?? null };
+  const attempt = { ...args, id: null };
+  activeRequest = attempt;
+  try {
+    const id = await invoke('retranslate', args);
+    // Local hits and even errors can precede the command response.
+    if (activeRequest === attempt && attempt.id === null && id > current) attempt.id = current = id;
+  } catch {
+    if (activeRequest === attempt && attempt.id === null) showError('requestFailed');
+  }
 }
 
 const retranslate = (forceMode) => {
   const text = (el.src.hidden ? sourceText : el.src.value).trim();
   if (!el.src.hidden) setSource(text);
-  return request(text, forceMode);
+  const context = activeRequest?.mode === 'dict' && !forceMode && activeRequest.text === text
+    ? activeRequest.context : null;
+  return request(text, forceMode, context);
 };
+
+function retryRequest() {
+  if (curView !== 'main' || el.err.hidden || el.retry.hidden || !activeRequest) return;
+  const { text, mode, context } = activeRequest;
+  const result = sourceText === text ? request(text, mode, context) : retranslate();
+  el.tr.focus({ preventScroll: true });
+  return result;
+}
 
 function snapshot() {
   const active = document.activeElement;
@@ -435,6 +492,7 @@ function snapshot() {
     wordIndex: active?.wordIndex, hitIndex: active?.hitIndex,
     fromExplain: active === el.explain,
     text: sourceText, app: sourceApp, language: sourceLanguage, mode,
+    failure: el.err.hidden ? null : { message: lastError, request: activeRequest },
     tr: el.tr.textContent + pending, hits: el.hits.hidden ? null : lastHits,
     top: el.result.scrollTop, sourceTop: el.srcView.scrollTop,
   };
@@ -461,7 +519,10 @@ function restoreResult(b, status) {
   if (b.hits) renderHits(b.hits);
   el.copy.disabled = !b.tr.trim();
   el.explain.disabled = b.mode === 'explain' || !b.text.trim();
-  setStatus(status);
+  if (b.failure) {
+    activeRequest = b.failure.request;
+    showError(b.failure.message);
+  } else setStatus(status);
   let target = el.tr;
   if (b.wordIndex != null) target = el.srcView.children[b.wordIndex] ?? el.tr;
   else if (b.hitIndex != null) target = el.hits.firstElementChild?.children[b.hitIndex] ?? el.tr;
@@ -499,6 +560,7 @@ function toggleEdit(on = el.src.hidden) {
     setSource(el.src.value, undefined, false, el.src.value === sourceText ? sourceLanguage : null);
     el.edit.focus();
   }
+  if (!el.err.hidden) renderError();
 }
 
 // ---------- 朗读：macOS 原生 speechSynthesis ----------
@@ -615,6 +677,8 @@ $('#btn-lens').onclick = () => invoke('lens_toggle');
 $('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('main'));
 el.pin.onclick = () => updatePin(true);
 $('#btn-settings').onclick = () => (el.settings.hidden ? openSettings() : showView('main'));
+el.retry.onclick = retryRequest;
+el.editSource.onclick = () => toggleEdit(true);
 el.copy.onclick = () => copyText(el.tr.textContent.trim(), el.copy);
 el.explain.onclick = () => {
   if (!backState) backState = snapshot();
@@ -711,8 +775,12 @@ document.addEventListener('keydown', (e) => {
     navigateLibrary(e, active);
     return;
   }
-  if (meta && e.key === 'Enter' && document.activeElement === el.src) {
-    e.preventDefault(); toggleEdit(false); retranslate(); return;
+  if (meta && e.key === 'Enter' && curView === 'main' && (active === el.src || !el.retry.hidden)) {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (active === el.src) { toggleEdit(false); retranslate(); }
+    else retryRequest();
+    return;
   }
   if (!meta) return;
   // ⌘1 翻译结果 / ⌘2 遇见本 / ⌘3 回响复习 / ⌘4 历史记录
@@ -812,11 +880,27 @@ async function refreshPermission() {
 const openPermSettings = () => invoke('open_screen_permission_settings');
 $('#onb-perm-open').onclick = () => openPermSettings().catch(() => {});
 $('#btn-top-open-perm').onclick = () => openPermSettings().catch(() => {});
-$('#btn-err-open-perm').onclick = () => openPermSettings().catch(() => {});
-const revealApp = () => invoke('reveal_app_in_finder').catch(() => {});
-for (const b of [$('#onb-perm-reveal'), $('#btn-top-reveal-app'), $('#btn-reveal-app'), $('#btn-err-reveal-app')]) {
-  b.onclick = revealApp;
+const revealApp = () => invoke('reveal_app_in_finder');
+for (const b of [$('#onb-perm-reveal'), $('#btn-top-reveal-app'), $('#btn-reveal-app')]) {
+  b.onclick = () => revealApp().catch(() => {});
 }
+// Keep the original failure and its actions available if recovery itself fails.
+function recoveryButton(button, run, failure) {
+  button.onclick = async () => {
+    if (button.disabled || el.err.hidden || curView !== 'main') return;
+    const id = current;
+    button.disabled = true;
+    setStatus(() => '');
+    try { await run(); }
+    catch {
+      if (current === id && !el.err.hidden) setStatus(failure);
+    } finally { button.disabled = false; }
+  };
+}
+recoveryButton(el.fixSettings, () => openSettings({ errorId: current }), () => msg('settingsUnavailable'));
+recoveryButton(el.recapture, () => invoke('capture_now'), () => msg('captureStartFailed'));
+recoveryButton($('#btn-err-open-perm'), openPermSettings, () => msg('openSettingsFailed'));
+recoveryButton($('#btn-err-reveal-app'), revealApp, () => msg('revealFailed'));
 $('#btn-open-perm').onclick = async () => {
   try { await openPermSettings(); say(msg('permOpened'), 'ok'); }
   catch (err) { say(errorText(err), 'err'); }
@@ -1859,7 +1943,7 @@ function applyLanguage(code) {
   syncSpeakBtn();
   if (!el.chip.hidden) setMode(mode);
   if (!el.src.hidden) el.edit.textContent = msg('done');
-  if (!el.err.hidden) el.err.textContent = errorText(lastError);
+  if (!el.err.hidden) renderError();
   if (!el.hits.hidden && lastHits) renderHits(lastHits);
   if (!el.collected.hidden) renderCollected();
   renderStatus();
@@ -1983,9 +2067,10 @@ document.querySelectorAll('.preset').forEach((b) => {
   };
 });
 
-async function openSettings() {
-  resetTransfer();
+async function openSettings({ errorId } = {}) {
   const cfg = await invoke('get_config');
+  if (errorId != null && (current !== errorId || el.err.hidden || curView !== 'main')) return;
+  resetTransfer();
   syncProfilesFromConfig(cfg);
   renderHotkeys(cfg);
   applyConfigToForm(cfg);

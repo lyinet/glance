@@ -162,6 +162,10 @@ Press **⌘P** again to unpin. To keep the window open behind other apps, turn o
 
 Run `./scripts/bench-window.sh` offline with a local Cargo cache of `parking_lot 0.12.5` and its dependencies. It compares the blur decision in four states and reports p50 / p95 of batch averages in nanoseconds, excluding native window operations, IPC and drawing.
 
+### If translation fails
+
+When Retry appears in the main window, click it or press <kbd>⌘↩</kbd> to try again with your current settings. Unchanged text keeps the original lookup context or explanation mode. In the editor, the same shortcut submits your changes. Use Open Settings for configuration errors and split long text into smaller sections. If capture or clipboard access fails, follow the prompt to get new text. Glance won’t resend your previous source.
+
 ## Shortcuts
 
 In **Settings → Shortcuts**, customize the global shortcuts for screen capture, clipboard translation and Subtitle Lens. Click **Record** and press a combination, or press Esc to cancel. You can also type `Alt+K`, `Cmd+Shift+9` or `F6`. **Clear** disables one action. **Restore defaults** fills in ⌘⇧1, ⌘⇧2 and ⌘⇧3. Click **Save** to apply changes on this Mac.
@@ -177,7 +181,7 @@ Glance flags duplicate assignments and conflicts with its window shortcuts as yo
 | Main / Lexicon / Echo / History views | <kbd>⌘1</kbd> / <kbd>⌘2</kbd> / <kbd>⌘3</kbd> / <kbd>⌘4</kbd> |
 | Settings / Lexicon / Explain / Speak source | <kbd>⌘,</kbd> / <kbd>⌘B</kbd> / <kbd>⌘E</kbd> / <kbd>⌘S</kbd> |
 | Recapture / pin / copy translation | <kbd>⌘R</kbd> / <kbd>⌘P</kbd> / <kbd>⌘C</kbd> |
-| Retranslate edited source | <kbd>⌘↩</kbd> |
+| Submit an edit or retry when Retry is visible | <kbd>⌘↩</kbd> |
 | Search in Lexicon | <kbd>⌘F</kbd> |
 | Echo reveal / navigate / grade | <kbd>Space</kbd> / <kbd>←→</kbd> / <kbd>1–4</kbd> |
 | Look up a source word | <kbd>Tab</kbd> into the text, <kbd>← →</kbd> to choose a word, <kbd>Enter</kbd> or Space to look it up, <kbd>Esc</kbd> to return to that word |
@@ -239,6 +243,8 @@ Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers us
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
+
+Run `./scripts/bench-retry.sh` with Bash, Git, Node.js and local revision `98f48ff0aca1` to measure error display and manual retry offline. It rotates through all three languages with 21 warmup pairs and 101 timed pairs per sample size (8 and 512 words). It compares Edit → Translate again with Retry and reports p50 / p95 in microseconds. Synthetic text and a simulated DOM exclude user delays, painting, native communication and network time.
 
 Run `node --single-threaded --test --test-isolation=none --test-concurrency=1 tests/i18n.test.js` to audit English defaults, Simplified and Traditional Chinese, placeholders and accessible labels in the main window, Subtitle Lens and area selector. English is the first-launch default. A saved choice takes precedence. Run `./scripts/bench-i18n.sh` with Bash, Git, Node.js and local revision `5da9674e106f` to compare plain messages, interpolation and language changes across the three pages offline. The simulated DOM excludes native rendering.
 

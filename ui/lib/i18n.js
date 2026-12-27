@@ -45,51 +45,79 @@
   }
 
   const errorPrefixes = [
-    ['截图失败：', 'captureFailed'], ['读取剪贴板失败：', 'clipboardFailed'],
-    ['Vision 识别失败: ', 'visionFailed'], ['接口错误: ', 'providerError'],
+    ['截图失败：', 'captureFailed', 'capture'], ['读取剪贴板失败：', 'clipboardFailed', 'clipboard'],
+    ['Vision 识别失败: ', 'visionFailed', 'capture'], ['接口错误: ', 'providerError'],
   ];
 
-  // Legacy commands return text. Only classify known application errors, never
-  // translate a success payload, OCR text, a wordbook entry or a provider reply.
-  function errorText(error) {
+  const profileErrors = new Set(['missingProfile', 'missingUrl', 'urlSpace', 'invalidUrl', 'urlControl', 'host', 'protocol']);
+  const legacyErrors = new Map([...profileErrors, 'clipboardEmpty', 'keepProfile', 'missingRecord',
+    'missingHome', 'missingWordEntry', 'emptyWord', 'longWord', 'invalidBackup', 'canceled']
+    .map(key => [messages[key][1], key]));
+  const httpErrors = {
+    400: 'badRequest', 401: 'authError', 403: 'authError', 404: 'notFound',
+    408: 'timeout', 429: 'rateLimit',
+  };
+
+  // Match native identifiers and headings before localization. Provider details
+  // are plain text and must never select a permission or settings action.
+  function errorInfo(error) {
     const text = String(error);
-    if (text === 'dictionaryMiss') return msg('dictionaryMiss');
-    if (text === 'dictionaryMissing') return msg('dictionaryMissing');
-    if (text === 'dictionaryInvalid') return msg('dictionaryInvalid');
-    if (text === 'translationUnavailable') return msg('translationUnavailable');
-    if (text === 'translationIncomplete') return msg('translationIncomplete');
+    switch (text) {
+      case 'dictionaryMiss': return { text: msg('dictionaryMiss'), action: 'edit' };
+      case 'dictionaryMissing': return { text: msg('dictionaryMissing'), action: 'settings' };
+      case 'dictionaryInvalid': return { text: msg('dictionaryInvalid'), action: 'settings' };
+      case 'translationUnavailable': return { text: msg('translationUnavailable') };
+      case 'translationIncomplete': return { text: msg('translationIncomplete') };
+      case 'requestFailed': return { text: msg('requestFailed') };
+      case '文本超过 50,000 字上限，请分段翻译': return { text: msg('sourceTooLong'), action: 'edit' };
+      case '接口地址不是合法的 URL': return { text: msg('invalidUrl'), action: 'settings' };
+    }
+    const key = legacyErrors.get(text);
+    if (key) {
+      if (profileErrors.has(key)) return { text: msg(key), action: 'settings' };
+      if (key === 'clipboardEmpty') return { text: msg(key), action: 'clipboard' };
+      return { text: msg(key), action: key === 'canceled' ? 'cancel' : undefined };
+    }
+    if (text.startsWith('尚未获得「屏幕录制」权限')) return { text: msg('permissionHelp'), action: 'permission' };
+    if (text.startsWith('没有识别到文字')) return { text: msg('noText'), action: 'noText' };
+    for (const [prefix, id, action] of errorPrefixes) {
+      if (text.startsWith(prefix)) return { text: msg(id, { error: text.slice(prefix.length) }), action };
+    }
+    if (text.startsWith('明文 HTTP 会暴露')) return { text: msg('remoteHttp'), action: 'settings' };
+    if (text.startsWith('还没有设置 API Key')) return { text: msg('checkProfile'), action: 'settings' };
+    const status = text.match(/^(?:请求被拒绝|API Key 无效或权限不足|接口地址或模型不存在|服务端处理超时|请求太频繁或额度不足|服务端错误)（(\d{3})）/)
+      || text.match(/^接口返回 (\d{3})(?=$|：| )/);
+    if (status) {
+      const code = status[1];
+      return {
+        text: locales[column] === 'zh-CN' ? text : msg(httpErrors[code] || 'serviceError', { status: code }),
+        action: ['400', '401', '403', '404'].includes(code) ? 'settings' : undefined,
+      };
+    }
+    // Preserve native Simplified Chinese details on older commands.
+    if (text.startsWith('TLS/证书')) return settingsIssue(text, msg('tlsError'));
+    if (/^接口地址.*(凭|用户名)/.test(text)) return settingsIssue(text, msg('urlUser'));
+    if (/^非本机.*HTTP/.test(text)) return settingsIssue(text, msg('remoteHttp'));
+    if (/^(请先|未配置|尚未配置|没有配置|请在设置|请打开设置)/.test(text)) return settingsIssue(text, msg('checkProfile'));
+    if (/^(接口没有返回|接口返回了空)/.test(text)) return settingsIssue(text, msg('emptyReply'));
+    return { text: legacyErrorText(text) };
+  }
+
+  function settingsIssue(text, label) {
+    return { text: locales[column] === 'zh-CN' ? text : label, action: 'settings' };
+  }
+
+  function legacyErrorText(text) {
     if (text === 'missingHome') return msg('missingHome');
     if (text === 'historyExportFailed') return msg('historyExportFailed');
-    const exact = ['clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord',
-      'missingHome', 'missingWordEntry', 'emptyWord', 'longWord', 'invalidBackup', 'canceled',
-      'missingUrl', 'urlSpace', 'invalidUrl', 'urlControl', 'host', 'protocol'];
-    const key = exact.find((id) => messages[id][1] === text);
-    if (key) return msg(key);
-    if (text.startsWith('尚未获得「屏幕录制」权限')) return msg('permissionHelp');
     if (text === '这个词不在遇见本里') return msg('missingWordEntry');
-    if (text.startsWith('没有识别到文字')) return msg('noText');
     if (text.startsWith('还没看到字幕')) return msg('noSubtitles');
-    for (const [prefix, id] of errorPrefixes) {
-      if (text.startsWith(prefix)) return msg(id, { error: text.slice(prefix.length) });
-    }
-    if (text === '接口地址不是合法的 URL') return msg('invalidUrl');
-    if (text.startsWith('明文 HTTP 会暴露')) return msg('remoteHttp');
-    if (text.startsWith('还没有设置 API Key')) return msg('checkProfile');
     if (text === 'NSPasteboard 拒绝写入文本') return msg('copyFailed');
     if (text.startsWith('无效的回响评分 ')) return msg('invalidGrade');
     if (text.startsWith('无法打开系统设置（')) return msg('openSettingsFailed');
     if (['OCR 仅支持 macOS', '屏幕录制权限设置仅支持 macOS', 'Finder 定位仅支持 macOS',
       '剪贴板写入仅支持 macOS'].includes(text)) return msg('macOnly');
     if (locales[column] === 'zh-CN') return text;
-    // Only translate the application's HTTP headings. Keep the existing
-    // status-only display for localized errors and leave unknown replies alone.
-    const status = text.match(/^(?:请求被拒绝|API Key 无效或权限不足|接口地址或模型不存在|服务端处理超时|请求太频繁或额度不足|服务端错误)（(\d{3})）/)
-      || text.match(/^接口返回 (\d{3})(?=$|：| )/);
-    if (status) {
-      const code = status[1];
-      return msg(({ 400: 'badRequest', 401: 'authError', 403: 'authError', 404: 'notFound',
-        408: 'timeout', 429: 'rateLimit' })[code] || 'serviceError', { status: code });
-    }
     const shortcut = text.match(/^快捷键 (.+?) (注册失败|被重复设置)/);
     if (shortcut) return msg(shortcut[2] === '注册失败' ? 'shortcutFailed' : 'duplicateShortcut',
       { shortcut: shortcut[1] });
@@ -97,12 +125,7 @@
     if (badKey) return msg('invalidShortcut', { shortcut: badKey[1] });
     if (/^(连接超时|流式响应静默超时)/.test(text)) return msg('timeout');
     if (/^(无法连接到服务|网络请求失败)/.test(text)) return msg('offline');
-    if (text.startsWith('TLS/证书')) return msg('tlsError');
-    if (/^接口地址.*(凭|用户名)/.test(text)) return msg('urlUser');
-    if (/^非本机.*HTTP/.test(text)) return msg('remoteHttp');
     if (/^(备份|解析备份)/.test(text)) return msg('invalidData');
-    if (/^(请先|未配置|尚未配置|没有配置|请在设置|请打开设置)/.test(text)) return msg('checkProfile');
-    if (/^(接口没有返回|接口返回了空)/.test(text)) return msg('emptyReply');
     if (/^(接口响应超过|SSE 单行数据超过)/.test(text)) return msg('responseLimit');
     if (text.startsWith('HTTP 客户端初始化失败')) return msg('clientFailed');
     if (text.startsWith('报告数据不是有效的 PNG')) return msg('invalidImage');
@@ -110,7 +133,8 @@
     return text;
   }
 
-  const api = { locales, normalize, msg, apply, followLanguage, errorText, get locale() { return locales[column]; } };
+  const errorText = error => errorInfo(error).text;
+  const api = { locales, normalize, msg, apply, followLanguage, errorText, errorInfo, get locale() { return locales[column]; } };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GlanceI18n = api;
 })(globalThis);

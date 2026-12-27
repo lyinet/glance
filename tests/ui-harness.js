@@ -88,7 +88,7 @@ function element(a = {}, text = '') {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-async function start(page, state, overrides = {}, lensListenerReady, mainScript, browser = {}) {
+async function start(page, state, overrides = {}, lensListenerReady, scripts, browser = {}) {
   const html = read(page + '.html');
   const nodes = [...html.matchAll(/<([a-z]\w*)([^>]*)>([^<]*)/g)].map(([, tag, rest, content]) => {
     const node = element(attrs(rest), content.trim());
@@ -170,8 +170,9 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript,
     },
   });
   context.window = context;
+  if (typeof scripts === 'string') scripts = { 'main.js': scripts };
   for (const [, file] of html.matchAll(/<script src="([^"]+)"/g)) {
-    vm.runInContext(file === 'main.js' && mainScript != null ? mainScript : read(file), context, { filename: file });
+    vm.runInContext(scripts?.[file] ?? read(file), context, { filename: file });
   }
   document.dispatchEvent({ type: 'DOMContentLoaded' });
   await flush();
