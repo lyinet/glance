@@ -58,11 +58,17 @@ const ocrLabel = () => ocrMs ? msg('ocrTime', { time: ocrMs + ' ms' }) : null;
 
 // A language change can happen while the result is still on screen.
 let statusLabel = () => '';
+let statusFromDictionary = false;
 let lastError = '';
 let collectedCount = null;
-function setStatus(label) {
+function renderStatus() {
+  el.status.textContent = statusLabel();
+  el.status.title = statusFromDictionary ? 'dictionary.tsv' : [profileName, model].filter(Boolean).join(' · ');
+}
+function setStatus(label, fromDictionary = false) {
   statusLabel = label;
-  el.status.textContent = label();
+  statusFromDictionary = fromDictionary;
+  renderStatus();
 }
 function renderCollected() {
   el.collected.textContent = collectedCount == null
@@ -285,9 +291,9 @@ listen('glance', ({ payload: e }) => {
       if (e.cached) el.tr.classList.add('fade');
       el.copy.disabled = !el.tr.textContent.trim();
       el.explain.disabled = mode === 'explain' || !sourceText.trim();
-      setStatus(() => joinStatus(ocrLabel(), e.fromHistory ? msg('fromHistory')
-        : e.cached ? msg('cached') : modeLabel(mode) + ' ' + e.ms + ' ms'));
-      el.status.title = [profileName, model].filter(Boolean).join(' · ');
+      setStatus(() => joinStatus(ocrLabel(), e.fromDictionary ? msg('offlineDictionary')
+        : e.fromHistory ? msg('fromHistory')
+        : e.cached ? msg('cached') : modeLabel(mode) + ' ' + e.ms + ' ms'), e.fromDictionary);
       break;
     case 'error':
       current = e.id;
@@ -459,7 +465,6 @@ el.profileQuick.onchange = async () => {
     syncProfilesFromConfig(cfg);
     model = cfg.model;
     setStatus(() => msg('switched', { name: profileName }));
-    el.status.title = [profileName, model].filter(Boolean).join(' · ');
     // 一键重译：切换方案后当前原文立刻用新方案再翻一遍
     if (sourceText.trim()) retranslate();
   } catch (err) {
@@ -1447,7 +1452,6 @@ function applyLanguage(code) {
   if (i18n.locale === next) return;
   i18n.apply(next);
   profileName = profileLabel(activeProfile());
-  el.status.title = [profileName, model].filter(Boolean).join(' · ');
   renderPermission();
   setDue(dueCount);
   renderPin();
@@ -1457,9 +1461,10 @@ function applyLanguage(code) {
   if (!el.err.hidden) el.err.textContent = errorText(lastError);
   if (!el.hits.hidden && lastHits) renderHits(lastHits);
   if (!el.collected.hidden) renderCollected();
-  el.status.textContent = statusLabel();
+  renderStatus();
   $('#report-theme').textContent = msg(reportTheme === 'dark' ? 'light' : 'dark');
   if (lastDiagnostics) renderDiag(lastDiagnostics);
+  if (packStatus) renderDictionary();
   updateKeyHint();
 }
 
@@ -1569,8 +1574,45 @@ async function openSettings() {
   el.settings.scrollTop = 0;
   el.form.elements.base_url.focus({ preventScroll: true });
   refreshPermission();
+  refreshDictionary(false);
   invoke('get_diagnostics').then(renderDiag).catch(() => {});
 }
+
+let packStatus = null;
+let packRequest = 0;
+function renderDictionary() {
+  const status = $('#dictionary-status');
+  const { kind, count, line } = packStatus;
+  status.className = ['loading', 'ready', 'missing'].includes(kind) ? 'diag-stats' : 'diag-error';
+  switch (kind) {
+    case 'loading': status.textContent = msg('dictionaryLoading'); break;
+    case 'ready': status.textContent = msg('dictionaryReady', { count }); break;
+    case 'missing': status.textContent = msg('dictionaryMissing'); break;
+    case 'empty': status.textContent = msg('dictionaryEmpty'); break;
+    case 'tooLarge': status.textContent = msg('dictionaryTooLarge'); break;
+    case 'invalid': status.textContent = msg('dictionaryLine', { line }); break;
+    default: status.textContent = msg('dictionaryUnreadable');
+  }
+}
+
+async function refreshDictionary(reload) {
+  const request = ++packRequest;
+  const button = $('#btn-dictionary-reload');
+  button.disabled = true;
+  packStatus = { kind: 'loading' };
+  renderDictionary();
+  const result = await invoke('dictionary_status', { reload }).catch(() => null);
+  if (request !== packRequest) return;
+  packStatus = result || { kind: 'unreadable' };
+  renderDictionary();
+  button.disabled = false;
+}
+
+$('#btn-dictionary-reload').onclick = () => refreshDictionary(true);
+$('#btn-dictionary-folder').onclick = async () => {
+  try { await invoke('open_dictionary_dir'); }
+  catch { say(msg('dictionaryFolderError'), 'err'); }
+};
 
 let lastDiagnostics = null;
 function renderDiag(d) {
@@ -1616,6 +1658,7 @@ function readForm() {
     hotkey_clipboard: f.hotkey_clipboard.value.trim(),
     hotkey_lens: f.hotkey_lens.value.trim(),
     dictionary_mode: f.dictionary_mode.checked,
+    offline_dictionary_only: f.offline_dictionary_only.checked,
     auto_collect: f.auto_collect.checked,
     auto_copy: f.auto_copy.checked,
     hide_on_blur: f.hide_on_blur.checked,

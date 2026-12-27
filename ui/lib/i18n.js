@@ -47,6 +47,9 @@
   // translate a success payload, OCR text, a wordbook entry or a provider reply.
   function errorText(error) {
     const text = String(error);
+    if (text === 'dictionaryMiss') return msg('dictionaryMiss');
+    if (text === 'dictionaryMissing') return msg('dictionaryMissing');
+    if (text === 'dictionaryInvalid') return msg('dictionaryInvalid');
     if (text === 'translationUnavailable') return msg('translationUnavailable');
     if (text === 'translationIncomplete') return msg('translationIncomplete');
     if (text === 'missingHome') return msg('missingHome');

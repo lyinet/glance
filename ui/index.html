@@ -313,6 +313,17 @@
         <label><span data-i18n="lens">Subtitle Lens</span><input name="hotkey_lens" /></label>
       </div>
 
+      <h3 data-i18n="offlineDictionary">Offline dictionary</h3>
+      <div class="diag">
+        <div class="diag-stats" data-i18n="dictionaryHint">Put dictionary.tsv in the folder, then reload. Use tabs between target language, term and definition. Misses can contact your service unless you enable offline-only mode.</div>
+        <div id="dictionary-status" class="diag-stats" role="status"></div>
+        <div class="diag-actions">
+          <button type="button" id="btn-dictionary-folder" class="ghost" data-i18n="dictionaryFolder">Open dictionary folder</button>
+          <button type="button" id="btn-dictionary-reload" class="ghost" data-i18n="dictionaryReload">Reload pack</button>
+        </div>
+        <label class="check"><input type="checkbox" name="offline_dictionary_only" /> <span data-i18n="dictionaryOnly">Use only the offline pack in dictionary mode</span></label>
+      </div>
+
       <h3 data-i18n="behavior">Behavior</h3>
       <label class="check"><input type="checkbox" name="dictionary_mode" /> <span data-i18n="autoDict">Use dictionary mode for words and phrases</span></label>
       <label class="check"><input type="checkbox" name="launch_at_login" /> <span data-i18n="autoStart">Open at login</span></label>

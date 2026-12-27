@@ -334,3 +334,99 @@ test('validation protects unsaved language, and explicit OCR changes remain avai
   assert.deepEqual(state.ocr_languages, ['fr-FR']);
   assert.equal(state.target_lang, 'auto');
 });
+
+test('offline dictionary loads, reloads and reports a local hit in each locale', async () => {
+  for (const [i, lang] of i18n.locales.entries()) {
+    const calls = [];
+    let folder = 0;
+    const cfg = { ...config(), ui_lang: lang, offline_dictionary_only: false };
+    const main = await start('index', cfg, {
+      dictionary_status: ({ reload }) => {
+        calls.push(reload);
+        return reload ? { kind: 'ready', count: 420 } : { kind: 'missing' };
+      },
+      open_dictionary_dir: () => { folder++; },
+    });
+    assert.deepEqual(calls, []);
+    await main.emit('open-settings');
+    await flush();
+    const status = main.id('dictionary-status');
+    assert.equal(status.textContent, messages.dictionaryMissing[i]);
+    await main.id('btn-dictionary-folder').onclick();
+    assert.equal(folder, 1);
+    await main.id('btn-dictionary-reload').onclick();
+    assert.deepEqual(calls, [false, true]);
+    assert.equal(status.textContent, messages.dictionaryReady[i].replace('{count}', '420'));
+    const only = main.form.elements.offline_dictionary_only;
+    assert.equal(only.checked, false);
+    only.checked = true;
+    await main.save();
+    only.checked = false;
+    await main.emit('open-settings');
+    assert.equal(only.checked, true);
+    const emit = payload => main.emit('glance', payload);
+    emit({ kind: 'source', id: 2, text: 'sky', mode: 'dict' });
+    emit({ kind: 'delta', id: 2, text: 'sky\n<plain text>' });
+    emit({ kind: 'done', id: 2, fromDictionary: true, cached: false, ms: 0 });
+    assert.equal(main.id('status').textContent, messages.offlineDictionary[i]);
+    assert.equal(main.id('status').title, 'dictionary.tsv');
+    assert.equal(main.id('translation').textContent, 'sky\n<plain text>');
+    assert.equal(main.id('btn-copy').disabled, false);
+    for (const message of ['dictionaryMiss', 'dictionaryMissing', 'dictionaryInvalid']) {
+      emit({ kind: 'source', id: 3, text: 'unlisted', mode: 'dict' });
+      emit({ kind: 'error', id: 3, message });
+      assert.equal(main.id('error').textContent, messages[message][i]);
+      assert.notEqual(main.id('status').title, 'dictionary.tsv');
+      assert.equal(main.id('source').value, 'unlisted');
+      assert.equal(main.id('btn-copy').disabled, true);
+    }
+  }
+});
+
+test('relabel a dictionary hit without substituting the active service or changing its text', async () => {
+  const main = await start('index', config());
+  main.emit('glance', { kind: 'source', id: 1, text: 'sky', mode: 'dict', ocrMs: 17 });
+  main.emit('glance', { kind: 'delta', id: 1, text: 'sky\n天空' });
+  main.emit('glance', { kind: 'done', id: 1, fromDictionary: true });
+  assert.equal(main.id('status').textContent, 'OCR 17 ms · Offline dictionary');
+  await main.emit('open-settings');
+  main.id('ui-lang').value = 'zh-TW';
+  await main.save();
+  assert.equal(main.id('status').textContent, '辨識 17 ms · 離線詞典');
+  assert.equal(main.id('status').title, 'dictionary.tsv');
+  assert.equal(main.id('translation').textContent, 'sky\n天空');
+});
+
+test('pack status stays current across delayed replies, language changes and load failures', async () => {
+  let pending;
+  const responses = [
+    () => new Promise(resolve => { pending = resolve; }),
+    () => ({ kind: 'invalid', line: 22 }),
+    () => ({ kind: 'empty' }),
+    () => ({ kind: 'tooLarge' }),
+    () => { throw new Error('untranslated detail'); },
+  ];
+  const main = await start('index', config(), {
+    dictionary_status: () => responses.shift()(),
+    open_dictionary_dir: () => { throw new Error('untranslated detail'); },
+  });
+  await main.emit('open-settings');
+  const status = main.id('dictionary-status');
+  const button = main.id('btn-dictionary-reload');
+  assert.equal(button.disabled, true);
+  await main.emit('open-settings');
+  await flush();
+  pending({ kind: 'ready', count: 1 });
+  await flush();
+  assert.equal(status.textContent, messages.dictionaryLine[0].replace('{line}', '22'));
+  main.id('ui-lang').value = 'zh-TW';
+  await main.save();
+  assert.equal(status.textContent, messages.dictionaryLine[2].replace('{line}', '22'));
+  for (const key of ['dictionaryEmpty', 'dictionaryTooLarge', 'dictionaryUnreadable']) {
+    await button.onclick();
+    assert.equal(status.textContent, messages[key][2]);
+    assert.equal(button.disabled, false);
+  }
+  await main.id('btn-dictionary-folder').onclick();
+  assert.equal(main.id('settings-msg').textContent, messages.dictionaryFolderError[2]);
+});

@@ -56,6 +56,8 @@ pub struct Config {
     pub hotkey_clipboard: String,
     /// 短词自动切换为词典模式
     pub dictionary_mode: bool,
+    /// 仅限制词典模式，未命中时也不访问翻译服务。
+    pub offline_dictionary_only: bool,
     /// 翻译完成后自动复制译文
     pub auto_copy: bool,
     /// 失焦自动隐藏（未钉住时）
@@ -108,6 +110,7 @@ impl Default for Config {
             hotkey_capture: "CommandOrControl+Shift+1".into(),
             hotkey_clipboard: "CommandOrControl+Shift+2".into(),
             dictionary_mode: true,
+            offline_dictionary_only: false,
             auto_copy: false,
             hide_on_blur: true,
             extra_prompt: String::new(),
@@ -696,6 +699,20 @@ mod tests {
     }
 
     #[test]
+    fn offline_dictionary_preference_is_independent_of_auto_mode_and_language() {
+        let config = Config {
+            dictionary_mode: false,
+            offline_dictionary_only: true,
+            ..Config::default()
+        };
+        let saved = serde_json::to_vec(&config).unwrap();
+        let loaded: Config = serde_json::from_slice(&saved).unwrap();
+        assert!(loaded.offline_dictionary_only);
+        assert!(!loaded.dictionary_mode);
+        assert_eq!(loaded.ui_lang, "en");
+    }
+
+    #[test]
     fn legacy_config_without_language_fields_gets_defaults() {
         // v0.4/v0.5 的 config.json 没有 ocr_languages / target_lang 代码
         let legacy = r#"{
@@ -706,6 +723,7 @@ mod tests {
             "dictionary_mode": true
         }"#;
         let mut c: Config = serde_json::from_str(legacy).unwrap();
+        assert!(!c.offline_dictionary_only);
         assert_eq!(c.target_lang, "zh-CN");
         assert_eq!(c.ocr_languages, vec!["auto".to_string()]);
         assert_eq!(c.model, "gpt-4o-mini");

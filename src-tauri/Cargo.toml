@@ -23,7 +23,7 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"
 # macros 必须在主依赖里：生产代码用 tokio::select!（SSE 读取与取消轮询竞速），
 # 只靠 dev-dependencies 的特性合并会让 cargo check/build 直接编译失败
-tokio = { version = "1", features = ["macros", "process", "time", "fs"] }
+tokio = { version = "1", features = ["macros", "process", "time", "fs", "sync"] }
 parking_lot = "0.12"
 anyhow = "1"
 log = "0.4"

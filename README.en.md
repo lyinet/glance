@@ -129,6 +129,14 @@ Configuration lives in `~/Library/Application Support/Glance/`; `config.json` is
 
 ---
 
+### Offline dictionary packs
+
+In **Settings → Offline dictionary**, open the dictionary folder, copy in [dictionary.tsv](docs/dictionary.tsv) and select **Reload pack**. The folder is `~/Library/Application Support/Glance/dictionaries/`. Set the translation target to Simplified Chinese and look up `glance` in Dictionary mode. The result should say `n. 一瞥` with an **Offline dictionary** label. The pack loads on first use or when opening Settings. After replacing or removing it, reload or restart.
+
+Use one UTF-8 file without a header. Put the target code (`zh-CN`, `zh-TW`, `en`, `ja` or `ko`), term and plain-text definition on each line, separated by tabs. Empty lines and lines starting with `#` are ignored. Limits are 16 MiB, 200,000 entries, 128 bytes per term and 8,192 bytes per definition. ASCII case, repeated whitespace and straight or curly right apostrophes are matched alike. A malformed row or duplicate term within one target rejects the whole pack. A failed reload leaves no active pack.
+
+Dictionary mode checks the resolved target first, including when you click a word in context. The definition is fixed, independent of the sentence. A hit bypasses the service and translation history. Auto-copy and saving to the wordbook still apply. **On a miss or load error**, Glance can use cached translations, history and the selected service. To prevent that, enable **Use only the offline pack in dictionary mode** and save. This setting defaults to off. Sentence translation, explanations and subtitle translation can still use the service.
+
 ## Shortcuts
 
 <details>
@@ -188,17 +196,19 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 ./scripts/package-check.sh --bundle
 ```
 
-**Translations available offline**  The main window checks 512 in-memory entries, then local history. After a restart, it can still display a saved result without contacting the service when the source, mode, resolved language, profile, endpoint, model, temperature, style, instructions and context match. Hits leave history unchanged. Older and imported records remain readable but are excluded from automatic reuse. Subtitle Lens uses memory only and matches the preceding lines too.
+**Translations available offline**  For requests still eligible for translation, the main window checks 512 in-memory entries, then local history. After a restart, it can still display a saved result without contacting the service when the source, mode, resolved language, profile, endpoint, model, temperature, style, instructions and context match. Hits leave history unchanged. Older and imported records remain readable but are excluded from automatic reuse. Subtitle Lens uses memory only and matches the preceding lines too.
 
 Switching target languages keeps your pinned translations intact. Saving a new translation replaces only unpinned entries for the same source text and mode.
 
-A miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
+Outside dictionary-only mode, a cache miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
 
 Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers using 1,000 synthetic records in memory. It reports p50 and p95 of batch means in ns per lookup over 21 batches of 1,000 memory hits, history hits or misses each. Timing includes key generation and excludes disk, network, OCR and rendering.
 
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 The wordbook filters and sorts the full collection, then displays 40 entries per page. Use ↑ / ↓ to move across pages and Enter to open the editor and all examples. Reopen an entry after changing pages to resume unsaved edits while the wordbook stays open.
+
+Run `./scripts/bench-dictionary.sh` with Bash and `rustc`. It uses 1,000, 20,000 and 100,000 synthetic entries. After one warm-up, 21 loads measure file reads, validation and indexing in µs with warm filesystem caches. Exact hits, normalized hits and misses report ns per lookup over 101 batches of 128 after five warm-ups. The script checks results outside timing and reports p50/p95. It excludes IPC, rendering and network requests.
 
 Run `./scripts/bench-lexicon.sh [REV]` with Bash, Git and `rustc` for a short offline wordbook and Echo benchmark. It compares `6bb20c368392` by default with the working tree on 1,000, 5,000 and 20,000 synthetic entries. It times the full list in most-recently-seen order and the earliest 30 reviews with either many or only 10 entries due. Each case warms up for 5 pairs, alternates order for 101 measured pairs, checks every field and result order, and reports p50 / p95 in µs. Timings cover Rust in-memory queries only and exclude disk I/O, IPC and rendering.
 

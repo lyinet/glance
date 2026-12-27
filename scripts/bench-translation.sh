@@ -52,7 +52,11 @@ trap 'rm -f "$tmp"/{cache.rs,translation_request.rs,lookup.rs,bench.rs,tests,ben
 cp src-tauri/src/{cache,translation_request}.rs "$tmp/"
 cp scripts/bench-translation.rs "$tmp/bench.rs"
 {
-  sed -n '/^const CACHE_CAP:/p; /^impl AppState {/,/^}/p' src-tauri/src/main.rs
+  # Keep the standalone cache benchmark independent of Tauri and pack loading.
+  sed -n '/^const CACHE_CAP:/p' src-tauri/src/main.rs
+  echo 'impl AppState {'
+  sed -n '/^    fn cached_translation(/,/^    }/p; /^    fn invalidate_translations(/,/^    }/p' src-tauri/src/main.rs
+  echo '}'
   echo 'impl History {'
   sed -n '/^    pub fn cached(/,/^    }/p' src-tauri/src/history.rs
   echo '}'

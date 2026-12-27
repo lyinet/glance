@@ -9,6 +9,7 @@ mod capture;
 mod capture_bench;
 mod hotkey_bench;
 mod config;
+mod dictionary;
 mod ui_language;
 mod history;
 mod lens;
@@ -31,6 +32,7 @@ use config::Config;
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -60,6 +62,7 @@ pub struct AppState {
     capture_bench: Option<Mutex<capture_bench::Bench>>,
     hotkey_bench: Option<Mutex<hotkey_bench::Bench>>,
     pub cache: Mutex<Cache>,
+    dictionary: tokio::sync::Mutex<Option<Arc<dictionary::Loaded>>>,
     pub lexicon: Mutex<lexicon::Lexicon>,
     /// 最近一次截图时的前台应用（遇见本记录「在哪里遇见」）
     last_app: Mutex<String>,
@@ -84,7 +87,7 @@ enum UiEvent {
     },
     Delta { id: u64, text: String },
     Retranslating { id: u64 },
-    Done { id: u64, ms: u64, cached: bool, from_history: bool },
+    Done { id: u64, ms: u64, cached: bool, from_history: bool, from_dictionary: bool },
     Error { id: u64, message: String },
     /// 屏幕上出现了遇见本里的老朋友
     Hits { id: u64, hits: Vec<lexicon::Hit> },
@@ -161,7 +164,34 @@ fn focus_main(app: &AppHandle) {
     }
 }
 
+fn dictionary_dir() -> Result<std::path::PathBuf, dictionary::LoadError> {
+    std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map(|p| p.join("Library/Application Support/Glance/dictionaries"))
+        .ok_or(dictionary::LoadError::Unreadable)
+}
+
 impl AppState {
+    // Serialize the first read and explicit reloads. Cache missing/bad files too,
+    // so a normal lookup never polls disk. Readers retain an immutable snapshot.
+    async fn dictionary_pack(&self, reload: bool) -> Arc<dictionary::Loaded> {
+        let mut slot = self.dictionary.lock().await;
+        if !reload {
+            if let Some(loaded) = slot.as_ref() {
+                return Arc::clone(loaded);
+            }
+        }
+        let loaded = tauri::async_runtime::spawn_blocking(|| {
+            dictionary::Pack::load(&dictionary_dir()?.join("dictionary.tsv"))
+        })
+        .await
+        .unwrap_or(Err(dictionary::LoadError::Unreadable));
+        let loaded = Arc::new(loaded);
+        *slot = Some(Arc::clone(&loaded));
+        loaded
+    }
+
     /// The memory lock is released before taking the history lock. Promote a
     /// cold hit while history is locked so a concurrent clear also removes it.
     fn cached_translation(
@@ -255,25 +285,18 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         log::info!("翻译开始 mode={mode} 字符数={}", text.chars().count());
         // "auto" 时按原文文字体系解析出具体目标语言
         let target_lang = textproc::resolve_target_lang(&text, &cfg.target_lang);
-        let tmode = match mode {
-            "dict" => translate::Mode::Dictionary { context: context.clone() },
-            "explain" => translate::Mode::Explain,
-            _ => translate::Mode::Translate,
-        };
-        let key = tmode.cache_key(&cfg, target_lang, &text);
-
-        let finish = |full: &str, fresh: bool| {
+        let finish = |full: &str, provider_tag: Option<u64>| {
             if stale() {
                 return;
             }
-            // A cache read must not replace a pinned record or rewrite history.
+            // Only fresh provider results belong in the translation history.
             let app_name = state.last_app.lock().clone();
-            if fresh {
+            if let Some(tag) = provider_tag {
                 state.history.lock().push(history::Record {
                     source: text.clone(),
                     result: full.to_string(),
                     mode: mode.to_string(),
-                    cache_tag: Some(key.tag),
+                    cache_tag: Some(tag),
                     app: app_name.clone(),
                     ts: lexicon::now(),
                     ..Default::default()
@@ -292,6 +315,34 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             }
         };
 
+        if mode == "dict" {
+            let pack = state.dictionary_pack(false).await;
+            if stale() {
+                return;
+            }
+            match dictionary::resolve(&pack, target_lang, &text, cfg.offline_dictionary_only) {
+                Ok(Some(hit)) => {
+                    let ms = started.elapsed().as_millis() as u64;
+                    logging::record_translate_ms(ms);
+                    emit(&app, UiEvent::Delta { id, text: hit.to_owned() });
+                    emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: true });
+                    finish(hit, None);
+                    return;
+                }
+                Err(message) => {
+                    emit(&app, UiEvent::Error { id, message: message.into() });
+                    return;
+                }
+                Ok(None) => {}
+            }
+        }
+
+        let tmode = match mode {
+            "dict" => translate::Mode::Dictionary { context: context.clone() },
+            "explain" => translate::Mode::Explain,
+            _ => translate::Mode::Translate,
+        };
+        let key = tmode.cache_key(&cfg, target_lang, &text);
         // 在发送事件、写历史和访问剪贴板之前释放缓存锁。
         if let Some((hit, from_history)) = state.cached_translation(&key, &text, mode) {
             if stale() {
@@ -300,8 +351,8 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             log::info!("翻译命中缓存 mode={mode}");
             logging::record_translate_ms(0);
             emit(&app, UiEvent::Delta { id, text: hit.clone() });
-            emit(&app, UiEvent::Done { id, ms: 0, cached: true, from_history });
-            finish(&hit, false);
+            emit(&app, UiEvent::Done { id, ms: 0, cached: true, from_history, from_dictionary: false });
+            finish(&hit, None);
             return;
         }
 
@@ -326,8 +377,8 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                 logging::record_translate_ms(ms);
                 log::info!("翻译完成 mode={mode} 耗时={ms}ms");
                 state.cache.lock().put(key.memory, full.clone());
-                finish(&full, true);
-                emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false });
+                finish(&full, Some(key.tag));
+                emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: false });
             }
             Err(message) => {
                 log::warn!("翻译未完成 mode={mode}");
@@ -1109,6 +1160,41 @@ fn get_diagnostics() -> DiagnosticsSummary {
     }
 }
 
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum DictionaryStatus {
+    Ready { count: usize },
+    Missing,
+    Unreadable,
+    Empty,
+    TooLarge,
+    Invalid { line: usize },
+}
+
+#[tauri::command]
+async fn dictionary_status(state: State<'_, AppState>, reload: bool) -> Result<DictionaryStatus, ()> {
+    use dictionary::LoadError;
+    Ok(match state.dictionary_pack(reload).await.as_ref() {
+        Ok(pack) => DictionaryStatus::Ready { count: pack.count() },
+        Err(LoadError::Missing) => DictionaryStatus::Missing,
+        Err(LoadError::Unreadable) => DictionaryStatus::Unreadable,
+        Err(LoadError::Empty) => DictionaryStatus::Empty,
+        Err(LoadError::TooLarge) => DictionaryStatus::TooLarge,
+        Err(LoadError::Invalid(line)) => DictionaryStatus::Invalid { line: *line },
+    })
+}
+
+#[tauri::command]
+fn open_dictionary_dir() -> Result<(), ()> {
+    let dir = dictionary_dir().map_err(|_| ())?;
+    std::fs::create_dir_all(&dir).map_err(|_| ())?;
+    std::process::Command::new("/usr/bin/open")
+        .arg(dir)
+        .spawn()
+        .map(|_| ())
+        .map_err(|_| ())
+}
+
 /// 在 Finder 里打开日志目录（不存在就先建好）
 #[tauri::command]
 fn open_log_dir() -> Result<String, String> {
@@ -1255,6 +1341,7 @@ fn main() {
             hotkey_bench: (capture_mode.as_deref() == Some("hotkey"))
                 .then(|| Mutex::new(hotkey_bench::Bench::default())),
             cache: Mutex::new(Cache::new(CACHE_CAP)),
+            dictionary: tokio::sync::Mutex::new(None),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
             last_app: Mutex::new(String::new()),
             lens: lens::LensState::default(),
@@ -1318,6 +1405,8 @@ fn main() {
             save_report,
             get_diagnostics,
             open_log_dir,
+            open_dictionary_dir,
+            dictionary_status,
             copy_diagnostics
         ])
         .setup(move |app| {
