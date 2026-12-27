@@ -332,8 +332,27 @@
       <label class="check"><input type="checkbox" name="hide_on_blur" /> <span data-i18n="autoHide">Hide when I click elsewhere unless pinned</span></label>
       <label class="check"><input type="checkbox" name="allow_insecure_http" /> <span data-i18n="http">Allow remote HTTP (unsafe, exposes your API key)</span></label>
 
-      <label><span data-i18n="lensInterval">Subtitle sampling interval</span> <small data-i18n="lensIntervalHint">Milliseconds. Lower is faster, higher saves power.</small><input name="lens_interval_ms" type="number" min="250" max="5000" step="50" /></label>
+      <label><span data-i18n="lensInterval">Subtitle sampling interval</span> <small data-i18n="lensIntervalHint">Milliseconds. Lower is faster, higher saves power.</small><input name="lens_interval_ms" type="number" min="300" max="3000" step="1" /></label>
       <label><span data-i18n="historyLimit">History limit</span> <small data-i18n="historyHint">Keep the last 50–1000 entries, excluding pinned items</small><input name="history_limit" type="number" min="50" max="1000" step="10" /></label>
+
+      <h3 data-i18n="settingsSync">Sync settings</h3>
+      <div class="diag">
+        <div class="diag-stats" data-i18n="settingsScope">Move saved language, translation, dictionary, behavior and subtitle preferences between Macs with a JSON file. Service profiles, credentials, prompts, shortcuts, startup and history stay on this Mac.</div>
+        <div class="diag-actions">
+          <button type="button" id="settings-export" class="ghost" data-i18n="settingsExport">Export settings</button>
+          <button type="button" id="settings-import" class="ghost" data-i18n="settingsImport">Import settings…</button>
+          <input type="file" hidden id="settings-file" accept=".json,application/json" />
+        </div>
+        <div id="settings-transfer-msg" class="msg" role="status"></div>
+        <div id="settings-preview" tabindex="-1" hidden>
+          <div class="diag-stats" data-i18n="settingsReview">Review the changes below. Applying them saves these preferences immediately.</div>
+          <ul id="settings-changes"></ul>
+          <div class="diag-actions">
+            <button type="button" id="settings-apply" class="primary solid" data-i18n="settingsApply">Apply changes</button>
+            <button type="button" id="settings-discard" class="ghost" data-i18n="cancel">Cancel</button>
+          </div>
+        </div>
+      </div>
 
       <h3><span data-i18n="diagnostics">Diagnostics and logs</span> <small data-i18n="logHint">Redacted logs stay on this Mac</small></h3>
       <div class="diag">

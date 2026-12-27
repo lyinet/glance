@@ -2,7 +2,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const { msg, followLanguage, errorText } = window.GlanceI18n;
 const $ = (s) => document.querySelector(s);
-const { wordTokens, isKnownWord, clamp, parseNumber, normalizeLensFontSize, normalizeLensOpacity, nextLensOpacity } = window.GlanceHelpers;
+const { wordTokens, isKnownWord, clamp, normalizeLensFontSize, normalizeLensOpacity, nextLensOpacity } = window.GlanceHelpers;
 const tr = $('#tr'), src = $('#src'), live = $('#live'), liveText = $('#live-text'), hitsEl = $('#hits');
 
 let current = 0, paused = false, known = new Set();
@@ -26,7 +26,6 @@ followLanguage(renderLensLabels);
 let size = normalizeLensFontSize(localStorage.getItem('lens-size'));
 let showSrc = localStorage.getItem('lens-src') !== '0';
 let opacity = normalizeLensOpacity(localStorage.getItem('lens-op'));
-let intervalMs = 800;
 
 function applyPrefs() {
   document.documentElement.style.setProperty('--size', size + 'px');
@@ -37,29 +36,62 @@ function applyPrefs() {
 }
 applyPrefs();
 
-let saveT = 0;
-function persistPrefs() {
-  localStorage.setItem('lens-size', String(size));
-  localStorage.setItem('lens-src', showSrc ? '1' : '0');
-  localStorage.setItem('lens-op', String(opacity));
-  // 连续调整合并成一次写盘
-  clearTimeout(saveT);
-  saveT = setTimeout(() => invoke('lens_save_prefs', {
-    prefs: { font_size: size, show_src: showSrc, interval_ms: intervalMs, opacity },
-  }), 350);
-}
-
-invoke('lens_get_prefs').then((p) => {
-  if (!p) return;
+// Keep edits made during startup or an in-flight write, but discard edits
+// from before an explicit import. The Rust command checks the same snapshot.
+let savedPrefs = null, edits = {}, saveT = 0, writing = false;
+function displayPrefs() {
+  const p = { ...savedPrefs, ...edits };
   size = normalizeLensFontSize(p.font_size);
   showSrc = p.show_src !== false;
   opacity = normalizeLensOpacity(p.opacity);
-  intervalMs = clamp(parseNumber(p.interval_ms, 800), 300, 3000);
   applyPrefs();
   localStorage.setItem('lens-size', String(size));
   localStorage.setItem('lens-src', showSrc ? '1' : '0');
   localStorage.setItem('lens-op', String(opacity));
-}).catch(() => {});
+}
+
+async function savePrefs() {
+  saveT = 0;
+  if (!savedPrefs || writing || !Object.keys(edits).length) return;
+  const expected = savedPrefs;
+  const prefs = { ...expected, ...edits };
+  edits = {};
+  writing = true;
+  try {
+    const actual = await invoke('lens_save_prefs', { expected, prefs });
+    if (savedPrefs === expected) savedPrefs = actual;
+  } catch {
+    // Roll the UI back to the last saved values on a failed write.
+  } finally {
+    writing = false;
+    displayPrefs();
+    if (!saveT && Object.keys(edits).length) savePrefs();
+  }
+}
+
+function editPrefs(change) {
+  Object.assign(edits, change);
+  applyPrefs();
+  clearTimeout(saveT);
+  saveT = setTimeout(savePrefs, 350);
+}
+
+async function followPrefs() {
+  await listen('lens-prefs', ({ payload }) => {
+    clearTimeout(saveT);
+    saveT = 0;
+    edits = {};
+    savedPrefs = payload;
+    displayPrefs();
+  }).catch(() => {});
+  const initial = await invoke('lens_get_prefs');
+  if (initial && !savedPrefs) {
+    savedPrefs = initial;
+    displayPrefs();
+    if (!saveT) savePrefs();
+  }
+}
+followPrefs().catch(() => {});
 
 invoke('lexicon_words').then((w) => (known = new Set(w)));
 
@@ -152,9 +184,9 @@ $('#b-pause').onclick = () => {
   live.classList.toggle('paused', paused);
   renderLensLabels();
 };
-$('#b-src').onclick = () => { showSrc = !showSrc; applyPrefs(); persistPrefs(); };
-$('#b-op').onclick = () => { opacity = nextLensOpacity(opacity); applyPrefs(); persistPrefs(); };
-const setSize = (d) => { size = clamp(size + d, 14, 36); applyPrefs(); persistPrefs(); };
+$('#b-src').onclick = () => { showSrc = !showSrc; editPrefs({ show_src: showSrc }); };
+$('#b-op').onclick = () => { opacity = nextLensOpacity(opacity); editPrefs({ opacity }); };
+const setSize = (d) => { size = clamp(size + d, 14, 36); editPrefs({ font_size: size }); };
 $('#b-bigger').onclick = () => setSize(2);
 $('#b-smaller').onclick = () => setSize(-2);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') invoke('lens_stop'); });

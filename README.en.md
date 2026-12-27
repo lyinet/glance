@@ -143,6 +143,13 @@ Click **Listen** or press ⌘S to start. Press it again to stop. Glance splits t
 
 Replay starts from the beginning. The window keeps segment text and language choices for up to eight recent sources in memory. Sources longer than 8,192 UTF-16 code units are split on demand and skip the cache. Hiding the window clears the cache. Glance saves no audio.
 
+### Sync settings between Macs
+
+1. In **Settings → Sync settings**, choose **Export settings**. Glance writes the saved preferences to a new `Glance-settings-*.json` in Downloads with owner-only permissions (0600). Save pending edits first if you want to include them.
+2. Move the file to the other Mac yourself. Choose **Import settings…**, review the changes and select **Apply changes** to save immediately. Cancel leaves settings unchanged. If a preference changed during preview, open the file again.
+
+The file carries the interface language (English on first launch), translation target and style, ordered OCR languages, dictionary options, automatic word collection, copying, hiding and Subtitle Lens preferences. Open windows pick up the saved language and Lens appearance. Shortcuts, login, history limit, service profiles, credentials, prompts, HTTP policy, wordbook, history and offline packs stay local. Glance does not upload or poll for settings. Import accepts only version 1 Glance settings JSON up to 16 KiB. Wordbook backups use a separate format.
+
 ## Shortcuts
 
 <details>
@@ -213,6 +220,8 @@ Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers us
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 The wordbook filters and sorts the full collection, then displays 40 entries per page. Use ↑ / ↓ to move across pages and Enter to open the editor and all examples. Reopen an entry after changing pages to resume unsaved edits while the wordbook stays open.
+
+Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
 
 Run `./scripts/bench-tts.sh` with Bash and Node.js for a short offline speech queue benchmark. It compares an empty cache with replay for a short sentence, 64 multilingual sentences and 8,000 unpunctuated Chinese characters. Each case warms up for 10 pairs and alternates order for 101 timed pairs. It checks text, language, order and cache use, and reports p50 / p95 in µs for the first submission and the full queue. The mock engine excludes audible startup, playback and UI rendering.
 

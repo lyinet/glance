@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Run the actual settings codec, merge and atomic writer on synthetic data only.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [[ $# != 0 ]]; then
+  echo 'Usage / 用法 / 用法: ./scripts/bench-settings.sh' >&2
+  exit 2
+fi
+mkdir -p src-tauri/target
+tmp=$(mktemp -d "$PWD/src-tauri/target/settings.XXXXXXXX")
+trap 'rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,settings.rs,ui_language.rs,storage.rs,config.rs,sample.json}; rmdir "$tmp"' EXIT
+cp src-tauri/src/{settings,ui_language}.rs "$tmp/"
+cp scripts/bench-settings.rs "$tmp/main.rs"
+sed -n '1,/^pub const CURRENT_SCHEMA_VERSION:/p' src-tauri/src/storage.rs > "$tmp/storage.rs"
+# No endpoint, app config loading, logs or Keychain. Keep the actual normalization,
+# disk serialization and atomic writes. A live path or credential write is a test failure.
+src=src-tauri/src/config.rs
+{
+  sed -n '1,/^pub fn sanitize_custom_prompt(/p; /^pub fn sanitize_custom_prompt(/,/^}/ { /^pub fn/!p; }' "$src"
+  echo 'fn path() -> PathBuf { panic!("unexpected user path") }'
+  sed -n '/^fn deserialize_ui_lang/,/^}/p' "$src"
+  echo 'impl Config {'
+  sed -n '
+    /^    pub fn normalize(/,/^    }/p
+    /^    fn bootstrap_profiles(/,/^    }/p
+    /^    pub fn sync_active_profile(/,/^    }/p
+    /^    fn clamp_lens_prefs(/,/^    }/p
+    /^    pub fn lens_prefs(/,/^    }/p
+    /^    pub fn set_lens_prefs(/,/^    }/p
+    /^    pub fn save_preferences(/,/^    }/p
+    /^    fn save_inner(/,/^    }/p
+  ' "$src"
+  echo '}'
+} | sed -e 's/{Path, PathBuf}/PathBuf/' -e 's/anyhow::Result<()>/std::io::Result<()>/g' \
+  -e '/^        if update_keys {/,/^        }/c\
+        assert!(!update_keys);' > "$tmp/config.rs"
+cat > "$tmp/Cargo.toml" <<'TOML'
+[workspace]
+[package]
+name = "glance-settings-bench"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[[bin]]
+name = "bench-settings"
+path = "main.rs"
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+TOML
+args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-settings --manifest-path "$tmp/Cargo.toml")
+export TMPDIR="$tmp"
+cargo test "${args[@]}" -- settings::tests --test-threads=1
+cargo run "${args[@]}"

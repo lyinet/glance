@@ -17,6 +17,7 @@ mod lexicon;
 mod logging;
 mod ocr;
 mod platform;
+mod settings;
 mod storage;
 mod textproc;
 mod translate;
@@ -671,21 +672,80 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
     }
     config::validate_endpoint_url(&config.base_url, config.allow_insecure_http)?;
     register_hotkeys(&app, &config)?;
-    config.save().map_err(|e| e.to_string())?;
-    for p in &config.profiles {
-        logging::register_secret(&p.api_key);
-    }
-    apply_autostart(&app, config.launch_at_login);
-    state.history.lock().set_limit(config.history_limit);
     let lang = ui_language::labels(&config.ui_lang);
+    let autostart = config.launch_at_login;
+    let history_limit = config.history_limit;
     let language_changed = {
         let mut current = state.config.lock();
+        // Read the latest Lens edits under the same lock as the write.
+        settings::preserve_appearance(&mut config, &current);
+        config.save().map_err(|e| e.to_string())?;
         let changed = current.ui_lang != config.ui_lang;
         *current = config;
         changed
     };
+    apply_autostart(&app, autostart);
+    state.history.lock().set_limit(history_limit);
     if language_changed {
         update_ui_language(&app, lang);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn export_settings(state: State<AppState>) -> Result<String, String> {
+    let prefs = settings::Preferences::from(&*state.config.lock());
+    let requested = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .ok_or("missingHome")?
+        .join("Downloads")
+        .join(format!(
+            "Glance-settings-{}.json",
+            lexicon::timestamp_utc(lexicon::now())
+        ));
+    let path = storage::atomic_write_unique(&requested, &prefs.encode()?, true)
+        .map_err(|_| "settingsExportFailed")?;
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(&path)
+        .spawn();
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn preview_settings(
+    state: State<AppState>,
+    json_content: String,
+) -> Result<settings::Preview, String> {
+    let incoming = settings::Preferences::decode(&json_content)?;
+    let current = settings::Preferences::from(&*state.config.lock());
+    Ok(settings::Preview { current, incoming })
+}
+
+#[tauri::command]
+fn import_settings(
+    app: AppHandle,
+    state: State<AppState>,
+    preview: settings::Preview,
+) -> Result<(), String> {
+    let (language, appearance) = {
+        let mut cfg = state.config.lock();
+        let old_lang = cfg.ui_lang.clone();
+        let mut old = cfg.lens_prefs();
+        preview.apply(&mut cfg)?;
+        let prefs = cfg.lens_prefs();
+        old.interval_ms = prefs.interval_ms;
+        (
+            (old_lang != cfg.ui_lang).then(|| ui_language::labels(&cfg.ui_lang)),
+            (old != prefs).then_some(prefs),
+        )
+    };
+    if let Some(lang) = language {
+        update_ui_language(&app, lang);
+    }
+    if let Some(prefs) = appearance {
+        let _ = app.emit_to("lens", "lens-prefs", prefs);
     }
     Ok(())
 }
@@ -1275,10 +1335,16 @@ fn lens_get_prefs(state: State<AppState>) -> config::LensPrefs {
 }
 
 #[tauri::command]
-fn lens_save_prefs(state: State<AppState>, prefs: config::LensPrefs) -> Result<(), String> {
-    let mut cfg = state.config.lock();
-    cfg.set_lens_prefs(&prefs);
-    cfg.save().map_err(|e| e.to_string())
+fn lens_save_prefs(
+    state: State<AppState>,
+    expected: config::LensPrefs,
+    prefs: config::LensPrefs,
+) -> Result<config::LensPrefs, String> {
+    Ok(settings::save_appearance(
+        &mut state.config.lock(),
+        expected,
+        prefs,
+    )?)
 }
 
 #[tauri::command]
@@ -1353,6 +1419,9 @@ fn main() {
             get_config,
             get_ui_lang,
             save_config,
+            export_settings,
+            preview_settings,
+            import_settings,
             switch_profile,
             delete_profile,
             retranslate,

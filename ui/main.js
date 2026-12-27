@@ -589,6 +589,7 @@ document.addEventListener('keydown', (e) => {
 
 // ---------- 视图 ----------
 function showView(v) {
+  if (curView === 'settings') resetTransfer();
   if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
@@ -1476,6 +1477,8 @@ function applyLanguage(code) {
 
 // Creating a profile also persists settings. Apply a pending language choice only on Save.
 async function persistConfig({ saveLanguage = false } = {}) {
+  if (applyingSettings) return false;
+  resetTransfer();
   const cfg = readForm();
   if (!saveLanguage) cfg.ui_lang = i18n.locale;
   const bad = validateSettings({
@@ -1570,6 +1573,7 @@ document.querySelectorAll('.preset').forEach((b) => {
 });
 
 async function openSettings() {
+  resetTransfer();
   const cfg = await invoke('get_config');
   syncProfilesFromConfig(cfg);
   applyConfigToForm(cfg);
@@ -1583,6 +1587,126 @@ async function openSettings() {
   refreshDictionary(false);
   invoke('get_diagnostics').then(renderDiag).catch(() => {});
 }
+
+// The transfer IPC carries only validated preferences, never the provider form.
+const transferLabels = {
+  ui_lang: 'uiLanguage', target_lang: 'target', ocr_languages: 'ocr', translation_style: 'style',
+  dictionary_mode: 'autoDict', offline_dictionary_only: 'dictionaryOnly', auto_collect: 'autoCollect',
+  auto_copy: 'autoCopy', hide_on_blur: 'autoHide', lens_interval_ms: 'lensInterval',
+  lens_font_size: 'settingsFontSize', lens_show_src: 'settingsSource', lens_opacity: 'opacity',
+};
+let transferRequest = 0;
+let pendingSettings = null;
+let applyingSettings = false;
+
+function transferStatus(text, error = false) {
+  const status = $('#settings-transfer-msg');
+  status.textContent = text;
+  status.className = error ? 'msg err' : 'msg ok';
+}
+
+function resetTransfer() {
+  pendingSettings = null;
+  $('#settings-changes').textContent = '';
+  $('#settings-preview').hidden = true;
+  transferStatus('');
+  return ++transferRequest;
+}
+
+function preferenceText(key, value) {
+  if (typeof value === 'boolean') return msg(value ? 'settingsOn' : 'settingsOff');
+  if (key === 'lens_interval_ms') return value + ' ms';
+  if (key === 'lens_font_size') return value + ' px';
+  if (key === 'lens_opacity') return Number((value * 100).toFixed(3)) + '%';
+  const options = Array.from(el.form.elements[key]?.options || []);
+  const label = code => options.find(o => o.value === code)?.textContent || code;
+  return Array.isArray(value) ? value.map(label).join(', ') : label(value);
+}
+
+// Preserve unrelated edits (including service settings) without reading them.
+function hasPreferenceDraft(current) {
+  return Object.keys(transferLabels).some(key => {
+    const field = el.form.elements[key];
+    if (!field) return false;
+    if (field.type === 'checkbox') return field.checked !== current[key];
+    const saved = key === 'ocr_languages' ? current[key][0] : current[key];
+    return String(field.value) !== String(saved);
+  });
+}
+
+function previewSettings(preview) {
+  const { current, incoming } = preview;
+  if (hasPreferenceDraft(current)) return transferStatus(msg('settingsDraft'), true);
+  const list = $('#settings-changes');
+  for (const [key, label] of Object.entries(transferLabels)) {
+    if (JSON.stringify(current[key]) === JSON.stringify(incoming[key])) continue;
+    const item = document.createElement('li');
+    const values = document.createElement('span');
+    item.textContent = msg(label);
+    values.textContent = preferenceText(key, current[key]) + ' → ' + preferenceText(key, incoming[key]);
+    item.append(values);
+    list.append(item);
+  }
+  if (!list.children.length) return transferStatus(msg('settingsSame'));
+  pendingSettings = preview;
+  $('#settings-preview').hidden = false;
+  $('#settings-preview').focus();
+}
+
+$('#settings-export').onclick = async () => {
+  const request = resetTransfer();
+  try {
+    const path = await invoke('export_settings');
+    if (request === transferRequest) transferStatus(msg('settingsExported', { path }));
+  } catch (err) {
+    if (request === transferRequest) transferStatus(msg(err === 'missingHome' ? err : 'settingsExportFailed'), true);
+  }
+};
+$('#settings-discard').onclick = resetTransfer;
+$('#settings-import').onclick = () => {
+  resetTransfer();
+  $('#settings-file').click();
+};
+$('#settings-file').onchange = async ({ target }) => {
+  const file = target.files?.[0];
+  target.value = '';
+  const request = resetTransfer();
+  if (!file) return;
+  if (file.size > 16 * 1024) return transferStatus(msg('settingsTooLarge'), true);
+  try {
+    const jsonContent = await file.text();
+    if (request !== transferRequest) return;
+    const preview = await invoke('preview_settings', { jsonContent });
+    if (request === transferRequest) previewSettings(preview);
+  } catch (err) {
+    if (request !== transferRequest) return;
+    const key = ['settingsInvalid', 'settingsTooLarge'].includes(err) ? err : 'settingsReadFailed';
+    transferStatus(msg(key), true);
+  }
+};
+$('#settings-apply').onclick = async () => {
+  if (!pendingSettings || applyingSettings) return;
+  const preview = pendingSettings;
+  const request = resetTransfer();
+  if (hasPreferenceDraft(preview.current)) return transferStatus(msg('settingsDraft'), true);
+  applyingSettings = true;
+  el.form.inert = true;
+  try {
+    await invoke('import_settings', { preview });
+    applyLanguage(preview.incoming.ui_lang);
+    applyConfigToForm(preview.incoming);
+    rebuildProfileSelect();
+    renderProfileQuick();
+    renderEmpty();
+    if (request === transferRequest) transferStatus(msg('settingsApplied'));
+  } catch (err) {
+    const key = ['settingsInvalid', 'settingsConflict'].includes(err) ? err : 'settingsSaveFailed';
+    if (request === transferRequest) transferStatus(msg(key), true);
+  } finally {
+    applyingSettings = false;
+    el.form.inert = false;
+  }
+};
 
 let packStatus = null;
 let packRequest = 0;

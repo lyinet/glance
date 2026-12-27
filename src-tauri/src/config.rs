@@ -518,6 +518,15 @@ impl Config {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
+        self.save_inner(true)
+    }
+
+    /// Settings transfer and Lens only change preferences. Leave Keychain untouched.
+    pub fn save_preferences(&self) -> anyhow::Result<()> {
+        self.save_inner(false)
+    }
+
+    fn save_inner(&self, update_keys: bool) -> anyhow::Result<()> {
         let p = if self.file_path.as_os_str().is_empty() {
             path()
         } else {
@@ -528,9 +537,11 @@ impl Config {
         // 落盘文件里顶层字段镜像激活方案，旧版本读这份文件时行为一致
         on_disk.sync_active_profile();
         // 每个方案的 Key 各存各的钥匙串条目；文件里永远不落 Key
-        for prof in &on_disk.profiles {
-            keychain::set(&keychain_account(&prof.id), prof.api_key.trim());
-            crate::logging::register_secret(&prof.api_key);
+        if update_keys {
+            for prof in &on_disk.profiles {
+                keychain::set(&keychain_account(&prof.id), prof.api_key.trim());
+                crate::logging::register_secret(&prof.api_key);
+            }
         }
         on_disk.api_key.clear();
         // 文件只允许当前用户读写

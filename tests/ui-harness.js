@@ -100,7 +100,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
     ...overrides,
   };
   const context = vm.createContext({
-    document, URL, console, localStorage: { getItem: () => null },
+    document, URL, console, localStorage: { getItem: () => null, setItem() {} },
     Option: function (label, value) { return element({ value }, label); },
     setTimeout: () => 1, clearTimeout() {}, focus() {}, addEventListener() {},
     requestAnimationFrame: callback => frames.push(callback),
