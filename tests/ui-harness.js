@@ -91,6 +91,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
   const listeners = {}, windowEvents = {};
   const frames = [];
   const handlers = {
+    is_pinned: () => false,
     get_config: () => structuredClone(state),
     get_ui_lang: () => state.ui_lang,
     save_config: ({ config }) => { Object.assign(state, structuredClone(config)); },

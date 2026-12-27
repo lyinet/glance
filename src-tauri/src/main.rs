@@ -23,6 +23,7 @@ mod storage;
 mod textproc;
 mod translate;
 mod translation_request;
+mod window_policy;
 
 #[cfg(test)]
 mod e2e_tests;
@@ -33,7 +34,7 @@ use cache::Cache;
 use config::Config;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -41,6 +42,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use window_policy::{CaptureStart, WindowPolicy};
 
 const CACHE_CAP: usize = 512;
 
@@ -59,8 +61,7 @@ pub struct AppState {
     pub config: Mutex<Config>,
     /// 每次新请求 +1，旧的流式请求看到编号变了就自动停止
     generation: AtomicU64,
-    pinned: AtomicBool,
-    busy_capture: AtomicBool,
+    window_policy: WindowPolicy,
     capture_bench: Option<Mutex<capture_bench::Bench>>,
     hotkey_bench: Option<Mutex<hotkey_bench::Bench>>,
     pub cache: Mutex<Cache>,
@@ -111,6 +112,10 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
 /// 浮窗永远不会藏到系统 UI 底下（几何计算见 platform::place_near_cursor）。
 fn show_near_cursor(app: &AppHandle) {
     let Some(win) = main_window(app) else { return };
+    // Keep a visible pinned result where the user placed it across lookups.
+    if app.state::<AppState>().window_policy.is_pinned() && focus_visible(&win) {
+        return;
+    }
     if let (Ok(cursor), Ok(size)) = (app.cursor_position(), win.outer_size()) {
         let monitor = win.available_monitors().ok().and_then(|ms| {
             ms.into_iter().find(|m| {
@@ -158,13 +163,18 @@ fn show_on_main(app: &AppHandle) {
 /// 已有实例被再次启动（或用户又点了一次图标）：把主窗口唤到眼前。
 /// 窗口藏着就挪到鼠标附近亮相；已经开着就只抢焦点，不打断它现在的位置。
 fn focus_main(app: &AppHandle) {
-    match main_window(app) {
-        Some(w) if w.is_visible().unwrap_or(false) => {
-            let _ = w.unminimize();
-            let _ = w.set_focus();
-        }
-        _ => show_near_cursor(app),
+    if !main_window(app).as_ref().is_some_and(focus_visible) {
+        show_near_cursor(app);
     }
+}
+
+fn focus_visible(win: &WebviewWindow) -> bool {
+    if !win.is_visible().unwrap_or(false) {
+        return false;
+    }
+    let _ = win.unminimize();
+    let _ = win.set_focus();
+    true
 }
 
 fn dictionary_dir() -> Result<std::path::PathBuf, dictionary::LoadError> {
@@ -429,12 +439,13 @@ fn start_capture(app: &AppHandle, pressed: Option<Instant>) {
     if state.hotkey_bench.is_some() && pressed.is_none() {
         return; // 快捷键基准不接受托盘或前端触发
     }
-    if state.busy_capture.swap(true, Ordering::SeqCst) {
+    let start = state.window_policy.begin_capture();
+    if start == CaptureStart::Busy {
         return; // 已经在框选中
     }
     remember_front_app(app);
     // 先把自己藏起来，免得挡住要截的内容
-    if !state.pinned.load(Ordering::SeqCst) {
+    if start == CaptureStart::Hide {
         hide(app);
     }
     let app = app.clone();
@@ -444,7 +455,7 @@ fn start_capture(app: &AppHandle, pressed: Option<Instant>) {
         // 不让用户框选完才发现 OCR 只读到一张桌面壁纸
         if !platform::has_screen_capture_permission() {
             let _ = platform::request_screen_capture_permission();
-            state.busy_capture.store(false, Ordering::SeqCst);
+            state.window_policy.end_capture();
             log::warn!("截图翻译被拒绝：屏幕录制权限未授权");
             let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
             show_on_main(&app);
@@ -454,12 +465,12 @@ fn start_capture(app: &AppHandle, pressed: Option<Instant>) {
         if let (Some(pressed), Some(bench)) = (pressed, &state.hotkey_bench) {
             let sample = capture::measure_hotkey(pressed).await;
             bench.lock().record(sample);
-            state.busy_capture.store(false, Ordering::SeqCst);
+            state.window_policy.end_capture();
             return; // 不进入 OCR、历史或翻译
         }
         let started = Instant::now();
         let shot = capture::interactive().await;
-        state.busy_capture.store(false, Ordering::SeqCst);
+        state.window_policy.end_capture();
         let guard = match shot {
             capture::CaptureOutcome::Captured(g) => g,
             capture::CaptureOutcome::Cancelled => return, // 用户按了 Esc
@@ -703,6 +714,7 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
         settings::preserve_appearance(&mut config, &current);
         config.save().map_err(|e| e.to_string())?;
         let changed = current.ui_lang != config.ui_lang;
+        state.window_policy.set_hide_on_blur(config.hide_on_blur);
         *current = config;
         changed
     };
@@ -756,6 +768,7 @@ fn import_settings(
         let old_lang = cfg.ui_lang.clone();
         let mut old = cfg.lens_prefs();
         preview.apply(&mut cfg)?;
+        state.window_policy.set_hide_on_blur(cfg.hide_on_blur);
         let prefs = cfg.lens_prefs();
         old.interval_ms = prefs.interval_ms;
         (
@@ -865,8 +878,26 @@ fn hide_window(app: AppHandle, state: State<AppState>) {
 }
 
 #[tauri::command]
-fn set_pinned(state: State<AppState>, pinned: bool) {
-    state.pinned.store(pinned, Ordering::SeqCst);
+fn is_pinned(state: State<AppState>) -> bool {
+    state.window_policy.is_pinned()
+}
+
+#[tauri::command]
+async fn set_pinned(app: AppHandle, pinned: bool) -> Result<(), &'static str> {
+    // Serialize the native change and the policy update on the same thread
+    // as focus notifications. A failed dispatch must also reach the button.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let state = handle.state::<AppState>();
+        let result = state.window_policy.set_pinned(pinned, |value| {
+            let win = main_window(&handle).ok_or("pinFailed")?;
+            platform::set_main_pinned(&win, value)
+        });
+        let _ = tx.send(result);
+    })
+    .map_err(|_| "pinFailed")?;
+    rx.await.map_err(|_| "pinFailed")?
 }
 
 /// 测连的核心探测：与 Tauri 状态解耦，E2E 测试直接复用同一链路
@@ -1423,8 +1454,7 @@ fn main() {
         .manage(AppState {
             config: Mutex::new(config.clone()),
             generation: AtomicU64::new(0),
-            pinned: AtomicBool::new(false),
-            busy_capture: AtomicBool::new(false),
+            window_policy: WindowPolicy::new(config.hide_on_blur),
             capture_bench: (capture_mode.as_deref() == Some("1"))
                 .then(|| Mutex::new(capture_bench::Bench::default())),
             hotkey_bench: (capture_mode.as_deref() == Some("hotkey"))
@@ -1456,6 +1486,7 @@ fn main() {
             reveal_app_in_finder,
             copy,
             hide_window,
+            is_pinned,
             set_pinned,
             test_connection,
             lexicon_list,
@@ -1547,14 +1578,14 @@ fn main() {
                 .build(app)?;
 
             if let Some(win) = main_window(&handle) {
-                platform::make_overlay(&win, platform::Level::Floating);
+                platform::make_overlay(&win, platform::Level::Normal);
                 let h = handle.clone();
                 win.on_window_event(move |ev| {
-                    if let WindowEvent::Focused(false) = ev {
-                        let st = h.state::<AppState>();
-                        let hide_on_blur = st.config.lock().hide_on_blur;
-                        if hide_on_blur && !st.pinned.load(Ordering::SeqCst) && !st.busy_capture.load(Ordering::SeqCst) {
-                            hide(&h);
+                    if matches!(ev, WindowEvent::Focused(false))
+                        && h.state::<AppState>().window_policy.should_hide_on_blur()
+                    {
+                        if let Some(win) = main_window(&h).filter(platform::can_hide_after_blur) {
+                            let _ = win.hide();
                         }
                     }
                 });

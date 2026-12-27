@@ -152,6 +152,14 @@ Replay starts from the beginning. The window keeps segment text and language cho
 
 The file carries the interface language (English on first launch), translation target and style, ordered OCR languages, dictionary options, automatic word collection, copying, hiding and Subtitle Lens preferences. Open windows pick up the saved language and Lens appearance. Shortcuts, login, history limit, service profiles, credentials, prompts, HTTP policy, wordbook, history and offline packs stay local. Glance does not upload or poll for settings. Import accepts only version 1 Glance settings JSON up to 16 KiB. Wordbook backups use a separate format.
 
+### Keep the window on top
+
+The main window starts unpinned and hides when it loses focus by default. Click the pin or press **⌘P** to keep it above other windows when you switch apps. While the pinned window is visible, new lookups and captures leave it in place. You can still hide it with the close button or **Esc** from the main view.
+
+Press **⌘P** again to unpin. To keep the window open behind other apps, turn off automatic hiding in Settings. This preference is saved and included in settings transfers. Pinning lasts until you quit. An unpinned window moves out of the way before you select a screenshot.
+
+Run `./scripts/bench-window.sh` offline with a local Cargo cache of `parking_lot 0.12.5` and its dependencies. It compares the blur decision in four states and reports p50 / p95 of batch averages in nanoseconds, excluding native window operations, IPC and drawing.
+
 ## Shortcuts
 
 <details>

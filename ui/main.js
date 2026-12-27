@@ -39,7 +39,7 @@ let model = '';
 let profileName = '';     // 当前激活模型方案名（状态栏 tooltip）
 let profiles = [];        // 设置页里编辑中的方案列表（api_key 只在本地内存）
 let activeProfileId = 'default';
-let pinned = false;
+let pinned = null; // The native window can outlive a WebView reload.
 let pending = '';         // 待渲染的增量，合并到一帧，减少重排
 let frameQueued = false;
 let known = new Set();    // 遇见本里的词
@@ -64,16 +64,16 @@ const ocrLabel = () => ocrMs ? msg('ocrTime', { time: ocrMs + ' ms' }) : null;
 
 // A language change can happen while the result is still on screen.
 let statusLabel = () => '';
-let speechNotice = '';
+let statusNotice = '';
 let statusFromDictionary = false;
 let lastError = '';
 let collectedCount = null;
 function renderStatus() {
-  el.status.textContent = speechNotice ? msg(speechNotice) : statusLabel();
+  el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel();
   el.status.title = statusFromDictionary ? 'dictionary.tsv' : [profileName, model].filter(Boolean).join(' · ');
 }
 function setStatus(label, fromDictionary = false) {
-  speechNotice = '';
+  statusNotice = '';
   statusLabel = label;
   statusFromDictionary = fromDictionary;
   renderStatus();
@@ -394,10 +394,10 @@ function toggleEdit(on = el.src.hidden) {
 const speech = window.GlanceSpeech.createQueue({
   guessLanguage: guessSpeechLang,
   onChange: syncSpeakBtn,
-  onError: () => showSpeechNotice('speechFailed'),
+  onError: () => showNotice('speechFailed'),
 });
-function showSpeechNotice(key) {
-  speechNotice = key;
+function showNotice(key) {
+  statusNotice = key;
   renderStatus();
 }
 function syncSpeakBtn() {
@@ -410,12 +410,12 @@ function syncSpeakBtn() {
 function speakSource() {
   if (speech.speaking) { speech.stop(); return; }
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-    showSpeechNotice('noSpeech');
+    showNotice('noSpeech');
     return;
   }
   const text = (el.src.hidden ? sourceText : el.src.value).trim();
-  if (!text) { showSpeechNotice('noSource'); return; }
-  if (speechNotice) showSpeechNotice('');
+  if (!text) { showNotice('noSource'); return; }
+  if (statusNotice) showNotice('');
   speech.start(text);
 }
 el.speak.onclick = speakSource;
@@ -503,7 +503,7 @@ $('#btn-capture').onclick = () => invoke('capture_now');
 $('#btn-close').onclick = hideWindow;
 $('#btn-lens').onclick = () => invoke('lens_toggle');
 $('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('main'));
-el.pin.onclick = togglePin;
+el.pin.onclick = () => updatePin(true);
 $('#btn-settings').onclick = () => (el.settings.hidden ? openSettings() : showView('main'));
 el.copy.onclick = () => copyText(el.tr.textContent.trim(), el.copy);
 el.explain.onclick = () => { if (!backState) backState = snapshot(); el.back.hidden = false; request(sourceText.trim(), 'explain'); };
@@ -513,14 +513,27 @@ el.edit.onclick = () => toggleEdit();
 el.mode.onclick = () => retranslate(mode === 'dict' ? 'translate' : 'dict');
 
 function renderPin() {
-  el.pin.classList.toggle('on', pinned);
+  el.pin.classList.toggle('on', !!pinned);
+  el.pin.setAttribute('aria-pressed', String(!!pinned));
   el.pin.title = pinned ? msg('unpinTip') : msg('pinTip');
-  el.pin.setAttribute('aria-label', pinned ? msg('unpinWindow') : msg('pin'));
 }
-function togglePin() {
-  pinned = !pinned;
-  renderPin();
-  invoke('set_pinned', { pinned });
+async function updatePin(toggle) {
+  if (el.pin.disabled) return;
+  el.pin.disabled = true;
+  try {
+    if (pinned === null) pinned = await invoke('is_pinned');
+    if (toggle) {
+      const next = !pinned;
+      await invoke('set_pinned', { pinned: next });
+      pinned = next;
+    }
+    if (statusNotice === 'pinFailed') showNotice('');
+  } catch {
+    showNotice('pinFailed');
+  } finally {
+    renderPin();
+    el.pin.disabled = false;
+  }
 }
 
 // ---------- 快捷键 ----------
@@ -595,7 +608,7 @@ document.addEventListener('keydown', (e) => {
   const v = viewForShortcut(k);
   if (v) { e.preventDefault(); goView(v); return; }
   if (k === 'r') { e.preventDefault(); invoke('capture_now'); }
-  else if (k === 'p') { e.preventDefault(); togglePin(); }
+  else if (k === 'p') { e.preventDefault(); if (!e.repeat) updatePin(true); }
   else if (k === 'b') { e.preventDefault(); curView === 'lexicon' ? showView('main') : openLexicon(); }
   else if (k === 'e') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
   else if (k === 's') { e.preventDefault(); if (curView === 'main' && !e.repeat) speakSource(); }
@@ -1849,6 +1862,7 @@ $('#toggle-key').onclick = (e) => {
 
 el.form.elements.base_url.oninput = updateKeyHint;
 
+updatePin(false);
 invoke('get_config').then((c) => {
   applyLanguage(c.ui_lang);
   model = c.model;

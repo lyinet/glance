@@ -50,10 +50,23 @@ pub fn place_near_cursor(cursor: (i32, i32), win_size: (i32, i32), work: WorkAre
 
 #[derive(Clone, Copy)]
 pub enum Level {
+    /// 未置顶的主窗口
+    Normal,
     /// 浮在普通窗口和全屏视频之上
     Floating,
     /// 框选遮罩：盖住菜单栏和 Dock
     Selector,
+}
+
+#[cfg(target_os = "macos")]
+impl Level {
+    fn native(self) -> objc2_app_kit::NSWindowLevel {
+        match self {
+            Self::Normal => objc2_app_kit::NSNormalWindowLevel,
+            Self::Floating => objc2_app_kit::NSStatusWindowLevel,
+            Self::Selector => objc2_app_kit::NSScreenSaverWindowLevel,
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -211,10 +224,7 @@ pub fn make_overlay(win: &WebviewWindow, level: Level) {
                     | NSWindowCollectionBehavior::Stationary
                     | NSWindowCollectionBehavior::IgnoresCycle,
             );
-            ns.setLevel(match level {
-                Level::Floating => objc2_app_kit::NSStatusWindowLevel,
-                Level::Selector => objc2_app_kit::NSScreenSaverWindowLevel,
-            });
+            ns.setLevel(level.native());
             ns.setHidesOnDeactivate(false);
             // 我们自己的窗口不出现在截图里：字幕镜不会把译文条再识别一遍，录屏也更干净
             ns.setSharingType(NSWindowSharingType::None);
@@ -224,6 +234,52 @@ pub fn make_overlay(win: &WebviewWindow, level: Level) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn make_overlay(_win: &WebviewWindow, _level: Level) {}
+
+#[cfg(target_os = "macos")]
+fn with_native_window<T>(
+    win: &WebviewWindow,
+    action: impl FnOnce(&objc2_app_kit::NSWindow) -> T,
+) -> Option<T> {
+    let _main = objc2::MainThreadMarker::new()?;
+    let ptr = win.ns_window().ok()?;
+    // SAFETY: The WebviewWindow owns this NSWindow. Borrow it only for this
+    // synchronous call on the AppKit thread, never across an IPC response.
+    let ns = unsafe { ptr.cast::<objc2_app_kit::NSWindow>().as_ref()? };
+    Some(action(ns))
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_main_pinned(win: &WebviewWindow, pinned: bool) -> Result<(), &'static str> {
+    let level = if pinned { Level::Floating } else { Level::Normal }.native();
+    let applied = with_native_window(win, |ns| {
+        ns.setLevel(level);
+        ns.level() == level
+    });
+    if applied == Some(true) {
+        Ok(())
+    } else {
+        Err("pinFailed")
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_main_pinned(win: &WebviewWindow, pinned: bool) -> Result<(), &'static str> {
+    win.set_always_on_top(pinned).map_err(|_| "pinFailed")
+}
+
+/// Ignore stale blur notifications, explicit hides and native file pickers.
+#[cfg(target_os = "macos")]
+pub fn can_hide_after_blur(win: &WebviewWindow) -> bool {
+    with_native_window(win, |ns| {
+        ns.isVisible() && !ns.isKeyWindow() && ns.attachedSheet().is_none()
+    })
+    .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn can_hide_after_blur(win: &WebviewWindow) -> bool {
+    win.is_visible().unwrap_or(false) && !win.is_focused().unwrap_or(true)
+}
 
 // ---------------- 剪贴板：原生 NSPasteboard（不再 fork pbpaste/pbcopy/osascript） ----------------
 

@@ -45,8 +45,12 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
   `lexicon`、`history`、lens 子状态（selector/region_arg/region_monitor/app_name 等）。
   锁粒度细：单字段一锁，临界区只做内存操作与短拷贝，**持锁期间绝不 await**。
 - 抢占代：`generation: AtomicU64`——新翻译/新字幕请求 +1，旧 SSE 流的
-  `canceled()` 闭包比对代际号即停，免显式取消句柄；`pinned`/`busy_capture`
-  用 `AtomicBool`。
+  `canceled()` 闭包比对代际号即停，免显式取消句柄。
+- 主窗口 `window_policy.rs` 用一个 `AtomicU8` 保存自动隐藏、会话置顶、正在截图三个位。
+  启动从配置初始化，保存或导入成功后在配置锁内更新自动隐藏位。失焦时只读一次，
+  仅在开启自动隐藏、未置顶、未截图时再检查窗口是否仍可见且失焦。macOS 原生文件面板附着时跳过隐藏。
+  `set_pinned` 在主线程切换主窗口的普通层级与状态窗口层级，成功后才更新置顶位。
+  字幕镜和框选层独立。截图进入时用一次原子操作判重并判断是否收起主窗口。
 - 共享 `reqwest::Client`：`OnceLock` 单例连接池（每主机空闲池 4、TCP keepalive 60s），
   构建失败返回 `None` 由调用侧转中文网络错误——生产路径不 panic。
 - 阻塞系统调用（Vision OCR、screencapture）走 `tauri::async_runtime::spawn_blocking`；
