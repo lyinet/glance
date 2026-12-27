@@ -91,6 +91,12 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 `lib/helpers.js`（纯函数，Node 单测直测）。无打包器、无依赖：
 `tauri.conf.json` 的 `frontendDist: ../ui` 直接进包，改完即用。
 
+主窗口在样式表之前加载 `lib/theme.js`，同步读取本机 `localStorage` 中的 `glance-theme`。
+缺失、非法值和读取失败均跟随系统。保存的是 `system`、`light` 或 `dark`，根元素的 `data-theme` 只表示实际明暗。
+仅在明暗变化时更新根属性。系统事件不写偏好，写入失败仍保留本次选择并显示提示。
+主题不依赖配置 IPC，不参与表单保存、取消或跨设备传输。周报画布和视频浮层保持各自配色。
+`scripts/bench-theme.sh` 串行测量真实处理函数与模拟 DOM、内存存储，时间不含 WebView 渲染。
+
 主窗口的结果卡片用 `renderWords` 批量插入文本和词节点，`wordGroups` 只索引当前原文。
 词表变化由 `refreshHighlights` 按词形更新样式。长截图仍先显示纯文本，选区释放后再分词。
 `flush` 将相邻帧的译文追加到同一文本节点，合并上限为 4096 个 UTF-16 码元，单个更大的增量原样插入。

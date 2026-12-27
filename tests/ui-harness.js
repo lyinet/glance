@@ -75,7 +75,7 @@ function element(a = {}, text = '') {
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-async function start(page, state, overrides = {}, lensListenerReady, mainScript) {
+async function start(page, state, overrides = {}, lensListenerReady, mainScript, browser = {}) {
   const html = read(page + '.html');
   const nodes = [...html.matchAll(/<([a-z]\w*)([^>]*)>([^<]*)/g)].map(([, tag, rest, content]) => {
     const node = element(attrs(rest), content.trim());
@@ -97,6 +97,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
       return node;
     },
     createDocumentFragment: () => element({ nodeType: 11 }), getElementById: id,
+    getElementsByName: name => nodes.filter(node => node.name === name),
     querySelector: selector => id(selector.slice(1)),
     querySelectorAll(selector) {
       if (selector === '.seg button') return nodes.filter(n => n.dataset.tab);
@@ -121,6 +122,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
   };
   const context = vm.createContext({
     document, URL, console, localStorage: { getItem: () => null, setItem() {} },
+    ...browser,
     Option: function (label, value) { return element({ value }, label); },
     setTimeout: () => 1, clearTimeout() {}, focus() {},
     innerWidth: 1440, innerHeight: 900,
@@ -140,6 +142,7 @@ async function start(page, state, overrides = {}, lensListenerReady, mainScript)
   for (const [, file] of html.matchAll(/<script src="([^"]+)"/g)) {
     vm.runInContext(file === 'main.js' && mainScript != null ? mainScript : read(file), context, { filename: file });
   }
+  document.dispatchEvent({ type: 'DOMContentLoaded' });
   await flush();
   return {
     document, window: context, id, form, locale: () => document.documentElement.lang,

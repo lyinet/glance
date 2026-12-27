@@ -1,0 +1,167 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const { read, attrs } = require('./ui-harness.js');
+const { openTheme } = require('./theme-harness.js');
+const messages = require('../ui/lib/messages.js');
+
+test('pre-paint theme runs before CSS and needs neither Tauri nor the settings DOM', () => {
+  const html = read('index.html');
+  assert.match(html, /<script src="lib\/theme.js"><\/script>\s*<link rel="stylesheet"/);
+  for (const [stored, dark, expected] of [
+    [null, true, 'dark'], ['dark', false, 'dark'], ['light', true, 'light'],
+    ['system', false, 'light'], ['toString', true, 'dark'], [null, undefined, 'light'],
+  ]) {
+    const document = { documentElement: { dataset: {} }, addEventListener() {} };
+    const window = {
+      get localStorage() {
+        if (stored === null) throw Error('blocked');
+        return { getItem: () => stored };
+      },
+    };
+    if (dark !== undefined) window.matchMedia = () => ({ matches: dark });
+    vm.runInNewContext(read('lib/theme.js'), { document, window });
+    assert.equal(document.documentElement.dataset.theme, expected);
+  }
+});
+
+test('system follows live changes; explicit modes ignore them and restart independently', async () => {
+  for (const legacy of [false, true]) {
+    const app = await openTheme({ legacy, stored: 'unknown' });
+    assert.equal(app.locale(), 'en');
+    assert.equal(app.id('theme-system').checked, true);
+    assert.equal(app.theme(), 'light');
+    app.system(true);
+    assert.equal(app.theme(), 'dark');
+    app.select('dark');
+    app.system(false);
+    app.select('dark');
+    assert.equal(app.theme(), 'dark');
+    assert.deepEqual(app.stats, { reads: 1, writes: 1, changes: 1, listeners: 1 });
+    const restarted = await openTheme({ stored: app.storage.value });
+    assert.equal(restarted.id('theme-dark').checked, true);
+    assert.equal(restarted.theme(), 'dark');
+    restarted.select('light');
+    restarted.system(true);
+    assert.equal(restarted.theme(), 'light');
+    restarted.select('system');
+    assert.equal(restarted.theme(), 'dark');
+    restarted.system(false);
+    assert.equal(restarted.theme(), 'light');
+    assert.equal(restarted.storage.value, 'system');
+    assert.deepEqual(restarted.stats, { reads: 1, writes: 2, changes: 3, listeners: 1 });
+  }
+});
+
+test('native radio group and storage errors stay localized and recover on the next change', async () => {
+  const html = read('index.html').match(/<fieldset id="ui-theme"[\s\S]*?<\/fieldset>/)[0];
+  assert.match(html, /<legend data-i18n="windowTheme">/);
+  const radios = [...html.matchAll(/<label>\s*<input ([^>]+)>/g)].map(m => attrs(m[1]));
+  assert.deepEqual(radios.map(r => [r.type, r.name, r.value]), ['system', 'light', 'dark']
+    .map(mode => ['radio', 'ui_theme', mode]));
+  for (const [i, ui_lang] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+    const app = await openTheme({ state: { ui_lang } });
+    await app.emit('open-settings');
+    app.storage.blocked = true;
+    app.select('dark');
+    assert.equal(app.theme(), 'dark');
+    assert.equal(app.storage.value, null);
+    assert.equal(app.id('theme-hint').hidden, true);
+    assert.equal(app.id('theme-warning').hidden, false);
+    assert.equal(app.id('theme-warning').textContent, messages.themeWarning[i]);
+    const labels = app.document.querySelectorAll('[data-i18n]');
+    for (const key of ['windowTheme', 'themeHint', 'systemTheme', 'light', 'dark']) {
+      assert.ok(labels.some(node => node.dataset.i18n === key && node.textContent === messages[key][i]));
+    }
+    app.storage.blocked = false;
+    app.select('light');
+    assert.equal(app.storage.value, 'light');
+    assert.equal(app.id('theme-hint').hidden, false);
+    assert.equal(app.id('theme-warning').hidden, true);
+  }
+});
+
+test('switching does not save drafts, reset results, or change the weekly report palette', async () => {
+  const state = { ui_lang: 'en', model: 'example', base_url: 'http://localhost:1234', temperature: 0.2 };
+  const app = await openTheme({ state });
+  const { id } = app;
+  app.emit('glance', { id: 1, kind: 'source', mode: 'translate', text: 'Three words here' });
+  const source = id('source-view'), word = source.children[0];
+  assert.ok(word);
+  await app.emit('open-settings');
+  id('ui-lang').value = 'zh-TW';
+  source.scrollTop = 41;
+  const report = id('report-theme').textContent;
+  app.select('dark');
+  assert.equal(source.children[0], word);
+  assert.equal(source.scrollTop, 41);
+  assert.equal(id('ui-lang').value, 'zh-TW');
+  assert.equal(app.locale(), 'en');
+  assert.equal(id('report-theme').textContent, report);
+  id('btn-cancel').click();
+  await app.emit('open-settings');
+  assert.equal(id('ui-lang').value, 'en');
+  assert.equal(id('theme-dark').checked, true);
+  assert.equal(app.theme(), 'dark');
+  id('ui-lang').value = 'zh-CN';
+  await app.save();
+  assert.equal(app.locale(), 'zh-CN');
+  assert.equal(app.theme(), 'dark');
+  assert.equal(app.storage.value, 'dark');
+  assert.equal(Object.hasOwn(state, 'ui_theme'), false);
+});
+
+// Blend the actual translucent CSS colors over black and white native material.
+// This checks the foreground pairs at both gradient stops, without a WebView.
+function color(value) {
+  if (value.startsWith('#')) {
+    const hex = value.length === 4 ? value.slice(1).replace(/./g, '$&$&') : value.slice(1);
+    return hex.match(/../g).map(byte => parseInt(byte, 16));
+  }
+  return value.match(/^rgba\((.+)\)$/)[1].split(',').map(Number);
+}
+
+function blend([r, g, b, alpha = 1], base) {
+  return [r, g, b].map((channel, i) => channel * alpha + base[i] * (1 - alpha));
+}
+
+function luminance(rgb) {
+  const [r, g, b] = rgb.map(channel => channel / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+test('light and dark palettes keep text contrast on either native backdrop', t => {
+  const css = read('style.css');
+  assert.doesNotMatch(css, /prefers-color-scheme/);
+  assert.match(css, /\.settings-actions\s*\{[^}]*background: var\(--footer\)/);
+  assert.match(css, /input:focus \+ span \{ outline: 2px solid var\(--hot\)/);
+  for (const mode of ['light', 'dark']) {
+    const block = css.match(mode === 'light' ? /:root \{([^}]+)\}/ : /:root\[data-theme="dark"\] \{([^}]+)\}/)[1];
+    assert.ok(block.includes('color-scheme: ' + mode));
+    const values = Object.fromEntries([...block.matchAll(/--([\w-]+): ([^;]+);/g)].map(m => m.slice(1)));
+    const get = name => color(values[name]);
+    const stops = values.tint.match(/rgba\([^)]+\)/g);
+    assert.equal(stops.length, 2);
+    let worst = Infinity;
+    function check(name, bg) {
+      const a = luminance(blend(get(name), bg)), b = luminance(bg);
+      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+      worst = Math.min(worst, ratio);
+      assert.ok(ratio >= 4.5, [mode, name, bg, ratio].join(' '));
+    }
+    for (const backdrop of ['#000', '#fff']) {
+      for (const stop of stops) {
+        const shell = blend(color(stop), color(backdrop));
+        for (const surface of ['field', 'chip', 'chip-2', 'footer', null]) {
+          const bg = surface ? blend(get(surface), shell) : shell;
+          for (const name of ['fg', 'fg-2', 'fg-3', 'hot', 'ok', 'danger']) check(name, bg);
+        }
+        check('hot', blend(get('hot-soft'), shell));
+      }
+    }
+    check('on-ink', get('ink'));
+    for (const bg of ['hot', 'ok']) check('on-accent', get(bg));
+    t.diagnostic(mode + ' min ' + worst.toFixed(2) + ':1');
+  }
+});

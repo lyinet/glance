@@ -91,6 +91,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for module boundaries, persiste
 
 Glance opens in English on first launch. In **Settings → Interface language**, choose **English**, **简体中文** or **繁體中文**, then click **Save**. The choice takes effect immediately and persists across restarts. Translation and OCR languages are set separately.
 
+**Settings → Window theme** offers **System** (default), **Light** and **Dark**. Changes take effect immediately and are saved on this Mac, even if you cancel other edits. Use Save for other settings. The theme applies only to the main window and stays out of settings transfers. Weekly report colors, Subtitle Lens and the selection overlay remain independent.
+
 **Settings → OCR language** defaults to **Auto-detect**. Screenshots and Subtitle Lens use Apple Vision on your Mac. When automatic detection is unavailable, Glance uses the available language hints. In automatic mode, screenshot results show the likely language beside the source app. Short, mixed or ambiguous text may have no label. If recognition is inaccurate, pick a language and save. Subtitle Lens will check the same frame again. Interface language and translation target are separate settings.
 
 ### Prerequisites
@@ -234,6 +236,8 @@ Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers us
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
+
+Run `./scripts/bench-theme.sh` with Bash and Node.js for a short offline window theme benchmark. It measures manual switches, following the system, ignoring system changes in a fixed mode and changing preference without changing colors. It reports p50 / p95 of batch means in nanoseconds per event and counts writes to the root element and storage. It runs the real handlers with a mock DOM and in-memory storage. Disk I/O, layout and painting are excluded.
 
 Run `./scripts/bench-hotkeys.sh` with Bash, Rust and Node.js for a short offline benchmark. Rust compares full and incremental registration in a mock registry for an unchanged save, one edit and a busy key. Brackets count successful removals, successful registrations and failures, in that order. Node.js checks three fields for valid input, aliases that duplicate another shortcut and conflicts with window shortcuts. Each case reports p50 and p95 of batch means over 101 timed batches of 128 after 10 warm-ups. System registration, disk writes, IPC and rendering are excluded.
 

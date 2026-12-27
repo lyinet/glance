@@ -24,6 +24,7 @@ test('English HTML, three complete locales, matching named arguments and no miss
     const html = read(name + '.html');
     assert.match(html, /<html lang="en">/);
     const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
+    if (name === 'index') assert.equal(scripts.shift(), 'lib/theme.js');
     assert.deepEqual(scripts.slice(0, 2), ['lib/messages.js', 'lib/i18n.js']);
     for (const file of scripts.slice(1)) {
       for (const [, key] of read(file).matchAll(/\bmsg\('(\w+)'/g)) used.add(key);
