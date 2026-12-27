@@ -158,13 +158,11 @@ cargo tauri dev
 
 也可以浏览 [Releases](https://github.com/lyinet/glance/releases) 或 [Tags](https://github.com/lyinet/glance/tags) 页面查看发布状态；当前源码线是 **v0.99.0 Release Candidate**。
 
-### 首次启动：两步就能用
+### 首次启动与屏幕权限
 
-1. **配置模型接口**
-   首次启动或权限缺失时，Glance 会直接亮出两步引导卡。Step 1 填入 OpenAI 兼容端点、模型与 API Key；本机 Ollama / LM Studio 端点可以留空 Key。点「测试连接」确认可用。
-
-2. **允许屏幕录制权限**
-   Step 2 点「打开系统设置」。Glance 会先向 macOS TCC 登记自己，再打开「系统设置 → 隐私与安全性 → 屏幕与系统音频录制」。如果列表里仍没有看到 Glance，点「定位 Glance.app」，在系统设置左下角点「+」手动添加，勾选后重启 Glance 生效。
+1. **配置翻译服务。** 默认界面为英文。点 **Set up service**，填写兼容 OpenAI 的地址和模型，按服务要求填写密钥。本机 Ollama 或 LM Studio 可留空。点 **Test connection** 验证连接，再点 **Save**。引导中的“已配置”只表示设置已填好。
+2. **先试剪贴板。** 复制文字，按引导显示的快捷键（默认 ⌘⇧2），或在菜单栏选择 **Translate Clipboard**。这条路径无需屏幕录制权限。
+3. **需要截图或字幕镜时再授权。** 文字在本机识别，翻译服务接收识别出的文字。引导、窗口回焦和“重新检查”只读取权限状态。点 **Open System Settings** 可能弹出授权提示。在“隐私与安全性”里为 Glance 开启屏幕录制。如果不在列表中，点 **Show Glance.app**，再用 **+** 添加。返回后点 **Check again**，若仍显示未授权，退出并重启 Glance。也可在设置的诊断区复查。
 
 配置保存在 `~/Library/Application Support/Glance/`；`config.json` 权限为 600，API Key 只存 macOS 钥匙串。
 
@@ -280,6 +278,8 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 运行 `./scripts/bench-translation.sh --stream` 离线短测流式翻译首字延迟。需要 Git、Bash、Node.js 和已缓存 `serde_json` 及其依赖的 Cargo。每个场景交替对测 501 组，基线为 `db71ff43b693`，可在命令末尾指定其他本地版本。Rust 报告从开始解析合成 SSE 到首次回调非空白译文的 p50/p95（纳秒）。主窗口单独测量从收到该增量到写入模拟 DOM 的 JS 耗时（微秒），并统计需要帧回调的次数（`deferred`）。帧由脚本手动推进。两项均不含网络、模型推理、IPC、等帧和屏幕绘制时间。
 
 新结果从顶部显示。点词或查看讲解后返回整句，译文区和原文区会回到先前的滚动位置。重新获焦或收词时只更新有变化的高亮，保留原文选区。
+
+运行 `./scripts/bench-onboarding.sh` 离线短测首次引导和权限复查。需要 Bash、Git、Node.js 和本地基线 `997c0798e4d9`。三语轮换，首次未授权渲染预热 3 对、计时 21 对。未授权不变、已授权不变、交替授权各预热 21 对、计时 101 对，每批 16 次。报告 p50/p95 和状态文字写入次数。仅测模拟 DOM 和模拟权限查询，不含应用启动、系统弹窗、原生通信或绘制。
 
 运行 `./scripts/bench-retry.sh` 离线短测错误提示和手动重试。需要 Bash、Git、Node.js 和本地版本 `98f48ff0aca1`。三语轮换，8 词和 512 词各预热 21 对、交替计时 101 对。比较旧版「编辑 → 重新翻译」与新版「重试」的前端耗时，输出 p50 / p95（微秒）。使用模拟 DOM 和合成原文，不含人为等待、绘制、原生通信和网络。
 

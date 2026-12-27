@@ -123,11 +123,11 @@ cargo tauri dev
 
 You can also inspect [Releases](https://github.com/lyinet/glance/releases) or [Tags](https://github.com/lyinet/glance/tags). The current source line is **v0.99.0 Release Candidate**.
 
-### First run in two steps
+### First run and screen access
 
-1. **Configure a model endpoint.** When setup or Screen Recording permission is incomplete, Glance opens its two-step onboarding card. Enter an OpenAI-compatible endpoint, model, and API key. Local Ollama or LM Studio endpoints may leave the key empty.
-
-2. **Allow Screen Recording.** Choose **打开系统设置** in Step 2. Glance first registers itself with macOS TCC, then opens **System Settings → Privacy & Security → Screen & System Audio Recording**. If Glance still does not appear, choose **定位 Glance.app**, add it with the **+** button in System Settings, enable it, and restart Glance.
+1. **Set up the translation service.** Glance starts in English. Choose **Set up service**, enter an OpenAI-compatible endpoint and model, and supply a key if your provider requires one. Local Ollama and LM Studio endpoints can leave the key blank. Use **Test connection**, then **Save**. The **Configured** label only confirms that the settings are filled in.
+2. **Try the clipboard first.** Copy text and use the shortcut shown in the guide (⌘⇧2 by default), or choose **Translate Clipboard** from the menu bar. This works without Screen Recording.
+3. **Enable screen access for Capture or Subtitle Lens.** Glance recognizes text on your Mac and passes the text to your translation service. The guide, returning to the window and **Check again** only check access. **Open System Settings** may prompt for permission. Under **Privacy & Security**, allow Screen Recording for Glance. If Glance is missing, choose **Show Glance.app** and add it with **+**. Return and choose **Check again**. If access is still blocked, quit and restart Glance. You can also recheck in Settings under Diagnostics.
 
 Configuration lives in `~/Library/Application Support/Glance/`; `config.json` is mode 600 and API keys live only in the macOS Keychain.
 
@@ -243,6 +243,8 @@ Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers us
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
+
+Run `./scripts/bench-onboarding.sh` with Bash, Git, Node.js and local revision `997c0798e4d9`. The offline benchmark rotates through all three languages. It times the first denied render in fresh windows (3 warm-up pairs, 21 measured), then unchanged denial, unchanged approval and alternating access (21 warm-up pairs and 101 measured pairs of 16 checks each). It reports p50/p95 and status text writes using a simulated DOM and permission checks. It excludes app startup, native calls, system prompts and painting.
 
 Run `./scripts/bench-retry.sh` with Bash, Git, Node.js and local revision `98f48ff0aca1` to measure error display and manual retry offline. It rotates through all three languages with 21 warmup pairs and 101 timed pairs per sample size (8 and 512 words). It compares Edit → Translate again with Retry and reports p50 / p95 in microseconds. Synthetic text and a simulated DOM exclude user delays, painting, native communication and network time.
 

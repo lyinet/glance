@@ -89,9 +89,9 @@ function element(a = {}, text = '') {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 async function start(page, state, overrides = {}, lensListenerReady, scripts, browser = {}) {
-  const html = read(page + '.html');
+  const html = scripts?.[page + '.html'] ?? read(page + '.html');
   const nodes = [...html.matchAll(/<([a-z]\w*)([^>]*)>([^<]*)/g)].map(([, tag, rest, content]) => {
-    const node = element(attrs(rest), content.trim());
+    const node = element(attrs(rest), content.trim().replaceAll('&amp;', '&'));
     node.hidden = /\shidden(?:\s|$)/.test(rest);
     if (node.tabindex != null) node.tabIndex = Number(node.tabindex);
     node.tagName = tag.toUpperCase();

@@ -765,9 +765,7 @@ test('屏幕录制权限 UI：引导卡与诊断面板都有状态位与直达�
 test('权限缺失 UI 行为接线：引导卡、顶部横幅、错误动作与 Finder 定位', () => {
   const js = fs.readFileSync(path.join(UI, 'main.js'), 'utf8');
   const css = fs.readFileSync(path.join(UI, 'style.css'), 'utf8');
-  assert.match(js, /needsSetup \|\| screenPerm === false/);
-  assert.match(js, /renderEmpty\(\);[\s\S]*?async function refreshPermission/);
-  assert.match(js, /settings-perm-banner.*p\.ok !== false/);
+  // tests/onboarding.test.js exercises visibility, async checks and all three panels.
   const { errorInfo } = require('../ui/lib/i18n.js');
   assert.equal(errorInfo('尚未获得「屏幕录制」权限').action, 'permission');
   assert.equal(errorInfo('接口错误: 屏幕录制').action, undefined);

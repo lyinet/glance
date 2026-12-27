@@ -1,0 +1,140 @@
+// Offline permission refresh only. The two versions share the same bridge and locale table.
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { start, flush } = require('../tests/ui-harness.js');
+const { locales } = require('../ui/lib/i18n.js');
+const messages = require('../ui/lib/messages.js');
+const baseline = process.argv[2];
+if (!baseline) throw new Error('./scripts/bench-onboarding.sh');
+const [main, html] = fs.readFileSync(0, 'utf8').split('\0');
+assert.ok(main && html, baseline);
+const previous = { 'index.html': html, 'main.js': main };
+const clock = process.hrtime.bigint;
+const warmup = 21, pairs = 101, batch = 16;
+
+// Avoid a linear scan through simulated HTML nodes on each ID lookup.
+function indexIds(document) {
+  const byId = new Map(document.querySelectorAll('[id]').map(node => ['#' + node.id, node]));
+  document.querySelector = selector => byId.get(selector);
+}
+
+// A new, unconfigured window per sample. Only time the first permission render,
+// after its saved locale and service state have loaded, before any focus event.
+async function firstRender(column, scripts) {
+  let answer;
+  const pending = new Promise(resolve => { answer = resolve; });
+  const { id, window, document } = await start('index', {
+    ui_lang: locales[column], base_url: 'https://example.invalid', model: 'demo',
+  }, { check_screen_permission: () => pending }, undefined, scripts);
+  indexIds(document);
+  assert.equal(id('onb-settings').hidden, false);
+  assert.equal(id('onb-perm').textContent, messages.checking[column]);
+  const render = window.renderPermission;
+  let elapsed;
+  window.renderPermission = (...args) => {
+    const t = clock();
+    render(...args);
+    elapsed = Number(clock() - t) / 1000;
+  };
+  answer(false);
+  await flush();
+  assert.ok(Number.isFinite(elapsed));
+  assert.equal(id('onboarding').hidden, false);
+  assert.equal(id('onb-key-tag').hidden, true);
+  assert.equal(id('onb-perm-actions').hidden, false);
+  assert.equal(id('onb-perm').textContent, messages.denied[column]);
+  return elapsed;
+}
+
+async function open(column, scripts) {
+  let granted = false, checks = 0;
+  const { id, window, document } = await start('index', {
+    ui_lang: locales[column], base_url: 'http://localhost:1234', model: 'demo',
+  }, { check_screen_permission() { checks++; return granted; } }, undefined, scripts);
+  indexIds(document);
+  const refresh = window.refreshPermission;
+  const tags = ['onb-perm', 'top-perm', 'diag-perm'].map(id);
+  function verify() {
+    for (const node of tags) {
+      assert.equal(node.textContent, messages[granted ? 'granted' : 'denied'][column]);
+      assert.equal(node.classList.contains('ok'), granted);
+      assert.equal(node.classList.contains('bad'), !granted);
+    }
+    for (const name of ['onboarding', 'settings-perm-banner', 'onb-perm-actions', 'btn-open-perm']) {
+      assert.equal(id(name).hidden, granted, name);
+    }
+    assert.equal(id('empty-default').hidden, !granted);
+  }
+  return {
+    async sample(initial, toggle) {
+      granted = initial;
+      await refresh();
+      verify();
+      const before = checks;
+      const t = clock();
+      for (let n = 0; n < batch; n++) {
+        if (toggle) granted = !granted;
+        await refresh();
+      }
+      const ns = Number(clock() - t);
+      assert.equal(checks - before, batch);
+      verify();
+      return ns / batch / 1000;
+    },
+    async audit() {
+      // Count writes separately so instrumentation does not alter the timings.
+      let writes = 0;
+      for (const tag of tags) {
+        const descriptor = Object.getOwnPropertyDescriptor(tag, 'textContent');
+        Object.defineProperty(tag, 'textContent', { ...descriptor, set(value) {
+          writes++;
+          descriptor.set.call(this, value);
+        } });
+      }
+      for (const next of [true, false, false, true, true]) {
+        const expected = scripts || granted !== next ? 3 : 0;
+        writes = 0;
+        granted = next;
+        await refresh();
+        verify();
+        assert.equal(writes, expected);
+      }
+    },
+  };
+}
+
+function stats(samples) {
+  samples.sort((a, b) => a - b);
+  return [0.5, 0.95].map(p => samples[Math.ceil(samples.length * p) - 1].toFixed(3)).join('/');
+}
+async function run() {
+  const first = [[], []];
+  for (let n = 0; n < 24; n++) {
+    for (const side of n % 2 ? [1, 0] : [0, 1]) {
+      const time = await firstRender(n % locales.length, side ? undefined : previous);
+      if (n >= 3) first[side].push(time);
+    }
+  }
+  console.log(`${baseline} / worktree  µs p50/p95  ${process.version}`);
+  console.log('first denied render 3+21', ...first.map(stats));
+  const pages = [];
+  for (const column of locales.keys()) pages.push([await open(column, previous), await open(column)]);
+  console.log(`refresh  ${warmup}+${pairs} × ${batch}`);
+  for (const [name, initial, toggle] of [
+    ['denied', false, false], ['granted', true, false], ['toggle', false, true],
+  ]) {
+    const samples = [[], []];
+    for (let n = 0; n < warmup + pairs; n++) {
+      const pair = pages[n % pages.length];
+      for (const side of n % 2 ? [1, 0] : [0, 1]) {
+        const time = await pair[side].sample(initial, toggle);
+        if (n >= warmup) samples[side].push(time);
+      }
+    }
+    console.log(name, ...samples.map(stats));
+  }
+  for (const pair of pages) for (const page of pair) await page.audit();
+  console.log('status text writes/check  stable 3 → 0  change 3 → 3');
+}
+run().catch(error => { console.error(error); process.exitCode = 1; });

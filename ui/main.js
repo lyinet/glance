@@ -15,6 +15,9 @@ const {
 
 const el = {
   empty: $('#empty'), result: $('#result'), skeleton: $('#skeleton'),
+  loading: $('#setup-loading'), setup: $('#onb-settings'), setupError: $('#onb-config-error'),
+  onbActions: $('#onb-perm-actions'), onbTip: $('#onb-perm-tip'), onbCapture: $('#onb-capture'),
+  permBanner: $('#settings-perm-banner'),
   tr: $('#translation'), err: $('#error'), src: $('#source'), srcView: $('#source-view'), srcApp: $('#src-app'),
   sourceBox: $('#source-box'), errorActions: $('#error-actions'), permissionActions: $('#error-perm-actions'),
   retry: $('#btn-err-retry'), fixSettings: $('#btn-err-settings'), editSource: $('#btn-err-edit'), recapture: $('#btn-err-capture'),
@@ -56,13 +59,15 @@ const ocrNames = new Map([
 ]);
 let backState = null;     // 点词查询前的整句结果，用于「返回整句」
 let curView = 'main';     // 当前视图：main | settings | lexicon | review | report
-let needsSetup = false;   // 接口还没配好（无 Key 且非本机端点）→ 空态显示两步引导
+let needsSetup = null;    // 读到实际配置之前不显示「已配置」或默认快捷键
 const defaultHotkeys = [1, 2, 3].map(n => 'CommandOrControl+Shift+' + n);
 let activeHotkeys = defaultHotkeys;
 let inactiveHotkeys = [];
 let hotkeyNotice = '';
 let hotkeyStatusPending = true;
-let screenPerm = null;    // 屏幕录制权限：null=还没查 true/false=已授权与否
+let screenPerm = null;    // null=检查中，unknown=查询失败，布尔值=已确认的权限
+let permissionRequest = 0, permissionRevision = 0;
+let manualCheck = null;
 
 const i18n = window.GlanceI18n;
 const { msg, errorText } = i18n;
@@ -812,9 +817,12 @@ function showView(v) {
   $('#btn-book').setAttribute('aria-pressed', String(v === 'lexicon'));
   $('#btn-settings').setAttribute('aria-pressed', String(v === 'settings'));
   if (v === 'main' && previous !== v) {
-    const target = mainReturn;
+    let target = mainReturn;
     mainReturn = null;
-    target?.focus({ preventScroll: true });
+    if (target === el.setup && (target.hidden || el.onboarding.hidden)) {
+      target = el.result.hidden && !el.onbActions.hidden ? $('#onb-perm-open') : null;
+      target?.focus();
+    } else target?.focus({ preventScroll: true });
     if (!target || document.activeElement !== target || target === document.body) {
       (el.result.hidden ? $('#btn-capture') : el.tr).focus({ preventScroll: true });
     }
@@ -832,58 +840,149 @@ function goView(v) {
 }
 
 // ---------- 首次运行引导 ----------
-// 没配 Key（非本机端点）或缺屏幕录制权限 → 结果区空着时亮出两步卡
 function renderEmpty() {
-  const showOnb = (needsSetup || screenPerm === false) && el.result.hidden;
+  const waiting = needsSetup === null || (!needsSetup && screenPerm === null);
+  const showOnb = !waiting && (needsSetup || screenPerm !== true) && el.result.hidden;
+  el.loading.hidden = !waiting;
   el.onboarding.hidden = !showOnb;
-  el.emptyDefault.hidden = showOnb;
+  el.emptyDefault.hidden = waiting || showOnb;
+}
+
+function syncSetup(config) {
+  needsSetup = !config || (!config.api_key && !isLocalEndpoint(config.base_url));
+  el.setupError.hidden = !!config;
+  el.setup.hidden = !needsSetup;
   $('#onb-key-tag').hidden = needsSetup;
-  $('#onb-settings').hidden = !needsSetup;
-}
-
-// Keep the onboarding card and Lens tooltip tied to applied shortcuts, never an unsaved draft.
-function renderHotkeys(config) {
-  if (config) activeHotkeys = hotkeyRows.map(({ input }, i) => config[input.name] ?? defaultHotkeys[i]);
-  const [capture, , lens] = activeHotkeys.map((key, slot) =>
-    hotkeyNotice === 'hotkeyRestoreFailed' || inactiveHotkeys.some(error => error.endsWith(':' + slot)) ? '' : key);
-  el.onbHotkey.textContent = '';
-  for (const glyph of hotkeyGlyphs(capture)) el.onbHotkey.append(elem('kbd', '', glyph));
-  $('#onb-capture-keys').hidden = !capture;
-  $('#onb-capture-menu').hidden = !!capture;
-  $('#btn-lens').title = [msg('lens'), hotkeyGlyphs(lens).join('')].filter(Boolean).join(' ');
-}
-
-// ---------- 屏幕录制权限：引导卡与诊断面板共用一份实时状态 ----------
-function renderPermission() {
-  const p = screenPermissionStatus(screenPerm);
-  for (const t of [$('#onb-perm'), $('#diag-perm'), $('#top-perm')]) {
-    t.textContent = p.label;
-    t.classList.toggle('ok', p.ok === true);
-    t.classList.toggle('bad', p.ok === false);
-  }
-  // 只有「未授权」时才亮出直达系统设置的按钮
-  $('#onb-perm-actions').hidden = p.ok !== false;
-  $('#onb-perm-open').hidden = p.ok !== false;
-  $('#onb-perm-reveal').hidden = p.ok !== false;
-  $('#onb-perm-tip').hidden = p.ok !== false;
-  $('#btn-open-perm').hidden = p.ok !== false;
-  $('#btn-reveal-app').hidden = p.ok !== false;
-  $('#settings-perm-banner').hidden = p.ok !== false;
+  $('#onb-model-help').hidden = !needsSetup;
+  $('#onb-clipboard').hidden = needsSetup;
+  if (config) renderHotkeys(config);
   renderEmpty();
 }
 
-async function refreshPermission() {
-  try { screenPerm = await invoke('check_screen_permission'); } catch { screenPerm = null; }
-  renderPermission();
+// Only show registered shortcuts, never unsaved drafts or a disabled default.
+function renderHotkeys(config) {
+  if (config) activeHotkeys = hotkeyRows.map(({ input }, i) => config[input.name] ?? defaultHotkeys[i]);
+  const [capture, clipboard, lens] = activeHotkeys.map((key, slot) =>
+    hotkeyNotice === 'hotkeyRestoreFailed' || inactiveHotkeys.some(error => error.endsWith(':' + slot)) ? '' : key);
+  function keys(key, ...nodes) {
+    const glyphs = hotkeyGlyphs(key);
+    for (const node of nodes) {
+      node.replaceChildren(...glyphs.map(glyph => elem('kbd', '', glyph)));
+      node.hidden = !key;
+    }
+  }
+  keys(capture, el.onbHotkey, $('#empty-capture'));
+  keys(clipboard, $('#onb-clipboard-keys'), $('#empty-clipboard'));
+  $('#onb-clipboard-shortcut').hidden = !clipboard;
+  $('#onb-clipboard-menu').hidden = !!clipboard;
+  keys(lens, $('#empty-lens'));
+  $('#onb-capture-keys').hidden = !capture;
+  $('#onb-capture-menu').hidden = !!capture;
+  $('#empty-select').hidden = !capture;
+  $('#empty-menu').hidden = !!capture;
+  $('#btn-lens').title = [msg('lens'), hotkeyGlyphs(lens).join('')].filter(Boolean).join(' ');
+}
+
+// Within the guide, only opening System Settings can request screen access.
+const permissionPanels = [
+  ['onb', $('#onb-perm-open'), $('#onb-perm-reveal')],
+  ['top', $('#btn-top-open-perm'), $('#btn-top-reveal-app')],
+  ['diag', $('#btn-open-perm'), $('#btn-reveal-app')],
+].map(([name, open, reveal]) => ({
+  name, open, reveal, tag: $('#' + name + '-perm'), check: $('#' + name + '-recheck'),
+  feedback: $('#' + name + '-perm-msg'), notice: null,
+}));
+
+let permissionBusy = false;
+function setPermissionBusy(busy) {
+  permissionBusy = busy;
+  for (const { open, reveal, check } of permissionPanels) {
+    for (const button of [open, reveal, check]) button.setAttribute('aria-disabled', String(busy));
+  }
+}
+
+function permissionNotice(panel, label, error = false) {
+  panel.notice = label;
+  panel.feedback.hidden = !label;
+  panel.feedback.textContent = label ? label() : '';
+  panel.feedback.classList.toggle('bad', error);
+}
+
+function renderPermission(changed = false) {
+  const p = screenPermissionStatus(screenPerm);
+  const help = screenPerm === false || screenPerm === 'unknown';
+  const focused = !help && document.activeElement;
+  let leaving;
+  for (const panel of permissionPanels) {
+    if (focused && (focused === panel.open || focused === panel.reveal || focused === panel.check)) leaving = panel;
+    panel.tag.textContent = p.label;
+    panel.tag.classList.toggle('ok', p.ok === true);
+    panel.tag.classList.toggle('bad', p.ok === false);
+    panel.open.hidden = panel.reveal.hidden = !help;
+    if (changed && panel.notice) permissionNotice(panel, null);
+    else if (panel.notice) panel.feedback.textContent = panel.notice();
+  }
+  el.onbActions.hidden = el.onbTip.hidden = el.permBanner.hidden = !help;
+  el.onbCapture.hidden = p.ok !== true;
+  renderEmpty();
+  if (leaving) {
+    if (curView === 'main' && leaving.name === 'onb' && el.result.hidden) {
+      (needsSetup ? el.setup : $('#btn-capture')).focus();
+    } else if (curView === 'settings' && leaving.name !== 'onb') {
+      (leaving.name === 'top' ? $('#ui-lang') : leaving.check).focus();
+    }
+  }
+}
+
+async function refreshPermission(source) {
+  const request = ++permissionRequest;
+  if (source) {
+    manualCheck = source;
+    setPermissionBusy(true);
+    permissionNotice(source, () => msg('checking'));
+  }
+  let value;
+  try { value = await invoke('check_screen_permission'); } catch { value = null; }
+  // A focus event can supersede a manual check while System Settings closes.
+  if (request !== permissionRequest) return;
+  const next = typeof value === 'boolean' ? value : 'unknown';
+  if (next !== screenPerm) {
+    screenPerm = next;
+    permissionRevision++;
+    renderPermission(true);
+  }
+  if (manualCheck) {
+    setPermissionBusy(false);
+    // Keep an actionable next step when a recheck still fails.
+    if (screenPerm === false) permissionNotice(manualCheck, () => msg('permissionStillDenied'), true);
+    else if (screenPerm === 'unknown') permissionNotice(manualCheck, () => msg('checkFailed'), true);
+    else permissionNotice(manualCheck, null);
+    manualCheck = null;
+  }
 }
 
 const openPermSettings = () => invoke('open_screen_permission_settings');
-$('#onb-perm-open').onclick = () => openPermSettings().catch(() => {});
-$('#btn-top-open-perm').onclick = () => openPermSettings().catch(() => {});
 const revealApp = () => invoke('reveal_app_in_finder');
-for (const b of [$('#onb-perm-reveal'), $('#btn-top-reveal-app'), $('#btn-reveal-app')]) {
-  b.onclick = () => revealApp().catch(() => {});
+for (const panel of permissionPanels) {
+  panel.check.onclick = () => {
+    if (!permissionBusy) return refreshPermission(panel);
+  };
+  async function run(button, action, failure, success) {
+    if (button.hidden || permissionBusy) return;
+    const revision = permissionRevision;
+    setPermissionBusy(true);
+    permissionNotice(panel, null);
+    try {
+      await action();
+      if (revision === permissionRevision && success) permissionNotice(panel, success);
+    } catch {
+      if (revision === permissionRevision) permissionNotice(panel, failure, true);
+    } finally { setPermissionBusy(false); }
+  }
+  panel.open.onclick = () => run(panel.open, openPermSettings, () => msg('openSettingsFailed'), () => msg('permOpened'));
+  panel.reveal.onclick = () => run(panel.reveal, revealApp, () => msg('revealFailed'));
 }
+
 // Keep the original failure and its actions available if recovery itself fails.
 function recoveryButton(button, run, failure) {
   button.onclick = async () => {
@@ -901,11 +1000,14 @@ recoveryButton(el.fixSettings, () => openSettings({ errorId: current }), () => m
 recoveryButton(el.recapture, () => invoke('capture_now'), () => msg('captureStartFailed'));
 recoveryButton($('#btn-err-open-perm'), openPermSettings, () => msg('openSettingsFailed'));
 recoveryButton($('#btn-err-reveal-app'), revealApp, () => msg('revealFailed'));
-$('#btn-open-perm').onclick = async () => {
-  try { await openPermSettings(); say(msg('permOpened'), 'ok'); }
-  catch (err) { say(errorText(err), 'err'); }
+el.setup.onclick = async () => {
+  const button = el.setup;
+  if (button.getAttribute('aria-disabled') === 'true' || button.hidden) return;
+  button.setAttribute('aria-disabled', 'true');
+  try { await openSettings({ onboarding: true }); }
+  catch { el.setupError.hidden = false; }
+  finally { button.setAttribute('aria-disabled', 'false'); }
 };
-$('#onb-settings').onclick = () => openSettings();
 
 // ---------- 遇见本 ----------
 let lexEntries = [];
@@ -1982,9 +2084,7 @@ async function persistConfig({ saveLanguage = false } = {}) {
     renderProfileQuick();
     // 表单空 Key 可能已被后端用钥匙串旧值回填：以 get_config 的实际状态判定引导卡
     const fresh = await invoke('get_config');
-    needsSetup = !fresh.api_key && !isLocalEndpoint(fresh.base_url);
-    renderHotkeys(fresh);
-    renderEmpty();
+    syncSetup(fresh);
     return true;
   } catch (err) {
     if (err === 'hotkeyRestoreFailed') {
@@ -2067,12 +2167,17 @@ document.querySelectorAll('.preset').forEach((b) => {
   };
 });
 
-async function openSettings({ errorId } = {}) {
+async function openSettings({ errorId, onboarding = false } = {}) {
   const cfg = await invoke('get_config');
+  if (onboarding && (curView !== 'main' || !el.result.hidden || !needsSetup)) return;
   if (errorId != null && (current !== errorId || el.err.hidden || curView !== 'main')) return;
   resetTransfer();
+  if (needsSetup === null || !el.setupError.hidden) {
+    applyLanguage(cfg.ui_lang);
+    model = cfg.model;
+  }
   syncProfilesFromConfig(cfg);
-  renderHotkeys(cfg);
+  syncSetup(cfg);
   applyConfigToForm(cfg);
   updateKeyHint();
   if (hotkeyNotice) say(msg(hotkeyNotice), 'err');
@@ -2346,13 +2451,14 @@ invoke('hotkey_status').then(errors => {
   }
 }).catch(() => {});
 invoke('get_config').then((c) => {
+  if (needsSetup !== null) return; // A more recent settings read already completed.
   applyLanguage(c.ui_lang);
   model = c.model;
   syncProfilesFromConfig(c);
-  // 首次运行：没配 Key 且不是本机端点 → 空态亮出两步引导卡
-  needsSetup = !c.api_key && !isLocalEndpoint(c.base_url);
-  renderHotkeys(c);
-  renderEmpty();
+  syncSetup(c);
+}, () => {
+  if (needsSetup !== null) return;
+  syncSetup(null);
 });
 refreshPermission();
 refreshKnown();

@@ -524,10 +524,11 @@
   }
 
   // 屏幕录制权限状态 → 展示语义：引导卡与诊断面板共用一份口径。
-  // 入参是后端 check_screen_permission 的结果（true/false）或 null（还没查）。
+  // 入参是后端 check_screen_permission 的结果（true/false）或 null（还没查）、unknown（查询失败）。
   function screenPermissionStatus(granted) {
     if (granted === true) return { label: msg('granted'), ok: true };
     if (granted === false) return { label: msg('denied'), ok: false };
+    if (granted === 'unknown') return { label: msg('permissionUnknown'), ok: null };
     return { label: msg('checking'), ok: null };
   }
 
