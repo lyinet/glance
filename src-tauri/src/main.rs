@@ -7,6 +7,7 @@
 mod cache;
 mod capture;
 mod capture_bench;
+mod hotkey_bench;
 mod config;
 mod ui_language;
 mod history;
@@ -57,6 +58,7 @@ pub struct AppState {
     pinned: AtomicBool,
     busy_capture: AtomicBool,
     capture_bench: Option<Mutex<capture_bench::Bench>>,
+    hotkey_bench: Option<Mutex<hotkey_bench::Bench>>,
     pub cache: Mutex<Cache>,
     pub lexicon: Mutex<lexicon::Lexicon>,
     /// 最近一次截图时的前台应用（遇见本记录「在哪里遇见」）
@@ -362,8 +364,11 @@ fn ingest(app: &AppHandle, id: u64, text: String, ocr_ms: Option<u64>) {
 }
 
 /// 截图 → OCR → 翻译
-fn start_capture(app: &AppHandle) {
+fn start_capture(app: &AppHandle, pressed: Option<Instant>) {
     let state = app.state::<AppState>();
+    if state.hotkey_bench.is_some() && pressed.is_none() {
+        return; // 快捷键基准不接受托盘或前端触发
+    }
     if state.busy_capture.swap(true, Ordering::SeqCst) {
         return; // 已经在框选中
     }
@@ -385,6 +390,12 @@ fn start_capture(app: &AppHandle) {
             show_on_main(&app);
             emit(&app, UiEvent::Error { id, message: platform::SCREEN_PERMISSION_HINT.into() });
             return;
+        }
+        if let (Some(pressed), Some(bench)) = (pressed, &state.hotkey_bench) {
+            let sample = capture::measure_hotkey(pressed).await;
+            bench.lock().record(sample);
+            state.busy_capture.store(false, Ordering::SeqCst);
+            return; // 不进入 OCR、历史或翻译
         }
         let started = Instant::now();
         let shot = capture::interactive().await;
@@ -506,11 +517,13 @@ fn plan_hotkeys(cfg: &Config) -> Result<Vec<(String, u8)>, String> {
 
 /// 把一条快捷键绑定到对应动作
 fn bind_hotkey(app: &AppHandle, accel: &str, which: u8) -> Result<(), String> {
+    // The mode is fixed at launch. Keep clock reads off the normal shortcut path.
+    let timed = which == 0 && app.state::<AppState>().hotkey_bench.is_some();
     app.global_shortcut()
         .on_shortcut(accel, move |app, _sc, ev| {
             if ev.state() == ShortcutState::Pressed {
                 match which {
-                    0 => start_capture(app),
+                    0 => start_capture(app, timed.then(Instant::now)),
                     1 => start_clipboard(app),
                     _ => lens::toggle(app),
                 }
@@ -672,7 +685,7 @@ fn cancel(state: State<AppState>) {
 
 #[tauri::command]
 fn capture_now(app: AppHandle) {
-    start_capture(&app);
+    start_capture(&app, None);
 }
 
 #[tauri::command]
@@ -1224,6 +1237,7 @@ fn main() {
         log_dir.join("glance.log").display()
     );
     // HTTP 客户端是进程级单例（translate::shared_client），连接池全功能共享
+    let capture_mode = std::env::var("GLANCE_BENCH_CAPTURE").ok();
     let app = tauri::Builder::default()
         // 单实例：第二次启动把窗口唤出来即可，托盘/快捷键/数据文件都不必再抢一遍
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -1236,8 +1250,10 @@ fn main() {
             generation: AtomicU64::new(0),
             pinned: AtomicBool::new(false),
             busy_capture: AtomicBool::new(false),
-            capture_bench: (std::env::var("GLANCE_BENCH_CAPTURE").as_deref() == Ok("1"))
+            capture_bench: (capture_mode.as_deref() == Some("1"))
                 .then(|| Mutex::new(capture_bench::Bench::default())),
+            hotkey_bench: (capture_mode.as_deref() == Some("hotkey"))
+                .then(|| Mutex::new(hotkey_bench::Bench::default())),
             cache: Mutex::new(Cache::new(CACHE_CAP)),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
             last_app: Mutex::new(String::new()),
@@ -1328,7 +1344,7 @@ fn main() {
                 .tooltip(lang.brand)
                 .menu(&menu)
                 .on_menu_event(|app, ev| match ev.id().as_ref() {
-                    "capture" => start_capture(app),
+                    "capture" => start_capture(app, None),
                     "clipboard" => start_clipboard(app),
                     "lens" => lens::toggle(app),
                     "lexicon" => open_lexicon(app),

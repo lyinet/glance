@@ -115,6 +115,19 @@ pub fn seconds_since_left_up() -> f64 {
     f64::NAN
 }
 
+#[cfg(target_os = "macos")]
+pub fn seconds_since_left_down() -> f64 {
+    const COMBINED_SESSION: i32 = 0;
+    const LEFT_MOUSE_DOWN: u32 = 1;
+    // SAFETY: same scalar query as seconds_since_left_up; no event contents.
+    unsafe { CGEventSourceSecondsSinceLastEventType(COMBINED_SESSION, LEFT_MOUSE_DOWN) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn seconds_since_left_down() -> f64 {
+    f64::NAN
+}
+
 /// 屏幕录制权限的只读预检：已授权返回 true，非 macOS 平台恒 true
 #[cfg(target_os = "macos")]
 pub fn has_screen_capture_permission() -> bool {

@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use crate::hotkey_bench::{self, Sample};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -101,16 +104,62 @@ pub fn classify_screencapture_result(
     }
 }
 
+fn interactive_command(path: &Path) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new("/usr/sbin/screencapture");
+    command
+        // -i 交互框选  -x 无快门声  -o 窗口模式不带阴影
+        .args(["-i", "-x", "-o"])
+        .arg(path);
+    command
+}
+
+/// Only for --hotkey. Keep the busy flag and PNG guard until Esc / process exit,
+/// but stop the clock on the first new selector window, before any user action.
+pub async fn measure_hotkey(pressed: Instant) -> Result<Sample, &'static str> {
+    use std::process::Stdio;
+
+    let guard = TempFileGuard::new();
+    let mut command = interactive_command(guard.path());
+    // Match Tokio Command::output's pipe setup while retaining the child PID.
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let scanning = Instant::now();
+    let before = hotkey_bench::windows(None).ok_or("window_list")?;
+    let launching = Instant::now();
+    let mut child = command.spawn().map_err(|_| "spawn")?;
+    let spawned = Instant::now();
+    let sample = loop {
+        if spawned.elapsed() >= hotkey_bench::TIMEOUT {
+            break Err("timeout");
+        }
+        let Some(windows) = hotkey_bench::windows(child.id()) else {
+            break Err("window_list");
+        };
+        let observed = Instant::now();
+        match child.try_wait() {
+            Ok(Some(_)) => break Err("early_exit"),
+            Err(_) => break Err("wait"),
+            Ok(None) => {}
+        }
+        if hotkey_bench::new_window(&before, &windows) {
+            let age = crate::platform::seconds_since_left_down();
+            if !hotkey_bench::untouched(age, pressed.elapsed()) {
+                break Err("mouse_down");
+            }
+            break Sample::new(pressed, scanning, launching, spawned, observed);
+        }
+        tokio::time::sleep(hotkey_bench::POLL).await;
+    };
+    // No timeout on the user's interaction. Never leave a selector behind.
+    // Esc after observation ends a valid trial regardless of its exit code.
+    child.wait_with_output().await.map_err(|_| "wait")?;
+    sample
+}
+
 /// 调用系统原生的框选截图（与 ⌘⇧4 同款交互：拖拽框选，空格切换窗口，Esc 取消）。
 /// 返回 CaptureOutcome：成功拿到 RAII 临时文件 / 用户取消 / 权限缺失 / 真实失败。
 pub async fn interactive() -> CaptureOutcome {
     let guard = TempFileGuard::new();
-    let out = tokio::process::Command::new("/usr/sbin/screencapture")
-        // -i 交互框选  -x 无快门声  -o 窗口模式不带阴影
-        .args(["-i", "-x", "-o"])
-        .arg(guard.path())
-        .output()
-        .await;
+    let out = interactive_command(guard.path()).output().await;
     match out {
         Err(e) => CaptureOutcome::Failed(format!("无法执行 screencapture：{e}")),
         Ok(o) => {
