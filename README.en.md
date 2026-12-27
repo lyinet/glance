@@ -56,7 +56,7 @@ Glance is a native macOS menu-bar translator with a memory loop. Select any text
   <tr>
     <td width="50%" valign="top">
       <h3>Lexicon v2</h3>
-      <p>Words you meet are collected automatically with lemmatization, phrase indexing, source app, and the original sentence. When an old friend reappears on screen, Glance tells you which encounter this is.</p>
+      <p>Words you meet are collected automatically with lemmatization, phrase indexing, source app, and the original sentence. The History tab searches by source, translation, app, or mode, and exports the current matches as CSV. When an old friend reappears on screen, Glance tells you which encounter this is.</p>
     </td>
     <td width="50%" valign="top">
       <h3>Echo Review & Weekly Report</h3>
@@ -195,6 +195,8 @@ Switching target languages keeps your pinned translations intact. Saving a new t
 A miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
 
 Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers using 1,000 synthetic records in memory. It reports p50 and p95 of batch means in ns per lookup over 21 batches of 1,000 memory hits, history hits or misses each. Timing includes key generation and excludes disk, network, OCR and rendering.
+
+Run `./scripts/bench-history.sh` for a short history-search benchmark. Node.js runs 101 searches over synthetic sets of 1,000, 5,000 and 20,000 records, reporting p50 / p95 filtering time in microseconds. IPC, DOM, layout, painting and disk export are excluded.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 

@@ -159,6 +159,37 @@ test('local history can finish before the retranslate command resolves', async (
   assert.equal(main.id('translation').textContent, 'New');
 });
 
+test('history export forwards the current search and shows the actual saved path', async () => {
+  let args;
+  const path = '/tmp/Glance-history-20261228-120000-2.csv';
+  const main = await start('index', config(), {
+    history_export: input => { args = input; return path; },
+  });
+  main.id('lex-search').value = 'Safari';
+  await main.id('hist-export').onclick();
+  assert.equal(args.query, 'Safari');
+  assert.equal(args.filter, 'all');
+  assert.equal(main.id('lex-stats').textContent, messages.exported[0].replace('{path}', path));
+});
+
+test('history export errors use the current interface language', async () => {
+  for (const [i, ui_lang] of i18n.locales.entries()) {
+    let error;
+    const main = await start('index', { ...config(), ui_lang }, {
+      history_export: () => Promise.reject(error),
+    });
+    for (const [reason, key] of [
+      ['missingHome', 'missingHome'],
+      ['找不到用户目录', 'missingHome'],
+      ['historyExportFailed', 'historyExportFailed'],
+    ]) {
+      error = reason;
+      await main.id('hist-export').onclick();
+      assert.equal(main.id('lex-stats').textContent, messages[key][i], ui_lang);
+    }
+  }
+});
+
 test('an offline miss keeps the source and discards rendered and queued partial results', async () => {
   for (const [i, ui_lang] of i18n.locales.entries()) {
     const main = await start('index', { ...config(), ui_lang });

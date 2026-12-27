@@ -49,8 +49,10 @@
     const text = String(error);
     if (text === 'translationUnavailable') return msg('translationUnavailable');
     if (text === 'translationIncomplete') return msg('translationIncomplete');
+    if (text === 'missingHome') return msg('missingHome');
+    if (text === 'historyExportFailed') return msg('historyExportFailed');
     const exact = ['clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord',
-      'missingWordEntry', 'emptyWord', 'longWord', 'invalidBackup', 'canceled',
+      'missingHome', 'missingWordEntry', 'emptyWord', 'longWord', 'invalidBackup', 'canceled',
       'missingUrl', 'urlSpace', 'invalidUrl', 'urlControl', 'host', 'protocol'];
     const key = exact.find((id) => messages[id][1] === text);
     if (key) return msg(key);

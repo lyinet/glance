@@ -25,7 +25,7 @@ const el = {
   form: $('#settings-form'), msg: $('#settings-msg'),
   lexList: $('#lex-list'), lexStats: $('#lex-stats'), lexEmpty: $('#lex-empty'), lexSearch: $('#lex-search'),
   lexBar: $('#lex-bar'), lexData: $('#lex-data'), lexTag: $('#lex-tag'), lexSort: $('#lex-sort'),
-  histBar: $('#hist-bar'), histClear: $('#hist-clear'),
+  histBar: $('#hist-bar'), histClear: $('#hist-clear'), histExport: $('#hist-export'),
   restoreBar: $('#restore-bar'), restoreFile: $('#restore-file'),
   emptyDefault: $('#empty-default'), onboarding: $('#onboarding'), onbHotkey: $('#onb-hotkey'),
 };
@@ -698,6 +698,13 @@ el.histClear.onclick = async () => {
     renderHistory();
     el.lexStats.textContent = msg('cleared', { count: removed });
   } catch (err) { el.lexStats.textContent = errorText(err); }
+};
+
+el.histExport.onclick = async () => {
+  try {
+    const path = await invoke('history_export', { query: el.lexSearch.value, filter: histFilter });
+    sayLex(msg('exported', { path }));
+  } catch (err) { sayLex(errorText(err)); }
 };
 
 function renderHistory() {

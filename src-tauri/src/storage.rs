@@ -1,5 +1,5 @@
-//! 本机 JSON 文件的读写底线：原子写入 + 损坏留档。
-//! 写入先落到同目录的隐藏临时文件、fsync，再 rename 原位替换——
+//! 本机文件的原子写入与 JSON 损坏留档。
+//! 先落到同目录的隐藏临时文件、fsync，再 rename 原位替换或通过硬链接另存——
 //! 中途断电/崩溃最多留下一个临时文件，目标文件永远是完整的。
 //! 读取或解析失败时把坏文件改名留档（`*.corrupt.<时间戳>.bak`），
 //! 而不是下次保存时悄悄覆盖掉用户数据。
@@ -14,6 +14,42 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// 原子写入整个文件：临时文件 → fsync → rename 覆盖。
 /// `mode_0600` 为 true 时（Unix）权限收敛为仅当前用户可读写，否则 0644。
 pub fn atomic_write(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()> {
+    let tmp = write_synced_temp(path, bytes, mode_0600)?;
+    let result = fs::rename(&tmp, path);
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+/// 导出时保留已有文件。只写一次临时文件，重名时依次尝试 name-2.ext、name-3.ext。
+pub fn atomic_write_unique(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<PathBuf> {
+    let tmp = write_synced_temp(path, bytes, mode_0600)?;
+    let mut candidate = path.to_owned();
+    let mut number = 1_u64;
+    let result = loop {
+        // 同目录硬链接将完整文件一次性发布，目标已存在时绝不替换（包括符号链接）。
+        match fs::hard_link(&tmp, &candidate) {
+            Ok(()) => break Ok(candidate),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                number += 1;
+                let mut name = path.file_stem().unwrap_or_default().to_owned();
+                name.push(format!("-{number}"));
+                if let Some(ext) = path.extension() {
+                    name.push(".");
+                    name.push(ext);
+                }
+                candidate.set_file_name(name);
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    let _ = fs::remove_file(tmp);
+    result
+}
+
+fn write_synced_temp(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<PathBuf> {
+    use std::io::Write;
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         let fresh = !dir.exists();
         fs::create_dir_all(dir)?;
@@ -28,51 +64,47 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no file name"))?;
-    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_file_name(format!(
-        ".{}.tmp.{}.{}",
-        name.to_string_lossy(),
-        std::process::id(),
-        n
-    ));
-
-    let result = write_then_rename(&tmp, path, bytes, mode_0600);
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
-}
-
-fn write_then_rename(tmp: &Path, path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()> {
-    {
-        use std::io::Write;
-        #[cfg(unix)]
-        let mut f = {
-            // 敏感文件 0600 在 open 瞬间就就位：没有「先按 umask 落地、
-            // 写完再收紧」的可读窗口（OpenOptions::mode 只管新建文件）
-            use std::os::unix::fs::OpenOptionsExt;
-            fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .mode(if mode_0600 { 0o600 } else { 0o644 })
-                .open(tmp)?
-        };
-        #[cfg(not(unix))]
-        let mut f = fs::File::create(tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // 兜底：tmp 路径撞上同名残留文件时 mode() 不会改老文件权限，再校一次
+    let mode = {
+        use std::os::unix::fs::OpenOptionsExt;
         let mode = if mode_0600 { 0o600 } else { 0o644 };
-        fs::set_permissions(tmp, fs::Permissions::from_mode(mode))?;
-    }
+        options.mode(mode);
+        mode
+    };
     #[cfg(not(unix))]
     let _ = mode_0600;
-    fs::rename(tmp, path)
+    // 旧进程可能留下同名文件，只清理本次独占创建的临时文件。
+    let (tmp, mut file) = loop {
+        let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(
+            ".{}.tmp.{}.{}",
+            name.to_string_lossy(),
+            std::process::id(),
+            n
+        ));
+        match options.open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        file.write_all(bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        file.sync_all()
+    })();
+    if let Err(e) = result {
+        drop(file);
+        let _ = fs::remove_file(tmp);
+        return Err(e);
+    }
+    Ok(tmp)
 }
 
 /// 数据文件的磁盘模式版本：v0.8.5 起 config.json / lexicon.json / history.json
@@ -260,6 +292,29 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"third");
         assert!(stray_tmps(p.parent().unwrap()).is_empty());
         let _ = fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_unique_skips_dangling_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let path = tmp("unique");
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).unwrap();
+        let missing = dir.join("missing");
+        symlink(&missing, &path).unwrap();
+
+        let saved = atomic_write_unique(&path, b"new", true).unwrap();
+        assert_eq!(saved, dir.join("data-2.json"));
+        assert_eq!(fs::read_link(&path).unwrap(), missing);
+        assert!(!missing.exists());
+        assert_eq!(fs::read(&saved).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(saved).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(stray_tmps(dir).is_empty());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[cfg(unix)]

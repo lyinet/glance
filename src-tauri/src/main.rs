@@ -939,6 +939,40 @@ fn history_list(state: State<AppState>) -> Vec<history::Record> {
     state.history.lock().list()
 }
 
+/// 导出当前历史搜索结果为 CSV，保留原文、译文、模式、来源和固定状态。
+#[tauri::command]
+fn history_export(
+    state: State<AppState>,
+    query: Option<String>,
+    filter: Option<String>,
+) -> Result<String, String> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .ok_or("missingHome")?;
+    let timestamp = lexicon::timestamp_utc(lexicon::now());
+    let requested = home
+        .join("Downloads")
+        .join(format!("Glance-history-{timestamp}.csv"));
+    let path = state
+        .history
+        .lock()
+        .export_csv(
+            &requested,
+            query.as_deref().unwrap_or(""),
+            filter.as_deref().unwrap_or("all"),
+        )
+        .map_err(|e| {
+            log::warn!("history_export: {:?}", e.kind());
+            "historyExportFailed"
+        })?;
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(&path)
+        .spawn();
+    Ok(path.to_string_lossy().into_owned())
+}
+
 /// 固定/取消固定一条历史，返回新的固定状态
 #[tauri::command]
 fn history_toggle_pin(state: State<AppState>, id: u64) -> Result<bool, String> {
@@ -1260,6 +1294,7 @@ fn main() {
             weekly_stats,
             review_count,
             history_list,
+            history_export,
             history_toggle_pin,
             history_delete,
             history_clear,

@@ -218,6 +218,58 @@ impl History {
         v
     }
 
+    /// 搜索历史记录。查询覆盖原文、译文和来源应用，筛选口径与历史页一致。
+    /// 只读已加载数据，不排序、不写盘，也不泄露本地缓存标签。
+    pub fn search(&self, query: &str, filter: &str) -> Vec<Record> {
+        let q = query.trim().to_lowercase();
+        let filter = match filter {
+            "pinned" | "dict" | "translate" => filter,
+            _ => "all",
+        };
+        self.list()
+            .into_iter()
+            .filter(|r| {
+                if filter == "pinned" && !r.pinned {
+                    return false;
+                }
+                if filter == "dict" && r.mode != "dict" {
+                    return false;
+                }
+                if filter == "translate" && r.mode == "dict" {
+                    return false;
+                }
+                q.is_empty()
+                    || r.source.to_lowercase().contains(&q)
+                    || r.result.to_lowercase().contains(&q)
+                    || r.app.to_lowercase().contains(&q)
+            })
+            .collect()
+    }
+
+    /// 导出当前搜索结果为 UTF-8 CSV，返回避开重名后的实际路径。
+    pub fn export_csv(
+        &self,
+        path: &std::path::Path,
+        query: &str,
+        filter: &str,
+    ) -> std::io::Result<PathBuf> {
+        let records = self.search(query, filter);
+        let mut out = String::from("\u{feff}id,source,result,mode,app,timestamp,pinned\n");
+        for r in &records {
+            out.push_str(&format!(
+                "{},{},{},{},{},{},{}\n",
+                r.id,
+                csv_cell(&r.source),
+                csv_cell(&r.result),
+                csv_cell(&r.mode),
+                csv_cell(&r.app),
+                r.ts,
+                r.pinned
+            ));
+        }
+        crate::storage::atomic_write_unique(path, out.as_bytes(), false)
+    }
+
     /// 清空历史；keep_pinned=true 时固定记录保留。返回删除条数。
     pub fn clear(&mut self, keep_pinned: bool) -> usize {
         let before = self.items.len();
@@ -264,6 +316,15 @@ impl History {
         self.save();
         added
     }
+}
+
+/// RFC 4180 单元格引用，同时阻止 Excel / Numbers 将文本当成公式执行。
+fn csv_cell(s: &str) -> String {
+    let mut body = s.replace('"', "\"\"");
+    if matches!(body.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) {
+        body.insert(0, '\'');
+    }
+    format!("\"{body}\"")
 }
 
 #[cfg(test)]
@@ -680,6 +741,89 @@ mod tests {
         let items = h.list();
         assert_eq!(items[0].source, "old"); // 固定项浮到最前
         assert!(items[0].pinned);
+        let _ = std::fs::remove_file(&h.path);
+    }
+
+    #[test]
+    fn search_matches_text_fields_and_filters_without_cache_metadata() {
+        let mut h = mem_history();
+        let mut word = rec("Hello World", "translate", 1);
+        word.result = "你好世界".into();
+        word.app = "Safari".into();
+        word.cache_tag = Some(7);
+        h.push(word);
+        let mut lookup = rec("Take off", "dict", 2);
+        lookup.result = "起飞".into();
+        lookup.app = "Books".into();
+        lookup.pinned = true;
+        h.push(lookup);
+
+        assert_eq!(h.search("safari", "all").len(), 1);
+        assert_eq!(h.search("起飞", "dict").len(), 1);
+        assert_eq!(h.search("hello", "pinned").len(), 0);
+        assert_eq!(h.search("", "translate")[0].source, "Hello World");
+        assert_eq!(h.search("", "unknown").len(), 2);
+        assert_eq!(h.search("", "all")[0].cache_tag, None);
+        let _ = std::fs::remove_file(&h.path);
+    }
+
+    #[test]
+    fn export_csv_same_second_keeps_both_filters() {
+        let dir = tmp_dir("csv-same-second");
+        let mut h = mem_history();
+        h.push(rec("word", "dict", 1));
+        h.push(rec("sentence", "translate", 2));
+        let path = dir.join("Glance-history-20261228-120000.csv");
+        assert_eq!(h.export_csv(&path, "", "dict").unwrap(), path);
+        let first = std::fs::read_to_string(&path).unwrap();
+        let second_path = h.export_csv(&path, "", "translate").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        assert_eq!(
+            second_path,
+            dir.join("Glance-history-20261228-120000-2.csv")
+        );
+        let second = std::fs::read_to_string(second_path).unwrap();
+        assert!(first.contains("word") && !first.contains("sentence"));
+        assert!(second.contains("sentence") && !second.contains("word"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_file(&h.path);
+    }
+
+    #[test]
+    fn export_csv_skips_existing_files_and_suffixes() {
+        let dir = tmp_dir("csv-existing");
+        let path = dir.join("history.csv");
+        std::fs::write(&path, b"original").unwrap();
+        std::fs::write(dir.join("history-2.csv"), b"prior").unwrap();
+        let actual = mem_history().export_csv(&path, "", "all").unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read(dir.join("history-2.csv")).unwrap(), b"prior");
+        assert_eq!(actual, dir.join("history-3.csv"));
+        let csv = std::fs::read_to_string(actual).unwrap();
+        assert_eq!(csv, "\u{feff}id,source,result,mode,app,timestamp,pinned\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn export_csv_quotes_text_and_only_writes_search_matches() {
+        let mut h = mem_history();
+        let mut r = rec("=SUM(A1)", "translate", 42);
+        r.result = "line, \"quoted\"\nnext".into();
+        r.app = "Numbers".into();
+        h.push(r);
+        h.push(rec("other", "dict", 43));
+        let path = tmp();
+        assert_eq!(h.export_csv(&path, "numbers", "translate").unwrap(), path);
+        let csv = std::fs::read_to_string(&path).unwrap();
+        assert!(csv.starts_with("\u{feff}id,source,result,mode,app,timestamp,pinned\n"));
+        assert!(csv.contains("\"'=SUM(A1)\""));
+        assert!(csv.contains("\"line, \"\"quoted\"\"\nnext\""));
+        assert!(!csv.contains("other"));
+        let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(&h.path);
     }
 
