@@ -3,8 +3,8 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
-pub const LATEST_RELEASE: &str = "https://api.github.com/repos/lyinet/lumen-finder/releases/latest";
-pub const RELEASES_PAGE: &str = "https://github.com/lyinet/lumen-finder/releases";
+pub const LATEST_RELEASE: &str = "https://api.github.com/repos/lyinet/glance/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/lyinet/glance/releases";
 const MAX_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -218,10 +218,7 @@ mod tests {
 
     #[test]
     fn api_and_browser_target_the_same_project() {
-        assert_eq!(
-            RELEASES_PAGE,
-            "https://github.com/lyinet/lumen-finder/releases"
-        );
+        assert_eq!(RELEASES_PAGE, "https://github.com/lyinet/glance/releases");
         assert_eq!(
             LATEST_RELEASE,
             format!(

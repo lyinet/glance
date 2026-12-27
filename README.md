@@ -8,9 +8,9 @@
 
 [![macOS 11+](https://img.shields.io/badge/macOS-11%2B-0D101B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lyinet/glance)
 [![Rust + Tauri 2](https://img.shields.io/badge/Rust%20%2B%20Tauri-2-4D7CFE?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/lyinet/glance)
-[![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/lumen-finder/releases)
+[![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/glance/releases)
 [![MIT 许可证](https://img.shields.io/badge/License-MIT-1E9E5A?style=for-the-badge)](LICENSE)
-[![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/lumen-finder/releases)
+[![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/glance/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/lyinet/glance?style=for-the-badge&logo=github&label=Stars)](https://github.com/lyinet/glance/stargazers)
 
 [核心特性](#核心特性) · [为什么选择 Glance](#为什么选择-glance) · [工作原理](#工作原理) · [快速上手](#快速上手) · [快捷键](#快捷键大全) · [开发与构建](#开发与构建)
@@ -156,7 +156,7 @@ cd src-tauri
 cargo tauri dev
 ```
 
-也可以浏览 [Releases](https://github.com/lyinet/lumen-finder/releases) 或 [Tags](https://github.com/lyinet/glance/tags) 页面查看发布状态；当前源码线是 **v0.99.0 Release Candidate**。
+也可以浏览 [Releases](https://github.com/lyinet/glance/releases) 或 [Tags](https://github.com/lyinet/glance/tags) 页面查看发布状态；当前源码线是 **v0.99.0 Release Candidate**。
 
 ### 首次启动与屏幕权限
 
@@ -182,9 +182,24 @@ cargo tauri dev
 
 重播从头开始。窗口内存最多保留最近 8 段原文的分段和语言信息，每篇最多 8,192 个 UTF-16 码元。更长的原文边读边分段，跳过缓存。隐藏窗口时清空缓存。Glance 不保存朗读音频。
 
+### 生词本导入导出
+
+按 ⌘B 打开**遇见本**。**导出词条 JSON** 会保存全部词条，包括笔记、标签、例句及来源应用、星标、归档状态和复习进度。文件不含翻译历史、设置或每日统计，请妥善保管。JSON、CSV 和 Anki TSV 均保存到“下载”文件夹。重名时自动加上 `-2` 等后缀，保留原文件。
+
+选择**导入词条…**，核对新增和跳过数量后点击**添加新词**，按 Esc 可取消。已有词条不变。匹配时忽略大小写和多余空格，文件内重复词只取第一条。迁移复习进度请用遇见本专用 JSON，也可使用以下带表头的 UTF-8 CSV，每条记录对应一个词条。
+
+```csv
+word,meaning
+take off,"起飞，离开"
+```
+
+也支持瞥译导出的六列 CSV（`word,meaning,encounters,context,app,definition`）。从 CSV 导入会重新安排复习。Anki TSV 仅供导出，完整备份请用**恢复**。单次导入上限为 20 MiB、20,000 条，任一条格式错误都会取消整次导入。
+
+运行 `./scripts/bench-wordbook.sh` 可执行隔离测试和 1,000 条合成词的离线短基准，分别测量 JSON 编码、两种格式的预览、重复导入及含原子写盘的导入。需要 Bash、Rust 和本地 Cargo 依赖缓存。
+
 ### 检查更新
 
-在**设置 → 软件更新**查看当前版本。点击**检查更新**才会查询 [GitHub](https://github.com/lyinet/lumen-finder/releases) 最新公开正式版，不发送翻译原文、截图或服务设置。如果当前版本更高，可继续使用。点击**查看 GitHub 发布页**会打开浏览器，下载与安装由你手动完成。
+在**设置 → 软件更新**查看当前版本。点击**检查更新**才会查询 [GitHub](https://github.com/lyinet/glance/releases) 最新公开正式版，不发送翻译原文、截图或服务设置。如果当前版本更高，可继续使用。点击**查看 GitHub 发布页**会打开浏览器，下载与安装由你手动完成。
 
 ### 在 Mac 之间同步设置
 

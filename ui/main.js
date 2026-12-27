@@ -750,6 +750,10 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !meta) {
     e.preventDefault();
     if (e.repeat) return;
+    if (curView === 'lexicon' && pendingWordsImport !== null) {
+      $('#word-cancel').click();
+      return;
+    }
     if (curView === 'settings' && !$('#settings-preview').hidden) {
       $('#settings-discard').click();
       return;
@@ -810,6 +814,7 @@ function showView(v) {
   const previous = curView;
   if (previous === 'main' && v !== 'main') mainReturn = document.activeElement;
   if (curView === 'settings') { stopRecording(); resetTransfer(); }
+  if (previous === 'lexicon' && v !== previous) clearBookTransfer();
   if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
@@ -1098,6 +1103,7 @@ function navigateLibrary(e, active) {
 
 // 切换 遇见本/历史 页签；render=true 时顺带重取历史并重绘（⌘4 直达历史走这里）
 async function setLexTab(tab, { render = false } = {}) {
+  if (tab !== lexTab) clearBookTransfer();
   lexTab = tab;
   lexTabs.forEach(x => {
     const selected = x.dataset.tab === tab;
@@ -1798,30 +1804,134 @@ $('#report-save').onclick = async () => {
   } catch (err) { $('#report-msg').textContent = errorText(err); }
 };
 const sayLex = (msg) => { el.lexStats.textContent = msg; };
-$('#lex-export').onclick = async () => {
-  try { sayLex(msg('exported', { path: await invoke('lexicon_export') })); }
-  catch (err) { sayLex(errorText(err)); }
+// Keep a file only until confirmation. Leaving the wordbook invalidates slow reads and previews.
+let bookRequest = 0, pendingWordsImport = null, bookWriting = false;
+const wordExports = [
+  ['#lex-export-json', 'lexicon_export_json'],
+  ['#lex-export', 'lexicon_export'],
+  ['#lex-export-tsv', 'lexicon_export_tsv'],
+];
+function clearBookTransfer() {
+  pendingWordsImport = null;
+  pendingRestore = null;
+  el.restoreBar.hidden = true;
+  $('#word-preview').hidden = true;
+  $('#word-message').hidden = true;
+  $('#word-message').textContent = '';
+  return ++bookRequest;
+}
+function bookMessage(text, error = false) {
+  const node = $('#word-message');
+  node.hidden = false;
+  node.classList.toggle('err', error);
+  node.textContent = text;
+}
+function setBookWriting(on) {
+  bookWriting = on;
+  for (const id of ['#lex-import', '#lex-restore', '#lex-backup', ...wordExports.map(([id]) => id)]) {
+    $(id).setAttribute('aria-disabled', String(on));
+  }
+}
+for (const [id, command] of wordExports) {
+  $(id).onclick = async () => {
+    if (bookWriting) return;
+    const request = clearBookTransfer();
+    setBookWriting(true);
+    bookMessage(msg('wordSaving'));
+    try {
+      const path = await invoke(command);
+      if (request === bookRequest) bookMessage(msg('exported', { path }));
+    } catch (err) {
+      if (request === bookRequest) bookMessage(err === 'limit' ? msg('wordLimit') : msg('wordExportError'), true);
+    } finally { setBookWriting(false); }
+  };
+}
+$('#lex-import').onclick = () => {
+  if (bookWriting) return;
+  clearBookTransfer();
+  $('#word-file').click();
 };
-$('#lex-export-tsv').onclick = async () => {
-  try { sayLex(msg('exported', { path: await invoke('lexicon_export_tsv') })); }
-  catch (err) { sayLex(errorText(err)); }
+$('#word-file').onchange = async ({ target }) => {
+  const file = target.files?.[0];
+  target.value = '';
+  if (bookWriting || curView !== 'lexicon' || lexTab !== 'words') return;
+  const request = clearBookTransfer();
+  if (!file) return;
+  if (file.size > 20 * 1024 * 1024) return bookMessage(msg('wordLimit'), true);
+  bookMessage(msg('wordChecking'));
+  let content;
+  try {
+    content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+  } catch {
+    if (request === bookRequest) bookMessage(msg('wordReadError'), true);
+    return;
+  }
+  if (request !== bookRequest) return;
+  try {
+    const report = await invoke('preview_wordbook', { content });
+    if (request !== bookRequest) return;
+    if (!report.added) return bookMessage(msg('wordNoChanges', report));
+    pendingWordsImport = content;
+    $('#word-message').hidden = true;
+    $('#word-summary').textContent = msg('wordPreview', report);
+    $('#word-preview').hidden = false;
+    $('#word-apply').focus();
+  } catch (err) {
+    if (request === bookRequest) bookMessage(err === 'limit' ? msg('wordLimit') : msg('wordInvalid'), true);
+  }
+};
+$('#word-cancel').onclick = () => {
+  clearBookTransfer();
+  $('#lex-import').focus();
+};
+$('#word-apply').onclick = async () => {
+  if (pendingWordsImport === null || bookWriting) return;
+  const content = pendingWordsImport;
+  const request = clearBookTransfer();
+  setBookWriting(true);
+  $('#lex-import').focus();
+  bookMessage(msg('wordSaving'));
+  let saved = false;
+  try {
+    const report = await invoke('import_wordbook', { content });
+    saved = true;
+    const entries = await invoke('lexicon_list');
+    known = new Set(entries.map(entry => entry.word));
+    refreshHighlights();
+    if (curView === 'lexicon') {
+      lexEntries = entries;
+      if (lexTab === 'words') renderLexicon();
+    }
+    if (request === bookRequest) bookMessage(msg('wordAdded', report));
+  } catch {
+    if (request === bookRequest) bookMessage(saved ? msg('wordReloadError') : msg('wordSaveError'), true);
+  } finally { setBookWriting(false); }
 };
 $('#lex-backup').onclick = async () => {
+  if (bookWriting) return;
+  clearBookTransfer();
   try { sayLex(msg('backupSaved', { path: await invoke('export_backup') })); }
   catch (err) { sayLex(errorText(err)); }
 };
 // 恢复备份：隐藏 file input 选 JSON → 合并/覆盖二选一 → 导入
-$('#lex-restore').onclick = () => el.restoreFile.click();
+$('#lex-restore').onclick = () => {
+  if (bookWriting) return;
+  clearBookTransfer();
+  el.restoreFile.click();
+};
 el.restoreFile.addEventListener('change', async (ev) => {
   const f = ev.target.files && ev.target.files[0];
   ev.target.value = '';
-  if (!f) return;
+  if (!f || bookWriting || curView !== 'lexicon' || lexTab !== 'words') return;
+  const request = clearBookTransfer();
   try {
-    pendingRestore = await f.text();
+    const json = await f.text();
+    if (request !== bookRequest) return;
+    pendingRestore = json;
     el.restoreBar.hidden = false;
     $('#restore-merge').focus();
   } catch (err) {
-    sayLex(msg('fileFailed', { error: errorText(err) }));
+    if (request === bookRequest) sayLex(msg('fileFailed', { error: errorText(err) }));
   }
 });
 $('#restore-cancel').onclick = () => {
@@ -1830,8 +1940,9 @@ $('#restore-cancel').onclick = () => {
   $('#lex-restore').focus();
 };
 const doRestore = async (merge) => {
-  if (pendingRestore == null) return;
+  if (pendingRestore == null || bookWriting) return;
   const json = pendingRestore;
+  setBookWriting(true);
   pendingRestore = null;
   el.restoreBar.hidden = true;
   try {
@@ -1842,6 +1953,7 @@ const doRestore = async (merge) => {
       updated: r.lexiconUpdated, history: r.historyAdded,
     }));
   } catch (err) { sayLex(errorText(err)); }
+  finally { setBookWriting(false); }
 };
 $('#restore-merge').onclick = () => doRestore(true);
 $('#restore-replace').onclick = () => doRestore(false);

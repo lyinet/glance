@@ -171,12 +171,21 @@
       <input id="lex-search" aria-keyshortcuts="Meta+F" placeholder="Search" data-i18n-placeholder="search" spellcheck="false" aria-label="Search wordbook and history" data-i18n-aria-label="searchLabel" />
     </div>
     <div class="lex-data" id="lex-data">
+      <button id="lex-import" class="ghost primary" title="Add new words from wordbook JSON or CSV" data-i18n-title="wordImportTip" data-i18n="wordImport" aria-controls="word-preview">Import words…</button>
+      <input type="file" id="word-file" accept=".json,.csv,application/json,text/csv" hidden />
+      <button id="lex-export-json" class="ghost" title="Save all words, notes, examples and review progress" data-i18n-title="wordExportTip" data-i18n="wordExport">Export words JSON</button>
       <button id="lex-export" class="ghost" title="Export a CSV for Anki or Excel" data-i18n-title="csvTip" data-i18n="csv">Export CSV</button>
       <button id="lex-export-tsv" class="ghost" title="Export a TSV for Anki" data-i18n-title="ankiTip" data-i18n="anki">Export Anki</button>
-      <button id="lex-backup" class="ghost" title="Back up your wordbook, history and redacted settings" data-i18n-title="backupTip" data-i18n="backup">Back up JSON</button>
+      <button id="lex-backup" class="ghost" title="Back up your wordbook, history and redacted settings" data-i18n-title="backupTip" data-i18n="backup">Full backup</button>
       <button id="lex-restore" class="ghost" title="Restore from a Glance JSON backup" data-i18n-title="restoreTip" data-i18n="restore">Restore</button>
       <input type="file" id="restore-file" accept=".json,application/json" hidden />
     </div>
+    <div id="word-preview" class="restore-bar" hidden>
+      <span id="word-summary" role="status"></span>
+      <button id="word-apply" class="ghost primary" aria-describedby="word-summary" data-i18n="wordApply">Add words</button>
+      <button id="word-cancel" class="ghost" data-i18n="cancel">Cancel</button>
+    </div>
+    <div id="word-message" role="status" class="lex-stats" hidden></div>
     <div id="restore-bar" class="restore-bar" hidden>
       <span data-i18n="restoreMode">Restore mode</span>
       <button id="restore-merge" class="ghost primary" data-i18n="merge">Merge (recommended)</button>

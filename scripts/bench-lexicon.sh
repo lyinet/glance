@@ -13,7 +13,7 @@ trap 'rm -f "$tmp"/{queries.rs,bench.rs,bench}; rmdir "$tmp"' EXIT
 src=src-tauri/src/lexicon.rs
 # Only copy the in-memory types and query methods. No Tauri, persistence or serde.
 queries() {
-  sed -n '/^    pub fn list(/,/^    }/p; /^    pub fn due(/,/^    }/p'
+  sed -n '/^    fn ordered_entries(/,/^    }/p; /^    pub fn list(/,/^    }/p; /^    pub fn due(/,/^    }/p'
 }
 {
   for name in Sighting Entry; do
@@ -25,7 +25,7 @@ queries() {
   sed -n '/^    pub fn mastered(/,/^    }/p' "$src"
   echo '}'
   echo 'impl Lexicon {'
-  git show "$base:$src" | queries | sed 's/pub fn /pub fn before_/'
+  git show "$base:$src" | queries | sed 's/pub fn /pub fn before_/; s/ordered_entries(/before_ordered_entries(/g'
   queries < "$src"
   echo '}'
 } > "$tmp/queries.rs"

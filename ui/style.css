@@ -292,7 +292,13 @@ button.solid:hover { filter: brightness(1.15); }
 .perm-tag.bad { color: var(--danger); }
 
 /* ---------- 遇见本 / 历史 ---------- */
-.lexicon { padding: 4px 16px 12px; min-height: 0; }
+.lexicon { padding: 4px 16px 12px; min-height: 0; overflow-y: auto; }
+.lexicon > * { flex-shrink: 0; }
+.lexicon #lex-panel { min-height: 64px; }
+#word-summary { flex-basis: 100%; }
+#word-message { overflow-wrap: anywhere; user-select: text; color: var(--fg-2); }
+#word-message.err { color: var(--danger); }
+.lex-data [aria-disabled="true"] { opacity: .6; cursor: progress; }
 .lex-tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 4px 10px; }
 .lex-tabs .spacer { flex: 1; }
 .seg { display: inline-flex; background: var(--chip); border-radius: 16px; padding: 3px; box-shadow: inset 0 0 0 1px var(--rim); }

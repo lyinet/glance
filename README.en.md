@@ -8,9 +8,9 @@
 
 [![macOS 11+](https://img.shields.io/badge/macOS-11%2B-0D101B?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/lyinet/glance)
 [![Rust + Tauri 2](https://img.shields.io/badge/Rust%20%2B%20Tauri-2-4D7CFE?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/lyinet/glance)
-[![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/lumen-finder/releases)
+[![App Size ~4.6 MB](https://img.shields.io/badge/App%20Size-~4.6%20MB-6B5CE7?style=for-the-badge)](https://github.com/lyinet/glance/releases)
 [![MIT License](https://img.shields.io/badge/License-MIT-1E9E5A?style=for-the-badge)](LICENSE)
-[![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/lumen-finder/releases)
+[![Release v0.99.0 RC](https://img.shields.io/badge/Release-v0.99.0%20RC-F2542D?style=for-the-badge)](https://github.com/lyinet/glance/releases)
 [![GitHub Stars](https://img.shields.io/github/stars/lyinet/glance?style=for-the-badge&logo=github&label=Stars)](https://github.com/lyinet/glance/stargazers)
 
 [Features](#features) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Shortcuts](#shortcuts) · [Development](#development)
@@ -121,7 +121,7 @@ cd src-tauri
 cargo tauri dev
 ```
 
-You can also inspect [Releases](https://github.com/lyinet/lumen-finder/releases) or [Tags](https://github.com/lyinet/glance/tags). The current source line is **v0.99.0 Release Candidate**.
+You can also inspect [Releases](https://github.com/lyinet/glance/releases) or [Tags](https://github.com/lyinet/glance/tags). The current source line is **v0.99.0 Release Candidate**.
 
 ### First run and screen access
 
@@ -147,9 +147,24 @@ Click **Listen** or press ⌘S to start. Press it again to stop. Glance splits t
 
 Replay starts from the beginning. The window keeps segment text and language choices for up to eight recent sources in memory. Sources longer than 8,192 UTF-16 code units are split on demand and skip the cache. Hiding the window clears the cache. Glance saves no audio.
 
+### Import and export words
+
+Open **Wordbook** with ⌘B. **Export words JSON** saves all entries, including notes, tags, examples and their source apps, stars, archive status and review schedules. The file leaves out history, settings and daily totals. Treat it as private. JSON, CSV and Anki TSV exports go to Downloads. Existing files are kept and a suffix such as `-2` is added to the new filename.
+
+Choose **Import words…** and check the counts before clicking **Add words**. Esc cancels. Existing words stay unchanged. Matching ignores case and extra spaces. The first occurrence in the file wins. Use the dedicated wordbook JSON to move review progress, or import a UTF-8 CSV with this header and one row per entry.
+
+```csv
+word,meaning
+take off,"leave the ground, depart"
+```
+
+Glance’s six-column CSV (`word,meaning,encounters,context,app,definition`) also works. CSV starts a new review schedule. Anki TSV is for export only. Use **Restore** for full backups. Import limits are 20 MiB and 20,000 rows. An invalid row cancels the whole import.
+
+Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark with 1,000 synthetic words. It reports JSON encoding, previews for both formats, repeat imports and an import with an atomic disk write. Requires Bash and Rust with cached Cargo dependencies.
+
 ### Check for updates
 
-**Settings → Software updates** shows your installed version. Choose **Check for updates** to compare it with the latest public stable release on [GitHub](https://github.com/lyinet/lumen-finder/releases). Glance only checks on request. It sends no translation text, screenshots, or service settings. If your build is ahead, you can keep it. **View GitHub releases** opens your browser for manual download and installation.
+**Settings → Software updates** shows your installed version. Choose **Check for updates** to compare it with the latest public stable release on [GitHub](https://github.com/lyinet/glance/releases). Glance only checks on request. It sends no translation text, screenshots, or service settings. If your build is ahead, you can keep it. **View GitHub releases** opens your browser for manual download and installation.
 
 ### Sync settings between Macs
 

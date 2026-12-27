@@ -138,10 +138,17 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 `snapshot` 记录待显示的尾段和两层滚动位置，`restoreResult` 在内容装回后恢复位置。
 流式更新不读取布局或写入滚动位置。`scripts/bench-result.sh` 默认测模拟 DOM，可用 `--html` 生成离线布局对照页。
 
+### 遇见本独立导入导出
+
+- `wordbook.rs` 是 `lexicon` 的子模块。专用 JSON 顶层仅有 `format: "glance-wordbook"`、`version: 1` 和 `entries`，不含设置、历史或按天汇总的复习统计。CSV 接受 UTF-8 BOM、CRLF、引号转义及字段内换行。两列表头为 `word,meaning`，六列与现有导出顺序一致。CSV 用当前时间初始化复习计划。
+- 前端按字节预检 20 MiB 并严格解码 UTF-8。`preview_wordbook` 与 `import_wordbook` 都在锁外重新解析，限制 20,000 条，校验整批字段，按规范化词条取首条。前端保留原文至确认，切换页签、离开或取消会使旧预览失效。
+- 确认时持锁重新过滤已有词，返回实际新增与跳过数。无新增时不写盘。否则 `save_with` 将当前词条、尚未刷盘的遇见记录、学习统计和新词一次原子写入，成功后更新内存与短语索引，释放锁再刷新复习角标。不会调用整包恢复。
+- JSON、CSV、Anki TSV 按全词表导出，统一用 `atomic_write_unique` 在下载目录以 0600 权限另存，Finder 和界面均使用实际路径。原始例句及应用名可能涉及隐私。离线复核用 `./scripts/bench-wordbook.sh`。
+
 ### 手动检查更新
 
 打开设置时从现有 `get_diagnostics` 读取应用版本。只有点击检查才会调用无参数的
-`check_for_updates`。独立客户端查询 `https://api.github.com/repos/lyinet/lumen-finder/releases/latest`，
+`check_for_updates`。独立客户端查询 `https://api.github.com/repos/lyinet/glance/releases/latest`，
 不使用翻译配置，不跟随重定向，超时 10 秒。按声明长度和分块累计长度双重限制响应体，最多 256 KiB。
 拒绝草稿、预发布和无效标签。可选 v 或 V 前缀，比较时忽略构建元数据。
 404 表示未找到公开正式版，403/429 提示请求受限，其余请求失败可手动重试。

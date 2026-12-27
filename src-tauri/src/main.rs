@@ -15,6 +15,7 @@ mod ui_language;
 mod history;
 mod lens;
 mod lexicon;
+use lexicon::wordbook;
 mod logging;
 mod ocr;
 mod platform;
@@ -1047,23 +1048,62 @@ fn lexicon_toggle_archive(app: AppHandle, state: State<AppState>, word: String) 
     Ok(e)
 }
 
-#[tauri::command]
-fn lexicon_export(state: State<AppState>) -> Result<String, String> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("找不到用户目录")?;
-    let path = home.join("Downloads").join("Glance-遇见本.csv");
-    state.lexicon.lock().export_csv(&path).map_err(|e| e.to_string())?;
+fn write_wordbook(
+    state: State<'_, AppState>,
+    name: &str,
+    write: impl FnOnce(&lexicon::Lexicon, &std::path::Path) -> Result<std::path::PathBuf, wordbook::Error>,
+) -> Result<String, wordbook::Error> {
+    let requested = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(std::path::PathBuf::from)
+        .ok_or(wordbook::Error::Export)?
+        .join("Downloads")
+        .join(name);
+    let path = write(&state.lexicon.lock(), &requested)?;
     let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
     Ok(path.to_string_lossy().into_owned())
 }
 
-/// 导出 Anki 可直接导入的 TSV（正面 单词+挖空句 / 背面 释义+笔记+#标签）
 #[tauri::command]
-fn lexicon_export_tsv(state: State<AppState>) -> Result<String, String> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from).ok_or("找不到用户目录")?;
-    let path = home.join("Downloads").join("Glance-遇见本-Anki.tsv");
-    state.lexicon.lock().export_tsv(&path).map_err(|e| e.to_string())?;
-    let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
-    Ok(path.to_string_lossy().into_owned())
+async fn lexicon_export(state: State<'_, AppState>) -> Result<String, wordbook::Error> {
+    write_wordbook(state, "Glance-遇见本.csv", |book, path| {
+        book.export_csv(path).map_err(|_| wordbook::Error::Export)
+    })
+}
+
+#[tauri::command]
+async fn lexicon_export_tsv(state: State<'_, AppState>) -> Result<String, wordbook::Error> {
+    write_wordbook(state, "Glance-遇见本-Anki.tsv", |book, path| {
+        book.export_tsv(path).map_err(|_| wordbook::Error::Export)
+    })
+}
+
+#[tauri::command]
+async fn lexicon_export_json(state: State<'_, AppState>) -> Result<String, wordbook::Error> {
+    write_wordbook(state, "Glance-wordbook.json", lexicon::Lexicon::export_json)
+}
+
+#[tauri::command]
+async fn preview_wordbook(
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<wordbook::Report, wordbook::Error> {
+    let batch = wordbook::Batch::decode(&content)?;
+    Ok(batch.preview(&state.lexicon.lock()))
+}
+
+#[tauri::command]
+async fn import_wordbook(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<wordbook::Report, wordbook::Error> {
+    let batch = wordbook::Batch::decode(&content)?;
+    let report = batch.apply(&mut state.lexicon.lock())?;
+    if report.added > 0 {
+        refresh_review_badge(&app);
+    }
+    Ok(report)
 }
 
 /// 全量备份：遇见本 + 历史 + 递归剥离密钥后的设置，原子写进下载目录
@@ -1603,6 +1643,9 @@ fn main() {
             lexicon_toggle_archive,
             lexicon_export,
             lexicon_export_tsv,
+            lexicon_export_json,
+            preview_wordbook,
+            import_wordbook,
             export_backup,
             import_backup,
             lens_toggle,

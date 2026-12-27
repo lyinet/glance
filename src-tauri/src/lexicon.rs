@@ -6,6 +6,9 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+#[path = "wordbook.rs"]
+pub mod wordbook;
+
 const MAX_SIGHTINGS: usize = 6;
 /// 每条词条最多 10 个标签、每个标签最多 24 字符
 const MAX_TAGS: usize = 10;
@@ -622,19 +625,23 @@ impl Lexicon {
     }
 
     fn save(&self) {
+        let _ = self.save_with(&[]);
+    }
+
+    // Include pending additions in the same atomic write, before publishing them in memory.
+    fn save_with(&self, additions: &[Entry]) -> std::io::Result<()> {
         if !self.persist {
-            return;
+            return Ok(());
         }
         let data = LexiconData {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
-            entries: self.entries.values().cloned().collect(),
+            entries: self.entries.values().chain(additions).cloned().collect(),
             daily_goal: self.daily_goal,
             daily_counts: self.daily_counts.clone(),
             best_streak: self.best_streak,
         };
-        if let Ok(json) = serde_json::to_vec(&data) {
-            let _ = crate::storage::atomic_write(&self.path, &json, true);
-        }
+        let json = serde_json::to_vec(&data)?;
+        crate::storage::atomic_write(&self.path, &json, true)
     }
 
     fn mark_dirty(&mut self) {
@@ -671,11 +678,15 @@ impl Lexicon {
         self.path.clone()
     }
 
-    pub fn list(&self) -> Vec<Entry> {
+    fn ordered_entries(&self) -> Vec<&Entry> {
         // 只移动引用，排好序再复制词条及其释义、标签和例句。
         let mut v: Vec<_> = self.entries.values().collect();
         v.sort_by_key(|e| std::cmp::Reverse(e.last_seen));
-        v.into_iter().cloned().collect()
+        v
+    }
+
+    pub fn list(&self) -> Vec<Entry> {
+        self.ordered_entries().into_iter().cloned().collect()
     }
 
     pub fn remove(&mut self, word: &str) {
@@ -1127,9 +1138,9 @@ impl Lexicon {
 
     /// 导出 Anki 可直接导入的 TSV：正面 = 单词 + 挖空句，背面 = 释义 + 笔记 + #标签。
     /// 单元格内 Tab/回车清洗为空格、换行转 <br>，= + - @ 开头的字段前缀 ' 防公式注入。
-    pub fn export_tsv(&self, path: &std::path::Path) -> std::io::Result<()> {
+    pub fn export_tsv(&self, path: &std::path::Path) -> std::io::Result<PathBuf> {
         let mut out = String::new();
-        for e in self.list() {
+        for e in self.ordered_entries() {
             let mut front = e.word.clone();
             if let Some(s) = e.sightings.last() {
                 front.push('\n');
@@ -1149,13 +1160,13 @@ impl Lexicon {
             out.push_str(&tsv_cell(&back));
             out.push('\n');
         }
-        crate::storage::atomic_write(path, out.as_bytes(), false)
+        crate::storage::atomic_write_unique(path, out.as_bytes(), true)
     }
 
     /// 导出 CSV（UTF-8 BOM，RFC 4180 引用 + 公式注入防护，Excel / Anki 可直接导入）
-    pub fn export_csv(&self, path: &std::path::Path) -> std::io::Result<()> {
+    pub fn export_csv(&self, path: &std::path::Path) -> std::io::Result<PathBuf> {
         let mut out = String::from("\u{feff}word,meaning,encounters,context,app,definition\n");
-        for e in self.list() {
+        for e in self.ordered_entries() {
             let (ctx, app) = e
                 .sightings
                 .last()
@@ -1171,16 +1182,21 @@ impl Lexicon {
                 csv_cell(&e.definition)
             ));
         }
-        crate::storage::atomic_write(path, out.as_bytes(), false)
+        crate::storage::atomic_write_unique(path, out.as_bytes(), true)
     }
 }
 
 /// RFC 4180：字段一律加引号，内部 `"` 变 `""`，逗号/换行留在引号里原样输出；
 /// 公式注入防护：以 `=`、`+`、`-`、`@`、`\t`、`\r` 开头的字段在引号内前缀 `'`，
 /// 表格软件打开时不会被当成公式执行。
+fn csv_needs_prefix(s: &str) -> bool {
+    // Double an existing protective apostrophe too, so Glance CSV can round-trip it.
+    s.trim_start_matches('\'').starts_with(['=', '+', '-', '@', '\t', '\r'])
+}
+
 fn csv_cell(s: &str) -> String {
     let mut body = s.replace('"', "\"\"");
-    if matches!(body.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) {
+    if csv_needs_prefix(&body) {
         body.insert(0, '\'');
     }
     format!("\"{body}\"")
@@ -1808,8 +1824,10 @@ mod tests {
         let (mut l, p) = persisted_lex("tsv");
         l.add("alpha", "alpha\nn. 甲", Some("I saw Alpha here.\nNext."), "Safari").unwrap();
         l.update_entry("alpha", "甲", "note\ttab", &["t1".into(), "t2".into()], false, false).unwrap();
-        l.export_tsv(&p).unwrap();
-        let out = std::fs::read_to_string(&p).unwrap();
+        let exported = l.export_tsv(&p).unwrap();
+        assert_ne!(exported, p);
+        let out = std::fs::read_to_string(&exported).unwrap();
+        let _ = std::fs::remove_file(exported);
         let _ = std::fs::remove_file(&p);
         assert_eq!(out.lines().count(), 1);
         let cells: Vec<&str> = out.lines().next().unwrap().split('\t').collect();
