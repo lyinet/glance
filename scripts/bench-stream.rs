@@ -1,0 +1,132 @@
+// ./scripts/bench-translation.sh --stream [REV]
+// Replay in-memory bytes through both versions of translate.rs, without Tauri or HTTP.
+use std::time::{Duration, Instant};
+
+// Only the error path needs these stand-ins. Never print provider text.
+macro_rules! fail {
+    ($($arg:tt)*) => { return Err(format!($($arg)*)) };
+}
+mod anyhow {
+    pub(crate) use fail as bail;
+    pub type Result<T> = std::result::Result<T, String>;
+}
+mod logging {
+    pub fn redact_secrets(_: &str) -> &'static str {
+        "[redacted]"
+    }
+}
+
+struct Case {
+    name: &'static str,
+    bytes: Vec<u8>,
+    chunk_size: usize,
+    expected: String,
+}
+
+fn fixture(name: &'static str, chunk_size: usize, padding: usize, tail: usize) -> Case {
+    let prelude = concat!(
+        ": heartbeat\r\n\r\n",
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\" \"}}]}\n\n",
+    );
+    let mut first = serde_json::json!({"choices": [{"delta": {"content": "译"}}]});
+    if padding > 0 {
+        first["meta"] = "x".repeat(padding).into();
+    }
+    let rest = "data: {\"choices\":[{\"delta\":{\"content\":\"文\"}}]}\n\n".repeat(tail);
+    let mut bytes = format!("{prelude}data: {first}\n\n{rest}data: [DONE]").into_bytes();
+    if chunk_size != 1 {
+        bytes.extend_from_slice(b"\n\n");
+    }
+    Case {
+        name,
+        bytes,
+        chunk_size,
+        expected: format!(" 译{}", "文".repeat(tail)),
+    }
+}
+
+macro_rules! parser {
+    ($version:ident) => {
+        mod $version {
+            use super::{anyhow, Case, Duration, Instant};
+            include!(concat!(stringify!($version), ".rs"));
+
+            pub fn sample(case: &Case) -> Duration {
+                let mut output = String::with_capacity(case.expected.len());
+                let mut first = None;
+                let start = Instant::now();
+                let mut parser = SseParser::new();
+                let mut emit = |text: &str| {
+                    if first.is_none() && !text.trim().is_empty() {
+                        first = Some(start.elapsed());
+                        assert_eq!(text, "译");
+                    }
+                    output.push_str(text);
+                    true
+                };
+                let mut flow = Flow::Next;
+                for chunk in case.bytes.chunks(case.chunk_size) {
+                    flow = parser.feed(std::hint::black_box(chunk), &mut emit).unwrap();
+                    if flow == Flow::Stop {
+                        break;
+                    }
+                }
+                assert!(first.is_some(), "first text must arrive before EOF");
+                if flow == Flow::Next {
+                    parser
+                        .finish(&mut |_| panic!("unexpected text at EOF"))
+                        .unwrap();
+                }
+                assert_eq!(parser.end(), StreamEnd::Complete);
+                assert_eq!(output, case.expected);
+                first.unwrap()
+            }
+        }
+    };
+}
+parser!(before);
+parser!(after);
+
+fn stats(samples: &mut [Duration]) -> String {
+    samples.sort_unstable();
+    let at = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1].as_nanos();
+    format!("{}/{}", at(50), at(95))
+}
+
+fn main() {
+    const SAMPLES: usize = 501;
+    println!(
+        "{} -> worktree | sse_first_nonblank_ns | n={SAMPLES} | p50/p95",
+        std::env::args().nth(1).unwrap()
+    );
+    for case in [
+        fixture("short", 512, 0, 1),
+        fixture("byte split", 1, 0, 1),
+        fixture("4 KiB / 16 B", 16, 4096, 1),
+        fixture("burst", 65536, 0, 512),
+    ] {
+        let mut old = Vec::with_capacity(SAMPLES);
+        let mut new = Vec::with_capacity(SAMPLES);
+        for i in 0..SAMPLES + 32 {
+            let (a, b);
+            if i % 2 == 0 {
+                a = before::sample(&case);
+                b = after::sample(&case);
+            } else {
+                b = after::sample(&case);
+                a = before::sample(&case);
+            }
+            if i >= 32 {
+                old.push(a);
+                new.push(b);
+            }
+        }
+        println!(
+            "{:14} {:>15} -> {}",
+            case.name,
+            stats(&mut old),
+            stats(&mut new)
+        );
+    }
+}

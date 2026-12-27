@@ -540,10 +540,24 @@ impl SseParser {
         chunk: &[u8],
         on_delta: &mut impl FnMut(&str) -> bool,
     ) -> anyhow::Result<Flow> {
-        self.buf.extend_from_slice(chunk);
-        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=pos).collect();
-            if self.line(&line, on_delta)? == Flow::Stop {
+        // Scan only new bytes. Borrow complete lines and keep just the split line
+        // across chunks, so the first delta never has to move the rest of a burst.
+        for part in chunk.split_inclusive(|&b| b == b'\n') {
+            if part.last() != Some(&b'\n') {
+                self.buf.extend_from_slice(part);
+                break;
+            }
+            let flow = if self.buf.is_empty() {
+                self.line(part, on_delta)?
+            } else {
+                let mut line = std::mem::take(&mut self.buf);
+                line.extend_from_slice(part);
+                let flow = self.line(&line, on_delta)?;
+                line.clear();
+                self.buf = line;
+                flow
+            };
+            if flow == Flow::Stop {
                 return Ok(Flow::Stop);
             }
         }
@@ -815,6 +829,36 @@ mod tests {
             run(&[&bytes[..3], &bytes[3..mid], &bytes[mid..nl], &bytes[nl..]]).unwrap(),
             "中文字"
         );
+    }
+
+    #[test]
+    fn sse_first_delta_is_emitted_at_newline_for_every_byte_split() {
+        let first = format!(": ready\r\n\r\ndata: {}\r", delta("译"));
+        let tail = format!("{}\ndata: [DONE]\ndata: {}\n", delta("文"), delta("late"));
+        for split in 0..=first.len() {
+            let mut parser = SseParser::new();
+            let (a, b) = first.as_bytes().split_at(split);
+            for chunk in [a, b] {
+                parser.feed(chunk, &mut |_| panic!("early delta")).unwrap();
+            }
+            let mut out = String::new();
+            parser
+                .feed(b"\n\ndata: ", &mut |text| {
+                    out.push_str(text);
+                    true
+                })
+                .unwrap();
+            assert_eq!(out, "译");
+            let flow = parser
+                .feed(tail.as_bytes(), &mut |text| {
+                    out.push_str(text);
+                    true
+                })
+                .unwrap();
+            assert_eq!(flow, Flow::Stop);
+            assert_eq!(parser.end(), StreamEnd::Complete);
+            assert_eq!(out, "译文");
+        }
     }
 
     #[test]

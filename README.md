@@ -234,6 +234,8 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 
 运行 `./scripts/bench-translation.sh` 可用合成数据验证两级查询。脚本用 Bash 和 `rustc` 测量 1,000 条已加载记录下的内存命中、历史命中和未命中，报告 21 批每批 1,000 次查询的批均 p50 和 p95（纳秒/次）。包含生成缓存键，不计磁盘、网络、OCR 或渲染。
 
+运行 `./scripts/bench-translation.sh --stream` 离线短测流式翻译首字延迟。需要 Git、Bash、Node.js 和已缓存 `serde_json` 及其依赖的 Cargo。每个场景交替对测 501 组，基线为 `db71ff43b693`，可在命令末尾指定其他本地版本。Rust 报告从开始解析合成 SSE 到首次回调非空白译文的 p50/p95（纳秒）。主窗口单独测量从收到该增量到写入模拟 DOM 的 JS 耗时（微秒），并统计需要帧回调的次数（`deferred`）。帧由脚本手动推进。两项均不含网络、模型推理、IPC、等帧和屏幕绘制时间。
+
 运行 `./scripts/bench-history.sh` 可测量历史搜索的短基准。脚本用 Node.js 在 1,000、5,000 和 20,000 条合成记录上各取 101 次，报告搜索过滤的 p50 / p95（微秒）。不计 IPC、DOM、布局、绘制或磁盘导出。
 
 在仓库根目录运行 `./scripts/bench-cache.sh`，即可比较工作区与 `d9e68f2fa6ff` 的缓存性能。可用第一个参数指定其他本地 Git 版本。只需 Git、Bash 和 `rustc`。

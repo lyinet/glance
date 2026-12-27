@@ -39,7 +39,7 @@ let profiles = [];        // 设置页里编辑中的方案列表（api_key 只�
 let activeProfileId = 'default';
 let pinned = false;
 let pending = '';         // 待渲染的增量，合并到一帧，减少重排
-let raf = 0;
+let frameQueued = false;
 let known = new Set();    // 遇见本里的词
 let sourceText = '';
 let sourceApp = '';
@@ -164,10 +164,15 @@ function resetResult({ keepHits = false } = {}) {
 }
 
 function flush() {
-  raf = 0;
   if (!pending) return;
   el.tr.append(pending);
   pending = '';
+}
+
+function flushFrame() {
+  frameQueued = false;
+  // A newer request may still be waiting for its first text.
+  if (el.skeleton.hidden) flush();
 }
 
 function showError(error) {
@@ -259,9 +264,17 @@ listen('glance', ({ payload: e }) => {
       break;
     case 'delta':
       if (e.id !== current || !el.err.hidden) return;
-      if (!el.skeleton.hidden) { el.skeleton.hidden = true; el.tr.classList.add('streaming'); }
       pending += e.text;
-      if (!raf) raf = requestAnimationFrame(flush);
+      if (!el.skeleton.hidden) {
+        // Preserve leading whitespace without replacing the skeleton with a blank line.
+        if (!e.text.trim()) return;
+        el.skeleton.hidden = true;
+        el.tr.classList.add('streaming');
+        flush();
+      } else if (!frameQueued) {
+        frameQueued = true;
+        requestAnimationFrame(flushFrame);
+      }
       break;
     case 'done':
       if (e.id !== current || !el.err.hidden) return;

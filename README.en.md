@@ -196,6 +196,8 @@ A miss still calls the selected service. If the connection fails, the source sta
 
 Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers using 1,000 synthetic records in memory. It reports p50 and p95 of batch means in ns per lookup over 21 batches of 1,000 memory hits, history hits or misses each. Timing includes key generation and excludes disk, network, OCR and rendering.
 
+Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
+
 Run `./scripts/bench-history.sh` for a short history-search benchmark. Node.js runs 101 searches over synthetic sets of 1,000, 5,000 and 20,000 records, reporting p50 / p95 filtering time in microseconds. IPC, DOM, layout, painting and disk export are excluded.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.

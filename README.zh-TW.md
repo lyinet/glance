@@ -34,6 +34,8 @@ Glance 是 macOS 選單列上的翻譯工具。框選影片字幕、圖片或 PD
 
 執行 `./scripts/bench-translation.sh` 可用合成資料驗證兩層查詢。腳本使用 Bash 和 `rustc`，在已載入 1,000 筆記錄時測量記憶體命中、歷史命中與未命中，報告 21 批每批 1,000 次查詢的批次平均值 p50 和 p95（奈秒/次）。含產生快取鍵，不計磁碟、網路、OCR 或畫面繪製。
 
+執行 `./scripts/bench-translation.sh --stream` 離線短測串流翻譯首字延遲。需要 Git、Bash、Node.js 和已快取 `serde_json` 及其相依套件的 Cargo。每個情境交替對測 501 組，基準版本為 `db71ff43b693`，可在指令末尾指定其他本機版本。Rust 報告從開始解析合成 SSE 到首次回呼非空白譯文的 p50/p95（奈秒）。主視窗另測從收到該增量到寫入模擬 DOM 的 JS 耗時（微秒），並統計需要影格回呼的次數（`deferred`）。影格由腳本手動推進。兩項均不含網路、模型推論、IPC、等待影格和畫面繪製時間。
+
 執行 `./scripts/bench-history.sh` 可進行歷史搜尋短基準。腳本使用 Node.js，在 1,000、5,000 與 20,000 筆合成記錄上各取樣 101 次，報告搜尋過濾的 p50 / p95（微秒）。不計 IPC、DOM、版面配置、繪製或磁碟匯出。
 
 在儲存庫根目錄執行 `./scripts/bench-cache.sh`，即可比較工作區與 `d9e68f2fa6ff` 的快取效能。可用第一個參數指定其他本機 Git 版本。只需 Git、Bash 和 `rustc`。
