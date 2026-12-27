@@ -51,12 +51,12 @@ pub struct LensState {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum LensEvent {
-    Listening { app: String },
+    Listening { id: u64, app: String },
     Source { id: u64, text: String },
     Delta { id: u64, text: String },
     Done { id: u64 },
-    Error { message: String },
-    Hits { hits: Vec<lexicon::Hit> },
+    Error { id: u64, message: String },
+    Hits { id: u64, hits: Vec<lexicon::Hit> },
     Hint { message: String },
 }
 
@@ -470,7 +470,10 @@ pub fn ready(app: AppHandle, session: u64) {
         if loop_gate(&st.lens, session) == Gate::Dead {
             return;
         }
-        emit(&app, LensEvent::Listening { app: st.lens.app_name_clone() });
+        emit(&app, LensEvent::Listening {
+            id: st.lens.line.load(Ordering::SeqCst),
+            app: st.lens.app_name_clone(),
+        });
         run_loop(app, session).await;
     });
 }
@@ -481,7 +484,7 @@ fn apply_region(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
     *st.lens.region.lock() = region;
     *st.lens.region_monitor.lock() = monitor;
     // 打断正在翻译的旧行（区域都换了，旧结果没意义）
-    st.lens.line.fetch_add(1, Ordering::SeqCst);
+    let id = st.lens.line.fetch_add(1, Ordering::SeqCst) + 1;
     st.lens.reselecting.store(false, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window("lens") {
         let (w, x, y) = bar_geometry(region, monitor);
@@ -498,7 +501,7 @@ fn apply_region(app: &AppHandle, region: LogicalRect, monitor: LogicalRect) {
         region.x.round() as i64,
         region.y.round() as i64
     );
-    emit(app, LensEvent::Listening { app: st.lens.app_name_clone() });
+    emit(app, LensEvent::Listening { id, app: st.lens.app_name_clone() });
 }
 
 pub fn stop(app: &AppHandle) {
@@ -768,7 +771,7 @@ async fn run_loop(app: AppHandle, session: u64) {
         let hits = st.lexicon.lock().scan(&text, &app_name);
         if !hits.is_empty() {
             let echoed = hits.iter().any(|h| h.echoed);
-            emit(&app, LensEvent::Hits { hits });
+            emit(&app, LensEvent::Hits { id, hits });
             if echoed {
                 crate::refresh_review_badge(&app);
             }
@@ -794,7 +797,8 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         let cfg = st.config.lock().clone();
         // "auto" 时按这句字幕的文字体系解析目标语言，并计入缓存键
         let target_lang = textproc::resolve_target_lang(&text, &cfg.target_lang);
-        let key = crate::cache_key(&cfg, target_lang, &text, "subtitle");
+        let mode = translate::Mode::Subtitle { previous };
+        let key = mode.cache_key(&cfg, target_lang, &text).memory;
         let cached = st.cache.lock().get(&key);
         if let Some(hit) = cached {
             if canceled() {
@@ -810,7 +814,7 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         let res = translate::stream(
             &cfg,
             &text,
-            translate::Mode::Subtitle { previous },
+            mode,
             target_lang,
             translate::STREAM_TIMEOUT,
             canceled,
@@ -825,20 +829,17 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         )
         .await;
         if canceled() {
-            // 被新字幕打断：已经拿到完整结果的才缓存
             return;
         }
-        match res {
+        match translate::completed(res, &full) {
             Ok(()) => {
                 logging::record_translate_ms(started.elapsed().as_millis() as u64);
-                if !full.trim().is_empty() {
-                    st.cache.lock().put(key, full);
-                }
+                st.cache.lock().put(key, full);
                 emit(&app, LensEvent::Done { id });
             }
-            Err(e) => {
-                log::error!("字幕镜翻译失败: {e}");
-                emit(&app, LensEvent::Error { message: logging::redact_secrets(&e.to_string()) });
+            Err(message) => {
+                log::warn!("字幕镜翻译未完成");
+                emit(&app, LensEvent::Error { id, message });
             }
         }
     });

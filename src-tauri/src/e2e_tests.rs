@@ -242,7 +242,7 @@ fn delta_line(text: &str) -> String {
     format!("data: {}\n\n", json!({"error": null, "choices": [{"delta": {"content": text}}]}))
 }
 
-async fn run_stream(cfg: &Config) -> (Result<(), String>, Vec<String>) {
+async fn run_stream(cfg: &Config) -> (Result<translate::StreamEnd, String>, Vec<String>) {
     let mut deltas = Vec::new();
     let res = translate::stream(
         cfg,
@@ -280,7 +280,7 @@ async fn e2e_sse_chunked_streaming_utf8_split_and_auth() {
     .await;
 
     let (res, deltas) = run_stream(&cfg_for(&server)).await;
-    res.unwrap();
+    assert_eq!(res.unwrap(), translate::StreamEnd::Complete);
     // 逐块 + 拼装结果双重校验：[DONE] 之后的垃圾帧绝不该混入
     assert_eq!(deltas, vec!["你好".to_string(), "，世界".to_string()]);
     assert_eq!(deltas.join(""), "你好，世界");
@@ -309,7 +309,7 @@ async fn e2e_eof_tail_flush_without_done_or_trailing_newline() {
     );
     let server = MockServer::start(vec![sse_scene(vec![payload.into_bytes()])]).await;
     let (res, deltas) = run_stream(&cfg_for(&server)).await;
-    res.unwrap();
+    assert_eq!(res.unwrap(), translate::StreamEnd::Unconfirmed);
     assert_eq!(deltas, vec!["前半".to_string(), "尾声".to_string()]);
 }
 
@@ -323,7 +323,7 @@ async fn e2e_non_streaming_json_fallback() {
     .to_string();
     let server = MockServer::start(vec![json_scene(200, body)]).await;
     let (res, deltas) = run_stream(&cfg_for(&server)).await;
-    res.unwrap();
+    assert_eq!(res.unwrap(), translate::StreamEnd::Complete);
     assert_eq!(deltas, vec!["整段译文".to_string()]);
 }
 
@@ -533,7 +533,7 @@ fn pipeline_lexicon_echo_history_cache_backup_round_trip() {
     assert_eq!(lex.test_entry("resilient").unwrap().encounters, 1);
 
     // 缓存命中 + 历史流水
-    let key = crate::cache_key(&Config::default(), "zh-CN", "hello", "translate");
+    let key = translate::Mode::Translate.cache_key(&Config::default(), "zh-CN", "hello").memory;
     cache.put(key.clone(), "你好".into());
     assert_eq!(cache.get(&key).as_deref(), Some("你好"));
     for i in 0..3u64 {

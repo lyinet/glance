@@ -47,6 +47,8 @@
   // translate a success payload, OCR text, a wordbook entry or a provider reply.
   function errorText(error) {
     const text = String(error);
+    if (text === 'translationUnavailable') return msg('translationUnavailable');
+    if (text === 'translationIncomplete') return msg('translationIncomplete');
     const exact = ['clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord',
       'missingWordEntry', 'emptyWord', 'longWord', 'invalidBackup', 'canceled',
       'missingUrl', 'urlSpace', 'invalidUrl', 'urlControl', 'host', 'protocol'];

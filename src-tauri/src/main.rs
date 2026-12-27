@@ -17,6 +17,7 @@ mod platform;
 mod storage;
 mod textproc;
 mod translate;
+mod translation_request;
 
 #[cfg(test)]
 mod e2e_tests;
@@ -27,8 +28,6 @@ use cache::Cache;
 use config::Config;
 use parking_lot::Mutex;
 use serde::Serialize;
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -73,7 +72,8 @@ enum UiEvent {
     Recognizing { id: u64 },
     Source { id: u64, text: String, mode: &'static str, ocr_ms: u64, app: String },
     Delta { id: u64, text: String },
-    Done { id: u64, ms: u64, cached: bool },
+    Retranslating { id: u64 },
+    Done { id: u64, ms: u64, cached: bool, from_history: bool },
     Error { id: u64, message: String },
     /// 屏幕上出现了遇见本里的老朋友
     Hits { id: u64, hits: Vec<lexicon::Hit> },
@@ -150,21 +150,27 @@ fn focus_main(app: &AppHandle) {
     }
 }
 
-/// 缓存键包含已解析的目标语言、模型、翻译风格与补充指令摘要：
-/// 切换语言/风格/方案后不会命中旧配置的缓存
-pub fn cache_key(cfg: &Config, target_lang: &str, text: &str, mode: &str) -> String {
-    let mut h = DefaultHasher::new();
-    cfg.custom_prompt.hash(&mut h);
-    format!(
-        "{}\u{1}{}\u{1}{}\u{1}{}\u{1}{}\u{1}{:x}\u{1}{}",
-        cfg.model,
-        target_lang,
-        cfg.extra_prompt,
-        cfg.translation_style,
-        mode,
-        h.finish(),
-        text
-    )
+impl AppState {
+    /// The memory lock is released before taking the history lock. Promote a
+    /// cold hit while history is locked so a concurrent clear also removes it.
+    fn cached_translation(
+        &self,
+        key: &translation_request::CacheKey,
+        text: &str,
+        mode: &str,
+    ) -> Option<(String, bool)> {
+        if let Some(hit) = self.cache.lock().get(&key.memory) {
+            return Some((hit, false));
+        }
+        let history = self.history.lock();
+        let hit = history.cached(text, mode, key.tag)?;
+        self.cache.lock().put(key.memory.clone(), hit.clone());
+        Some((hit, true))
+    }
+
+    fn invalidate_translations(&self) {
+        *self.cache.lock() = Cache::new(CACHE_CAP);
+    }
 }
 
 fn remember_front_app(app: &AppHandle) {
@@ -238,26 +244,30 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         log::info!("翻译开始 mode={mode} 字符数={}", text.chars().count());
         // "auto" 时按原文文字体系解析出具体目标语言
         let target_lang = textproc::resolve_target_lang(&text, &cfg.target_lang);
-        let key = match &context {
-            Some(c) if mode == "dict" => {
-                cache_key(&cfg, target_lang, &format!("{text}\u{2}{c}"), mode)
-            }
-            _ => cache_key(&cfg, target_lang, &text, mode),
+        let tmode = match mode {
+            "dict" => translate::Mode::Dictionary { context: context.clone() },
+            "explain" => translate::Mode::Explain,
+            _ => translate::Mode::Translate,
         };
+        let key = tmode.cache_key(&cfg, target_lang, &text);
 
-        let finish = |full: &str| {
+        let finish = |full: &str, fresh: bool| {
             if stale() {
                 return;
             }
+            // A cache read must not replace a pinned record or rewrite history.
             let app_name = state.last_app.lock().clone();
-            state.history.lock().push(history::Record {
-                source: text.clone(),
-                result: full.to_string(),
-                mode: mode.to_string(),
-                app: app_name.clone(),
-                ts: lexicon::now(),
-                ..Default::default()
-            });
+            if fresh {
+                state.history.lock().push(history::Record {
+                    source: text.clone(),
+                    result: full.to_string(),
+                    mode: mode.to_string(),
+                    cache_tag: Some(key.tag),
+                    app: app_name.clone(),
+                    ts: lexicon::now(),
+                    ..Default::default()
+                });
+            }
             if mode == "dict" && cfg.auto_collect {
                 let added = state.lexicon.lock().add(&text, full, context.as_deref(), &app_name);
                 if let Some((word, encounters, is_new)) = added {
@@ -272,24 +282,18 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         };
 
         // 在发送事件、写历史和访问剪贴板之前释放缓存锁。
-        let cached = state.cache.lock().get(&key);
-        if let Some(hit) = cached {
+        if let Some((hit, from_history)) = state.cached_translation(&key, &text, mode) {
             if stale() {
                 return;
             }
             log::info!("翻译命中缓存 mode={mode}");
             logging::record_translate_ms(0);
             emit(&app, UiEvent::Delta { id, text: hit.clone() });
-            emit(&app, UiEvent::Done { id, ms: 0, cached: true });
-            finish(&hit);
+            emit(&app, UiEvent::Done { id, ms: 0, cached: true, from_history });
+            finish(&hit, false);
             return;
         }
 
-        let tmode = match mode {
-            "dict" => translate::Mode::Dictionary { context: context.clone() },
-            "explain" => translate::Mode::Explain,
-            _ => translate::Mode::Translate,
-        };
         let mut full = String::new();
         // 请求已过时（用户发起了新请求/收起窗口）就立刻停，重试也不白等
         let res = translate::stream(&cfg, &text, tmode, target_lang, translate::STREAM_TIMEOUT, &stale, |d| {
@@ -305,20 +309,18 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         if state.generation.load(Ordering::SeqCst) != id {
             return;
         }
-        match res {
+        match translate::completed(res, &full) {
             Ok(()) => {
                 let ms = started.elapsed().as_millis() as u64;
                 logging::record_translate_ms(ms);
                 log::info!("翻译完成 mode={mode} 耗时={ms}ms");
-                if !full.trim().is_empty() {
-                    state.cache.lock().put(key, full.clone());
-                    finish(&full);
-                }
-                emit(&app, UiEvent::Done { id, ms, cached: false });
+                state.cache.lock().put(key.memory, full.clone());
+                finish(&full, true);
+                emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false });
             }
-            Err(e) => {
-                log::error!("翻译失败 mode={mode}: {e}");
-                emit(&app, UiEvent::Error { id, message: logging::redact_secrets(&e.to_string()) });
+            Err(message) => {
+                log::warn!("翻译未完成 mode={mode}");
+                emit(&app, UiEvent::Error { id, message });
             }
         }
     });
@@ -638,6 +640,8 @@ fn retranslate(app: AppHandle, state: State<AppState>, text: String, mode: Optio
         Some("translate") => "translate",
         _ => auto_mode(&state.config.lock(), &text),
     };
+    // A memory hit may finish before the invoke promise resolves.
+    emit(&app, UiEvent::Retranslating { id });
     run_translation(app, id, text, mode, context);
     id
 }
@@ -836,6 +840,7 @@ fn import_backup(
     }
     let (lexicon_added, lexicon_updated) = state.lexicon.lock().import_entries(bundle.lexicon, merge);
     let history_added = state.history.lock().import_records(bundle.history, merge);
+    state.invalidate_translations();
     refresh_review_badge(&app);
     log::info!("备份恢复完成 merge={merge} 词条新增{lexicon_added} 更新{lexicon_updated} 历史新增{history_added}");
     Ok(lexicon::ImportReport { lexicon_added, lexicon_updated, history_added })
@@ -918,6 +923,7 @@ fn history_toggle_pin(state: State<AppState>, id: u64) -> Result<bool, String> {
 #[tauri::command]
 fn history_delete(state: State<AppState>, id: u64) -> Result<(), String> {
     if state.history.lock().delete(id) {
+        state.invalidate_translations();
         Ok(())
     } else {
         Err("这条记录不存在".to_string())
@@ -927,7 +933,9 @@ fn history_delete(state: State<AppState>, id: u64) -> Result<(), String> {
 /// 清空历史；默认保留固定记录，返回删除条数
 #[tauri::command]
 fn history_clear(state: State<AppState>, keep_pinned: Option<bool>) -> Result<usize, String> {
-    Ok(state.history.lock().clear(keep_pinned.unwrap_or(true)))
+    let removed = state.history.lock().clear(keep_pinned.unwrap_or(true));
+    state.invalidate_translations();
+    Ok(removed)
 }
 
 /// 手动收词：结果页「收词」按钮——划词选中的短语或整条短原文直接进遇见本
@@ -1429,37 +1437,6 @@ mod tests {
         if let Some(e) = d.last_error.as_deref() {
             assert!(!e.contains(CANARY), "诊断错误泄漏：{e}");
         }
-    }
-
-    #[test]
-    fn cache_key_differs_by_resolved_target_lang() {
-        let cfg = Config::default();
-        // 同一原文不同目标语言绝不能共用缓存
-        let zh = cache_key(&cfg, "zh-CN", "hello", "translate");
-        let en = cache_key(&cfg, "en", "hello", "translate");
-        let ja = cache_key(&cfg, "ja", "hello", "translate");
-        assert_ne!(zh, en);
-        assert_ne!(zh, ja);
-        assert_ne!(en, ja);
-        // 同一目标语言命中同一条缓存
-        assert_eq!(zh, cache_key(&cfg, "zh-CN", "hello", "translate"));
-        // 原文、模式、附加要求也参与键值
-        assert_ne!(zh, cache_key(&cfg, "zh-CN", "hello", "dict"));
-        assert_ne!(zh, cache_key(&cfg, "zh-CN", "bye", "translate"));
-        let cfg2 = Config { extra_prompt: "口语化".into(), ..cfg.clone() };
-        assert_ne!(zh, cache_key(&cfg2, "zh-CN", "hello", "translate"));
-        // 模型、翻译风格、补充指令同样参与键值：切方案/风格不吃旧缓存
-        let cfg3 = Config { model: "deepseek-chat".into(), ..cfg.clone() };
-        assert_ne!(zh, cache_key(&cfg3, "zh-CN", "hello", "translate"));
-        let cfg4 = Config { translation_style: "literal".into(), ..cfg.clone() };
-        assert_ne!(zh, cache_key(&cfg4, "zh-CN", "hello", "translate"));
-        let cfg5 = Config { custom_prompt: "用武侠腔".into(), ..cfg.clone() };
-        assert_ne!(zh, cache_key(&cfg5, "zh-CN", "hello", "translate"));
-        // 相同配置键值稳定
-        assert_eq!(
-            cache_key(&cfg5, "zh-CN", "hello", "translate"),
-            cache_key(&Config { custom_prompt: "用武侠腔".into(), ..cfg.clone() }, "zh-CN", "hello", "translate")
-        );
     }
 
     #[test]

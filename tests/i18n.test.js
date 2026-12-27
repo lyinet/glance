@@ -113,6 +113,7 @@ async function start(page, state, overrides = {}, lensListenerReady) {
     querySelectorAll: selector => selector.startsWith('[') ? nodes.filter(n => selector.slice(1, -1) in n) : [],
   };
   const listeners = {};
+  const frames = [];
   const handlers = {
     get_config: () => structuredClone(state),
     get_ui_lang: () => state.ui_lang,
@@ -125,7 +126,7 @@ async function start(page, state, overrides = {}, lensListenerReady) {
   const context = vm.createContext({
     document, URL, console, localStorage: { getItem: () => null },
     setTimeout: () => 1, clearTimeout() {}, focus() {}, addEventListener() {},
-    requestAnimationFrame: () => 1,
+    requestAnimationFrame: callback => frames.push(callback),
     __GLANCE_LENS_SESSION__: 42,
     __TAURI__: {
       event: { listen: async (name, cb) => {
@@ -142,6 +143,7 @@ async function start(page, state, overrides = {}, lensListenerReady) {
   await flush();
   return {
     document, id, form, locale: () => document.documentElement.lang,
+    renderFrame: () => frames.splice(0).forEach(callback => callback()),
     emit: (event, payload) => listeners[event]({ payload }),
     save: () => form.onsubmit({ preventDefault() {} }),
   };
@@ -179,6 +181,81 @@ test('lens startup failure follows the interface language', async () => {
   assert.match(lens.id('tr').textContent, /字幕镜启动失败/);
   lens.emit('ui-language', 'zh-TW');
   assert.match(lens.id('tr').textContent, /字幕鏡啟動失敗/);
+});
+
+test('subtitle errors discard queued text and cannot overwrite a newer line or region', async () => {
+  const lens = await start('lens', {});
+  const send = (kind, id, text) => lens.emit('lens', { kind, id, text, message: text });
+  send('source', 1, 'First');
+  send('delta', 1, 'partial');
+  send('error', 1, 'translationUnavailable');
+  send('delta', 1, 'late');
+  lens.renderFrame();
+  assert.equal(lens.id('src').textContent, 'First');
+  assert.equal(lens.id('tr').textContent, '⚠︎ ' + messages.translationUnavailable[0]);
+  lens.emit('ui-language', 'zh-TW');
+  assert.equal(lens.id('tr').textContent, '⚠︎ ' + messages.translationUnavailable[2]);
+  send('source', 2, 'Second');
+  send('delta', 2, '完整');
+  send('error', 1, 'translationIncomplete');
+  send('done', 2);
+  assert.equal(lens.id('tr').textContent, '完整');
+  send('listening', 3);
+  send('source', 2, 'Old region');
+  send('error', 2, 'translationUnavailable');
+  lens.renderFrame();
+  assert.equal(lens.id('src').textContent, '');
+  assert.equal(lens.id('tr').textContent, messages.waiting[2]);
+});
+
+test('local history can finish before the retranslate command resolves', async () => {
+  let resolve;
+  const main = await start('index', config(), {
+    retranslate: () => new Promise(done => { resolve = done; }),
+  });
+  const emit = (payload) => main.emit('glance', payload);
+  emit({ kind: 'source', id: 1, text: 'Original', mode: 'translate' });
+  main.id('btn-retranslate').onclick();
+  emit({ kind: 'retranslating', id: 2 });
+  emit({ kind: 'delta', id: 2, text: '保存的译文' });
+  emit({ kind: 'done', id: 2, cached: true, fromHistory: true });
+  assert.equal(main.id('status').textContent, messages.fromHistory[0]);
+  assert.equal(main.id('translation').textContent, '保存的译文');
+  assert.equal(main.id('btn-copy').disabled, false);
+  await main.emit('open-settings');
+  main.id('ui-lang').value = 'zh-CN';
+  await main.save();
+  assert.equal(main.id('status').textContent, messages.fromHistory[1]);
+  emit({ kind: 'source', id: 3, text: 'Next', mode: 'translate' });
+  resolve(2);
+  await flush();
+  emit({ kind: 'error', id: 2, message: 'translationUnavailable' });
+  emit({ kind: 'delta', id: 3, text: 'New' });
+  emit({ kind: 'done', id: 3, cached: false, ms: 12 });
+  assert.equal(main.id('translation').textContent, 'New');
+});
+
+test('an offline miss keeps the source and discards rendered and queued partial results', async () => {
+  for (const [i, ui_lang] of i18n.locales.entries()) {
+    const main = await start('index', { ...config(), ui_lang });
+    const emit = (kind, text) => main.emit('glance', { kind, id: 7, text, message: text, mode: 'translate' });
+    emit('source', 'Still here');
+    emit('delta', 'first');
+    main.renderFrame();
+    assert.equal(main.id('translation').textContent, 'first');
+    emit('delta', 'second');
+    emit('error', 'translationUnavailable');
+    emit('delta', 'late');
+    emit('done');
+    main.renderFrame();
+    assert.equal(main.id('source').value, 'Still here');
+    assert.equal(main.id('translation').textContent, '');
+    assert.equal(main.id('error').textContent, messages.translationUnavailable[i]);
+    assert.equal(main.id('btn-copy').disabled, true);
+    assert.equal(main.id('skeleton').hidden, true);
+    emit('error', 'translationIncomplete');
+    assert.equal(main.id('error').textContent, messages.translationIncomplete[i]);
+  }
 });
 
 function config() {

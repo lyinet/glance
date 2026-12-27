@@ -11,6 +11,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | `main.rs` | 入口。托盘菜单、全局快捷键注册/回滚（`plan_hotkeys`/`bind_hotkey`）、窗口显示/定位、所有 `#[tauri::command]`、翻译流水线编排（generation 抢占号）、`AppState` 定义 |
 | `config.rs` | `Config` schema 与加载/保存（`save` 原子写 + 权限 600）、多方案 `ProviderProfile` 管理（bootstrap/switch/remove，顶层字段始终镜像激活方案）、接口地址校验（`validate_endpoint_url`：拒控制字符/内嵌凭证/非 HTTP(S)，http:// 仅限本机端点）、OCR/目标语言白名单、内置 `keychain` 模块（`SERVICE = "app.glance.translator"`，账户 `api_key` 与 `profile:<id>`；`#[cfg(test)]` 下全部桩化绝不碰真钥匙串） |
 | `storage.rs` | 通用落盘原语：`atomic_write`（临时文件 + rename，崩溃不留半截）、`stray_tmps` 启动清理、`detect_schema_version`、各文件 `parse_*` 的多形态识别、`backup_before_migration`（`.v0.pre-migrate.bak` 逐字节留档）、未来版本快照（`.future-v<n>.bak`）后尽力读、损坏文件 `.corrupt.<ts>` 改名留档 |
+| `translation_request.rs` | 主窗和字幕共用 `Mode`、实际温度和带版本的请求标记。更改内置提示词时更新标记版本。内存键保留原文，本机历史只增存可选的 `cache_tag` 并复核原文与模式。标记用于查找，工具链改变哈希实现后允许未命中。 |
 | `cache.rs` | 翻译结果 LRU，容量 512。`HashMap` 将键映射到 `Vec` 槽位，下标组成双向环。重复访问最新项直接返回译文副本，满时复用最旧槽位。主窗和字幕在发送事件前释放缓存锁 |
 | `capture.rs` | `/usr/sbin/screencapture -i -x -o` 框选与 `-l` 窗口模式；`TempFileGuard`（PID+原子计数命名，Drop 必删）；`CaptureOutcome` 四分类（Captured/Cancelled/PermissionDenied/Failed）；剪贴板文本/PNG |
 | `ocr.rs` | `objc2-vision`：`VNRecognizeTextRequest` 多语言识别（`recognitionLanguages`）、`accurate` 档、输出带几何框的 `Line`；非 macOS 桩 |

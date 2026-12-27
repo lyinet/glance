@@ -1,4 +1,5 @@
 use crate::config::{is_local_endpoint, Config};
+pub use crate::translation_request::Mode;
 use futures_util::StreamExt;
 use serde_json::json;
 use std::time::Duration;
@@ -6,14 +7,39 @@ use std::time::Duration;
 /// 首个增量发出前允许的重试次数（限流/5xx/网络抖动）
 const MAX_RETRIES: usize = 2;
 
-pub enum Mode {
-    Translate,
-    /// 词典；带上语境句时给出「此处」的意思
-    Dictionary { context: Option<String> },
-    /// 字幕镜：附带前几句字幕做上下文
-    Subtitle { previous: Vec<String> },
-    /// 讲讲：俚语、梗、文化背景、言外之意
-    Explain,
+#[derive(Debug, PartialEq, Eq)]
+pub enum StreamEnd {
+    Complete,
+    Unconfirmed,
+}
+
+// Keep transport failures distinct from provider messages and HTTP errors.
+#[derive(Debug)]
+struct Unavailable(String);
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn transport_failure(err: reqwest::Error) -> anyhow::Error {
+    let message = classify_transport_error(&err);
+    if err.is_timeout() || ((err.is_connect() || err.is_body()) && !looks_tls(&err)) {
+        anyhow::Error::msg(Unavailable(message))
+    } else {
+        anyhow::Error::msg(message)
+    }
+}
+
+/// Shared admission gate for memory, history, clipboard and wordbook writes.
+pub fn completed(result: anyhow::Result<StreamEnd>, text: &str) -> Result<(), String> {
+    match result {
+        Ok(StreamEnd::Complete) if !text.trim().is_empty() => Ok(()),
+        Ok(_) => Err("translationIncomplete".into()),
+        Err(e) if e.is::<Unavailable>() => Err("translationUnavailable".into()),
+        Err(e) => Err(crate::logging::redact_secrets(&e.to_string())),
+    }
 }
 
 /// 目标语言代码 → 写给模型看的语言名
@@ -232,14 +258,25 @@ fn error_message_from_body(body: &str) -> Option<String> {
     (!snippet.is_empty()).then(|| snippet.to_string())
 }
 
+fn looks_tls(err: &reqwest::Error) -> bool {
+    let mut cause: Option<&dyn std::error::Error> = Some(err);
+    while let Some(error) = cause {
+        let lower = error.to_string().to_ascii_lowercase();
+        if lower.contains("tls") || lower.contains("certificate") || lower.contains("ssl") {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
+}
+
 /// 网络层错误分类：超时 / 连接失败 / TLS 与证书 / 其它
 pub fn classify_transport_error(err: &reqwest::Error) -> String {
     if err.is_timeout() {
         return "连接超时：服务没有及时响应，请检查网络或稍后再试".into();
     }
     let msg = err.to_string();
-    let lower = msg.to_lowercase();
-    let looks_tls = lower.contains("tls") || lower.contains("certificate") || lower.contains("ssl");
+    let looks_tls = looks_tls(err);
     if err.is_connect() {
         if looks_tls {
             return "TLS/证书校验失败：接口证书有问题，或遭遇了拦截代理".into();
@@ -290,7 +327,7 @@ pub async fn stream(
     req_timeout: Duration,
     mut canceled: impl FnMut() -> bool,
     mut on_delta: impl FnMut(&str) -> bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<StreamEnd> {
     let api_key = cfg.api_key.trim();
     // 本机端点（Ollama / LM Studio 等）允许不填 Key，不用塞假 Key；
     // 远程服务没有 Key 直接提示去设置
@@ -300,10 +337,7 @@ pub async fn stream(
     // 接口地址安全门：非 HTTP(S)、内嵌凭证、未授权的非本机明文 HTTP 一律拒绝
     crate::config::validate_endpoint_url(&cfg.base_url, cfg.allow_insecure_http)
         .map_err(|e| anyhow::anyhow!(crate::logging::redact_secrets(&e)))?;
-    let temperature = match mode {
-        Mode::Explain => cfg.temperature.max(0.5),
-        _ => cfg.temperature,
-    };
+    let temperature = mode.temperature(cfg);
     let body = json!({
         "model": cfg.model,
         "stream": true,
@@ -366,7 +400,7 @@ pub async fn stream(
                     attempt += 1;
                     continue;
                 }
-                anyhow::bail!(classify_transport_error(&e));
+                return Err(transport_failure(e));
             }
         }
     };
@@ -386,7 +420,10 @@ pub async fn stream(
         if let Some(s) = full_text(&v) {
             on_delta(s);
         }
-        return Ok(());
+        return Ok(match v["choices"][0]["finish_reason"].as_str() {
+            None | Some("stop") => StreamEnd::Complete,
+            _ => StreamEnd::Unconfirmed,
+        });
     }
 
     let mut parser = SseParser::new();
@@ -398,22 +435,25 @@ pub async fn stream(
     loop {
         let next = tokio::select! {
             item = tokio::time::timeout(STREAM_IDLE_TIMEOUT, s.next()) => {
-                item.map_err(|_| anyhow::anyhow!("流式响应静默超时（{STREAM_IDLE_TIMEOUT:?} 无新数据）"))?
+                item.map_err(|_| anyhow::Error::msg(Unavailable(format!(
+                    "流式响应静默超时（{STREAM_IDLE_TIMEOUT:?} 无新数据）"
+                ))))?
             }
             () = wait_until_canceled(&mut canceled) => anyhow::bail!("已取消"),
         };
         let Some(chunk) = next else { break };
-        let chunk = chunk?;
+        let chunk = chunk.map_err(transport_failure)?;
         total_bytes += chunk.len();
         if total_bytes > MAX_RESPONSE_BYTES {
             anyhow::bail!("接口响应超过 {} MiB 上限：上游返回数据异常，已停止读取", MAX_RESPONSE_BYTES / 1024 / 1024);
         }
         if parser.feed(&chunk, &mut on_delta)? == Flow::Stop {
-            return Ok(());
+            return Ok(parser.end());
         }
     }
     // 流结束了但缓冲区还有没换行的残余：把最后一条事件也解析掉
-    parser.finish(&mut on_delta)
+    parser.finish(&mut on_delta)?;
+    Ok(parser.end())
 }
 
 /// 限量读取响应体：超过 cap 就报错停读，异常大的响应绝不进内存
@@ -421,7 +461,7 @@ async fn read_body_capped(resp: reqwest::Response, cap: usize) -> anyhow::Result
     let mut s = resp.bytes_stream();
     let mut body = Vec::new();
     while let Some(chunk) = s.next().await {
-        body.extend_from_slice(&chunk?);
+        body.extend_from_slice(&chunk.map_err(transport_failure)?);
         if body.len() > cap {
             anyhow::bail!("接口响应超过 {} MiB 上限：上游返回数据异常，已停止读取", cap / 1024 / 1024);
         }
@@ -474,13 +514,24 @@ enum Flow {
 
 /// SSE 解析状态机：跨块累积字节，按行切出 data: 事件提取增量文本。
 /// 只在换行处切分，所以多字节 UTF-8 字符被网络拆半也不会碎。
+#[derive(Default)]
 struct SseParser {
     buf: Vec<u8>,
+    terminal: bool,
+    damaged: bool,
 }
 
 impl SseParser {
     fn new() -> Self {
-        Self { buf: Vec::new() }
+        Self::default()
+    }
+
+    fn end(&self) -> StreamEnd {
+        if self.terminal && !self.damaged {
+            StreamEnd::Complete
+        } else {
+            StreamEnd::Unconfirmed
+        }
     }
 
     /// 喂入一个数据块，解析其中所有完整的行
@@ -522,23 +573,60 @@ impl SseParser {
         raw: &[u8],
         on_delta: &mut impl FnMut(&str) -> bool,
     ) -> anyhow::Result<Flow> {
-        let line = String::from_utf8_lossy(raw);
-        let line = line.trim();
-        let Some(data) = line.strip_prefix("data:") else {
+        use serde_json::Value;
+
+        // Validate only after reassembling the line. Lossy decoding could turn
+        // corrupt content into valid JSON and let a later [DONE] cache it.
+        let Ok(line) = std::str::from_utf8(raw) else {
+            self.damaged = true;
+            return Ok(Flow::Next);
+        };
+        let Some(data) = line.trim().strip_prefix("data:") else {
             return Ok(Flow::Next);
         };
         let data = data.trim();
         if data == "[DONE]" {
+            self.terminal = true;
             return Ok(Flow::Stop);
         }
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(data) else {
+        if data.is_empty() {
+            return Ok(Flow::Next);
+        }
+        let Ok(v) = serde_json::from_str::<Value>(data) else {
+            self.damaged = true;
             return Ok(Flow::Next);
         };
         check_error(&v)?;
-        if let Some(delta) = v["choices"][0]["delta"]["content"].as_str() {
-            if !delta.is_empty() && !on_delta(delta) {
-                return Ok(Flow::Stop);
+        let choices = match v.get("choices") {
+            Some(Value::Array(choices)) => choices,
+            None if v.get("usage").is_some() => return Ok(Flow::Next),
+            _ => {
+                self.damaged = true;
+                return Ok(Flow::Next);
             }
+        };
+        let Some(choice) = choices.first() else {
+            return Ok(Flow::Next); // Usage-only frame.
+        };
+        let delta = &choice["delta"];
+        if !choice.is_object() || !(delta.is_null() || delta.is_object()) {
+            self.damaged = true;
+            return Ok(Flow::Next);
+        }
+        match &choice["finish_reason"] {
+            Value::Null => {}
+            Value::String(reason) if reason == "stop" => self.terminal = true,
+            _ => self.damaged = true,
+        }
+        match &delta["content"] {
+            Value::Null => {} // Role-only frame or explicit null.
+            Value::String(text) => {
+                if !text.is_empty() && !on_delta(text) {
+                    self.damaged = true;
+                    return Ok(Flow::Stop);
+                }
+            }
+            _ => self.damaged = true,
         }
         Ok(Flow::Next)
     }
@@ -549,30 +637,128 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// 喂入若干数据块再冲刷，返回收集到的增量文本（或错误）
-    fn run(chunks: &[&[u8]]) -> Result<String, String> {
+    fn parse(chunks: &[&[u8]]) -> Result<(String, StreamEnd), String> {
         let mut out = String::new();
         let mut p = SseParser::new();
-        let res = (|| {
-            for c in chunks {
-                if p.feed(c, &mut |d| {
-                    out.push_str(d);
-                    true
-                })? == Flow::Stop
-                {
-                    return Ok(());
-                }
+        let mut emit = |d: &str| {
+            out.push_str(d);
+            true
+        };
+        for c in chunks {
+            if p.feed(c, &mut emit).map_err(|e| e.to_string())? == Flow::Stop {
+                return Ok((out, p.end()));
             }
-            p.finish(&mut |d| {
-                out.push_str(d);
-                true
-            })
-        })();
-        res.map(|()| out).map_err(|e| e.to_string())
+        }
+        p.finish(&mut emit).map_err(|e| e.to_string())?;
+        Ok((out, p.end()))
+    }
+
+    fn run(chunks: &[&[u8]]) -> Result<String, String> {
+        parse(chunks).map(|(text, _)| text)
     }
 
     fn delta(text: &str) -> String {
         json!({"choices": [{"delta": {"content": text}}]}).to_string()
+    }
+
+    #[test]
+    fn only_complete_nonblank_responses_are_reusable() {
+        assert!(completed(Ok(StreamEnd::Complete), "ok").is_ok());
+        for s in ["", "  \n\t"] {
+            assert_eq!(completed(Ok(StreamEnd::Complete), s).unwrap_err(), "translationIncomplete");
+        }
+        assert!(completed(Ok(StreamEnd::Unconfirmed), "partial").is_err());
+        let offline = anyhow::Error::msg(Unavailable("connection failed".into()));
+        assert_eq!(completed(Err(offline), "partial").unwrap_err(), "translationUnavailable");
+        let http = anyhow::anyhow!("HTTP 403");
+        assert_eq!(completed(Err(http), "partial").unwrap_err(), "HTTP 403");
+    }
+
+    #[test]
+    fn sse_cache_admission_requires_an_undamaged_terminal_event() {
+        for (tail, reusable) in [
+            ("", false),
+            ("data: [DONE]", true),
+            ("data: [DONE]\n", true),
+            ("data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n", true),
+            (
+                "data: {\"choices\":[{\"finish_reason\":\"length\"}]}\ndata: [DONE]\n",
+                false,
+            ),
+            ("data: {broken\ndata: [DONE]\n", false),
+            ("data: [DON", false),
+        ] {
+            let stream = format!("data: {}\n{tail}", delta("answer"));
+            let (text, end) = parse(&[stream.as_bytes()]).unwrap();
+            assert_eq!(completed(Ok(end), &text).is_ok(), reusable, "{tail}");
+        }
+    }
+
+    fn assert_damaged_frame(data: &[u8]) {
+        let prefix = format!("data: {}\n", delta("partial"));
+        let stop = b"data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n";
+        let event = [b"data: ".as_slice(), data].concat();
+        for stream in [
+            [prefix.as_bytes(), &event, b"\ndata: [DONE]"].concat(),
+            [prefix.as_bytes(), &event, b"\n", stop].concat(),
+            // The stream can also end with a damaged, unterminated line after stop.
+            [prefix.as_bytes(), stop, &event].concat(),
+        ] {
+            let chunks = stream.chunks(1).collect::<Vec<_>>();
+            let (text, end) = parse(&chunks).unwrap();
+            assert_eq!(end, StreamEnd::Unconfirmed);
+            assert_eq!(
+                completed(Ok(end), &text).unwrap_err(),
+                "translationIncomplete"
+            );
+            assert_eq!(text, "partial");
+        }
+    }
+
+    #[test]
+    fn sse_invalid_utf8_cannot_be_repaired_by_a_terminal_frame() {
+        assert_damaged_frame(b"{\"choices\":[{\"delta\":{\"content\":\"\xff\"}}]}");
+    }
+
+    #[test]
+    fn sse_rejects_malformed_content_after_valid_text() {
+        for frame in [
+            r#"{"choices":[{"delta":{"content":[]}}]}"#,
+            r#"{"choices":[{"delta":{"content":{}}}]}"#,
+            r#"{"choices":[{"delta":{"content":42}}]}"#,
+            r#"{"choices":[{"delta":{"content":false}}]}"#,
+        ] {
+            assert_damaged_frame(frame.as_bytes());
+        }
+    }
+
+    #[test]
+    fn sse_rejects_invalid_choice_delta_and_finish_reason_types() {
+        for frame in [
+            r#"{"choices":{}}"#,
+            r#"{"choices":[null]}"#,
+            r#"{"choices":[{"delta":[]}]}"#,
+            r#"{"choices":[{"finish_reason":false}]}"#,
+        ] {
+            assert_damaged_frame(frame.as_bytes());
+        }
+    }
+
+    #[test]
+    fn sse_role_null_content_and_usage_allow_complete_text() {
+        let stream = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":null},\"finish_reason\":null}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"中\u{fffd}\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n",
+            "data: {\"choices\":[],\"usage\":{}}\n",
+            "data: {\"usage\":{}}\n",
+            "data: [DONE]\n",
+        );
+        let chunks = stream.as_bytes().chunks(1).collect::<Vec<_>>();
+        let (text, end) = parse(&chunks).unwrap();
+        assert_eq!(text, "中\u{fffd}");
+        assert_eq!(completed(Ok(end), &text), Ok(()));
     }
 
     #[test]

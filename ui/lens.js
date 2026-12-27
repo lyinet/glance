@@ -84,14 +84,18 @@ const flush = () => { raf = 0; if (pending) { tr.append(pending); pending = ''; 
 listen('lens', ({ payload: e }) => {
   switch (e.kind) {
     case 'listening':
-      current = 0;
+      if (e.id < current) return;
+      current = e.id ?? current;
       pending = '';
+      src.textContent = '';
+      hitsEl.textContent = '';
       sourceApp = e.app || '';
       hint = e;
       tr.className = 'tr hint';
       renderLensLabels();
       break;
     case 'source':
+      if (e.id <= current) return;
       pending = '';
       hint = null;
       current = e.id;
@@ -100,15 +104,16 @@ listen('lens', ({ payload: e }) => {
       tr.classList.remove('hint');
       break;
     case 'delta':
-      if (e.id !== current) return;
+      if (e.id !== current || hint) return;
       if (tr.classList.contains('stale')) { tr.textContent = ''; tr.className = 'tr'; }
       pending += e.text;
       if (!raf) raf = requestAnimationFrame(flush);
       break;
     case 'done':
-      if (e.id === current) { flush(); tr.classList.remove('stale'); }
+      if (e.id === current && !hint) { flush(); tr.classList.remove('stale'); }
       break;
     case 'hits':
+      if (e.id !== current) return;
       hitsEl.textContent = '';
       e.hits.slice(0, 3).forEach((h) => {
         const c = document.createElement('span');
@@ -124,6 +129,8 @@ listen('lens', ({ payload: e }) => {
       break;
     case 'hint':
     case 'error':
+      if (e.kind === 'error' && e.id !== current) return;
+      pending = '';
       hint = e;
       tr.className = 'tr hint';
       renderLensLabels();

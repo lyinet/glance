@@ -188,6 +188,14 @@ docs/           ARCHITECTURE.md · RELEASE.md · assets/
 ./scripts/package-check.sh --bundle
 ```
 
+**Translations available offline**  The main window checks 512 in-memory entries, then local history. After a restart, it can still display a saved result without contacting the service when the source, mode, resolved language, profile, endpoint, model, temperature, style, instructions and context match. Hits leave history unchanged. Older and imported records remain readable but are excluded from automatic reuse. Subtitle Lens uses memory only and matches the preceding lines too.
+
+Switching target languages keeps your pinned translations intact. Saving a new translation replaces only unpinned entries for the same source text and mode.
+
+A miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
+
+Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers using 1,000 synthetic records in memory. It reports p50 and p95 of batch means in ns per lookup over 21 batches of 1,000 memory hits, history hits or misses each. Timing includes key generation and excludes disk, network, OCR and rendering.
+
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 
 The benchmark fills 512 slots, then alternates both versions over identical reads. It reports p50 and p95 of **batch averages** in ns per read, with misses reported separately. It excludes OCR, network requests and rendering.

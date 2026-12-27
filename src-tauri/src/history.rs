@@ -18,6 +18,9 @@ pub struct Record {
     pub source: String,
     pub result: String,
     pub mode: String,
+    /// Only locally completed requests can be replayed. Older files have no tag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_tag: Option<u64>,
     pub app: String,
     pub ts: u64,
 }
@@ -159,8 +162,9 @@ impl History {
     }
 
     pub fn push(&mut self, mut r: Record) {
-        // 同一段原文重复翻译只保留最新一条
-        self.items.retain(|x| !(x.source == r.source && x.mode == r.mode));
+        // 固定项（含没有标记的旧记录）保留原 id 和译文；同原文同模式的未固定项只留最新一条。
+        self.items
+            .retain(|x| x.pinned || x.source != r.source || x.mode != r.mode);
         self.assign_id(&mut r);
         self.items.push_front(r);
         // 新条目不算可淘汰名额：全固定时再推一条允许暂时超限
@@ -190,8 +194,25 @@ impl History {
         }
     }
 
+    /// Search the already loaded records, without sorting, writing or re-pinning.
+    pub fn cached(&self, source: &str, mode: &str, tag: u64) -> Option<String> {
+        self.items
+            .iter()
+            .find(|r| {
+                r.cache_tag == Some(tag)
+                    && r.source == source
+                    && r.mode == mode
+                    && !r.result.trim().is_empty()
+            })
+            .map(|r| r.result.clone())
+    }
+
     pub fn list(&self) -> Vec<Record> {
         let mut v: Vec<Record> = self.items.iter().cloned().collect();
+        // Do not send local cache metadata to the webview or backup files.
+        for record in &mut v {
+            record.cache_tag = None;
+        }
         // 固定的浮到最前（稳定排序：固定组内仍按时间倒序）
         v.sort_by_key(|r| !r.pinned);
         v
@@ -227,6 +248,7 @@ impl History {
             self.items.iter().map(|r| r.id).collect();
         let mut added = 0usize;
         for mut r in items {
+            r.cache_tag = None;
             if seen.insert((r.source.clone(), r.mode.clone(), r.ts)) {
                 if r.id == 0 || !used_ids.insert(r.id) {
                     r.id = 0; // 交给 assign_id 补发
@@ -276,6 +298,107 @@ mod tests {
             limit: 200,
             next_id: 1,
         }
+    }
+
+    #[test]
+    fn cached_history_survives_restart_and_respects_pins_and_deletion() {
+        let mut h = mem_history();
+        let mut r = rec("hello", "translate", 1);
+        r.cache_tag = Some(u64::MAX);
+        r.pinned = true;
+        h.push(r);
+        let mut h = History::load_at(h.path, 200);
+        let original = h.list();
+        assert_eq!(original[0].cache_tag, None);
+        assert_eq!(h.cached("hello", "translate", u64::MAX).as_deref(), Some("译:hello"));
+        assert_eq!(h.cached("Hello", "translate", u64::MAX), None);
+        assert_eq!(h.cached("hello", "dict", u64::MAX), None);
+        assert_eq!(h.cached("hello", "translate", 0), None);
+        assert_eq!(h.clear(true), 0);
+        assert!(h.delete(original[0].id));
+        assert_eq!(h.cached("hello", "translate", u64::MAX), None);
+        let _ = std::fs::remove_file(&h.path);
+    }
+
+    #[test]
+    fn legacy_blank_and_imported_records_are_never_replayed() {
+        let mut h = mem_history();
+        let mut r = rec("x", "dict", 1);
+        h.push(r.clone());
+        assert_eq!(h.cached("x", "dict", 0), None);
+        r.cache_tag = Some(0);
+        h.import_records(vec![r.clone()], false);
+        assert_eq!(h.cached("x", "dict", 0), None);
+        r.result = " \n".into();
+        h.push(r);
+        assert_eq!(h.cached("x", "dict", 0), None);
+        let _ = std::fs::remove_file(&h.path);
+    }
+
+    #[test]
+    fn switching_target_preserves_the_pinned_translation_and_its_id() {
+        let mut h = mem_history();
+        let cfg = crate::config::Config::default();
+        let tag = |lang: &str| {
+            crate::translation_request::Mode::Translate
+                .cache_key(&cfg, lang, "你好")
+                .tag
+        };
+        let translated = |lang: &str, text: &str, ts| Record {
+            cache_tag: Some(tag(lang)),
+            result: text.to_owned(),
+            ..rec("你好", "translate", ts)
+        };
+        h.push(translated("en", "Hello", 1));
+        let id = h.list()[0].id;
+        assert_eq!(h.toggle_pin(id), Some(true));
+        h.push(translated("ja", "こんにちは", 2));
+        let items = h.list();
+        assert_eq!(items.len(), 2);
+        assert!(items[0].pinned);
+        assert_eq!(items[0].id, id);
+        assert_eq!(items[0].result, "Hello");
+        assert_ne!(items[1].id, id);
+        assert_eq!(
+            h.cached("你好", "translate", tag("ja")).as_deref(),
+            Some("こんにちは")
+        );
+
+        // Only the latest unpinned variant is kept alongside the pin.
+        h.push(translated("ko", "안녕하세요", 3));
+        let mut h = History::load_at(h.path, 200);
+        assert_eq!(h.list().len(), 2);
+        assert_eq!(h.cached("你好", "translate", tag("ja")), None);
+        assert_eq!(
+            h.cached("你好", "translate", tag("ko")).as_deref(),
+            Some("안녕하세요")
+        );
+        assert_eq!(h.clear(true), 1);
+        assert_eq!(
+            h.cached("你好", "translate", tag("en")).as_deref(),
+            Some("Hello")
+        );
+        assert!(h.delete(id));
+        assert!(h.list().is_empty());
+        let _ = std::fs::remove_file(&h.path);
+    }
+
+    #[test]
+    fn pinned_legacy_record_survives_but_cannot_supply_a_cache_hit() {
+        let mut h = mem_history();
+        let mut legacy = rec("hello", "translate", 1);
+        legacy.pinned = true;
+        h.push(legacy);
+        let id = h.list()[0].id;
+        h.push(Record {
+            cache_tag: Some(7),
+            ..rec("hello", "translate", 2)
+        });
+        assert_eq!(h.list().len(), 2);
+        assert_eq!(h.clear(true), 1);
+        assert_eq!(h.list()[0].id, id);
+        assert_eq!(h.cached("hello", "translate", 7), None);
+        let _ = std::fs::remove_file(&h.path);
     }
 
     #[test]

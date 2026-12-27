@@ -134,6 +134,10 @@ function flush() {
 
 function showError(error) {
   lastError = String(error);
+  pending = '';
+  el.tr.textContent = '';
+  el.copy.disabled = true;
+  el.explain.disabled = true;
   el.skeleton.hidden = true;
   el.tr.classList.remove('streaming');
   el.err.hidden = false;
@@ -169,6 +173,9 @@ function renderHits(hits) {
 listen('glance', ({ payload: e }) => {
   if (e.id < current) return; // 过期事件
   switch (e.kind) {
+    case 'retranslating':
+      current = e.id;
+      break;
     case 'recognizing':
       current = e.id; backState = null; el.back.hidden = true;
       stopSpeaking();
@@ -202,20 +209,21 @@ listen('glance', ({ payload: e }) => {
       el.collected.hidden = false;
       break;
     case 'delta':
-      if (e.id !== current) return;
+      if (e.id !== current || !el.err.hidden) return;
       if (!el.skeleton.hidden) { el.skeleton.hidden = true; el.tr.classList.add('streaming'); }
       pending += e.text;
       if (!raf) raf = requestAnimationFrame(flush);
       break;
     case 'done':
-      if (e.id !== current) return;
+      if (e.id !== current || !el.err.hidden) return;
       flush();
       el.skeleton.hidden = true;
       el.tr.classList.remove('streaming');
       if (e.cached) el.tr.classList.add('fade');
       el.copy.disabled = !el.tr.textContent.trim();
       el.explain.disabled = mode === 'explain' || !sourceText.trim();
-      setStatus(() => joinStatus(ocrLabel(), e.cached ? msg('cached') : modeLabel(mode) + ' ' + e.ms + ' ms'));
+      setStatus(() => joinStatus(ocrLabel(), e.fromHistory ? msg('fromHistory')
+        : e.cached ? msg('cached') : modeLabel(mode) + ' ' + e.ms + ' ms'));
       el.status.title = [profileName, model].filter(Boolean).join(' · ');
       break;
     case 'error':
@@ -239,7 +247,8 @@ async function request(text, forceMode, context) {
   if (forceMode) setMode(forceMode);
   el.skeleton.hidden = false;
   setStatus(() => busyLabel(forceMode || mode));
-  current = await invoke('retranslate', { text, mode: forceMode ?? mode, context: context ?? null });
+  const id = await invoke('retranslate', { text, mode: forceMode ?? mode, context: context ?? null });
+  current = Math.max(current, id);
 }
 
 const retranslate = (forceMode) => {
