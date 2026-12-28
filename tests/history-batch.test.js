@@ -170,6 +170,177 @@ test('select all from a history row keeps focus and respects filters, display or
   }
 });
 
+const rangeKeys = 'Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End';
+
+test('Shift selects only visible history, keeps one Tab stop and reports pinned counts in all locales', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const { id, row, click, filter, keydown, document, calls } = await history({}, lang);
+    const list = id('lex-list');
+    filter('dict');
+    const first = row(0), last = row(1);
+    last.focus();
+    assert.equal(keydown('Home', { shiftKey: true }), false);
+    assert.equal(list['aria-keyshortcuts'], undefined);
+    click('select');
+    assert.match(id('hist-keys').textContent, /Shift/);
+    assert.equal(id('list-keys').textContent, id('hist-keys').textContent);
+    assert.equal(list['aria-keyshortcuts'], rangeKeys);
+    assert.equal(keydown('Home', { shiftKey: true }), true);
+    assert.ok(document.activeElement === first && first === row(0) && last === row(1));
+    assert.deepEqual([first.tabIndex, last.tabIndex], [0, -1]);
+    assert.equal(id('hist-all').textContent, messages.histNone[i]);
+    assert.equal(id('lex-stats').textContent, messages.histCount[i].replace('{count}', 2).replace('{total}', 2));
+    assert.equal(id('hist-pin').disabled, false);
+    assert.equal(id('hist-unpin').disabled, false);
+    click('delete');
+    assert.equal(list['aria-keyshortcuts'], undefined);
+    assert.equal(id('hist-warning').textContent, messages.histDeletePrompt[i].replace('{count}', 2).replace('{pinned}', 1));
+    last.focus();
+    assert.equal(keydown('Home', { shiftKey: true }), false);
+    assert.equal(id('hist-confirm').hidden, false);
+    keydown('Escape');
+    assert.equal(list['aria-keyshortcuts'], rangeKeys);
+    await click('csv');
+    assert.deepEqual(calls[0].selection.ids, [entries[0].id, '2']);
+    keydown('Escape');
+    assert.equal(list['aria-keyshortcuts'], undefined);
+  }
+});
+
+test('ranges preserve preselected rows across reversals and publish at most one count per key', async () => {
+  const { id, row, click, keydown, document } = await history();
+  click('select');
+  row(2).click();
+  row(1).focus();
+  const stats = id('lex-stats'), status = [stats.textContent], writes = [];
+  Object.defineProperty(stats, 'textContent', {
+    get: () => status.at(-1), set: value => status.push(value),
+  });
+  const buttons = entries.map((_, i) => row(i));
+  const controls = [];
+  for (const name of ['pin', 'unpin', 'delete', 'csv']) {
+    const button = id('hist-' + name);
+    let disabled = button.disabled;
+    Object.defineProperty(button, 'disabled', {
+      get: () => disabled, set(value) { controls.push(name); disabled = value; },
+    });
+  }
+  buttons.forEach((button, i) => {
+    const set = button.setAttribute;
+    button.setAttribute = (key, value) => {
+      if (key === 'aria-pressed') writes.push(i);
+      set.call(button, key, value);
+    };
+  });
+  function move(key, index, selected, changed, repeat = false) {
+    const count = status.length;
+    assert.equal(keydown(key, { shiftKey: true, repeat }), true);
+    assert.ok(document.activeElement === buttons[index]);
+    assert.deepEqual(writes.splice(0).sort(), changed);
+    assert.ok(status.length - count <= 1);
+    assert.equal(stats.textContent, selected.length + ' of 4 selected');
+    assert.equal(id('hist-unpin').disabled, !selected.includes(0));
+    buttons.forEach((button, i) => {
+      assert.equal(button.tabIndex, i === index ? 0 : -1);
+      assert.equal(button['aria-pressed'], String(selected.includes(i)));
+    });
+  }
+  move('End', 3, [1, 2, 3], [1, 3]);
+  move('ArrowDown', 3, [1, 2, 3], [], true);
+  move('ArrowUp', 2, [1, 2], [3]);
+  move('ArrowUp', 1, [1, 2], [], true);
+  move('ArrowUp', 0, [0, 1, 2], [0], true);
+  move('Home', 0, [0, 1, 2], []);
+  move('End', 3, [1, 2, 3], [0, 3]);
+  move('Home', 0, [0, 1, 2], [0, 3]);
+  assert.deepEqual(status, [1, 3, 2, 3].map(n => n + ' of 4 selected'));
+  assert.deepEqual(controls, ['unpin', 'unpin', 'unpin']);
+});
+
+test('a range stops at the only match and empty results remove the shortcut hint', async () => {
+  const { id, row, click, search, keydown, document } = await history();
+  search('sample-1');
+  click('select');
+  for (const key of ['ArrowUp', 'ArrowDown', 'Home', 'End']) {
+    assert.equal(keydown(key, { shiftKey: true }), true);
+    assert.ok(document.activeElement === row(0));
+    assert.equal(row(0)['aria-pressed'], 'true');
+  }
+  assert.equal(id('hist-pin').disabled, true);
+  assert.equal(id('hist-unpin').disabled, false);
+  search('nothing matches');
+  assert.equal(id('lex-list')['aria-keyshortcuts'], undefined);
+  assert.equal(keydown('End', { shiftKey: true }), false);
+  search('');
+  assert.equal(id('lex-list')['aria-keyshortcuts'], rangeKeys);
+  assert.equal(id('hist-delete').disabled, true);
+});
+
+test('ordinary navigation, focus changes, single and bulk choices and search start a fresh range', async () => {
+  const { id, row, click, search, keydown } = await history();
+  const shift = key => keydown(key, { shiftKey: true });
+  const selected = () => id('lex-list').children.flatMap((item, i) =>
+    item.firstElementChild['aria-pressed'] === 'true' ? [i] : []);
+  click('select');
+  shift('ArrowDown');
+  keydown('ArrowDown');
+  shift('End');
+  assert.deepEqual(selected(), [0, 1, 2, 3]);
+  keydown(' ');
+  shift('Home');
+  shift('End');
+  assert.deepEqual(selected(), [0, 1, 2, 3]);
+  click('all');
+  shift('Home');
+  keydown('a', { ctrlKey: true });
+  shift('End');
+  assert.deepEqual(selected(), [0, 1, 2, 3]);
+  click('all');
+  click('all');
+  row(0).click();
+  row(2).focus();
+  shift('Home');
+  shift('End');
+  assert.deepEqual(selected(), [1, 2, 3]);
+  shift('Home');
+  id('hist-done').focus();
+  row(0).focus();
+  shift('End');
+  assert.deepEqual(selected(), [0, 1, 2, 3]);
+  search('sample');
+  row(1).focus();
+  shift('Home');
+  assert.deepEqual(selected(), [0, 1]);
+  shift('ArrowDown');
+  assert.deepEqual(selected(), [1]);
+  assert.equal(id('hist-unpin').disabled, true);
+  search('');
+  assert.deepEqual(selected(), []);
+  await id('tab-words').click();
+  assert.equal(id('lex-list')['aria-keyshortcuts'], undefined);
+});
+
+test('range keys yield to input, other controls, selected text, composition and modified shortcuts', async () => {
+  const { id, row, click, keydown, window } = await history();
+  click('select');
+  for (const flags of [{ isComposing: true }, { keyCode: 229 }, { altKey: true }, { ctrlKey: true }, { metaKey: true }]) {
+    assert.equal(keydown('End', { shiftKey: true, ...flags }), false);
+  }
+  keydown('End', { shiftKey: true, defaultPrevented: true });
+  window.getSelection = () => ({ isCollapsed: false });
+  assert.equal(keydown('ArrowDown', { shiftKey: true }), false);
+  window.getSelection = () => ({ isCollapsed: true });
+  for (const name of ['lex-search', 'hist-done', 'hist-all', 'tab-history']) {
+    id(name).focus();
+    assert.equal(keydown('End', { shiftKey: true }), false);
+  }
+  assert.equal(id('hist-delete').disabled, true);
+  row(0).focus();
+  assert.equal(keydown('ArrowRight', { shiftKey: true }), false);
+  assert.equal(keydown('ArrowDown', { shiftKey: true }), true);
+  assert.equal(id('hist-delete').disabled, false);
+});
+
 test('select all only changes missing pressed states and announces the new count once', async () => {
   const { id, row, click, keydown } = await history();
   click('select');
@@ -571,6 +742,9 @@ test('in-flight operations reject repeated actions and late replies cannot repla
   row(0).click();
   const pending = click('pin');
   assert.equal(id('hist-all')['aria-keyshortcuts'], undefined);
+  assert.equal(id('lex-list')['aria-keyshortcuts'], undefined);
+  row(1).focus();
+  assert.equal(keydown('Home', { shiftKey: true }), false);
   assert.equal(keydown('a', { metaKey: true }), false);
   click('all');
   assert.equal(row(0)['aria-pressed'], 'false');

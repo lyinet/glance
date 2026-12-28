@@ -7,8 +7,10 @@ elif (( $# == 1 )) && [[ $1 == --compare ]]; then
   base=289f712a6752
 elif (( $# == 1 )) && [[ $1 == --select-all ]]; then
   base=83ff9b273cd0
+elif (( $# == 1 )) && [[ $1 == --range ]]; then
+  base=54c53cb0d63c
 else
-  echo 'Usage / 用法 / 用法  ./scripts/bench-navigation.sh [--compare | --select-all]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-navigation.sh [--compare | --select-all | --range]' >&2
   exit 2
 fi
 git show "$base:ui/main.js" | node --single-threaded scripts/bench-navigation.js "$@"

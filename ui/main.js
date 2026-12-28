@@ -942,6 +942,10 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (e.shiftKey) {
+    if (!meta && curView === 'lexicon' && lexTab === 'history' && histPicking) {
+      extendHistSelection(e, active);
+      return;
+    }
     // An existing user-defined global binding takes precedence over this local one.
     if (meta && k === 's' && curView === 'main' && !el.speakTranslation.disabled &&
         !registeredHotkeys.has(e.metaKey ? speakHotkey : 'Control+Shift+S')) {
@@ -1301,6 +1305,8 @@ let histPicking = false, histBusy = false, histPending = null;
 let histDefaultSelected = false;
 const histToggled = new Set();
 let histSelectedPins = 0;
+let histRange = null;
+const histRangeKeys = 'Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End';
 const histKeys = $('#hist-keys'), listKeys = $('#list-keys');
 let histAllKeys = [], histAllShortcuts = '';
 const histSelect = $('#hist-select'), histDone = $('#hist-done'), histAll = $('#hist-all');
@@ -1374,6 +1380,7 @@ function navigateLibrary(e, active) {
   const item = active?.closest('.lex-item');
   if (!el.lexList.firstElementChild || (end && !item)) return;
   e.preventDefault();
+  if (histRange) clearHistRange();
   const forward = key === 'ArrowDown' || key === 'Home';
   const sibling = forward ? item?.nextElementSibling : item?.previousElementSibling;
   if (!end && item && !sibling && lexTab === 'words' && !el.lexPages.hidden) {
@@ -1448,6 +1455,7 @@ function disarmHistClear() {
   el.histClear.setAttribute('aria-label', msg('clearTip'));
 }
 function resetHistSelection() {
+  clearHistRange();
   histDefaultSelected = false;
   histToggled.clear();
   histSelectedPins = 0;
@@ -1461,6 +1469,7 @@ function resetHistory() {
   histRows = [];
   histBusy = histPicking = false;
   el.lexList.setAttribute('aria-busy', 'false');
+  el.lexList.removeAttribute('aria-keyshortcuts');
   resetHistSelection();
   listKeys.textContent = msg('listKeys');
   histAll.removeAttribute('aria-keyshortcuts');
@@ -1537,6 +1546,8 @@ function updateHistTools() {
   el.histClear.disabled = histPicking || locked || !histSnapshot || histSnapshot.pinnedCount === histSnapshot.entries.length;
   el.histExport.disabled = locked || !histSnapshot;
   el.lexList.setAttribute('aria-busy', String(histBusy));
+  if (histPicking && !locked && total) el.lexList.setAttribute('aria-keyshortcuts', histRangeKeys);
+  else el.lexList.removeAttribute('aria-keyshortcuts');
   updateHistSelection();
 }
 
@@ -1552,9 +1563,13 @@ function updateHistSelection() {
     if (shortcuts) histAll.setAttribute('aria-keyshortcuts', shortcuts);
     else histAll.removeAttribute('aria-keyshortcuts');
   }
-  histPin.disabled = locked || count === histSelectedPins;
-  histUnpin.disabled = locked || !histSelectedPins;
-  histDelete.disabled = histCsv.disabled = locked || !count;
+  const disablePin = locked || count === histSelectedPins;
+  const disableUnpin = locked || !histSelectedPins;
+  const disableBatch = locked || !count;
+  if (histPin.disabled !== disablePin) histPin.disabled = disablePin;
+  if (histUnpin.disabled !== disableUnpin) histUnpin.disabled = disableUnpin;
+  if (histDelete.disabled !== disableBatch) histDelete.disabled = disableBatch;
+  if (histCsv.disabled !== disableBatch) histCsv.disabled = disableBatch;
   if (histPicking) {
     const status = msg('histCount', { count, total });
     if (el.lexStats.textContent !== status) sayLex(status);
@@ -1565,7 +1580,70 @@ histSelect.onclick = () => setHistPicking(true);
 histDone.onclick = () => setHistPicking(false);
 histAll.onclick = () => setAllHistSelected(histSelectedCount() !== histRows.length);
 
+function setHistSelected(h, select) {
+  if (select === histDefaultSelected) histToggled.delete(h);
+  else histToggled.add(h);
+  if (h.pinned) histSelectedPins += select ? 1 : -1;
+  histSnapshot.items.get(h).firstElementChild.setAttribute('aria-pressed', select ? 'true' : 'false');
+}
+
+function clearHistRange() {
+  histRange = null;
+}
+
+function extendHistSelection(e, active) {
+  if (histBusy || histPending || !currentEntry || active !== currentEntry.firstElementChild) return;
+  const from = currentEntry.entryIndex, last = histRows.length - 1;
+  let to;
+  switch (e.key) {
+    case 'ArrowUp': to = from > 0 ? from - 1 : 0; break;
+    case 'ArrowDown': to = from < last ? from + 1 : last; break;
+    case 'Home': to = 0; break;
+    case 'End': to = last; break;
+    default: return;
+  }
+  if (window.getSelection?.()?.isCollapsed === false) return;
+  e.preventDefault();
+  if (histRange && from === to) return;
+  const target = histSnapshot.items.get(histRows[to]).firstElementChild;
+  if (!histRange && histSelectedCount() === histRows.length) {
+    target.focus();
+    return;
+  }
+
+  // Starting with no selection, every covered row belongs to this range.
+  // Only a mixed selection needs a second set to remember what we added.
+  const range = histRange ?? { anchor: from, added: histSelectedCount() ? new Set() : null };
+  const forward = to > from, step = forward ? 1 : -1;
+  let cursor = from, changed = false;
+  // Retract only up to the anchor. Keep rows selected before the range began.
+  while (cursor !== to && (forward ? cursor < range.anchor : cursor > range.anchor)) {
+    const h = histRows[cursor];
+    if (!range.added || range.added.delete(h)) {
+      setHistSelected(h, false);
+      changed = true;
+    }
+    cursor += step;
+  }
+  // A new range includes its anchor. Otherwise only visit newly covered rows.
+  if (histRange) cursor += step;
+  for (; cursor !== to + step; cursor += step) {
+    const h = histRows[cursor];
+    if (range.added) {
+      if (isHistSelected(h)) continue;
+      range.added.add(h);
+    }
+    setHistSelected(h, true);
+    changed = true;
+  }
+  if (changed) updateHistSelection();
+  // Blur ends a range for ordinary navigation. Carry it across this move only.
+  target.focus();
+  histRange = range;
+}
+
 function setAllHistSelected(select) {
+  clearHistRange();
   if (!histPicking || histBusy || histPending || !histRows.length ||
       histSelectedCount() === (select ? histRows.length : 0)) return;
   // Restoring a bulk choice touches only its exceptions. Flipping it skips
@@ -1596,6 +1674,7 @@ function dismissHistAction() {
 }
 
 function confirmHistAction(action, rows, origin, prompt) {
+  clearHistRange();
   histPending = { action, rows, origin };
   $('#hist-warning').textContent = prompt;
   histConfirm.hidden = false;
@@ -1625,6 +1704,7 @@ function runSelected(action, origin) {
 
 async function runHistory(action, rows, origin, confirmed = false) {
   if (!histSnapshot || histBusy || histPending) return;
+  clearHistRange();
   disarmHistClear();
   if (action === 'unpin' && !confirmed) {
     const { entries, limit } = histSnapshot;
@@ -1776,6 +1856,7 @@ function createHistoryRow(h) {
   const item = document.createElement('div');
   item.className = 'lex-item hist-item' + (h.pinned ? ' pinned' : '');
   const toggle = elem('button', 'entry-toggle');
+  toggle.onblur = clearHistRange;
   toggle.append(elem('span', 'src', h.source), elem('span', 'res', h.result));
   const meta = elem('div', 'meta');
   meta.append(elem('span', 'txt'));
@@ -1790,11 +1871,8 @@ function createHistoryRow(h) {
     }
     const pending = histPending;
     if (pending) clearHistConfirmation();
-    const select = !isHistSelected(h);
-    if (select === histDefaultSelected) histToggled.delete(h);
-    else histToggled.add(h);
-    if (h.pinned) histSelectedPins += select ? 1 : -1;
-    toggle.setAttribute('aria-pressed', String(select));
+    clearHistRange();
+    setHistSelected(h, !isHistSelected(h));
     if (pending) updateHistTools();
     else updateHistSelection();
   };

@@ -156,6 +156,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
   }
   function focus() {
     if (document.activeElement === this) return;
+    document.activeElement?.onblur?.();
     document.activeElement = this;
     this.onfocus?.();
   }
