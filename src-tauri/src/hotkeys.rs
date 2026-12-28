@@ -23,6 +23,37 @@ impl<K> Plan<K> {
     }
 }
 
+fn modifier_bit(name: &str) -> Option<u8> {
+    // Compare without allocating an uppercase copy for every modifier.
+    if name.eq_ignore_ascii_case("CommandOrControl")
+        || name.eq_ignore_ascii_case("Cmd")
+        || name.eq_ignore_ascii_case("Command")
+        || name.eq_ignore_ascii_case("Super")
+        || name.eq_ignore_ascii_case("Meta")
+        || name.eq_ignore_ascii_case("CmdOrCtrl")
+        || name.eq_ignore_ascii_case("CmdOrControl")
+        || name.eq_ignore_ascii_case("CommandOrCtrl")
+    {
+        Some(1)
+    } else if name.eq_ignore_ascii_case("Ctrl") || name.eq_ignore_ascii_case("Control") {
+        Some(2)
+    } else if name.eq_ignore_ascii_case("Alt") || name.eq_ignore_ascii_case("Option") {
+        Some(4)
+    } else if name.eq_ignore_ascii_case("Shift") {
+        Some(8)
+    } else {
+        None
+    }
+}
+
+fn allows_unmodified(code: &str) -> bool {
+    code.strip_prefix(['F', 'f'])
+        .is_some_and(|n| n.parse::<u8>().is_ok_and(|v| (1..=24).contains(&v)))
+        || code.get(..5).is_some_and(|prefix| {
+            prefix.eq_ignore_ascii_case("Audio") || prefix.eq_ignore_ascii_case("Media")
+        })
+}
+
 fn validate<K: PartialEq>(
     slot: usize,
     text: &str,
@@ -33,29 +64,16 @@ fn validate<K: PartialEq>(
     let key = parse(text).ok_or_else(invalid)?;
     // Never register a plain typing key, even if a caller bypasses the form.
     let mut parts = text.rsplit('+');
-    let code = parts.next().unwrap_or_default().trim().to_ascii_uppercase();
+    let code = parts.next().unwrap_or_default();
     let mut mods = 0;
     for part in parts {
-        let bit = match part.trim().to_ascii_uppercase().as_str() {
-            "CMD" | "COMMAND" | "SUPER" | "META" | "COMMANDORCONTROL" | "CMDORCTRL"
-            | "CMDORCONTROL" | "COMMANDORCTRL" => 1,
-            "CTRL" | "CONTROL" => 2,
-            "ALT" | "OPTION" => 4,
-            "SHIFT" => 8,
-            _ => return Err(invalid()),
-        };
+        let bit = modifier_bit(part.trim()).ok_or_else(invalid)?;
         if mods & bit != 0 {
             return Err(invalid());
         }
         mods |= bit;
     }
-    if mods & 7 == 0
-        && !code
-            .strip_prefix('F')
-            .is_some_and(|n| n.parse::<u8>().is_ok_and(|v| (1..=24).contains(&v)))
-        && !code.starts_with("AUDIO")
-        && !code.starts_with("MEDIA")
-    {
+    if mods & 7 == 0 && !allows_unmodified(code.trim()) {
         return Err(invalid());
     }
     if reserved.contains(&key) {
@@ -102,6 +120,34 @@ pub fn plan<K: PartialEq>(
         bindings.retain(|b| !ambiguous[b.slot as usize]);
     }
     Plan { bindings, failures }
+}
+
+// Saves use the same parser and reserved keys as startup. Only the live, validated
+// bindings can be reused. Failed startup or rollback can leave missing or extra
+// bindings, even multiple keys in the same slot. Compare the entire sequence.
+pub fn prepare_update<K: Clone + PartialEq>(
+    active: &[Binding<K>],
+    values: [&str; 3],
+    parse: impl Fn(&str) -> Option<K>,
+    reserved: &[K],
+) -> Result<Option<Vec<Binding<K>>>, String> {
+    let requested = values.iter().enumerate().filter_map(|(slot, value)| {
+        let text = value.trim();
+        (!text.is_empty()).then_some((slot, text))
+    });
+    if requested.eq(active.iter().map(|b| (b.slot as usize, b.text.as_str()))) {
+        return Ok(None);
+    }
+    // Reuse exact spellings even on a swap. The full draft still goes through
+    // validation so an edited alias can conflict with an unchanged binding.
+    let resolve = |text: &str| {
+        active
+            .iter()
+            .find(|b| b.text == text)
+            .map(|b| b.key.clone())
+            .or_else(|| parse(text))
+    };
+    plan(values, resolve, reserved).checked().map(Some)
 }
 
 // Claim genuinely new combinations first. A conflict in another app should never
@@ -219,6 +265,112 @@ mod tests {
             (rows.len(), rows[0].slot, rows[0].text.as_str()),
             (2, 1, "F12")
         );
+    }
+
+    #[test]
+    fn modifier_aliases_and_standalone_keys_ignore_only_ascii_case() {
+        for (bit, aliases) in [
+            (
+                1,
+                "Cmd Command SuPeR meta CommandOrControl CMDorCTRL cmdOrControl CommandOrCtrl",
+            ),
+            (2, "ctrl CONTROL"),
+            (4, "Alt OpTion"),
+            (8, "SHIFT"),
+        ] {
+            for alias in aliases.split_whitespace() {
+                assert_eq!(modifier_bit(alias), Some(bit));
+            }
+        }
+        let valid = |text| plan([text, "", ""], |_| Some(()), &[]).checked().is_ok();
+        for key in [
+            " f1 ",
+            "Shift + f24",
+            "aUdIoVolumeUp",
+            "MEDIAplaypause",
+            "Alt + X",
+        ] {
+            assert!(valid(key), "{key}");
+        }
+        for key in [
+            "F0",
+            "F25",
+            "F256",
+            "Shift + F",
+            "Shift + K",
+            "Shıft+F2",
+            "CmdOrCtrl + META + X",
+            "AUDI",
+            "medi界",
+            "Alt++X",
+        ] {
+            assert!(!valid(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn saves_reuse_only_live_spellings_and_keep_slot_identity() {
+        let active = keys(["Alt+A", "", "Alt+B"]);
+        let never = |_: &str| -> Option<String> { panic!("reparsed an active binding") };
+        assert_eq!(
+            prepare_update(&active, [" Alt+A ", " ", "Alt+B"], never, &[]),
+            Ok(None)
+        );
+        assert_eq!(prepare_update(&[], ["", " ", ""], never, &[]), Ok(None));
+        for draft in [["Alt+A", "Alt+B", ""], ["Alt+B", "", "Alt+A"], ["", "", ""]] {
+            assert_eq!(
+                prepare_update(&active, draft, never, &[]),
+                Ok(Some(keys(draft)))
+            );
+        }
+        let draft = ["Alt+A", "", "alt+b"];
+        let update = prepare_update(
+            &active,
+            draft,
+            |text| {
+                assert_eq!(text, "alt+b");
+                Some(text.to_uppercase())
+            },
+            &[],
+        );
+        assert_eq!(update, Ok(Some(keys(draft))));
+    }
+
+    #[test]
+    fn changed_drafts_match_full_validation_including_aliases_and_first_error() {
+        let active = keys(["Alt+A", "Alt+B", ""]);
+        let parse = |text: &str| (text != "Alt+?").then(|| text.to_uppercase());
+        let reserved = ["CMD+P".to_string()];
+        let choices = [
+            "", "Alt+A", "alt+a", " Alt+B ", "Ctrl+K", "K", "Alt+?", "Cmd+P",
+        ];
+        for a in choices {
+            for b in choices {
+                for c in choices {
+                    let draft = [a, b, c];
+                    let expected = plan(draft, parse, &reserved).checked();
+                    let actual = prepare_update(&active, draft, parse, &reserved)
+                        .map(|update| update.unwrap_or_else(|| active.clone()));
+                    assert_eq!(actual, expected, "{draft:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retry_after_incomplete_startup_reparses_only_the_missing_binding() {
+        let active = keys(["Alt+A", "", "Alt+C"]);
+        let draft = ["Alt+A", "Alt+B", "Alt+C"];
+        let update = prepare_update(
+            &active,
+            draft,
+            |text| {
+                assert_eq!(text, "Alt+B");
+                Some(text.to_uppercase())
+            },
+            &[],
+        );
+        assert_eq!(update, Ok(Some(keys(draft))));
     }
 
     #[test]
@@ -408,7 +560,10 @@ mod tests {
         assert_eq!(result.unwrap_err(), "hotkeyRestoreFailed");
         assert_eq!(active.len(), 2);
         assert_eq!(active[0].slot, active[1].slot);
-        apply(&mut active, old.clone(), &mut change, || Ok(())).unwrap();
+        let retry = prepare_update(&active, ["", "", "Alt+A"], |_| panic!(), &[])
+            .unwrap()
+            .expect("the extra binding still needs to be removed");
+        apply(&mut active, retry, &mut change, || Ok(())).unwrap();
         assert_eq!(registry, old);
         assert_eq!(active, old);
     }

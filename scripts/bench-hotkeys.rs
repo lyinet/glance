@@ -9,12 +9,13 @@ const BATCH: usize = 128;
 const PAIRS: usize = 101;
 type Plan = Vec<Binding<usize>>;
 fn plan(last: &str) -> Plan {
-    hotkeys::plan(
+    hotkeys::prepare_update(
+        &[],
         ["Alt+1", "Alt+2", last],
         |s| s.strip_prefix("Alt+")?.parse().ok(),
         &[],
     )
-    .checked()
+    .unwrap()
     .unwrap()
 }
 

@@ -616,10 +616,14 @@ fn open_lexicon(app: &AppHandle) {
     let _ = app.emit_to("main", "open-lexicon", ());
 }
 
-fn inspect_hotkeys(cfg: &Config) -> hotkeys::Plan<Shortcut> {
+fn hotkey_values(cfg: &Config) -> [&str; 3] {
+    [&cfg.hotkey_capture, &cfg.hotkey_clipboard, &cfg.hotkey_lens]
+}
+
+fn reserved_hotkeys() -> &'static [Shortcut] {
     // Compare parsed accelerators, including aliases and the macOS Command mapping.
     static RESERVED: std::sync::OnceLock<Vec<Shortcut>> = std::sync::OnceLock::new();
-    let reserved = RESERVED.get_or_init(|| {
+    RESERVED.get_or_init(|| {
         let mut keys = vec!["CommandOrControl+Q".to_string()];
         for modifier in ["CommandOrControl", "Control"] {
             for code in [
@@ -629,16 +633,19 @@ fn inspect_hotkeys(cfg: &Config) -> hotkeys::Plan<Shortcut> {
             }
         }
         keys.iter().filter_map(|key| key.parse().ok()).collect()
-    });
-    hotkeys::plan(
-        [&cfg.hotkey_capture, &cfg.hotkey_clipboard, &cfg.hotkey_lens],
-        |text| text.parse().ok(),
-        reserved,
-    )
+    })
 }
 
-fn plan_hotkeys(cfg: &Config) -> Result<Vec<hotkeys::Binding<Shortcut>>, String> {
-    inspect_hotkeys(cfg).checked()
+fn plan_hotkeys(
+    cfg: &Config,
+    active: &[hotkeys::Binding<Shortcut>],
+) -> Result<Option<Vec<hotkeys::Binding<Shortcut>>>, String> {
+    hotkeys::prepare_update(
+        active,
+        hotkey_values(cfg),
+        |text| text.parse().ok(),
+        reserved_hotkeys(),
+    )
 }
 
 fn bind_hotkey(app: &AppHandle, accel: &str, which: u8) -> Result<(), String> {
@@ -687,7 +694,11 @@ fn update_tray_hotkeys(state: &AppState, active: &[hotkeys::Binding<Shortcut>]) 
 
 fn startup_hotkeys(app: &AppHandle, cfg: &Config) {
     let state = app.state::<AppState>();
-    let mut plan = inspect_hotkeys(cfg);
+    let mut plan = hotkeys::plan(
+        hotkey_values(cfg),
+        |text| text.parse().ok(),
+        reserved_hotkeys(),
+    );
     let mut active = state.active_hotkeys.lock();
     for binding in plan.bindings {
         if bind_hotkey(app, &binding.text, binding.slot).is_ok() {
@@ -705,26 +716,31 @@ fn startup_hotkeys(app: &AppHandle, cfg: &Config) {
 
 fn register_hotkeys<T>(
     app: &AppHandle,
-    next: Vec<hotkeys::Binding<Shortcut>>,
-    persist: impl FnOnce() -> Result<T, String>,
+    config: Config,
+    persist: impl FnOnce(Config) -> Result<T, String>,
 ) -> Result<T, String> {
     let state = app.state::<AppState>();
     let mut active = state.active_hotkeys.lock();
-    let changed = *active != next;
-    let result = hotkeys::apply(
-        &mut active,
-        next,
-        |binding, bind| {
-            if bind {
-                bind_hotkey(app, &binding.text, binding.slot).is_ok()
-            } else {
-                app.global_shortcut()
-                    .unregister(binding.text.as_str())
-                    .is_ok()
-            }
-        },
-        persist,
-    );
+    let next = plan_hotkeys(&config, &active)?;
+    let changed = next.is_some();
+    let result = if let Some(next) = next {
+        hotkeys::apply(
+            &mut active,
+            next,
+            |binding, bind| {
+                if bind {
+                    bind_hotkey(app, &binding.text, binding.slot).is_ok()
+                } else {
+                    app.global_shortcut()
+                        .unregister(binding.text.as_str())
+                        .is_ok()
+                }
+            },
+            || persist(config),
+        )
+    } else {
+        persist(config)
+    };
     let restore_failed = matches!(&result, Err(error) if error == "hotkeyRestoreFailed");
     if result.is_ok() || restore_failed {
         let mut errors = state.hotkey_errors.lock();
@@ -827,11 +843,10 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
         config::validate_endpoint_url(&p.base_url, config.allow_insecure_http)?;
     }
     config::validate_endpoint_url(&config.base_url, config.allow_insecure_http)?;
-    let plan = plan_hotkeys(&config)?;
     let lang = ui_language::labels(&config.ui_lang);
     let autostart = config.launch_at_login;
     let history_limit = config.history_limit;
-    let language_changed = register_hotkeys(&app, plan, || {
+    let language_changed = register_hotkeys(&app, config, |mut config| {
         let mut current = state.config.lock();
         // Read the latest Lens edits under the same lock as the write.
         settings::preserve_appearance(&mut config, &current);
@@ -1907,7 +1922,8 @@ mod tests {
 
     #[test]
     fn hotkey_plan_accepts_defaults() {
-        let plan = plan_hotkeys(&Config::default()).unwrap();
+        let plan = plan_hotkeys(&Config::default(), &[]).unwrap().unwrap();
+        assert!(plan_hotkeys(&Config::default(), &plan).unwrap().is_none());
         assert_eq!(
             plan.into_iter().map(|b| (b.text, b.slot)).collect::<Vec<_>>(),
             vec![
@@ -1925,7 +1941,7 @@ mod tests {
             hotkey_clipboard: String::new(),
             ..Config::default()
         };
-        let plan = plan_hotkeys(&cfg).unwrap();
+        let plan = plan_hotkeys(&cfg, &[]).unwrap().unwrap();
         assert_eq!(plan.len(), 1);
         assert_eq!(plan[0].text, "CommandOrControl+Shift+1");
         assert_eq!(plan[0].slot, 0);
@@ -1937,7 +1953,7 @@ mod tests {
             hotkey_clipboard: "CommandOrControl+Shift+1".into(),
             ..Config::default()
         };
-        let err = plan_hotkeys(&cfg).unwrap_err();
+        let err = plan_hotkeys(&cfg, &[]).unwrap_err();
         assert_eq!(err, "duplicateShortcut:1");
     }
 
@@ -1953,7 +1969,7 @@ mod tests {
                 hotkey_lens: shortcut.into(),
                 ..Config::default()
             };
-            assert_eq!(plan_hotkeys(&cfg).unwrap_err(), "hotkeyReserved:2");
+            assert_eq!(plan_hotkeys(&cfg, &[]).unwrap_err(), "hotkeyReserved:2");
         }
     }
 
@@ -1964,7 +1980,7 @@ mod tests {
             hotkey_clipboard: "shift+cmdorcontrol+digit1".into(),
             ..Config::default()
         };
-        assert!(plan_hotkeys(&cfg).is_err());
+        assert!(plan_hotkeys(&cfg, &[]).is_err());
     }
 
     // ---------- v0.7.0：密钥绝不外泄的回归测试 ----------
@@ -2035,11 +2051,11 @@ mod tests {
             hotkey_capture: "Shift+NotAKey".into(),
             ..Config::default()
         };
-        let err = plan_hotkeys(&cfg).unwrap_err();
+        let err = plan_hotkeys(&cfg, &[]).unwrap_err();
         assert_eq!(err, "invalidShortcut:0");
 
         cfg.hotkey_capture = "Shift+".into();
-        assert!(plan_hotkeys(&cfg).is_err());
+        assert!(plan_hotkeys(&cfg, &[]).is_err());
     }
 
     // ---------- v0.99.0：save_report 负载上限与 PNG 签名 ----------
