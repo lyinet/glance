@@ -23,6 +23,11 @@ fn is_cjk_char(c: char) -> bool {
 
 /// 前一行结尾、下一行开头都是中/日文字符时，断行直接相接不补空格
 fn joins_without_space(prev: &str, next: &str) -> bool {
+    if prev.as_bytes().last().is_some_and(u8::is_ascii)
+        || next.as_bytes().first().is_some_and(u8::is_ascii)
+    {
+        return false;
+    }
     prev.chars().next_back().is_some_and(is_cjk_char)
         && next.chars().next().is_some_and(is_cjk_char)
 }
@@ -115,19 +120,21 @@ fn has_clean_edges(text: &str) -> bool {
 
 /// 消费 Vision 结果。单行选区直接复用识别字符串，包含全空白行。
 pub fn merge_recognized(mut lines: Vec<Line>) -> String {
-    if let [only] = lines.as_mut_slice() {
-        let mut text = std::mem::take(&mut only.text);
-        if has_clean_edges(&text) {
-            return text;
-        }
-        text.truncate(text.trim_end().len());
-        let start = text.len() - text.trim_start().len();
-        if start != 0 {
-            text.drain(..start);
-        }
+    if lines.len() > 1 {
+        return merge(&lines);
+    }
+    let Some(Line { mut text, .. }) = lines.pop() else {
+        return String::new();
+    };
+    if has_clean_edges(&text) {
         return text;
     }
-    merge(&lines)
+    text.truncate(text.trim_end().len());
+    let start = text.len() - text.trim_start().len();
+    if start != 0 {
+        text.drain(..start);
+    }
+    text
 }
 
 /// 字幕段落直接写一个换行。行已修剪，剩余的双换行只可能来自行内。
@@ -137,11 +144,42 @@ pub fn merge_subtitle(lines: Vec<Line>) -> String {
     } else {
         merge_recognized(lines)
     };
-    if text.contains("\n\n") {
-        text.replace("\n\n", "\n")
+    if text.as_bytes().contains(&b'\n') {
+        collapse_subtitle_breaks(text)
     } else {
         text
     }
+}
+
+// 按字节位置寻找每对中要删的第二个换行。配对后清空状态，
+// 这样连续三个换行会保留两个，与 replace("\n\n", "\n") 一致。
+fn collapse_subtitle_breaks(mut text: String) -> String {
+    let mut adjacent = None;
+    let mut removals = text.match_indices('\n').filter_map(|(i, _)| {
+        if adjacent == Some(i) {
+            adjacent = None;
+            Some(i)
+        } else {
+            adjacent = Some(i + 1);
+            None
+        }
+    });
+    let Some(first) = removals.next() else {
+        return text;
+    };
+    let Some(second) = removals.next() else {
+        text.remove(first);
+        return text;
+    };
+    // 多对时一次分配，批量复制未改动的 UTF-8 片段，避免反复移动后缀。
+    let mut out = String::with_capacity(text.len() - 2);
+    let mut start = 0;
+    for i in [first, second].into_iter().chain(removals) {
+        out.push_str(&text[start..i]);
+        start = i + 1;
+    }
+    out.push_str(&text[start..]);
+    out
 }
 
 /// 把 OCR 的碎行拼回自然段：
@@ -180,12 +218,15 @@ fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
     let paragraph_gap = med_h.max(1e-6) * 0.9;
 
     let mut out = String::with_capacity(capacity);
+    let mut previous_text = "";
     for (i, line) in lines.iter().enumerate() {
         let t = if has_clean_edges(&line.text) {
             line.text.as_str()
         } else {
             line.text.trim()
         };
+        // 空行也要更新，标点和位置判断都使用紧邻的上一条观察。
+        let prev_text = std::mem::replace(&mut previous_text, t);
         if t.is_empty() {
             continue;
         }
@@ -204,10 +245,7 @@ fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
             out.push_str(paragraph);
             out.push_str(t);
         } else if prev.w < max_w * 0.6
-            && (prev
-                .text
-                .trim_end()
-                .ends_with(['.', '!', '?', ':', '"', '”'])
+            && (prev_text.ends_with(['.', '!', '?', ':', '"', '”'])
                 || (max_w < 0.9 && is_list_item(t)))
         {
             out.push('\n');
@@ -220,10 +258,13 @@ fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
 }
 
 fn is_list_item(t: &str) -> bool {
-    t.starts_with(['•', '-', '*', '·'])
-        || t.split_once(['.', ')'])
-            .map(|(n, _)| !n.is_empty() && n.len() <= 3 && n.chars().all(|c| c.is_ascii_digit()))
-            .unwrap_or(false)
+    // 编号仅接受 1–3 位 ASCII 数字加 '.' 或 ')'，不必扫描整行。
+    let digits = t.bytes().take(3).take_while(u8::is_ascii_digit).count();
+    if digits == 0 {
+        t.starts_with(['•', '-', '*', '·'])
+    } else {
+        matches!(t.as_bytes().get(digits), Some(b'.' | b')'))
+    }
 }
 
 /// 送进翻译的原文长度上限：误把整段剪贴板/巨型 OCR 块塞给 LLM
@@ -616,6 +657,53 @@ mod tests {
             merge_recognized(lines),
             "Title.\n1. first\n• next 한국어 단어\n\ncolumn\n\nindent"
         );
+    }
+
+    #[test]
+    fn list_markers_require_a_bullet_or_one_to_three_ascii_digits() {
+        for marker in ["•", "-", "*", "·", "0.", "07)", "999.", "001)"] {
+            assert!(is_list_item(marker));
+            assert!(is_list_item(&format!("{marker} 文本")));
+        }
+        for other in [
+            "", ".", ")", "12", "1234.", "0000)", "1a.", "３.", "٣)", "1。", "x1.", "🙂",
+        ] {
+            assert!(!is_list_item(other), "{other}");
+        }
+        let mut lines = vec![l("Short", 0.9, 0.3), l("123) item", 0.84, 0.8)];
+        assert_eq!(merge_recognized(lines.clone()), "Short\n123) item");
+        lines[1].text = format!("1234) {}", "word ".repeat(1024));
+        let expected = format!("Short {}", lines[1].text.trim());
+        assert_eq!(merge_recognized(lines), expected);
+    }
+
+    #[test]
+    fn short_line_punctuation_follows_the_immediate_observation() {
+        let mut lines = vec![l(" Title.”\u{3000}", 0.9, 0.3), l("next", 0.84, 0.8)];
+        assert_eq!(merge_recognized(lines.clone()), "Title.”\nnext");
+        lines[1].y = 0.78;
+        lines.insert(1, l("\t\u{a0}", 0.84, 0.3));
+        assert_eq!(merge_recognized(lines.clone()), "Title.” next");
+        assert_eq!(merge_subtitle(lines), "Title.” next");
+    }
+
+    #[test]
+    fn subtitle_breaks_match_non_overlapping_replacement() {
+        // Exhaust all runs and separations in 10 positions with multibyte neighbors.
+        for mask in 0..1024 {
+            let raw: String = (0..10)
+                .map(|i| if mask & (1 << i) == 0 { '文' } else { '\n' })
+                .collect();
+            let expected = raw.replace("\n\n", "\n");
+            assert_eq!(collapse_subtitle_breaks(raw), expected);
+        }
+        for raw in ["🙂\n字幕", "日\n\n한글", "a\n\n\nb", "a\r\n\nb"] {
+            let text = raw.to_owned();
+            let allocation = text.as_ptr();
+            let result = collapse_subtitle_breaks(text);
+            assert_eq!(result, raw.replace("\n\n", "\n"));
+            assert_eq!(result.as_ptr(), allocation);
+        }
     }
 
     #[test]

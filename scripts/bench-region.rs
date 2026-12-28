@@ -146,6 +146,21 @@ fn measure(round: usize, name: &str, lines: Vec<current::Line>, lens: bool) {
 fn main() {
     let paragraph = fixture(8, 0);
     assert!(current::merge_recognized(paragraph.clone()).contains("\n\n"));
+    // A short line before a long, unnumbered continuation triggers the list check.
+    let mut prose = fixture(2, 0);
+    prose[0].text = "A short opening".into();
+    prose[0].w = 0.3;
+    prose[1].text = "words without a list marker ".repeat(16);
+    assert!(current::merge_recognized(prose.clone()).starts_with("A short opening words"));
+    let mut pairs = fixture(1, 0);
+    pairs[0].text = "第一行\n\n第二行\n\n\nend".into();
+    assert_eq!(
+        current::merge_subtitle(pairs.clone()),
+        "第一行\n第二行\n\nend"
+    );
+    let mut block = fixture(1, 0);
+    block[0].text = "字幕に含まれる長い行 with mixed scripts\n".repeat(32);
+    block[0].text.push_str("\nlast");
     for seed in 0..32 {
         for n in 0..64 {
             check(&fixture(n, seed));
@@ -159,8 +174,11 @@ fn main() {
         measure(round, "capture/2", fixture(2, 0), false);
         measure(round, "capture/32", fixture(32, 0), false);
         measure(round, "varied/256", fixture(256, 7), false);
+        measure(round, "capture/prose", prose.clone(), false);
         measure(round, "lens/1", fixture(1, 4), true);
         measure(round, "lens/2", fixture(2, 4), true);
         measure(round, "lens/paragraph", paragraph.clone(), true);
+        measure(round, "lens/pairs", pairs.clone(), true);
+        measure(round, "lens/block", block.clone(), true);
     }
 }
