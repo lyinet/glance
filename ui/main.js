@@ -3089,32 +3089,59 @@ document.querySelectorAll('.preset').forEach((b) => {
 });
 
 const settingsSearch = $('#settings-search');
-const settingsRows = document.querySelectorAll('[data-setting]');
-const settingsHeadings = document.querySelectorAll('[data-setting-heading]');
 let searchSettings;
 
+function createSettingsFilter() {
+  const rows = document.querySelectorAll('[data-setting]');
+  const search = window.indexSettings(rows, window.GlanceMessages);
+  const headings = new Map();
+  for (const heading of document.querySelectorAll('[data-setting-heading]')) {
+    headings.set(heading.getAttribute('data-setting-heading'), heading);
+  }
+  const sync = $('#settings-sync');
+  const clear = $('#settings-clear');
+  const results = $('#settings-results');
+  // Only this filter controls visibility of the static rows and headings.
+  let visible = new Set([...rows, ...headings.values()].filter(node => !node.hidden));
+  let lastCount = null;
+  let lastLocale = i18n.locale;
+  return value => {
+    const query = value.trim();
+    const matches = search(query);
+    const next = new Set();
+    for (const { row, group } of matches) {
+      next.add(row);
+      const heading = headings.get(group);
+      if (heading) next.add(heading);
+    }
+    for (const node of visible) {
+      if (next.has(node)) continue;
+      node.hidden = true;
+      // Invalidate a pending preview even if its IPC reply arrives after clearing.
+      if (node === sync) resetTransfer();
+    }
+    for (const node of next) if (!visible.has(node)) node.hidden = false;
+    visible = next;
+
+    // Whitespace can still be cleared, but it does not activate filtering.
+    const empty = value === '';
+    if (clear.hidden !== empty) clear.hidden = empty;
+    const active = query !== '';
+    const count = active ? matches.length : null;
+    if (active !== (lastCount !== null)) el.settings.classList.toggle('searching', active);
+    if (count !== lastCount || lastLocale !== i18n.locale) {
+      results.textContent = count === null ? '' : count
+        ? msg('settingsMatches', { count }) : msg('settingsNoResults');
+      lastCount = count;
+      lastLocale = i18n.locale;
+    }
+    el.settings.scrollTop = 0;
+  };
+}
+
 function filterSettings() {
-  const query = settingsSearch.value.trim();
-  searchSettings ??= window.indexSettings(settingsRows, window.GlanceMessages);
-  const matches = searchSettings(query);
-  const visible = new Set(matches.map(match => match.row));
-  const syncWasHidden = $('#settings-sync').hidden;
-  const groups = new Set(matches.map(match => match.group));
-  for (const row of settingsRows) {
-    const hidden = !visible.has(row);
-    if (row.hidden !== hidden) row.hidden = hidden;
-  }
-  for (const heading of settingsHeadings) {
-    const hidden = !groups.has(heading.getAttribute('data-setting-heading'));
-    if (heading.hidden !== hidden) heading.hidden = hidden;
-  }
-  el.settings.classList.toggle('searching', !!query);
-  $('#settings-clear').hidden = !settingsSearch.value;
-  $('#settings-results').textContent = !query ? '' : matches.length
-    ? msg('settingsMatches', { count: matches.length }) : msg('settingsNoResults');
-  el.settings.scrollTop = 0;
-  // A hidden preview must never be confirmable, even after a late IPC reply.
-  if (!syncWasHidden && $('#settings-sync').hidden) resetTransfer();
+  searchSettings ??= createSettingsFilter();
+  searchSettings(settingsSearch.value);
 }
 
 function clearSettingsSearch(focus = false) {

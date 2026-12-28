@@ -353,7 +353,9 @@ Run `./scripts/bench-result.sh --highlights` against local revision `ee18a6fc631
 
 The wordbook filters and sorts the full collection, then displays 40 entries per page. Use ↑ / ↓ to move across pages and Enter to open the editor and all examples. Reopen an entry after changing pages to resume unsaved edits while the wordbook stays open.
 
-Run `node --single-threaded scripts/bench-settings-search.js` for trilingual search. Each round has 13 queries. After 10 warmups, 51 rounds alternate the measurement order and report p50 / p95 of the mean time per query. The script compares rebuilding and reusing the index, times a simulated UI separately and checks every match in order. Layout and painting are excluded. The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
+Run `node --single-threaded scripts/bench-settings-search.js` to check trilingual search. Each round measures 13 queries with index rebuilding, index reuse and a simulated UI. After 10 warmups, 51 rounds alternate the measurement order and report p50 / p95 of the mean time per query.
+
+`./scripts/bench-settings-search.sh --compare` compares local commit `7a1281fd3031` with the working tree in one process. It also measures a sequence of 24 edits covering typing, backspacing, replacing and clearing text. Both versions use the current markup and trilingual catalog, with constant-time ID lookups for the simulated search controls. The script checks match order, headings and result messages outside the timer. Timings exclude layout and painting. The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
 

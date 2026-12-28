@@ -277,9 +277,10 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 ### 设置搜索与重置
 
 - `ui/lib/settings-search.js` 首次搜索时缓存 `data-setting` 列出的三语静态消息和可选的 `data-setting-aliases`。第一个键关联 `data-setting-heading`。NFKC 归一化后忽略大小写，按空白分词，要求同一区块匹配全部词。查询留在当前视图，不发 IPC，不索引表单值、方案名或诊断输出。
-- `filterSettings` 只切换区块可见性。离开设置时清空搜索，隐藏同步区时使预览请求失效，校验失败时显示需要修改的控件。快捷键录制和输入法组字优先于搜索快捷键。
+- `indexSettings` 只保留上一条归一化查询和命中列表。新查询延续该前缀时只查上次命中项，否则从完整索引重查。先归一化再判断前缀，以处理组合字符和大小写变化。清空时恢复完整索引。
+- `createSettingsFilter` 首次筛选时绑定静态区块与分组标题，后续仅切换可见集合有变化的节点。命中数或语言变化时更新提示，空白输入仍可清除。离开设置时清空搜索，隐藏同步区时使预览请求失效，校验失败时显示需要修改的控件。快捷键录制和输入法组字优先于搜索快捷键。
 - `preview_settings_reset` 从持锁配置与 `Config::default()` 投影出相同的 13 项 `Preferences`。预览与确认各查一次草稿。确认复用 `import_settings` 和 `Preview::apply`，校验当前快照、跳过无变化写入、失败回滚，并同步语言、失焦策略和字幕镜。重置不依赖筛选结果，保留历史上限、启动项、HTTP 开关和所有非同步数据。
-- `node --single-threaded scripts/bench-settings-search.js` 使用真实页面标记和模拟 DOM。索引重建是对照实现。每条查询在计时外检查全部命中及顺序。`./scripts/bench-settings.sh` 对每次导入、重置分别计时，写入隔离临时文件后回读比对。
+- `node --single-threaded scripts/bench-settings-search.js` 使用真实页面标记和模拟 DOM，比较索引重建、复用和界面筛选。`./scripts/bench-settings-search.sh --compare` 从本地 `7a1281fd3031` 读取主窗脚本和搜索模块，与工作区交替计时。两边都缓存模拟 DOM 的搜索控件查找，避免按 ID 线性扫描页面。连续输入的预期顺序由基线逐次重建索引得出，逐条在计时外检查命中、标题和提示。`./scripts/bench-settings.sh` 对每次导入、重置分别计时，写入隔离临时文件后回读比对。
 
 ### 手动检查更新
 

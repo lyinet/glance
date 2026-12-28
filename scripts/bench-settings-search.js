@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// Offline, synthetic. Compare identical queries with and without index reuse.
+// Offline, synthetic. The optional comparison runs both revisions in one process.
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const { performance } = require('node:perf_hooks');
 const indexSettings = require('../ui/lib/settings-search.js');
 const messages = require('../ui/lib/messages.js');
 const { start } = require('../tests/ui-harness.js');
 
-if (process.argv.length !== 2) {
-  console.error('Usage / 用法 / 用法: node --single-threaded scripts/bench-settings-search.js');
+const compare = process.argv[2] === '--compare' && /^[a-f0-9]{12}$/.test(process.argv[3]);
+if (process.argv.length !== (compare ? 4 : 2)) {
+  console.error('Usage / 用法 / 用法: ./scripts/bench-settings-search.sh [--compare]');
   process.exit(2);
 }
 
@@ -18,45 +20,109 @@ const cases = [
   ['history limit', 'historyLimit'], ['重設', 'settingsReset'],
   ['translation Japanese', 'ocr', 'target'], ['nonexistent-setting'], [''],
 ];
+const prefixes = text => Array.from(text, (_, i) => text.slice(0, i + 1));
+const edits = [
+  ...prefixes('translation 目標'), 'translation 目', 'translation ', 'translation Japanese', '',
+  ...prefixes('自動複製'), '自動', '',
+];
 
-async function run() {
-  const page = await start('index', { ui_lang: 'en', profiles: [] });
+function previousScripts() {
+  const [main, search] = fs.readFileSync(0, 'utf8').split('\0');
+  assert.ok(main && search);
+  return { 'main.js': main, 'lib/settings-search.js': search };
+}
+
+async function prepare(scripts) {
+  const page = await start('index', { ui_lang: 'en', profiles: [] }, {}, undefined, scripts);
   await page.id('btn-settings').click();
-  const rows = page.document.querySelectorAll('[data-setting]');
-  const input = page.id('settings-search');
-  const expected = cases.map(([query, ...keys]) => {
-    if (!query) return rows;
-    const matches = rows.filter(row => keys.some(key => row.getAttribute('data-setting').split(' ').includes(key)));
-    assert.equal(matches.length, keys.length, query);
-    return matches;
-  });
-  const cached = indexSettings(rows, messages);
-  const jobs = [
-    ['Rebuild / 重建 / 重建', query => indexSettings(rows, messages)(query)],
-    ['Reuse / 复用 / 重用', cached],
-    ['UI mock / 模拟界面 / 模擬介面', query => { input.value = query; input.oninput(); }],
-  ].map(([name, query]) => ({ name, query, samples: [] }));
+  const { document, id } = page;
+  if (compare) {
+    // The harness scans the entire page per ID lookup. Give both versions
+    // constant-time lookup of static search controls before starting the timer.
+    const lookup = document.querySelector.bind(document);
+    const controls = new Map(['#settings-sync', '#settings-clear', '#settings-results'].map(s => [s, lookup(s)]));
+    document.querySelector = s => controls.get(s) ?? lookup(s);
+  }
+  const rows = document.querySelectorAll('[data-setting]');
+  const headings = document.querySelectorAll('[data-setting-heading]');
+  const input = id('settings-search');
+  const results = id('settings-results');
+  const clear = id('settings-clear');
+  const view = id('view-settings');
+  // In compare mode both implementations run in identical VM contexts.
+  const index = compare ? page.window.indexSettings : indexSettings;
+  const rebuild = query => index(rows, messages)(query);
+  const reuse = index(rows, messages);
+  const ui = query => { input.value = query; input.oninput(); };
+  function check(query, result, expected) {
+    const actual = result ? result.map(hit => hit.row) : rows.filter(row => !row.hidden);
+    assert.equal(actual.length, expected.length, query);
+    for (let j = 0; j < actual.length; j++) assert.ok(actual[j] === rows[expected[j]], query);
+    if (result) return;
+    const groups = new Set(actual.map(row => row.getAttribute('data-setting').split(' ')[0]));
+    for (const heading of headings) {
+      assert.equal(heading.hidden, !groups.has(heading.getAttribute('data-setting-heading')), query);
+    }
+    assert.equal(clear.hidden, !query);
+    assert.equal(view.classList.contains('searching'), !!query.trim());
+    assert.equal(results.textContent, !query.trim() ? '' : actual.length
+      ? messages.settingsMatches[0].replace('{count}', actual.length) : messages.settingsNoResults[0]);
+  }
+  return { rows, rebuild, reuse, ui, check };
+}
 
+function measure(versions, queries, jobs) {
+  const pairs = jobs.map(([name, method]) => ({
+    name, runs: versions.map(version => ({ run: version[method], check: version.check, samples: [] })),
+  }));
+  const order = pairs.flatMap(pair => pair.runs);
+  const reverse = order.slice().reverse();
   for (let round = -10; round < 51; round++) {
-    for (const job of round % 2 ? jobs.slice().reverse() : jobs) {
+    for (const job of round % 2 ? reverse : order) {
       let elapsed = 0;
-      for (let i = 0; i < cases.length; i++) {
-        const query = cases[i][0];
+      for (const [query, expected] of queries) {
         const start = performance.now();
-        const result = job.query(query);
+        const result = job.run(query);
         elapsed += performance.now() - start;
-        // Check every row in display order, outside the timer.
-        const actual = result ? result.map(hit => hit.row) : rows.filter(row => !row.hidden);
-        assert.equal(actual.length, expected[i].length, query);
-        for (let j = 0; j < actual.length; j++) assert.equal(actual[j], expected[i][j], query);
+        job.check(query, result, expected);
       }
-      if (round >= 0) job.samples.push(1000 * elapsed / cases.length);
+      if (round >= 0) job.samples.push(1000 * elapsed / queries.length);
     }
   }
-  console.log(`µs/query · 每次查询 · 每次查詢 | ${rows.length} × ${cases.length} · 51 | p50 / p95`);
-  for (const job of jobs) {
-    job.samples.sort((a, b) => a - b);
-    console.log(job.name, job.samples[25].toFixed(2), '/', job.samples[48].toFixed(2));
+  console.log(`µs/query · 每次查询 · 每次查詢 | ${versions[0].rows.length} × ${queries.length} · 51 | p50 / p95`);
+  for (const { name, runs } of pairs) {
+    const times = runs.map(({ samples }) => {
+      samples.sort((a, b) => a - b);
+      return samples[25].toFixed(2) + ' / ' + samples[48].toFixed(2);
+    });
+    console.log(name, times.join(' → '));
+  }
+}
+
+async function run() {
+  const versions = [];
+  if (compare) versions.push(await prepare(previousScripts()));
+  versions.push(await prepare());
+  const { rows, rebuild } = versions[0];
+  const mixed = cases.map(([query, ...keys]) => {
+    const matches = rows.filter(row => !query ||
+      keys.some(key => row.getAttribute('data-setting').split(' ').includes(key)));
+    assert.equal(matches.length, query ? keys.length : rows.length, query);
+    return [query, matches.map(row => rows.indexOf(row))];
+  });
+  if (compare) console.log(process.argv[3], '→ Worktree / 工作区 / 工作區');
+  measure(versions, mixed, [
+    ['Rebuild / 重建 / 重建', 'rebuild'],
+    ['Reuse / 复用 / 重用', 'reuse'],
+    ['UI mock / 模拟界面 / 模擬介面', 'ui'],
+  ]);
+  if (compare) {
+    // Use a fresh baseline index per edit as an oracle independent of prefix reuse.
+    const typing = edits.map(query => [query, rebuild(query).map(hit => rows.indexOf(hit.row))]);
+    measure(versions, typing, [
+      ['Reuse edits / 连续输入复用 / 連續輸入重用', 'reuse'],
+      ['UI edits / 连续输入界面 / 連續輸入介面', 'ui'],
+    ]);
   }
 }
 

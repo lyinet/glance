@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { start, flush } = require('./ui-harness.js');
 const { locales } = require('../ui/lib/i18n.js');
 const messages = require('../ui/lib/messages.js');
+const indexSettings = require('../ui/lib/settings-search.js');
 
 function prefs(ui_lang = 'en') {
   return {
@@ -307,6 +308,66 @@ function search(main, query) {
   input.oninput();
   return main.document.querySelectorAll('[data-setting]').filter(row => !row.hidden);
 }
+
+test('settings prefixes narrow only after normalization and recover on edits and clearing', () => {
+  const rows = ['first', 'second', 'third'].map(name => ({
+    getAttribute: attr => attr === 'data-setting' ? name : '',
+  }));
+  const find = indexSettings(rows, {
+    first: ['Café', '饮品', '飲品'],
+    second: ['Cafe', '咖啡', '咖啡'],
+    third: ['Coffee', '饮品', '飲品'],
+  });
+  const groups = query => find(query).map(hit => hit.group);
+  assert.deepEqual(groups('ＣＡ'), ['first', 'second']);
+  assert.deepEqual(groups('cafe'), ['second']);
+  // A combining mark extends the raw input but changes the normalized prefix.
+  assert.deepEqual(groups('cafe\u0301'), ['first']);
+  assert.deepEqual(groups('c'), ['first', 'second', 'third']);
+  assert.deepEqual(groups('c  飲'), ['first', 'third']);
+  assert.deepEqual(groups('c  飲品  é'), ['first']);
+  assert.deepEqual(groups('飲品 c'), ['first', 'third']);
+  assert.deepEqual(groups('飲品 cx'), []);
+  assert.deepEqual(groups('飲品 c'), ['first', 'third']);
+  find('飲品 c').pop();
+  assert.deepEqual(groups('飲品 c'), ['first', 'third']);
+  assert.deepEqual(groups('　  '), ['first', 'second', 'third']);
+  assert.deepEqual(groups('咖'), ['second']);
+});
+
+test('settings search updates same-count groups without rewriting unchanged feedback', async () => {
+  const main = await open(prefs());
+  const clear = main.id('settings-clear');
+  const results = main.id('settings-results');
+  const view = main.id('view-settings');
+  const [ocr] = search(main, 'ocr');
+  const headings = main.document.querySelectorAll('[data-setting-heading]');
+  assert.equal(new Set(headings.map(h => h.getAttribute('data-setting-heading'))).size, headings.length);
+  const visibleGroups = () => headings.filter(h => !h.hidden).map(h => h.getAttribute('data-setting-heading'));
+  assert.deepEqual(visibleGroups(), ['translation']);
+  let writes = 0;
+  for (const [node, prop] of [[clear, 'hidden'], [results, 'textContent']]) {
+    let value = node[prop];
+    Object.defineProperty(node, prop, {
+      get: () => value,
+      set(next) { writes++; value = next; },
+    });
+  }
+  const [copy] = search(main, '自動複製');
+  assert.equal(ocr.hidden, true);
+  assert.deepEqual(visibleGroups(), ['behavior']);
+  view.scrollTop = 100;
+  assert.deepEqual(search(main, 'COPY auto'), [copy]);
+  assert.equal(view.scrollTop, 0);
+  assert.equal(writes, 0);
+  assert.equal(search(main, '  ').length, main.document.querySelectorAll('[data-setting]').length);
+  assert.equal(view.classList.contains('searching'), false);
+  assert.equal(results.textContent, '');
+  assert.equal(clear.hidden, false);
+  clear.click();
+  assert.equal(clear.hidden, true);
+  assert.equal(writes, 2);
+});
 
 test('settings search indexes static translations, options and aliases in all locales', async () => {
   for (const [i, locale] of locales.entries()) {

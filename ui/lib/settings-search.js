@@ -7,18 +7,30 @@
     const index = Array.from(rows, row => {
       const keys = row.getAttribute('data-setting').split(/\s+/);
       const aliases = row.getAttribute('data-setting-aliases') || '';
-      const text = normalize(keys.flatMap(key => messages[key]).join(' ') + ' ' + aliases);
+      const text = normalize(keys.map(key => messages[key]?.join(' ')).join(' ') + ' ' + aliases);
       return { row, group: keys[0], text };
     });
+    let previous = '';
+    let matches = index;
     return query => {
       const normalized = normalize(query).trim();
-      if (!normalized) return index.slice();
-      const terms = normalized.split(/\s+/);
-      if (terms.length === 1) {
-        const term = terms[0];
-        return index.filter(({ text }) => text.includes(term));
+      if (normalized === previous) return matches.slice();
+      // Only extending the normalized prefix guarantees a subset. Backspace,
+      // replacement and composition can all bring previously hidden rows back.
+      const candidates = normalized.startsWith(previous) ? matches : index;
+      if (!normalized) {
+        matches = index;
+      } else if (!/\s/.test(normalized)) {
+        matches = candidates.filter(({ text }) => text.includes(normalized));
+      } else {
+        const terms = normalized.split(/\s+/);
+        matches = candidates.filter(({ text }) => {
+          for (const term of terms) if (!text.includes(term)) return false;
+          return true;
+        });
       }
-      return index.filter(({ text }) => terms.every(term => text.includes(term)));
+      previous = normalized;
+      return matches.slice();
     };
   }
 
