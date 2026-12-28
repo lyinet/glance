@@ -14,6 +14,7 @@ const cases = [
   { name: 'Tab 1×', moves: 4, screen: { width: 1920, height: 1080, scale: 1 } },
   { name: 'Tab 1.5×', moves: 8, screen: { width: 1920, height: 1080, scale: 1.5 }, zoom: 1.5 },
   { name: 'Tab 2× ↘', moves: 8, screen: { width: 1280, height: 720, scale: 2 }, clip: true },
+  { name: 'Tab 1.5× · 微移', moves: 8, screen: { width: 1920, height: 1080, scale: 1.5 }, zoom: 1.5, micro: true },
 ];
 
 function pointer(type, clientX, clientY) {
@@ -78,6 +79,7 @@ async function compare(config) {
     Array.from({ length: moves }, (_, j) => {
       const t = i + (j + 1) / moves;
       return clip ? pointer('pointermove', 1300 + t, 740 + t)
+        : config.micro ? pointer('pointermove', 500 + t / 100, 300 + t / 100)
         : pointer('pointermove', 450 - t * 20, 280 - t * 5);
     }));
   const old = await fixture(config, before);
@@ -101,8 +103,7 @@ async function compare(config) {
     current.frame(group);
     assert.deepEqual(current.snapshot(), old.snapshot());
   }
-  assert.equal(was(), frames * moves);
-  assert.equal(now(), clip ? 0 : frames);
+  assert.equal(now(), clip || config.micro ? 0 : frames);
   const writes = was() + ' → ' + now();
   assert.deepEqual(current.release(), old.release());
   const stats = times => {

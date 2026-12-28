@@ -21,7 +21,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | `textproc.rs` | 截图 `merge_recognized` 和字幕 `merge_subtitle` 接收 Vision 行，单行复用原字符串。多行按原顺序拼接，等高或两行时直接求行高，其余选取上中位数。续行先读末字节判断 ASCII 连字符，命中后再判断下一行是否以 Unicode 小写字母开头。短行判定复用紧邻上一行的修剪结果，空行仍参与位置判断。行尾标点和行首项目符号各取一个字符判断，只有 ASCII 数字开头才检查编号（最多三位加一个分隔符）。截图分段用双换行，字幕用单换行。字幕行内按字节定位不重叠的换行对，只有一对时原地删除第二个换行，多对时一次分配并按片段复制。保留连字符修复、中日文衔接、词典判定、字幕归一化与编辑距离、脚本及目标语言检测。 |
 | `translate.rs` | `stream()` 主流程：共享 `reqwest::Client` 连接池（`OnceLock`，构建失败返回 `Option`）、`SseParser::feed` 用 `memchr` 定位换行，跨块拼接后校验 UTF-8。仅含译文的紧凑帧由 `content_only` 核对固定外层并将内部完整解析为一个 JSON 字符串。其他单候选帧由 `SseFrame` 直接解析常见元数据，`SseText` 借用未转义文本。多候选、重复字段和接口错误等回退到 `Value`，整行校验后才回调。支持 `tokio::select!` 取消竞速、429/5xx 重试 + `Retry-After`、整体 600s/空闲 120s 超时、非流式回退、`probe_connection` 测连、HTTP/传输错误中文分类 |
 | `selection.rs`、`lens/displays.rs` | 字幕选区几何与显示器适配。AppKit 屏幕和光标以主屏顶部为基准转成全局逻辑点。Tab 更新序号，提交时复查屏幕与实际窗口，确认后复用 `-R` 参数。 |
-| `ui/selector.js`、`ui/lib/selection.js` | `GlanceSelection.begin` 在按下时固定视口、屏幕和起点。每帧处理同一拖选的最后一次移动，按取整后的矩形更新样式。尺寸变化或切换语言时更新标签。松手立即用原始端点复核最小尺寸。切屏、取消或视口变化使旧拖选失效。 |
+| `ui/selector.js`、`ui/lib/selection.js` | `GlanceSelection.begin` 在按下时固定视口、屏幕、起点和换算比例。每帧处理同一拖选的最后一次移动，在取整矩形及有效性都不变时复用结果，按取整后的矩形更新样式。尺寸变化或切换语言时更新标签。松手立即用原始端点复核最小尺寸。切屏、取消或视口变化使旧拖选失效。 |
 | `lens.rs` | 字幕镜会话状态机：selector 遮罩（多屏轮换 `selector_next_monitor`、重框 `lens_reselect`）→ 周期截屏（可降频）→ `spawn_blocking` OCR → 编辑距离去重 → 上下文翻译 → 浮条 `lens.html`；遇见本扫描与点词查 |
 | `lexicon.rs` | 词条 `Entry`（sightings 上限、tags、starred/archived）、词形还原变体表、短语倒排索引 `phrase_index`、SM-2 四档评分（Again/Hard/Good/Easy → ease/interval/due）、`daily_counts` streak、`push_sighting`、CSV/TSV(含挖空)/BackupBundle 导入导出、周报统计 |
 | `history.rs` | `VecDeque<Record>`：稳定 `id`（载入补发，`saturating_add` 防溢出）、`pinned` 永不淘汰、容量截断最旧未固定、`schema_version=1` 信封 |

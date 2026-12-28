@@ -287,6 +287,17 @@ test('prepared coordinates use one snapshot and reject non-finite input', () => 
   assert.equal(result.valid, true);
 });
 
+test('reuses an unchanged rounded result while preserving the minimum boundary', () => {
+  const select = selection.begin(point(0, 0), { width: 1440, height: 900 }, display);
+  const below = select(point(23.5, 11.5));
+  const same = select(point(23.75, 11.75));
+  assert.equal(below.valid, false);
+  assert.strictEqual(same, below);
+  const atMinimum = select(point(24, 12));
+  assert.equal(atMinimum.valid, true);
+  assert.notStrictEqual(atMinimum, below);
+});
+
 test('four drag directions agree at all edges across scales and viewport zoom', () => {
   for (const scale of [1, 1.25, 1.5, 2]) {
     for (const zoom of [0.5, 1, 1.25, 1.5, 2]) {

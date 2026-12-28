@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ $# == 1 && $1 == --compare ]]; then
-  base=a6f75efd862d
+  base=99883a54e8f9
   {
     git show "$base:ui/lib/selection.js"
     printf '\0'
