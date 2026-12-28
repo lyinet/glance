@@ -1,4 +1,6 @@
 // Run via bench-cache.sh, which stages both implementations next to this file.
+// Older revisions may export probes unused by this read-only comparison.
+#[allow(dead_code)]
 mod baseline;
 mod current;
 
@@ -99,16 +101,21 @@ fn compare(name: &str, keys: &[Key], index: impl FnMut(usize) -> usize) {
 }
 
 fn main() {
-    // The two recent-slot probes must never search other slots on a collision.
+    // A saved slot must never follow a collision to another entry.
     let mut recent = current::Cache::new(3);
     recent.put(7, "a".into(), "first".into());
     recent.put(7, "b".into(), "second".into());
     recent.put(11, "b".into(), "third".into());
-    assert_eq!(recent.get_latest(7, "b"), None);
-    assert_eq!(recent.get_previous(7, "a"), None);
-    assert_eq!(recent.get_previous(11, "b"), None);
-    assert_eq!(recent.get_previous(7, "b").as_deref(), Some("second"));
-    assert_eq!(recent.get_previous(11, "b").as_deref(), Some("third"));
+    let (saved, value) = recent.get_with_slot(7, "b").unwrap();
+    assert_eq!(value, "second");
+    assert_eq!(recent.get(11, "b").as_deref(), Some("third"));
+    assert_eq!(recent.get(7, "a").as_deref(), Some("first"));
+    assert_eq!(recent.get_at(saved, "a"), None);
+    assert_eq!(saved.tag(), 7);
+    assert_eq!(recent.get_at(saved, "b").as_deref(), Some("second"));
+    recent.put(15, "c".into(), "fourth".into());
+    assert_eq!(recent.get(11, "b"), None);
+    assert_eq!(recent.get(7, "b").as_deref(), Some("second"));
 
     let keys: Vec<_> = (0..2 * CAP)
         .map(|i| {

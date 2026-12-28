@@ -1,4 +1,4 @@
-//! 翻译结果缓存。同一条译文被反复读取时，直接检查最近使用的槽位。
+//! 翻译结果缓存。只要没有写入，LRU 调序不会改变已有的槽位编号。
 
 pub struct Cache {
     cap: usize,
@@ -76,6 +76,22 @@ struct Slot {
     next: usize,
 }
 
+/// Identifies an exact hit until the next write. Never follow a tag into
+/// another slot: different sources can have the same tag.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HitSlot {
+    index: usize,
+    tag: u64,
+}
+
+impl HitSlot {
+    pub(crate) const LONG_TEXT_BYTES: usize = 128;
+
+    pub(crate) fn tag(self) -> u64 {
+        self.tag
+    }
+}
+
 impl Slot {
     #[inline]
     fn matches(&self, tag: u64, source: &str) -> bool {
@@ -99,22 +115,46 @@ impl Cache {
             .find(|&i| self.slots[i].matches(tag, source))
     }
 
-    /// A hit here never changes which slot is newest.
-    pub(crate) fn get_latest(&self, tag: u64, source: &str) -> Option<String> {
-        let last = self.slots.get(self.newest)?;
-        last.matches(tag, source).then(|| last.value.clone())
+    /// A successful lookup promotes this exact slot to newest.
+    #[inline(always)]
+    pub(crate) fn get_with_slot(&mut self, tag: u64, source: &str) -> Option<(HitSlot, String)> {
+        let value = self.get(tag, source)?;
+        Some((
+            HitSlot {
+                index: self.newest,
+                tag,
+            },
+            value,
+        ))
     }
 
-    /// Probe only the immediate predecessor. Another slot sharing the tag
-    /// does not establish that this source produced it for the same request.
-    pub(crate) fn get_previous(&mut self, tag: u64, source: &str) -> Option<String> {
-        let i = self.slots.get(self.newest)?.prev;
-        let slot = &self.slots[i];
-        if !slot.matches(tag, source) {
+    #[inline(always)]
+    pub(crate) fn get_at(&mut self, hit: HitSlot, source: &str) -> Option<String> {
+        let slot = self.slots.get(hit.index)?;
+        if slot.tag != hit.tag || slot.source.len() != source.len() {
             return None;
         }
-        self.touch(i);
-        Some(self.slots[i].value.clone())
+        // Reject common-prefix edits cheaply. The sampled bytes are only
+        // filters: the full source must match, including unsampled bytes.
+        if source.len() >= 8 {
+            let tail = source.len() - 8;
+            if slot.source.as_bytes()[tail..] != source.as_bytes()[tail..] {
+                return None;
+            }
+        }
+        if source.len() >= HitSlot::LONG_TEXT_BYTES {
+            let mid = source.len() / 2;
+            if slot.source.as_bytes()[mid - 4..mid + 4] != source.as_bytes()[mid - 4..mid + 4] {
+                return None;
+            }
+        }
+        if slot.source != source {
+            return None;
+        }
+        if self.newest != hit.index {
+            self.touch(hit.index);
+        }
+        Some(self.slots[hit.index].value.clone())
     }
 
     pub fn get(&mut self, tag: u64, source: &str) -> Option<String> {

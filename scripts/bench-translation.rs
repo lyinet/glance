@@ -46,7 +46,14 @@ struct AppState {
 include!("lookup.rs");
 
 const COUNT: usize = 1000;
-const SECOND_MODEL: usize = COUNT - 3;
+const LONG_START: usize = COUNT - 8;
+const INNER_START: usize = LONG_START - 8;
+const SECOND_LONG: usize = INNER_START - 1;
+const SECOND_MODEL: usize = SECOND_LONG - 1;
+
+fn uses_other_model(i: usize) -> bool {
+    matches!(i, SECOND_MODEL | SECOND_LONG)
+}
 
 fn other_model(cfg: &Config) -> Arc<Config> {
     Arc::new(Config {
@@ -69,14 +76,27 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         .collect();
     let other = other_model(&cfg);
     texts[SECOND_MODEL] = texts[0].clone();
-    texts[COUNT - 1] = "例文. ".repeat(512);
-    texts[COUNT - 2] = format!("{}例文! ", "例文. ".repeat(511));
+    // Each 4 KiB text differs only in the penultimate byte.
+    let common = "例文. ".repeat(511);
+    for (text, mark) in texts[LONG_START..COUNT].iter_mut().zip("abcdef!.".chars()) {
+        *text = format!("{common}例文{mark} ");
+        assert_eq!(text.len(), 4096);
+    }
+    // Move the edit through the body. The middle and suffix samples are
+    // identical, so matching these eight sources requires a full comparison.
+    for (i, text) in texts[INNER_START..LONG_START].iter_mut().enumerate() {
+        *text = "例文. ".repeat(512);
+        let offset = (i + 1) * 56 * 8 + 6;
+        text.replace_range(offset..offset + 1, "?");
+        assert_eq!(text.len(), 4096);
+    }
+    texts[SECOND_LONG] = texts[COUNT - 1].clone();
     let items = texts[..COUNT]
         .iter()
         .enumerate()
         .map(|(i, source)| Record {
             cache_tag: Some(Mode::Translate.cache_tag(
-                if i == SECOND_MODEL { &other } else { &cfg },
+                if uses_other_model(i) { &other } else { &cfg },
                 "en",
                 source,
             )),
@@ -157,6 +177,37 @@ fn no_replay_with_wrong_source_mode_target_context_or_missing_metadata() {
         None
     );
     assert!(state.cache.lock().is_empty());
+}
+
+#[test]
+fn reloading_history_discards_both_models_long_hits() {
+    let (cfg, state, texts) = fixture();
+    let other = other_model(&cfg);
+    let source = &texts[COUNT - 1];
+    assert_eq!(&texts[SECOND_LONG], source);
+    for from_history in [true, false, false] {
+        assert_eq!(
+            state.lookup(&cfg, source),
+            Some((response(COUNT - 1), from_history))
+        );
+        assert_eq!(
+            state.lookup(&other, source),
+            Some((response(SECOND_LONG), from_history))
+        );
+    }
+    {
+        let mut history = state.history.lock();
+        history.items[SECOND_LONG].result = "updated".into();
+        history.items.pop_back();
+        history.index_translations();
+    }
+    state.invalidate_translations();
+    assert_eq!(state.lookup(&cfg, source), None);
+    assert_eq!(state.lookup(&other, source), Some(("updated".into(), true)));
+    assert_eq!(
+        state.lookup(&other, source),
+        Some(("updated".into(), false))
+    );
 }
 
 fn response(i: usize) -> String {
@@ -266,7 +317,7 @@ fn batch(trace: &[usize], lookup: impl Fn(usize) -> Hit) -> f64 {
 fn main() {
     let (cfg, state, texts) = fixture();
     let other = other_model(&cfg);
-    let settings = |i| if i == SECOND_MODEL { &other } else { &cfg };
+    let settings = |i| if uses_other_model(i) { &other } else { &cfg };
     #[cfg(compare)]
     let old = baseline::AppState::new(state.history.lock().items.clone());
     let lookup = |i: usize| state.lookup(black_box(settings(i)), black_box(&texts[i]));
@@ -275,14 +326,27 @@ fn main() {
 
     println!("{COUNT} rows / 条 / 筆 | {WARMUP} warmups / 预热 / 預熱 + {SAMPLES} × {COUNT} | p50/p95 ns/op (batch means / 批均值 / 批次平均)");
     println!("memory / 内存 / 記憶體 · history / 历史 / 歷史 · miss / 未命中 / 未命中");
-    println!("# pair · alternate texts / 交替原文 / 交替原文 | switch · alternate models / 交替模型 / 交替模型");
+    println!("# pair, 4, 8, 16 · cycle texts / 轮换原文 / 輪替原文 | switch · alternate models / 交替模型 / 交替模型");
+    println!("# inner · 8 edits outside samples / 8 段采样区外改动 / 8 段取樣區外改動");
     #[cfg(compare)]
-    println!("path                 A p50     A p95     B p50     B p95    p50    p95");
+    println!("path                   A p50     A p95     B p50     B p95    p50    p95");
     for (name, width, first, stride, tier) in [
         ("memory", 1, 0, 1, Some(false)),
+        ("memory-pair", 2, 0, 1, Some(false)),
         ("memory-256", 256, 0, 1, Some(false)),
         ("memory-4KiB", 1, COUNT - 1, 1, Some(false)),
         ("memory-4KiB-pair", 2, COUNT - 2, 1, Some(false)),
+        ("memory-4KiB-4", 4, COUNT - 4, 1, Some(false)),
+        ("memory-4KiB-8", 8, LONG_START, 1, Some(false)),
+        ("memory-4KiB-inner", 8, INNER_START, 1, Some(false)),
+        ("memory-4KiB-16", 16, INNER_START, 1, Some(false)),
+        (
+            "memory-4KiB-switch",
+            2,
+            SECOND_LONG,
+            COUNT - 1 - SECOND_LONG,
+            Some(false),
+        ),
         ("memory-switch", 2, 0, SECOND_MODEL, Some(false)),
         ("history", COUNT, 0, 1, Some(true)),
         ("miss", 1, COUNT, 1, None),
@@ -327,13 +391,13 @@ fn main() {
         {
             let (a, b) = percentiles(before);
             println!(
-                "{name:16} {a:9.1} {b:9.1} {p50:9.1} {p95:9.1}  {:5.2}x {:5.2}x",
+                "{name:18} {a:9.1} {b:9.1} {p50:9.1} {p95:9.1}  {:5.2}x {:5.2}x",
                 a / p50,
                 b / p95
             );
         }
         #[cfg(not(compare))]
-        println!("{name:16} {p50:9.1} {p95:9.1}");
+        println!("{name:18} {p50:9.1} {p95:9.1}");
     }
 
     let mut history = state.history.lock();

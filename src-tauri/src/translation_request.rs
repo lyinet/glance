@@ -1,5 +1,5 @@
 //! Identity of a translation request, shared by the HTTP client and both caches.
-use super::cache::Cache;
+use super::cache::{Cache, HitSlot};
 use crate::config::Config;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -53,10 +53,18 @@ fn finish_tag(mut prefix: DefaultHasher, text: &str) -> u64 {
     prefix.finish()
 }
 
+const LONG_SLOTS: usize = 8;
+
+#[derive(Default)]
 struct TranslationPrefix {
     config: Weak<Config>,
     target: &'static str,
     hash: DefaultHasher,
+    // Only recent[..count] is valid. New full-tag hits replace slots in
+    // rotation, independently of the 512-entry cache's eviction order.
+    recent: [HitSlot; LONG_SLOTS],
+    count: usize,
+    next: usize,
 }
 
 impl TranslationPrefix {
@@ -65,6 +73,31 @@ impl TranslationPrefix {
         // settings alive. Arc::make_mut detaches it even on a sole owner.
         std::ptr::eq(self.config.as_ptr(), Arc::as_ptr(cfg)) && self.target == target
     }
+
+    fn clear_hits(&mut self) {
+        self.count = 0;
+        self.next = 0;
+    }
+
+    // Only long inputs justify probing more than two slots. Both paths
+    // reuse the same storage and never copy source text into a hint.
+    #[inline(always)]
+    fn lookup<const N: usize>(&mut self, entries: &mut Cache, text: &str) -> (u64, Option<String>) {
+        for &slot in &self.recent[..self.count.min(N)] {
+            if let Some(hit) = entries.get_at(slot, text) {
+                return (slot.tag(), Some(hit));
+            }
+        }
+        let tag = finish_tag(self.hash.clone(), text);
+        let Some((slot, hit)) = entries.get_with_slot(tag, text) else {
+            return (tag, None);
+        };
+        let i = self.next % N;
+        self.recent[i] = slot;
+        self.next = i + 1;
+        self.count = self.count.max(self.next);
+        (tag, Some(hit))
+    }
 }
 
 /// Only plain translations reuse a prefix. Contextual requests keep their
@@ -72,39 +105,28 @@ impl TranslationPrefix {
 pub struct TranslationCache {
     entries: Cache,
     // Auto target selection can alternate between two languages.
-    prefixes: [Option<TranslationPrefix>; 2],
+    prefixes: [TranslationPrefix; 2],
     active: usize,
-    // Tags of the newest two verified hits for the active prefix, in LRU
-    // order. A change of prefix or any other LRU operation forgets both.
-    recent: [Option<u64>; 2],
 }
 
 impl TranslationCache {
     pub fn new(cap: usize) -> Self {
         Self {
             entries: Cache::new(cap),
-            prefixes: [None, None],
+            prefixes: Default::default(),
             active: 0,
-            recent: [None, None],
         }
     }
 
-    fn switch_prefix(&mut self, cfg: &Arc<Config>, target: &'static str) -> DefaultHasher {
-        self.recent = [None, None];
+    fn switch_prefix(&mut self, cfg: &Arc<Config>, target: &'static str) {
         self.active ^= 1;
         let other = &mut self.prefixes[self.active];
-        if let Some(p) = other {
-            if p.matches(cfg, target) {
-                return p.hash.clone();
-            }
+        if !other.matches(cfg, target) {
+            other.config = Arc::downgrade(cfg);
+            other.target = target;
+            other.hash = Mode::Translate.prefix(cfg, target);
+            other.clear_hits();
         }
-        let hash = Mode::Translate.prefix(cfg, target);
-        *other = Some(TranslationPrefix {
-            config: Arc::downgrade(cfg),
-            target,
-            hash: hash.clone(),
-        });
-        hash
     }
 
     pub fn lookup_translation(
@@ -113,38 +135,27 @@ impl TranslationCache {
         target: &'static str,
         text: &str,
     ) -> (u64, Option<String>) {
-        let prefix = match &self.prefixes[self.active] {
-            Some(p) if p.matches(cfg, target) => {
-                if let Some(tag) = self.recent[0] {
-                    if let Some(hit) = self.entries.get_latest(tag, text) {
-                        return (tag, Some(hit));
-                    }
-                }
-                if let Some(tag) = self.recent[1] {
-                    if let Some(hit) = self.entries.get_previous(tag, text) {
-                        self.recent.swap(0, 1);
-                        return (tag, Some(hit));
-                    }
-                }
-                p.hash.clone()
-            }
-            _ => self.switch_prefix(cfg, target),
-        };
-        let tag = finish_tag(prefix, text);
-        let hit = self.entries.get(tag, text);
-        if hit.is_some() {
-            self.recent = [Some(tag), self.recent[0]];
+        if !self.prefixes[self.active].matches(cfg, target) {
+            self.switch_prefix(cfg, target);
         }
-        (tag, hit)
+        let prefix = &mut self.prefixes[self.active];
+        if text.len() < HitSlot::LONG_TEXT_BYTES {
+            prefix.lookup::<2>(&mut self.entries, text)
+        } else {
+            prefix.lookup::<LONG_SLOTS>(&mut self.entries, text)
+        }
     }
 
     pub fn get(&mut self, tag: u64, source: &str) -> Option<String> {
-        self.recent = [None, None];
         self.entries.get(tag, source)
     }
 
     pub fn put(&mut self, tag: u64, source: String, value: String) {
-        self.recent = [None, None];
+        // Reads only reorder the LRU. Writes can reuse a slot even for a
+        // different source with the same tag, invalidating both prefixes.
+        for prefix in &mut self.prefixes {
+            prefix.clear_hits();
+        }
         self.entries.put(tag, source, value);
     }
 
@@ -254,6 +265,108 @@ mod tests {
         assert_eq!(read(&mut cache, "a"), (tag, Some("first".into())));
         assert_eq!(cache.get(tag, "b").as_deref(), Some("unrelated"));
         assert_eq!(read(&mut cache, "b"), (other, None));
+    }
+
+    #[test]
+    fn reusing_a_slot_with_the_same_tag_invalidates_the_inactive_prefix_too() {
+        let cfg = Arc::new(Config::default());
+        let mut cache = TranslationCache::new(2);
+        let a = format!("a{}", "猫".repeat(64));
+        let b = format!("b{}", "猫".repeat(64));
+        let en = Mode::Translate.cache_tag(&cfg, "en", &a);
+        let ja = Mode::Translate.cache_tag(&cfg, "ja", &a);
+        let other = Mode::Translate.cache_tag(&cfg, "en", &b);
+        assert_ne!(en, other);
+        cache.put(en, a.clone(), "english".into());
+        cache.put(ja, a.clone(), "japanese".into());
+        for _ in 0..2 {
+            for (target, tag, value) in [("en", en, "english"), ("ja", ja, "japanese")] {
+                assert_eq!(
+                    cache.lookup_translation(&cfg, target, &a),
+                    (tag, Some(value.into()))
+                );
+            }
+        }
+        // Recycle the English slot while Japanese is active. Checking only
+        // the old tag and the *new* source at this position would be wrong.
+        cache.put(en, b.clone(), "unrelated".into());
+        assert_eq!(cache.lookup_translation(&cfg, "en", &b), (other, None));
+        assert_eq!(cache.lookup_translation(&cfg, "en", &a), (en, None));
+        assert_eq!(cache.get(en, &b).as_deref(), Some("unrelated"));
+        assert_eq!(
+            cache.lookup_translation(&cfg, "ja", &a),
+            (ja, Some("japanese".into()))
+        );
+    }
+
+    #[test]
+    fn long_hits_promote_the_exact_slot_and_check_the_entire_source() {
+        let cfg = Arc::new(Config::default());
+        let mut cache = TranslationCache::new(LONG_SLOTS);
+        // The suffix starts inside a UTF-8 character. Both ends are identical.
+        let text = |n| format!("{}{}{}", "a".repeat(31), n, "貓".repeat(32));
+        let tag = |n| Mode::Translate.cache_tag(&cfg, "en", &text(n));
+        for i in 0..LONG_SLOTS {
+            cache.put(tag(i), text(i), i.to_string());
+        }
+        for i in (0..LONG_SLOTS).chain([0]) {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", &text(i)),
+                (tag(i), Some(i.to_string()))
+            );
+        }
+        assert_eq!(
+            cache.lookup_translation(&cfg, "en", &text(8)),
+            (tag(8), None)
+        );
+        cache.put(tag(8), text(8), "eight".into());
+        assert_eq!(cache.get(tag(1), &text(1)), None);
+        assert_eq!(cache.get(tag(0), &text(0)).as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn rotating_sources_and_replacing_prefixes_match_full_v1_lookup() {
+        let cfg = Arc::new(Config::default());
+        let other = Arc::new(Config {
+            model: "other".into(),
+            ..Config::default()
+        });
+        let contexts = [(&cfg, "en"), (&cfg, "ja"), (&other, "en")];
+        let mut texts = vec![
+            String::new(),
+            "1234567".into(),
+            "12345678".into(),
+            "123456789".into(),
+        ];
+        texts.extend([127, 128, 129].map(|n| "x".repeat(n)));
+        texts.extend((0..12).map(|i| format!("{}{:02}{}", "猫".repeat(32), i, "a".repeat(64))));
+        let mut cache = TranslationCache::new(64);
+        for (i, (cfg, target)) in contexts.iter().enumerate() {
+            for (j, source) in texts.iter().enumerate() {
+                cache.put(
+                    Mode::Translate.cache_tag(cfg, target, source),
+                    source.clone(),
+                    format!("{i}-{j}"),
+                );
+            }
+        }
+        for step in 0..3000 {
+            let i = [0, 1, 0, 2, 1][(step / 33) % 5];
+            let (cfg, target) = contexts[i];
+            let j = (step * 7) % texts.len();
+            let source = &texts[j];
+            let tag = Mode::Translate.cache_tag(cfg, target, source);
+            if step % 17 == 0 {
+                let mode = Mode::Subtitle {
+                    previous: vec![source.clone()],
+                };
+                assert_eq!(cache.get(mode.cache_tag(cfg, target, source), source), None);
+            }
+            assert_eq!(
+                cache.lookup_translation(cfg, target, source),
+                (tag, Some(format!("{i}-{j}")))
+            );
+        }
     }
 
     #[test]
