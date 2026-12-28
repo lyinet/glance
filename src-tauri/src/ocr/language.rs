@@ -1,4 +1,6 @@
 //! Keep the OCR request independent of the interface and translation languages.
+use std::sync::Arc;
+
 pub const AUTO_VISION_LANGUAGES: [&str; 8] = [
     "en-US", "zh-Hans", "zh-Hant", "ja-JP", "ko-KR", "fr-FR", "de-DE", "es-ES",
 ];
@@ -7,28 +9,43 @@ pub const AUTO_VISION_LANGUAGES: [&str; 8] = [
 pub enum Languages {
     #[default]
     Auto,
-    Manual(Vec<&'static str>),
+    Single(&'static str),
+    Manual(Arc<[&'static str]>),
 }
 
 impl Languages {
     // Snapshot the setting before handing the request to the blocking worker.
     pub fn resolve(configured: &[String]) -> Self {
-        let mut codes = Vec::new();
+        if matches!(configured, [code] if code == "auto") {
+            return Self::Auto;
+        }
+        // Only the first occurrence of each supported code can occupy a slot.
+        let mut codes = [""; AUTO_VISION_LANGUAGES.len()];
+        let mut len = 0;
+        let mut seen = [false; AUTO_VISION_LANGUAGES.len()];
+        let lookup = |code: &str| AUTO_VISION_LANGUAGES.iter().position(|&s| s == code);
         for item in configured {
-            let code = item.trim();
-            if code.eq_ignore_ascii_case("auto") {
-                return Self::Auto;
+            // Settings are normally canonical. Keep normalization for legacy values.
+            let mut index = lookup(item);
+            if index.is_none() {
+                let code = item.trim();
+                if code.eq_ignore_ascii_case("auto") {
+                    return Self::Auto;
+                }
+                index = lookup(code);
             }
-            if let Some(&known) = AUTO_VISION_LANGUAGES.iter().find(|&&s| s == code) {
-                if !codes.contains(&known) {
-                    codes.push(known);
+            if let Some(index) = index {
+                if !seen[index] {
+                    seen[index] = true;
+                    codes[len] = AUTO_VISION_LANGUAGES[index];
+                    len += 1;
                 }
             }
         }
-        if codes.is_empty() {
-            Self::Auto
-        } else {
-            Self::Manual(codes)
+        match &codes[..len] {
+            [] => Self::Auto,
+            &[only] => Self::Single(only),
+            list => Self::Manual(Arc::from(list)),
         }
     }
 
@@ -42,8 +59,36 @@ impl Languages {
                 let support = support();
                 (&support.hints, support.detect)
             }
+            Self::Single(code) => (std::slice::from_ref(code), false),
             Self::Manual(codes) => (codes, false),
         }
+    }
+}
+
+/// One subtitle session. Keep the exact setting for invalidation and share
+/// the resolved order with workers even if preferences change mid-frame.
+#[derive(Default)]
+pub struct FrameLanguages {
+    configured: Vec<String>,
+    resolved: Languages,
+}
+
+impl FrameLanguages {
+    pub fn matches(&self, configured: &[String]) -> bool {
+        self.configured == configured
+    }
+
+    pub fn refresh(&mut self, configured: &[String]) -> bool {
+        if self.matches(configured) {
+            return false;
+        }
+        configured.clone_into(&mut self.configured);
+        self.resolved = Languages::resolve(configured);
+        true
+    }
+
+    pub fn snapshot(&self) -> Languages {
+        self.resolved.clone()
     }
 }
 
@@ -74,21 +119,38 @@ impl Support {
     }
 }
 
+const SAMPLE_LIMIT: usize = 512;
+
 /// Limit work on a large capture. Never infer English from digits, an empty
 /// string or just the fact that a string contains Latin letters.
 pub fn detect(
     text: &str,
     model: impl FnOnce(&str) -> Option<(String, f64)>,
 ) -> Option<&'static str> {
+    let prefix = &text.as_bytes()[..text.len().min(SAMPLE_LIMIT)];
+    if prefix.is_ascii() {
+        // Four letters suffice for the model gate on an all-ASCII sample.
+        prefix.iter().filter(|c| c.is_ascii_alphabetic()).nth(3)?;
+        return candidate(model(&text[..prefix.len()]));
+    }
     let mut han = 0;
     let mut kana = 0;
     let mut hangul = 0;
     let mut other = 0;
-    let mut end = 0;
-    for (i, c) in text.char_indices().take(512) {
-        end = i + c.len_utf8();
+    // Keep the byte boundary for the model without rescanning the UTF-8 prefix.
+    let mut chars = text.char_indices();
+    for (_, c) in chars.by_ref().take(SAMPLE_LIMIT) {
+        // Handle common Han and ASCII before the less frequent Unicode ranges.
+        if ('\u{4e00}'..='\u{9fff}').contains(&c) {
+            han += 1;
+            continue;
+        }
+        if c.is_ascii() {
+            other += i32::from(c.is_ascii_alphabetic());
+            continue;
+        }
         match c {
-            '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' => han += 1,
+            '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}' => han += 1,
             '\u{3041}'..='\u{3096}'
             | '\u{30a1}'..='\u{30fa}'
             | '\u{31f0}'..='\u{31ff}'
@@ -96,6 +158,7 @@ pub fn detect(
             '\u{ac00}'..='\u{d7a3}' | '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' => {
                 hangul += 1
             }
+            '。' | '、' | '，' | '！' | '？' => {}
             _ if c.is_alphabetic() => other += 1,
             _ => {}
         }
@@ -114,7 +177,11 @@ pub fn detect(
     if (total < 4 && other == total) || (other.max(han + kana).max(hangul) * 10 < total * 7) {
         return None;
     }
-    let (code, score) = model(&text[..end])?;
+    candidate(model(&text[..chars.offset()]))
+}
+
+fn candidate(result: Option<(String, f64)>) -> Option<&'static str> {
+    let (code, score) = result?;
     if !(0.70..=1.0).contains(&score) {
         return None;
     }
@@ -162,6 +229,59 @@ mod tests {
             Languages::resolve(&strings(&["zh-Hant"])).plan(|| &support),
             (&["zh-Hant"][..], false)
         );
+    }
+
+    #[test]
+    fn full_manual_list_still_honors_late_auto() {
+        let mut config = strings(&AUTO_VISION_LANGUAGES);
+        config.reverse();
+        config.extend(strings(&["unknown", "en-US", " es-ES "]));
+        let manual = Languages::resolve(&config);
+        let (codes, detect) = manual.plan(|| panic!("manual request queried Vision"));
+        assert!(!detect);
+        assert!(codes
+            .iter()
+            .copied()
+            .eq(AUTO_VISION_LANGUAGES.into_iter().rev()));
+        config.push(" Auto ".into());
+        assert!(Languages::resolve(&config).automatic());
+    }
+
+    #[test]
+    fn frame_snapshots_survive_switches_and_reordering() {
+        let mut frames = FrameLanguages::default();
+        let auto = strings(&["auto"]);
+        let first = strings(&["ja-JP", "en-US"]);
+        let reversed = strings(&["en-US", "ja-JP"]);
+        assert!(frames.refresh(&auto));
+        assert!(frames.snapshot().automatic());
+        assert!(frames.refresh(&first));
+        let pending = frames.snapshot();
+        assert!(!frames.refresh(&first));
+        assert!(frames.matches(&first));
+        assert!(!frames.matches(&reversed));
+        assert!(frames.refresh(&reversed));
+        assert!(!frames.matches(&first));
+        let support = Support::new(3, true, None);
+        assert_eq!(pending.plan(|| &support), (&["ja-JP", "en-US"][..], false));
+        assert_eq!(
+            frames.snapshot().plan(|| &support),
+            (&["en-US", "ja-JP"][..], false)
+        );
+        assert!(frames.refresh(&strings(&["ko-KR"])));
+        assert_eq!(frames.snapshot().plan(|| &support), (&["ko-KR"][..], false));
+        assert!(frames.refresh(&[]));
+        assert!(!frames.refresh(&[]));
+        assert!(frames.snapshot().automatic());
+    }
+
+    #[test]
+    fn frame_invalidation_uses_exact_configuration() {
+        let mut frames = FrameLanguages::default();
+        assert!(frames.refresh(&strings(&["en-US"])));
+        let before = frames.snapshot();
+        assert!(frames.refresh(&strings(&["en-US", "en-US"])));
+        assert_eq!(frames.snapshot(), before);
     }
 
     #[test]
@@ -260,5 +380,36 @@ mod tests {
             assert_eq!(s, "中🌐".repeat(256));
             None
         });
+    }
+
+    #[test]
+    fn ascii_evidence_and_model_input_stop_at_the_same_boundary() {
+        let prefix = format!("A1b!C{}", "0".repeat(506));
+        let short = format!("{prefix}9dかな");
+        assert_eq!(detect(&short, |_| panic!("only three letters")), None);
+        for last in ["Z", "é", "𐐀"] {
+            let sample = format!("{prefix}{last}");
+            assert_eq!(sample.chars().count(), 512);
+            let text = format!("{sample}かな");
+            assert_eq!(
+                detect(&text, |s| {
+                    assert_eq!(s, sample);
+                    Some(("en".into(), 0.70))
+                }),
+                Some("en-US")
+            );
+        }
+    }
+
+    #[test]
+    fn script_thresholds_still_count_all_letters_in_the_sample() {
+        for (text, expected) in [
+            ("あい漢字漢字漢abc", Some("ja-JP")),
+            ("あい漢字漢字abcd", None),
+            ("한국어한국어한abc", Some("ko-KR")),
+            ("한국어한국어abcd", None),
+        ] {
+            assert_eq!(detect(text, |_| panic!("unexpected model call")), expected);
+        }
     }
 }

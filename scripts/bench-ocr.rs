@@ -1,4 +1,5 @@
 //! rustc-only microbenchmark. Keep the output alive and validate after timing.
+#[cfg_attr(not(compare), allow(dead_code))]
 mod language;
 mod old;
 use language::{detect, Languages, Support};
@@ -8,7 +9,7 @@ const BATCH: usize = 128;
 const WARMUP: usize = 10;
 const SAMPLES: usize = 101;
 
-fn timed<T>(run: impl Fn() -> T, check: impl Fn(&T) -> bool) -> f64 {
+fn timed<T>(mut run: impl FnMut() -> T, check: impl Fn(&T) -> bool) -> f64 {
     let mut output = Vec::with_capacity(BATCH);
     let start = Instant::now();
     for _ in 0..BATCH {
@@ -27,6 +28,22 @@ fn stats(mut times: Vec<f64>) -> String {
 fn plan(label: &str, configured: &[&str], expected: &[&str], auto: bool) {
     let config: Vec<_> = configured.iter().map(|s| s.to_string()).collect();
     let support = Support::new(3, true, None);
+    #[cfg(compare)]
+    let old_support = old::Support::new(3, true, None);
+    #[cfg(compare)]
+    let before = || {
+        timed(
+            || {
+                let languages = old::Languages::resolve(black_box(&config));
+                black_box(languages.plan(|| black_box(&old_support)));
+                languages
+            },
+            |languages| {
+                languages.automatic() == auto && languages.plan(|| &old_support) == (expected, auto)
+            },
+        )
+    };
+    #[cfg(not(compare))]
     let before = || {
         timed(
             || old::resolve_vision_languages(black_box(&config)),
@@ -45,6 +62,10 @@ fn plan(label: &str, configured: &[&str], expected: &[&str], auto: bool) {
             },
         )
     };
+    pair(label, before, after);
+}
+
+fn pair(label: &str, mut before: impl FnMut() -> f64, mut after: impl FnMut() -> f64) {
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for i in 0..WARMUP + SAMPLES {
         let (a, b) = if i % 2 == 0 {
@@ -61,31 +82,103 @@ fn plan(label: &str, configured: &[&str], expected: &[&str], auto: bool) {
     println!("{label}  {} → {}", stats(old), stats(new));
 }
 
+// Steady-state subtitle frames. Both sides include the exact configuration
+// checks before and after OCR, request setup and release of the worker snapshot.
+#[cfg(compare)]
+fn frame(label: &str, configured: &[&str]) {
+    let config: Vec<_> = configured.iter().map(|s| s.to_string()).collect();
+    let support = Support::new(3, true, None);
+    let old_support = old::Support::new(3, true, None);
+    let mut saved = config.clone();
+    let mut frames = language::FrameLanguages::default();
+    frames.refresh(&config);
+    let expected = old::Languages::resolve(&config);
+    assert_eq!(
+        frames.snapshot().plan(|| &support),
+        expected.plan(|| &old_support)
+    );
+    pair(
+        label,
+        || {
+            timed(
+                || {
+                    let cfg = black_box(&config);
+                    let changed = cfg != &saved;
+                    if changed {
+                        saved.clone_from(cfg);
+                    }
+                    let request = old::Languages::resolve(&saved);
+                    black_box(request.plan(|| black_box(&old_support)));
+                    (changed, black_box(&config) == &saved)
+                },
+                |out| *out == (false, true),
+            )
+        },
+        || {
+            timed(
+                || {
+                    let changed = frames.refresh(black_box(&config));
+                    let request = frames.snapshot();
+                    black_box(request.plan(|| black_box(&support)));
+                    (changed, frames.matches(black_box(&config)))
+                },
+                |out| *out == (false, true),
+            )
+        },
+    );
+}
+
 fn sample(label: &str, text: &str, model: Option<(&str, f64)>, expected: Option<&str>) {
-    let mut times = Vec::new();
-    for i in 0..WARMUP + SAMPLES {
-        let ns = timed(
-            || {
-                let mut called = false;
-                let code = detect(black_box(text), |_| {
-                    called = true;
-                    black_box(model).map(|(id, score)| (id.to_owned(), score))
-                });
-                (code, called)
-            },
-            |out| *out == (expected, model.is_some()),
-        );
-        if i >= WARMUP {
-            times.push(ns);
-        }
+    let prefix: String = text.chars().take(512).collect();
+    macro_rules! measure {
+        ($detect:path) => {
+            timed(
+                || {
+                    let mut sample = None;
+                    let code = $detect(black_box(text), |s| {
+                        sample = Some((s.as_ptr(), s.len()));
+                        black_box(model).map(|(id, score)| (id.to_owned(), score))
+                    });
+                    (code, sample)
+                },
+                |out| *out == (expected, model.map(|_| (text.as_ptr(), prefix.len()))),
+            )
+        };
     }
-    println!("{label}  {}", stats(times));
+    #[cfg(compare)]
+    pair(label, || measure!(old::detect), || measure!(detect));
+    #[cfg(not(compare))]
+    {
+        let mut times = Vec::new();
+        for i in 0..WARMUP + SAMPLES {
+            let ns = measure!(detect);
+            if i >= WARMUP {
+                times.push(ns);
+            }
+        }
+        println!("{label}  {}", stats(times));
+    }
 }
 
 fn main() {
     println!("p50/p95 ns · {SAMPLES} × {BATCH} · plan / 语言选择 / 語言選擇");
     plan("auto", &["auto"], &old::AUTO_VISION_LANGUAGES, true);
     plan("manual", &["ja-JP", "en-US"], &["ja-JP", "en-US"], false);
+    #[cfg(compare)]
+    {
+        plan("ja-JP", &["ja-JP"], &["ja-JP"], false);
+        plan(
+            "8",
+            &language::AUTO_VISION_LANGUAGES,
+            &old::AUTO_VISION_LANGUAGES,
+            false,
+        );
+        println!("Subtitle frames / 字幕帧 / 字幕幀");
+        frame("auto", &["auto"]);
+        frame("ja", &["ja-JP"]);
+        frame("ja+en", &["ja-JP", "en-US"]);
+        frame("8", &language::AUTO_VISION_LANGUAGES);
+    }
     println!("Simulated model / 模拟模型 / 模擬模型");
     sample("ja", "今日の天気は晴れです。", None, Some("ja-JP"));
     sample("ko", "지금 몇 시입니까?", None, Some("ko-KR"));
@@ -95,6 +188,23 @@ fn main() {
         Some(("fr", 0.91)),
         Some("fr-FR"),
     );
+    #[cfg(compare)]
+    {
+        sample(
+            "ASCII-8k",
+            &"Text".repeat(2000),
+            Some(("en", 0.95)),
+            Some("en-US"),
+        );
+        sample("0–9", &"0123456789".repeat(80), None, None);
+        sample(
+            "zh",
+            "這是一段中文文字。",
+            Some(("zh-Hant", 0.94)),
+            Some("zh-Hant"),
+        );
+        sample("es", "¡Buenos días!", Some(("es", 0.88)), Some("es-ES"));
+    }
     sample("mixed", "你好 hi", None, None);
     sample(
         "8k",

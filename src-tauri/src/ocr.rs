@@ -4,7 +4,7 @@ use std::path::Path;
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod language;
-pub use language::Languages;
+pub use language::{FrameLanguages, Languages};
 
 #[cfg(target_os = "macos")]
 mod apple;
