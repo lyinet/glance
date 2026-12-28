@@ -12,10 +12,10 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | `hotkeys.rs` | `plan` 按解析后的组合检查三个动作，`Plan::checked` 拒绝带冲突的保存，`apply` 增量注册并在失败时逆序恢复。 |
 | `config.rs` | `Config` schema 与加载/保存（`save` 原子写 + 权限 600）、多方案 `ProviderProfile` 管理（bootstrap/switch/remove，顶层字段始终镜像激活方案）、接口地址校验（`validate_endpoint_url`：拒控制字符/内嵌凭证/非 HTTP(S)，http:// 仅限本机端点）、OCR/目标语言白名单、内置 `keychain` 模块（`SERVICE = "app.glance.translator"`，账户 `api_key` 与 `profile:<id>`；`#[cfg(test)]` 下全部桩化绝不碰真钥匙串） |
 | `storage.rs` | 通用落盘原语：`atomic_write`（临时文件 + rename，崩溃不留半截）、`stray_tmps` 启动清理、`detect_schema_version`、各文件 `parse_*` 的多形态识别、`backup_before_migration`（`.v0.pre-migrate.bak` 逐字节留档）、未来版本快照（`.future-v<n>.bak`）后尽力读、损坏文件 `.corrupt.<ts>` 改名留档 |
-| `translation_request.rs` | 主窗和字幕共用 `Mode`、实际温度和带版本的请求标记。更改内置提示词时更新标记版本。内存键保留原文，本机历史只增存可选的 `cache_tag` 并复核原文与模式。标记用于查找，工具链改变哈希实现后允许未命中。 |
+| `translation_request.rs` | 主窗和字幕用 `Mode::cache_tag` 计算同一版请求标签，包含实际温度、原文与上下文。更改内置提示词时更新版本。沿用本机历史的可选 `cache_tag`，工具链改变哈希实现后允许未命中。 |
 | `updates.rs` | 限制 GitHub 响应大小，解析正式发布标签，用 SemVer 比较本机与发布版本，向界面返回版本号和枚举状态。 |
 | `dictionary.rs` | `Pack::load` 校验本地 TSV 并建立只读索引。目标语言占键首字节，归一化词条不超过 15 字节时随键存储，较长时单独分配。查询在栈上构造相同的键，按字节查表，再用两个 `u32` 偏移量从连续缓冲中借用原词与释义。 |
-| `cache.rs` | 翻译结果 LRU，容量 512。`HashMap` 将键映射到 `Vec` 槽位，下标组成双向环。重复访问最新项直接返回译文副本，满时复用最旧槽位。主窗和字幕在发送事件前释放缓存锁 |
+| `cache.rs` | 翻译结果 LRU，容量 512。直接按请求标签索引双向环内的槽位，复核完整原文，只有同标签不同原文才额外分配槽位列表。每个槽位只保存一份原文。重复访问最新项直接返回译文副本，满时复用最旧槽位。主窗和字幕在发送事件前释放缓存锁。 |
 | `capture.rs` | `/usr/sbin/screencapture -i -x -o` 框选与 `-l` 窗口模式；`TempFileGuard`（PID+原子计数命名，Drop 必删）；`CaptureOutcome` 四分类（Captured/Cancelled/PermissionDenied/Failed）；剪贴板文本/PNG |
 | `ocr.rs`、`ocr/language.rs`、`ocr/apple.rs` | 截图和字幕镜共用 Vision Accurate。自动模式缓存支持语言交集，按 revision 和 selector 启用自动检测，显式语言优先。仅自动截图取合行后前 512 个字符，明显假名或谚文直接判断，其余使用本机 Natural Language 候选（阈值 0.70）。可选 `detectedLanguage` 仅用于原文提示，不写历史、不改变翻译目标。字幕镜切换识别语言后丢弃旧帧缓存及去重上下文。 |
 | `textproc.rs` | 纯函数层：行合并（行距/连字符/CJK 空格规则）、`looks_like_term` 词典判定、字幕 `normalize`、Levenshtein 编辑距离（短边滚动数组）、脚本检测、`resolve_target_lang` |
@@ -108,6 +108,8 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 主窗口的原文保留可选中文本。`renderWords` 给单词提供按钮语义和一个轮换的 Tab 停靠点，
 `wordKey` 用相邻元素跳过标点，返回整句按词序号或命中按钮序号恢复焦点。
 译文流式更新期间设置 `aria-busy`，完成或出错后解除。输入法组字与编辑控件优先处理按键。
+
+主窗口内存未命中时，`History::cached` 通过 `by_tag` 找到首个候选位置，按原队列顺序复核标签、原文、模式和非空译文。无标签记录不参与重用。索引在加载和修改记录后重建，批量修改仅在写盘成功后更新。历史命中时持历史锁提升到内存，避免清空后旧值回流。字幕只查内存。
 
 历史页的 `history_list` 返回进程内修订号、上限与固定项优先的列表，ID 用十进制字符串传递，避免 JavaScript 丢失大整数精度。磁盘和备份仍用原格式，界面不接收缓存标签。
 `filterHistory` 统一决定可见集合。单条编辑、批量操作、清空未固定记录与 CSV 导出都传修订号及按显示顺序排列的 ID。清空取整个快照中的未固定项。空导出只有表头。修改搜索条件或离开历史页会清除选择和确认状态。

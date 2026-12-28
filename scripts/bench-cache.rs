@@ -11,7 +11,14 @@ const WARMUP: usize = 4;
 const SAMPLES: usize = 41;
 const ROUNDS: usize = 3;
 
-fn batch(keys: &[String], trace: &[usize], mut get: impl FnMut(&str) -> Option<String>) -> f64 {
+struct Key {
+    tag: u64,
+    source: String,
+    #[cfg(not(tagged_baseline))]
+    encoded: String,
+}
+
+fn batch(keys: &[Key], trace: &[usize], mut get: impl FnMut(&Key) -> Option<String>) -> f64 {
     let start = Instant::now();
     for &index in trace {
         let result = black_box(get(black_box(&keys[index])));
@@ -28,7 +35,7 @@ fn percentiles(mut samples: Vec<f64>) -> (f64, f64) {
     )
 }
 
-fn compare(name: &str, keys: &[String], index: impl FnMut(usize) -> usize) {
+fn compare(name: &str, keys: &[Key], index: impl FnMut(usize) -> usize) {
     let trace: Vec<_> = (0..OPS).map(index).collect();
     let mut before = Vec::new();
     let mut after = Vec::new();
@@ -37,13 +44,19 @@ fn compare(name: &str, keys: &[String], index: impl FnMut(usize) -> usize) {
         let mut new = current::Cache::new(CAP);
         for (i, key) in keys[..CAP].iter().enumerate() {
             let value = format!("{i:0128}");
-            old.put(key.clone(), value.clone());
-            new.put(key.clone(), value);
+            #[cfg(not(tagged_baseline))]
+            old.put(key.encoded.clone(), value.clone());
+            #[cfg(tagged_baseline)]
+            old.put(key.tag, key.source.clone(), value.clone());
+            new.put(key.tag, key.source.clone(), value);
         }
         assert_eq!((old.len(), new.len()), (CAP, CAP));
         for sample in 0..WARMUP + SAMPLES {
-            let mut a = || batch(keys, &trace, |k| old.get(k));
-            let mut b = || batch(keys, &trace, |k| new.get(k));
+            #[cfg(not(tagged_baseline))]
+            let mut a = || batch(keys, &trace, |k| old.get(&k.encoded));
+            #[cfg(tagged_baseline)]
+            let mut a = || batch(keys, &trace, |k| old.get(k.tag, &k.source));
+            let mut b = || batch(keys, &trace, |k| new.get(k.tag, &k.source));
             let (x, y) = if (round + sample) % 2 == 0 {
                 (a(), b())
             } else {
@@ -66,7 +79,14 @@ fn compare(name: &str, keys: &[String], index: impl FnMut(usize) -> usize) {
 }
 
 fn main() {
-    let keys: Vec<_> = (0..2 * CAP).map(|i| format!("{i:064}")).collect();
+    let keys: Vec<_> = (0..2 * CAP)
+        .map(|i| Key {
+            tag: i as u64,
+            source: format!("{i:048}"),
+            #[cfg(not(tagged_baseline))]
+            encoded: format!("{i:016x}{i:048}"),
+        })
+        .collect();
     println!("{ROUNDS} x {SAMPLES} batches of {OPS} reads | ns/op per batch");
     println!("               old p50  old p95   new p50  new p95      p50     p95");
     compare("repeat", &keys, |_| CAP - 1);

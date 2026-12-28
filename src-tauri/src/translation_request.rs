@@ -11,12 +11,6 @@ pub enum Mode {
     Explain,
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub struct CacheKey {
-    pub memory: String,
-    pub tag: u64,
-}
-
 impl Mode {
     pub fn temperature(&self, cfg: &Config) -> f32 {
         match self {
@@ -25,7 +19,7 @@ impl Mode {
         }
     }
 
-    pub fn cache_key(&self, cfg: &Config, target: &str, text: &str) -> CacheKey {
+    pub fn cache_tag(&self, cfg: &Config, target: &str, text: &str) -> u64 {
         // Bump the revision when the built-in prompts change. Hash typed fields
         // separately so arbitrary characters in OCR text cannot shift a boundary.
         // Only this tag accompanies existing history, never the prompts or context.
@@ -46,11 +40,7 @@ impl Mode {
             text,
         )
             .hash(&mut hash);
-        let tag = hash.finish();
-        CacheKey {
-            memory: format!("{tag:016x}{text}"),
-            tag,
-        }
+        hash.finish()
     }
 }
 
@@ -59,14 +49,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cache_key_separates_every_request_setting() {
+    fn cache_tag_separates_every_request_setting() {
         let cfg = Config::default();
-        let key = |cfg: &Config| Mode::Translate.cache_key(cfg, "en", "同一句");
+        let key = |cfg: &Config| Mode::Translate.cache_tag(cfg, "en", "同一句");
         let original = key(&cfg);
         assert_eq!(original, key(&cfg));
-        assert_ne!(original, Mode::Translate.cache_key(&cfg, "ja", "同一句"));
-        assert_ne!(original, Mode::Translate.cache_key(&cfg, "en", "其他"));
-        assert_ne!(original, Mode::Explain.cache_key(&cfg, "en", "同一句"));
+        assert_ne!(original, Mode::Translate.cache_tag(&cfg, "ja", "同一句"));
+        assert_ne!(original, Mode::Translate.cache_tag(&cfg, "en", "其他"));
+        assert_ne!(original, Mode::Explain.cache_tag(&cfg, "en", "同一句"));
         for change in [
             |c: &mut Config| c.active_profile_id.push('x'),
             |c: &mut Config| c.base_url.push_str("/other"),
@@ -78,20 +68,20 @@ mod tests {
         ] {
             let mut changed = cfg.clone();
             change(&mut changed);
-            assert_ne!(original.tag, key(&changed).tag);
+            assert_ne!(original, key(&changed));
         }
     }
 
     #[test]
     fn context_is_part_of_identity_without_delimiter_collisions() {
         let cfg = Config::default();
-        let word = |text, context| Mode::Dictionary { context }.cache_key(&cfg, "en", text);
+        let word = |text, context| Mode::Dictionary { context }.cache_tag(&cfg, "en", text);
         assert_ne!(word("bank", None), word("bank", Some("river".into())));
         assert_ne!(
             word("a\u{2}b", Some("c".into())),
             word("a", Some("b\u{2}c".into()))
         );
-        let line = |previous| Mode::Subtitle { previous }.cache_key(&cfg, "ja", "OK");
+        let line = |previous| Mode::Subtitle { previous }.cache_tag(&cfg, "ja", "OK");
         assert_ne!(line(vec![]), line(vec!["Wait".into()]));
         assert_ne!(
             line(vec!["a".into(), "b".into()]),
@@ -100,17 +90,18 @@ mod tests {
     }
 
     #[test]
-    fn key_uses_effective_temperature_and_omits_private_fields() {
+    fn tag_uses_effective_temperature_and_trimmed_instructions() {
         let mut cfg = Config {
             custom_prompt: "custom instructions".into(),
             extra_prompt: "more instructions".into(),
             temperature: 0.1,
             ..Config::default()
         };
-        let first = Mode::Explain.cache_key(&cfg, "zh-CN", "Hello");
+        let first = Mode::Explain.cache_tag(&cfg, "zh-CN", "Hello");
         cfg.temperature = 0.4;
-        assert_eq!(first, Mode::Explain.cache_key(&cfg, "zh-CN", "Hello"));
-        assert_eq!(&first.memory[16..], "Hello");
-        assert!(!first.memory.contains("instructions"));
+        assert_eq!(first, Mode::Explain.cache_tag(&cfg, "zh-CN", "Hello"));
+        cfg.extra_prompt.push(' ');
+        cfg.custom_prompt.insert(0, ' ');
+        assert_eq!(first, Mode::Explain.cache_tag(&cfg, "zh-CN", "Hello"));
     }
 }

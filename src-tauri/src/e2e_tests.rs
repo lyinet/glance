@@ -533,9 +533,9 @@ fn pipeline_lexicon_echo_history_cache_backup_round_trip() {
     assert_eq!(lex.test_entry("resilient").unwrap().encounters, 1);
 
     // 缓存命中 + 历史流水
-    let key = translate::Mode::Translate.cache_key(&Config::default(), "zh-CN", "hello").memory;
-    cache.put(key.clone(), "你好".into());
-    assert_eq!(cache.get(&key).as_deref(), Some("你好"));
+    let tag = translate::Mode::Translate.cache_tag(&Config::default(), "zh-CN", "hello");
+    cache.put(tag, "hello".into(), "你好".into());
+    assert_eq!(cache.get(tag, "hello").as_deref(), Some("你好"));
     for i in 0..3u64 {
         hist.push(Record {
             source: format!("src-{i}"),
@@ -750,7 +750,7 @@ fn shared_state_concurrent_stress_no_deadlock_and_consistent() {
                         let hits = lex.lock().scan("resilient take off everywhere", "StressApp");
                         assert_eq!(hits.len(), 2, "scan 应稳定命中两个词");
                     }
-                    1 => cache.lock().put(format!("k{t}-{}", i % 50), format!("v{i}")),
+                    1 => cache.lock().put(t as u64, format!("k{t}-{}", i % 50), format!("v{i}")),
                     2 => hist.lock().push(Record {
                         source: format!("thread{t}-item{i}"),
                         result: "译".into(),
@@ -760,7 +760,7 @@ fn shared_state_concurrent_stress_no_deadlock_and_consistent() {
                         ..Default::default()
                     }),
                     _ => {
-                        let _ = cache.lock().get(&format!("k{t}-{}", i % 50));
+                        let _ = cache.lock().get(t as u64, &format!("k{t}-{}", i % 50));
                     }
                 }
             }

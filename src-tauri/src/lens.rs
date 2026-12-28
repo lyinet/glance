@@ -728,8 +728,8 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         // "auto" 时按这句字幕的文字体系解析目标语言，并计入缓存键
         let target_lang = textproc::resolve_target_lang(&text, &cfg.target_lang);
         let mode = translate::Mode::Subtitle { previous };
-        let key = mode.cache_key(&cfg, target_lang, &text).memory;
-        let cached = st.cache.lock().get(&key);
+        let tag = mode.cache_tag(&cfg, target_lang, &text);
+        let cached = st.cache.lock().get(tag, &text);
         if let Some(hit) = cached {
             if canceled() {
                 return;
@@ -764,7 +764,7 @@ fn translate_line(app: AppHandle, session: u64, id: u64, text: String, previous:
         match translate::completed(res, &full) {
             Ok(()) => {
                 logging::record_translate_ms(started.elapsed().as_millis() as u64);
-                st.cache.lock().put(key, full);
+                st.cache.lock().put(tag, text, full);
                 emit(&app, LensEvent::Done { id });
             }
             Err(message) => {

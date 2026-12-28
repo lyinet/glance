@@ -43,25 +43,58 @@ TOML
   git show "$base:ui/main.js" | node --single-threaded scripts/bench-stream.js
   exit
 fi
-if [[ $# != 0 ]]; then
-  echo "Usage / 用法: $0 [--stream [REV]]" >&2
+if [[ $# -gt 1 || ($# -eq 1 && ( -z "$1" || "$1" == -* )) ]]; then
+  echo "Usage / 用法 / 用法  $0 [REV | --stream [REV]]" >&2
   exit 2
 fi
-tmp=$(mktemp -d ./translation-bench.XXXXXXXX)
-trap 'rm -f "$tmp"/{cache.rs,translation_request.rs,lookup.rs,bench.rs,tests,bench}; rmdir "$tmp"' EXIT
-cp src-tauri/src/{cache,translation_request}.rs "$tmp/"
+flags=(--edition=2021 -D warnings)
+if [[ $# -eq 1 ]]; then
+  export GIT_NO_LAZY_FETCH=1
+  base=$(git rev-parse --verify --end-of-options "${1}^{commit}")
+  flags+=(--cfg compare)
+  printf 'A = %.12s | B = working tree / 工作区 / 工作區 | %s\n' "$base" "$(rustc --version)"
+fi
+mkdir -p src-tauri/target
+tmp=$(mktemp -d ./src-tauri/target/translation.XXXXXXXX)
+trap 'rm -rf -- "${tmp:?}"' EXIT
 cp scripts/bench-translation.rs "$tmp/bench.rs"
-{
-  # Keep the standalone cache benchmark independent of Tauri and pack loading.
-  sed -n '/^const CACHE_CAP:/p' src-tauri/src/main.rs
-  echo 'impl AppState {'
-  sed -n '/^    fn cached_translation(/,/^    }/p; /^    fn invalidate_translations(/,/^    }/p' src-tauri/src/main.rs
-  echo '}'
-  echo 'impl History {'
-  sed -n '/^    pub fn cached(/,/^    }/p' src-tauri/src/history.rs
-  echo '}'
-} > "$tmp/lookup.rs"
-rustc --edition=2021 --test "$tmp/bench.rs" -o "$tmp/tests"
+
+source_file() {
+  if [[ -n "$1" ]]; then
+    git show "$1:src-tauri/src/$2.rs"
+  else
+    cat "src-tauri/src/$2.rs"
+  fi
+}
+
+# Use the production lookup and index methods on synthetic, in-memory records.
+stage_lookup() {
+  local dir=$1 rev=$2
+  mkdir -p "$dir"
+  source_file "$rev" cache > "$dir/cache.rs"
+  source_file "$rev" translation_request > "$dir/translation_request.rs"
+  {
+    echo 'impl AppState {'
+    source_file "$rev" main | sed -n '
+      /^    fn cached_translation(/,/^    }/p
+      /^    fn invalidate_translations(/,/^    }/p'
+    echo '}'
+    echo 'impl History {'
+    source_file "$rev" history | sed -n '
+      /^    fn index_translations(/,/^    }/p
+      /^    pub fn cached(/,/^    }/p'
+    echo '}'
+    source_file "$rev" main | sed -n '/^const CACHE_CAP:/p'
+  } > "$dir/lookup.rs"
+}
+stage_lookup "$tmp" ''
+if [[ $# -eq 1 ]]; then
+  stage_lookup "$tmp/baseline" "$base"
+  if grep -q 'pub fn cache_tag(' "$tmp/baseline/translation_request.rs"; then
+    flags+=(--cfg tagged_baseline)
+  fi
+fi
+rustc "${flags[@]}" --test "$tmp/bench.rs" -o "$tmp/tests"
 "$tmp/tests" --test-threads=1 --quiet
-rustc --edition=2021 -C opt-level=s -C codegen-units=1 -C panic=abort "$tmp/bench.rs" -o "$tmp/bench"
+rustc "${flags[@]}" -C opt-level=s -C codegen-units=1 -C panic=abort "$tmp/bench.rs" -o "$tmp/bench"
 "$tmp/bench"

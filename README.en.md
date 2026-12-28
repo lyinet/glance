@@ -278,7 +278,7 @@ Switching target languages keeps your pinned translations intact. Saving a new t
 
 Outside dictionary-only mode, a cache miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
 
-Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both tiers using 1,000 synthetic records in memory. It reports p50 and p95 of batch means in ns per lookup over 21 batches of 1,000 memory hits, history hits or misses each. Timing includes key generation and excludes disk, network, OCR and rendering.
+Run `./scripts/bench-translation.sh` with Bash and `rustc` for an offline test of both cache tiers. With Git, run `./scripts/bench-translation.sh f0dd4ef19115` to alternate that local revision with the working tree. The benchmark uses 1,000 synthetic records. It measures repeated hits, a 256-entry cycle, a 4 KiB source, history hits promoted into memory and misses with all 512 slots occupied. Each case warms up twice and reports p50 and p95 of 21 batch averages in ns per lookup, with 1,000 lookups per batch. Timing includes request tags. Rebuilding the history index with reused capacity is measured separately in µs. Disk, network, OCR and rendering are excluded.
 
 Run `./scripts/bench-translation.sh --stream` for a short offline first-text benchmark. It needs Git, Bash, Node.js and Cargo with `serde_json` and its dependencies cached. Each case alternates 501 pairs against `db71ff43b693` (append a local revision to change it). Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first nonblank text callback. The main window test separately reports JS time in µs from that delta to a mock DOM update and counts updates that needed a frame callback (`deferred`). It advances frames manually. Neither measurement includes network or model latency, IPC, frame waits or painting.
 
@@ -322,7 +322,7 @@ Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deletin
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 
-The benchmark fills 512 slots, then alternates both versions over identical reads. It reports p50 and p95 of **batch averages** in ns per read, with misses reported separately. It excludes OCR, network requests and rendering.
+This lower-level benchmark uses precomputed request tags and 48-byte sources. It fills 512 slots, then alternates both versions over identical reads. It reports p50 and p95 of **batch averages** in ns per read, with misses reported separately. It excludes tag generation, history, OCR, network requests and rendering.
 
 **Selecting a Subtitle Lens area across displays.** Press Tab to switch displays. Reselect starts on the previous display. Esc keeps the previous area and pause state. The label shows points and backing pixels. Each selection stays on one display. Glance clips the drag to that display, checks the 24 × 12 pt minimum, then rounds the edges outward. On a 2× Retina display, 300 × 60 pt covers 600 × 120 backing pixels. Capture coordinates stay in points.
 

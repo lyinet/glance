@@ -1,6 +1,6 @@
 //! 最近的翻译记录（本机保存，默认最多 200 条，可在 50..=1000 间调）
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 
 /// 历史上限可调范围（与 config.rs 口径一致；默认 200 在 config.rs 里）
@@ -27,6 +27,8 @@ pub struct Record {
 
 pub struct History {
     items: VecDeque<Record>,
+    // Logical offset of the newest row per tag. Never persisted or sent over IPC.
+    by_tag: HashMap<u64, usize>,
     path: PathBuf,
     limit: usize,
     /// 下一个待发的 id（只增不减，重启后也不与存量冲突）
@@ -157,10 +159,13 @@ impl History {
             limit: limit.clamp(LIMIT_MIN, LIMIT_MAX),
             next_id,
             revision: 0,
+            by_tag: HashMap::new(),
         };
         // 补发过 id 或完成 v0→v1 迁移就顺手落盘；未来版本文件绝不主动回写
         if upgraded && disk_version.is_none_or(|v| v <= crate::storage::CURRENT_SCHEMA_VERSION) {
             h.save();
+        } else {
+            h.index_translations();
         }
         h
     }
@@ -181,8 +186,22 @@ impl History {
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
-    fn save(&mut self) {
+    fn index_translations(&mut self) {
+        self.by_tag.clear();
+        for (pos, row) in self.items.iter().enumerate() {
+            if let Some(tag) = row.cache_tag {
+                self.by_tag.entry(tag).or_insert(pos);
+            }
+        }
+    }
+
+    fn records_changed(&mut self) {
         self.revision = self.revision.wrapping_add(1);
+        self.index_translations();
+    }
+
+    fn save(&mut self) {
+        self.records_changed();
         let _ = self.write_items(&self.items);
     }
 
@@ -229,8 +248,11 @@ impl History {
 
     /// Search the already loaded records, without sorting, writing or re-pinning.
     pub fn cached(&self, source: &str, mode: &str, tag: u64) -> Option<String> {
+        // Start at the first possible match. A pinned duplicate, a blank result
+        // or a tag collision must not mask an older eligible translation.
+        let start = *self.by_tag.get(&tag)?;
         self.items
-            .iter()
+            .range(start..)
             .find(|r| {
                 r.cache_tag == Some(tag)
                     && r.source == source
@@ -340,7 +362,7 @@ impl History {
         if changed > 0 {
             self.write_items(&items).map_err(|_| "historySaveFailed")?;
             self.items = items;
-            self.revision = self.revision.wrapping_add(1);
+            self.records_changed();
         }
         Ok(BatchResult {
             changed,
@@ -459,6 +481,7 @@ mod tests {
             limit: 200,
             next_id: 1,
             revision: 0,
+            by_tag: HashMap::new(),
         }
     }
 
@@ -668,14 +691,59 @@ mod tests {
     }
 
     #[test]
+    fn indexed_replay_keeps_newest_eligible_match_across_edits() {
+        let mut h = mem_history();
+        let push = |h: &mut History, source, mode, result: &str| {
+            let mut row = rec(source, mode, 1);
+            row.pinned = true;
+            row.cache_tag = Some(7);
+            row.result = result.into();
+            h.push(row);
+            h.items[0].id
+        };
+        push(&mut h, "a", "dict", "old");
+        let newest = push(&mut h, "a", "dict", "new");
+        push(&mut h, "a", "dict", "  ");
+        push(&mut h, "a", "translate", "other mode");
+        push(&mut h, "b", "dict", "other source");
+        assert_eq!(h.cached("a", "dict", 7).as_deref(), Some("new"));
+        assert_eq!(h.cached("a", "translate", 7).as_deref(), Some("other mode"));
+        assert_eq!(h.cached("b", "dict", 7).as_deref(), Some("other source"));
+        assert!(h.delete(newest));
+        assert_eq!(h.cached("a", "dict", 7).as_deref(), Some("old"));
+        let same_size = h.items.iter().cloned().collect();
+        h.import_records(same_size, false);
+        assert!(h.by_tag.is_empty());
+        assert_eq!(h.cached("a", "dict", 7), None);
+        let _ = std::fs::remove_file(h.path);
+    }
+
+    #[test]
+    fn replay_index_matches_scan_after_trim_and_wraparound() {
+        let mut h = mem_history();
+        for n in 0..=LIMIT_MIN {
+            let mut row = rec(&n.to_string(), "translate", n as u64);
+            row.cache_tag = Some(n as u64);
+            h.items.push_front(row);
+        }
+        h.set_limit(LIMIT_MIN);
+        assert_eq!(h.cached("0", "translate", 0), None);
+        assert_eq!(h.by_tag.len(), LIMIT_MIN);
+        for n in 1..=LIMIT_MIN {
+            assert_eq!(
+                h.cached(&n.to_string(), "translate", n as u64),
+                Some(format!("译:{n}"))
+            );
+        }
+        let _ = std::fs::remove_file(h.path);
+    }
+
+    #[test]
     fn switching_target_preserves_the_pinned_translation_and_its_id() {
         let mut h = mem_history();
         let cfg = crate::config::Config::default();
-        let tag = |lang: &str| {
-            crate::translation_request::Mode::Translate
-                .cache_key(&cfg, lang, "你好")
-                .tag
-        };
+        let tag =
+            |lang: &str| crate::translation_request::Mode::Translate.cache_tag(&cfg, lang, "你好");
         let translated = |lang: &str, text: &str, ts| Record {
             cache_tag: Some(tag(lang)),
             result: text.to_owned(),

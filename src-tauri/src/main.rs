@@ -220,16 +220,16 @@ impl AppState {
     /// cold hit while history is locked so a concurrent clear also removes it.
     fn cached_translation(
         &self,
-        key: &translation_request::CacheKey,
+        tag: u64,
         text: &str,
         mode: &str,
     ) -> Option<(String, bool)> {
-        if let Some(hit) = self.cache.lock().get(&key.memory) {
+        if let Some(hit) = self.cache.lock().get(tag, text) {
             return Some((hit, false));
         }
         let history = self.history.lock();
-        let hit = history.cached(text, mode, key.tag)?;
-        self.cache.lock().put(key.memory.clone(), hit.clone());
+        let hit = history.cached(text, mode, tag)?;
+        self.cache.lock().put(tag, text.to_owned(), hit.clone());
         Some((hit, true))
     }
 
@@ -371,9 +371,9 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             "explain" => translate::Mode::Explain,
             _ => translate::Mode::Translate,
         };
-        let key = tmode.cache_key(&cfg, target_lang, &text);
+        let tag = tmode.cache_tag(&cfg, target_lang, &text);
         // 在发送事件、写历史和访问剪贴板之前释放缓存锁。
-        if let Some((hit, from_history)) = state.cached_translation(&key, &text, mode) {
+        if let Some((hit, from_history)) = state.cached_translation(tag, &text, mode) {
             if stale() {
                 return;
             }
@@ -405,8 +405,8 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                 let ms = started.elapsed().as_millis() as u64;
                 logging::record_translate_ms(ms);
                 log::info!("翻译完成 mode={mode} 耗时={ms}ms");
-                state.cache.lock().put(key.memory, full.clone());
-                finish(&full, Some(key.tag));
+                state.cache.lock().put(tag, text.clone(), full.clone());
+                finish(&full, Some(tag));
                 emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: false, target_lang });
             }
             Err(message) => {
