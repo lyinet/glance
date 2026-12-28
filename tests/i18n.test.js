@@ -1,7 +1,7 @@
 // Exercise the scripts used by Tauri without loading a user profile or external service.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { read, flush, start } = require('./ui-harness.js');
+const { read, attrs, flush, start } = require('./ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const i18n = require('../ui/lib/i18n.js');
 const H = require('../ui/lib/helpers.js');
@@ -128,7 +128,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   const used = new Set();
   for (const name of pages) {
     const html = read(name + '.html');
-    assert.match(html, /<html lang="en">/);
+    assert.equal(attrs(html.match(/<html\b[^>]*>/)[0]).lang, 'en');
     const scripts = [...html.matchAll(/<script src="([^"]+)"/g)].map(m => m[1]);
     if (name === 'index') assert.equal(scripts.shift(), 'lib/theme.js');
     assert.deepEqual(scripts.slice(0, 2), ['lib/messages.js', 'lib/i18n.js']);

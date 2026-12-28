@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { read, attrs } = require('./ui-harness.js');
-const { openTheme, themeControls } = require('./theme-harness.js');
+const { openTheme, themeControls, themeStartup } = require('./theme-harness.js');
 const messages = require('../ui/lib/messages.js');
 
 test('pre-paint theme runs before CSS and needs neither Tauri nor the settings DOM', () => {
@@ -12,7 +12,7 @@ test('pre-paint theme runs before CSS and needs neither Tauri nor the settings D
     [null, true, 'dark'], ['dark', false, 'dark'], ['light', true, 'light'],
     ['system', false, 'light'], ['toString', true, 'dark'], [null, undefined, 'light'],
   ]) {
-    const document = { documentElement: { dataset: {} }, addEventListener() {} };
+    const { document } = themeStartup({ stored, dark, html });
     const window = {
       get localStorage() {
         if (stored === null) throw Error('blocked');
@@ -22,6 +22,37 @@ test('pre-paint theme runs before CSS and needs neither Tauri nor the settings D
     if (dark !== undefined) window.matchMedia = () => ({ matches: dark });
     vm.runInNewContext(read('lib/theme.js'), { document, window });
     assert.equal(document.documentElement.dataset.theme, expected);
+  }
+});
+
+test('pre-paint only writes dark and later changes never request a DOMStringMap', () => {
+  const script = new vm.Script(read('lib/theme.js'));
+  for (const stored of [null, 'invalid', 'system', 'light', 'dark']) {
+    for (const dark of [false, true]) {
+      const page = themeStartup({ stored, dark });
+      const follows = stored !== 'dark' && stored !== 'light';
+      const startsDark = follows ? dark : stored === 'dark';
+      const root = page.document.documentElement;
+      let rootReads = 0;
+      Object.defineProperty(page.document, 'documentElement', { get() { rootReads++; return root; } });
+      script.runInNewContext({ window: page.window, document: page.document });
+      assert.equal(page.theme(), startsDark ? 'dark' : 'light');
+      assert.equal(rootReads, +startsDark);
+      assert.equal(typeof page.ready, 'function');
+      assert.deepEqual(page.stats, {
+        reads: 1, writes: 0, queries: +follows, snapshots: +follows, datasets: 0, changes: +startsDark,
+      });
+      if (follows) {
+        for (const matches of [dark, !dark, !dark, dark]) page.listener({ matches });
+        assert.equal(page.theme(), dark ? 'dark' : 'light');
+        assert.equal(rootReads, 1);
+        assert.equal(page.stats.datasets, 0);
+        assert.equal(page.stats.changes, +startsDark + 2);
+        assert.equal(page.stats.writes, 0);
+      } else {
+        assert.equal(page.listener, undefined);
+      }
+    }
   }
 });
 
@@ -125,14 +156,12 @@ test('the save warning is untouched until failure and updates only when the outc
 });
 
 test('a blocked storage getter recovers on a manual choice even without matchMedia', () => {
-  let ready, reads = 0, saved;
+  let reads = 0, saved;
   const group = {}, hint = {}, warning = { hidden: true };
-  const document = {
-    documentElement: { dataset: {} },
-    addEventListener(type, handler) { if (type === 'DOMContentLoaded') ready = handler; },
-    getElementById: id => ({ 'ui-theme': group, 'theme-system': { checked: true },
-      'theme-hint': hint, 'theme-warning': warning })[id],
-  };
+  const page = themeStartup({ stored: null });
+  const { document } = page;
+  document.getElementById = id => ({ 'ui-theme': group, 'theme-system': { checked: true },
+    'theme-hint': hint, 'theme-warning': warning })[id];
   const window = {
     get localStorage() {
       if (++reads <= 2) throw Error('unavailable');
@@ -140,7 +169,7 @@ test('a blocked storage getter recovers on a manual choice even without matchMed
     },
   };
   vm.runInNewContext(read('lib/theme.js'), { document, window });
-  ready();
+  page.ready();
   const select = value => group.onchange({ target: { value } });
   select('dark');
   assert.equal(document.documentElement.dataset.theme, 'dark');

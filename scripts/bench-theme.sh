@@ -5,13 +5,19 @@ if (( $# == 0 )); then
   exec node --single-threaded scripts/bench-theme.js
 fi
 export GIT_NO_LAZY_FETCH=1
+if [[ $# == 1 && $1 == --startup ]]; then
+  base=22945c885a28
+  root=$(git show "$base:ui/index.html" | sed -n '/^<html /p')
+  git show "$base:ui/lib/theme.js" | node --single-threaded scripts/bench-theme.js "$base" --startup "$root"
+  exit
+fi
 if [[ $# == 1 && $1 == --controls ]]; then
   base=0bb62c06fd24
   git show "$base:ui/lib/theme.js" | node --single-threaded scripts/bench-theme.js "$base" --controls
   exit
 fi
 if [[ $1 != --compare || ( $# != 1 && ( $# != 3 || ${2-} != --html || -z ${3-} || ${3-} == -* ) ) ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-theme.sh [--controls | --compare [--html FILE]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-theme.sh [--startup | --controls | --compare [--html FILE]]' >&2
   exit 2
 fi
 base=763755d0fd0b

@@ -2,9 +2,9 @@
 (function () {
   'use strict';
   const storageKey = 'glance-theme';
-  const dataset = document.documentElement.dataset;
   const normalize = value => value === 'light' || value === 'dark' ? value : 'system';
-  let storage, system, applied;
+  let storage, system, root;
+  let applied = 'light'; // Initial data-theme in index.html, also the default CSS palette.
   let mode = 'system';
   try {
     storage = window.localStorage;
@@ -16,7 +16,8 @@
   // Only this script owns data-theme. Avoid reading it back through the DOM.
   function apply(theme) {
     if (theme === applied) return;
-    dataset.theme = theme;
+    root ??= document.documentElement;
+    root.setAttribute('data-theme', theme);
     applied = theme;
   }
   function systemChanged(event) {
@@ -41,7 +42,8 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     // Native radios clear their peers. Also correct a selection restored by the WebView.
-    const selected = document.getElementById(`theme-${mode}`);
+    const id = mode === 'dark' ? 'theme-dark' : mode === 'light' ? 'theme-light' : 'theme-system';
+    const selected = document.getElementById(id);
     if (!selected.checked) selected.checked = true;
     let hint, warning, showingWarning = false;
     document.getElementById('ui-theme').onchange = ({ target }) => {

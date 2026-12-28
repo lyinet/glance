@@ -59,7 +59,10 @@ function element(a = {}, text = '') {
       this.parent = this.previousElementSibling = this.nextElementSibling = null;
     },
     getAttribute(key) { return this[key]; },
-    setAttribute(key, value) { this[key] = value; },
+    setAttribute(key, value) {
+      this[key] = value;
+      if (key === 'data-theme') this.dataset.theme = value;
+    },
     removeAttribute(key) { delete this[key]; },
     classList: {
       add: key => classes.add(key), remove: (...keys) => keys.forEach(key => classes.delete(key)),
@@ -128,6 +131,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
   const selected = new Map();
   const nodes = [...html.matchAll(/<([a-z]\w*)([^>]*)>([^<]*)/g)].map(([, tag, rest, content]) => {
     const node = element(attrs(rest), content.trim().replaceAll('&amp;', '&'));
+    if (tag === 'html' && node['data-theme']) node.dataset.theme = node['data-theme'];
     node.hidden = /\shidden(?:\s|$)/.test(rest);
     if (node.type === 'radio') {
       if (/\schecked(?:\s|$)/.test(rest)) selected.set(node.name, node);

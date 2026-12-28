@@ -1,11 +1,13 @@
 // Offline. Real theme handlers, synthetic events, in-memory storage and DOM.
 const assert = require('node:assert/strict');
 const { readFileSync, writeFileSync } = require('node:fs');
-const { openTheme, themeControls } = require('../tests/theme-harness.js');
+const { compileFunction } = require('node:vm');
+const { openTheme, themeControls, initialTheme, themeStartup } = require('../tests/theme-harness.js');
 
-const [base, output] = process.argv.slice(2);
+const [base, output, oldRoot] = process.argv.slice(2);
 const controls = output === '--controls';
-const warmup = controls ? 80 : 20, samples = 101, batch = 128;
+const startup = output === '--startup';
+const warmup = controls || startup ? 80 : 20, samples = 101, batch = 128;
 const before = base && readFileSync(0, 'utf8');
 if (base) assert.ok(before.length);
 
@@ -14,7 +16,7 @@ function timer(steps) {
   return {
     measure(i) {
       const start = process.hrtime.bigint();
-      for (let j = 0; j < batch; j++) steps[j % 2]();
+      for (let j = 0; j < batch; j++) steps[j % steps.length]();
       const elapsed = Number(process.hrtime.bigint() - start);
       if (i >= warmup) times.push(elapsed / batch);
     },
@@ -81,10 +83,52 @@ async function measure(...args) {
   compare(runs);
 }
 
+// Each run starts from its own HTML. Compile once and reset the simulated pages
+// between batches so the timer covers only the script before the stylesheet.
+function startupScript(baseline) {
+  const html = baseline ? oldRoot : readFileSync('ui/index.html', 'utf8');
+  const script = baseline ? before : readFileSync('ui/lib/theme.js', 'utf8');
+  return { html, baseline, boot: compileFunction(script, ['window', 'document']) };
+}
+
+function startupRun(stored, dark, { html, baseline, boot }) {
+  const follows = stored === null;
+  const color = follows ? (dark ? 'dark' : 'light') : stored;
+  const writes = Number(initialTheme(html) !== color);
+  const pages = Array.from({ length: batch }, () => themeStartup({ stored, dark, html }));
+  const clock = timer(pages.map(({ window, document }) => () => boot(window, document)));
+  return {
+    measure: clock.measure,
+    check(events) {
+      const n = events / batch;
+      for (const page of pages) {
+        const stats = page.stats;
+        assert.equal(page.theme(), color);
+        assert.equal(typeof page.ready, 'function');
+        assert.equal(typeof page.listener, follows ? 'function' : 'undefined');
+        assert.equal(stats.reads, n);
+        assert.equal(stats.writes, 0);
+        assert.equal(stats.queries, n * follows);
+        assert.equal(stats.snapshots, n * follows);
+        assert.equal(stats.datasets, baseline ? n : 0);
+        assert.equal(stats.changes, n * writes);
+        page.reset();
+      }
+    },
+    report() {
+      const n = warmup + samples;
+      const stats = pages[0].stats;
+      console.log([baseline ? base : 'worktree', (follows ? 'system_' : 'fixed_') + color,
+        ...clock.percentiles(), stats.datasets / n, stats.changes / n, stats.snapshots / n].join('\t'));
+    },
+  };
+}
+
 function controlsRun(scenario, baseline) {
+  const legacy = baseline && controls;
   const manual = scenario === 'manual';
   const stored = manual ? 'light' : scenario;
-  const app = themeControls({ stored, script: baseline ? before : undefined });
+  const app = themeControls({ stored, script: baseline ? before : undefined, html: baseline ? oldRoot : undefined });
   const { group, counts, storage, stats, nodes } = app;
   let steps = [app.bind, app.bind];
   if (manual) {
@@ -115,9 +159,9 @@ function controlsRun(scenario, baseline) {
       assert.equal(stats.writes, manual ? events : 0);
       assert.equal(app.warningHidden(), true);
       assert.equal(counts.statusWrites, 0);
-      assert.equal(counts.statusReads, manual && baseline ? events : 0);
-      assert.equal(counts.lookups, manual ? 0 : events * (baseline ? 4 : 2));
-      assert.equal(counts.checkedWrites, manual ? 0 : events * (baseline ? 3 : Number(stored !== 'system')));
+      assert.equal(counts.statusReads, manual && legacy ? events : 0);
+      assert.equal(counts.lookups, manual ? 0 : events * (legacy ? 4 : 2));
+      assert.equal(counts.checkedWrites, manual ? 0 : events * (legacy ? 3 : Number(stored !== 'system')));
     },
     report() {
       const events = (warmup + samples) * batch;
@@ -195,8 +239,15 @@ async function browser(styles, base) {
 }
 
 async function run() {
-  if (controls) {
+  if (startup || controls) {
     console.log({ warmup, samples, batch });
+    if (startup) {
+      const versions = [startupScript(true), startupScript(false)];
+      console.log('version\tscenario\tp50_ns\tp95_ns\tdataset_accesses/start\troot_writes/start\tmedia_reads/start');
+      // Interleave all four cases so a slow stretch cannot fall on just the last color.
+      const cases = [[null, false], [null, true], ['light', true], ['dark', false]];
+      compare(cases.flatMap(([stored, dark]) => versions.map(version => startupRun(stored, dark, version))));
+    }
     console.log('version\tscenario\tp50_ns\tp95_ns\tlookups/event\tchecked_writes/event\tstatus_reads/event\tstorage_writes/event');
     for (const scenario of ['system', 'light', 'dark', 'manual']) {
       compare([controlsRun(scenario, true), controlsRun(scenario, false)]);

@@ -1,6 +1,8 @@
 // Real main window handlers with an isolated display and in-memory preferences.
 const vm = require('node:vm');
-const { read, start } = require('./ui-harness.js');
+const { read, attrs, start } = require('./ui-harness.js');
+
+const initialTheme = (html = read('index.html')) => attrs(html.match(/<html\b[^>]*>/)[0])['data-theme'];
 
 function themeStorage(stored, stats) {
   return {
@@ -19,9 +21,60 @@ function themeStorage(stored, stats) {
   };
 }
 
+// All pages share the same accessors. Both APIs use the same counted write.
+class ThemeDataset {
+  constructor(stats) { this.stats = stats; }
+  get theme() { return this.color; }
+  set theme(value) { this.stats.changes++; this.color = value; }
+}
+
+class ThemeRoot {
+  constructor(html, stats = { datasets: 0, changes: 0 }) {
+    this.initial = initialTheme(html);
+    this.data = new ThemeDataset(stats);
+    this.data.color = this.initial;
+  }
+  get dataset() { this.data.stats.datasets++; return this.data; }
+  setAttribute(key, value) {
+    if (key !== 'data-theme') throw Error('unexpected attribute');
+    this.data.theme = value;
+  }
+}
+
+// Model the document before the stylesheet and body are parsed. Reset outside timing.
+function themeStartup({ stored, dark, html }) {
+  let listener, ready;
+  const stats = { reads: 0, writes: 0, queries: 0, snapshots: 0, datasets: 0, changes: 0 };
+  const root = new ThemeRoot(html, stats);
+  const display = {
+    get matches() { stats.snapshots++; return dark; },
+    addEventListener(type, handler) { if (type === 'change') listener = handler; },
+  };
+  const window = {
+    localStorage: themeStorage(stored, stats),
+    matchMedia(query) {
+      stats.queries++;
+      if (query === '(prefers-color-scheme: dark)') return display;
+    },
+  };
+  const document = {
+    documentElement: root,
+    addEventListener(type, handler) { if (type === 'DOMContentLoaded') ready = handler; },
+  };
+  function reset() {
+    root.data.color = root.initial;
+    listener = ready = undefined;
+  }
+  return {
+    window, document, stats, reset, theme: () => root.data.color,
+    get ready() { return ready; },
+    get listener() { return listener; },
+  };
+}
+
 // Replay just the DOMContentLoaded handler against a fresh radio selection.
 // Keep script loading, the pre-paint decision and the rest of the app out of timing.
-function themeControls({ stored, initial = 'system', script = read('lib/theme.js') }) {
+function themeControls({ stored, initial = 'system', script = read('lib/theme.js'), html }) {
   let ready, selected, hidden = true;
   const counts = { lookups: 0, checkedWrites: 0, statusReads: 0, statusWrites: 0 };
   const group = {}, hint = { hidden: false };
@@ -44,7 +97,7 @@ function themeControls({ stored, initial = 'system', script = read('lib/theme.js
     return radio;
   });
   const document = {
-    documentElement: { dataset: {} },
+    documentElement: new ThemeRoot(html),
     addEventListener(type, handler) { if (type === 'DOMContentLoaded') ready = handler; },
     getElementsByName(name) { counts.lookups++; return name === 'ui_theme' ? radios : []; },
     getElementById(id) { counts.lookups++; return nodes[id]; },
@@ -118,4 +171,4 @@ async function openTheme({ stored = null, dark = false, legacy = false, state = 
   };
 }
 
-module.exports = { openTheme, themeControls };
+module.exports = { openTheme, themeControls, initialTheme, themeStartup };
