@@ -4,11 +4,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export GIT_NO_LAZY_FETCH=1
 if (( $# )); then
+  if [[ $# == 1 && $1 == --self ]]; then
+    exec node --single-threaded scripts/bench-selection.js --self
+  fi
   if (( $# > 2 )) || [[ $1 != --compare || ( $# == 2 && ! ${2-} =~ ^[0-9a-fA-F]{7,40}$ ) ]]; then
-    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [COMMIT]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [COMMIT] | --self]' >&2
     exit 2
   fi
-  base=${2-7057d34ca140}
+  base=${2-2aeeada54079}
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   {
     git show "$base:ui/lib/selection.js"

@@ -3,9 +3,18 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { runInContext } = require('node:vm');
 const { start, flush } = require('../tests/ui-harness.js');
-const [geometry, selector] = readFileSync(0, 'utf8').split('\0');
-const before = { 'lib/selection.js': geometry, 'selector.js': selector };
-const warmup = 10, samples = 51, frames = 16;
+const base = process.argv[2];
+if (process.argv.length !== 3 || !(base === '--self' || /^[0-9a-f]{7,40}$/i.test(base))) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [COMMIT] | --self]');
+  process.exit(2);
+}
+let before;
+if (base !== '--self') {
+  const [geometry, selector] = readFileSync(0, 'utf8').split('\0');
+  assert.ok(geometry && selector);
+  before = { 'lib/selection.js': geometry, 'selector.js': selector };
+}
+const warmup = 32, samples = 50, frames = 16;
 const primary = {
   revision: 1, monitor_count: 2, width: 1440, height: 900,
   scale: 2, min_width: 24, min_height: 12,
@@ -37,7 +46,7 @@ async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
   }, undefined, scripts);
   // vm contexts charge extra for global property lookups. Run a second pair
   // with identical lexical bindings on both sides to isolate that effect.
-  if (control) runInContext('const Math = globalThis.Math, Number = globalThis.Number;', ui.window);
+  if (control) runInContext('const { Math, Number, Object, String } = globalThis;', ui.window);
   const fire = ui.window.dispatchEvent;
   if (screen !== primary) {
     fire({ type: 'keydown', key: 'Tab', preventDefault() {} });
@@ -59,6 +68,11 @@ async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
       const { display, left, top, width, height } = box.style;
       return [display, left, top, width, height, size.textContent,
         size.style.top, size.style.left, size.style.right];
+    },
+    language(lang) {
+      ui.emit('ui-language', lang);
+      assert.equal(ui.locale(), lang);
+      return this.snapshot();
     },
     countLabels() {
       let writes = 0;
@@ -106,21 +120,7 @@ function trajectory(config) {
     }));
 }
 
-async function compare(config, events, control) {
-  const old = await fixture(config, before, control);
-  const current = await fixture(config, undefined, control);
-  const a = [], b = [];
-  function time(page, results, i) {
-    const t = process.hrtime.bigint();
-    for (const group of events) page.frame(group);
-    const ns = Number(process.hrtime.bigint() - t);
-    if (i >= warmup) results.push(ns / frames / 1000);
-  }
-  for (let i = 0; i < warmup + samples; i++) {
-    if (i % 2 === 0) time(old, a, i);
-    time(current, b, i);
-    if (i % 2 !== 0) time(old, a, i);
-  }
+function verify(config, events, old, current) {
   // Count writes only on the untimed replay, with the clipped edge already reached.
   const was = old.countLabels(), now = current.countLabels();
   const oldReads = countReads(), newReads = countReads();
@@ -133,19 +133,47 @@ async function compare(config, events, control) {
   assert.equal(now(), config.clip || config.micro ? 0 : frames);
   const writes = was() + ' → ' + now();
   const reads = oldReads.total() + ' → ' + newReads.total();
+  for (const lang of ['zh-CN', 'zh-TW', 'en']) {
+    assert.deepEqual(current.language(lang), old.language(lang));
+  }
   assert.deepEqual(current.release(), old.release());
+  return { writes, reads };
+}
+
+async function compare(config, events, control) {
+  const a = [], b = [];
+  function time(page, results, i) {
+    const t = process.hrtime.bigint();
+    for (const group of events) page.frame(group);
+    const ns = Number(process.hrtime.bigint() - t);
+    if (i >= warmup) results.push(ns / frames / 1000);
+  }
+  // Swap creation order as well as alternating which selector runs first.
+  let counts;
+  for (const reverse of [false, true]) {
+    const first = await fixture(config, reverse ? undefined : before, control);
+    const second = await fixture(config, reverse ? before : undefined, control);
+    const [old, current] = reverse ? [second, first] : [first, second];
+    for (let i = 0; i < warmup + samples; i++) {
+      if (i % 2 === 0) time(old, a, i);
+      time(current, b, i);
+      if (i % 2 !== 0) time(old, a, i);
+    }
+    const replay = verify(config, events, old, current);
+    if (counts) assert.deepEqual(replay, counts);
+    counts = replay;
+  }
   const stats = times => {
     times.sort((x, y) => x - y);
-    return [0.5, 0.95].map(p => times[Math.ceil(samples * p) - 1].toFixed(2)).join('/');
+    return [0.5, 0.95].map(p => times[Math.ceil(times.length * p) - 1].toFixed(2)).join('/');
   };
-  return { times: [stats(a), stats(b)], writes, reads };
+  return { times: [stats(a), stats(b)], ...counts };
 }
 
 async function main() {
-  assert.ok(geometry && selector);
-  console.log(process.argv[2], '→ working tree / 工作区 / 工作區 |', process.version);
-  console.log('51 × 16 · p50/p95 µs/frame / 每帧 / 每幀');
-  console.log('* Math, Number bound locally / 局部绑定 / 區域綁定');
+  console.log(base === '--self' ? 'A/A' : base, '→ working tree / 工作区 / 工作區 |', process.version);
+  console.log(`2 × ${samples} × ${frames} · p50/p95 µs/frame / 每帧 / 每幀`);
+  console.log('* Math, Number, Object, String bound locally / 局部绑定 / 區域綁定');
   console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取');
   for (const config of cases) {
     const events = trajectory(config);

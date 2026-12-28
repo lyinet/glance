@@ -9,7 +9,7 @@ const display = {
 };
 const point = (clientX, clientY) => ({ clientX, clientY });
 
-async function selector(overrides = {}) {
+async function selector(overrides = {}, scripts) {
   const sent = [];
   let canceled = 0;
   const ui = await start('selector', {}, {
@@ -17,7 +17,7 @@ async function selector(overrides = {}) {
     lens_region_selected: r => { sent.push({ ...r }); return true; },
     lens_select_cancel: () => { canceled++; },
     ...overrides,
-  });
+  }, undefined, scripts);
   const fire = (type, x, y, extra) => ui.window.dispatchEvent({
     type, button: 0, pointerId: 7, ...point(x, y), ...extra,
   });
@@ -42,6 +42,77 @@ test('Retina drag in reverse direction shares one snapped rectangle with preview
   fire('pointerup', 10.25, 20.75);
   fire('pointerup', 10.25, 20.75);
   assert.deepEqual(sent, [{ revision: 4, x: 10, y: 20, w: 101, h: 32 }]);
+});
+
+test('the same point dimensions use the new screen scale after Tab, even mid-drag', async () => {
+  const { fire, key, id, renderFrame, sent, emit } = await selector({
+    lens_selector_next_monitor: () => ({ ...display, revision: 5, scale: 1.5 }),
+  });
+  fire('pointerdown', 100, 100);
+  fire('pointermove', 125, 113);
+  renderFrame();
+  assert.equal(id('size').textContent, '25 × 13 pt · 50 × 26 px');
+  fire('pointermove', 600, 400);
+  key('Tab');
+  await flush();
+  renderFrame();
+  await flush();
+  fire('pointerdown', 100, 100);
+  fire('pointermove', 75, 87);
+  renderFrame();
+  assert.equal(id('size').textContent, '25 × 13 pt · 38 × 20 px');
+  fire('pointermove', 73, 85);
+  emit('ui-language', 'zh-CN');
+  assert.equal(id('size').textContent, '25 × 13 点 · 38 × 20 像素');
+  renderFrame();
+  assert.equal(id('size').textContent, '27 × 15 点 · 41 × 23 像素');
+  fire('pointerup', 75, 87);
+  assert.deepEqual(sent, [{ revision: 5, x: 75, y: 87, w: 25, h: 13 }]);
+});
+
+test('each language can resize for a full batch without formatting another catalog message', async () => {
+  const { fire, window, id, emit, renderFrame } = await selector({}, {
+    'lib/i18n.js': read('lib/i18n.js') + `
+      const originalMsg = GlanceI18n.msg;
+      window.sizeCalls = 0;
+      GlanceI18n.msg = (key, values) => {
+        if (key === 'selectionSize') window.sizeCalls++;
+        return originalMsg(key, values);
+      };
+    `,
+  });
+  fire('pointerdown', 0, 0);
+  const writes = trackSize(id('size'));
+  for (const lang of ['en', 'zh-CN', 'zh-TW']) {
+    emit('ui-language', lang);
+    const calls = window.sizeCalls, before = writes();
+    for (let i = 1; i <= 16; i++) {
+      fire('pointermove', 30 + i, 24 + i);
+      renderFrame();
+    }
+    assert.equal(writes() - before, 16);
+    assert.equal(window.sizeCalls, calls);
+  }
+});
+
+test('size labels preserve translated prefixes and reordered fields across language changes', async () => {
+  const { window, fire, id, renderFrame, emit } = await selector();
+  // Change only this window's synthetic catalog before either translation is read.
+  const labels = window.GlanceMessages.selectionSize;
+  labels[1] = '像素 {ph} × {pw}，点 {h} × {w}';
+  labels[2] = '點 [{w}/{h}]，像素 [{pw}/{ph}]';
+  fire('pointerdown', 0, 0);
+  fire('pointermove', 97, 33);
+  renderFrame();
+  emit('ui-language', 'zh-CN');
+  assert.equal(id('size').textContent, '像素 66 × 194，点 33 × 97');
+  fire('pointermove', 101, 43);
+  renderFrame();
+  assert.equal(id('size').textContent, '像素 86 × 202，点 43 × 101');
+  emit('ui-language', 'zh-TW');
+  assert.equal(id('size').textContent, '點 [101/43]，像素 [202/86]');
+  emit('ui-language', 'unknown');
+  assert.equal(id('size').textContent, '101 × 43 pt · 202 × 86 px');
 });
 
 test('CSS viewport scaling and fractional backing scale are independent', async () => {

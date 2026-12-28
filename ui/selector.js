@@ -3,9 +3,26 @@ const box = document.getElementById('box'), size = document.getElementById('size
 const hintSub = document.getElementById('hint-sub'), hintTitle = document.getElementById('hint-title');
 const { msg, followLanguage } = window.GlanceI18n;
 const { isFinite: finite } = Number;
+const { round } = Math;
 let meta, drag, busy = false, closed = false;
+let sizeLocale, formatSize;
+
+// Only the literals depend on language. Leave the slots unfilled so a
+// translation with a different field order can use the general formatter.
+function sizeFormatter() {
+  const template = msg('selectionSize', {});
+  const parts = template.match(/^([^{}]*)\{w\}([^{}]*)\{h\}([^{}]*)\{pw\}([^{}]*)\{ph\}([^{}]*)$/);
+  if (!parts) return (w, h, pw, ph) => msg('selectionSize', { w, h, pw, ph });
+  const [, prefix, points, unit, pixels, suffix] = parts;
+  return (w, h, pw, ph) => prefix + w + points + h + unit + pw + pixels + ph + suffix;
+}
 
 function renderHint() {
+  const { locale } = window.GlanceI18n;
+  if (sizeLocale !== locale) {
+    formatSize = sizeFormatter();
+    sizeLocale = locale;
+  }
   hintTitle.textContent = msg(meta?.reselect ? 'selectAgain' : 'selectArea');
   const keys = [msg('drag') + ' '];
   const key = (name) => {
@@ -151,8 +168,6 @@ function draw(e) {
 
 function renderSize({ w, h }) {
   const scale = meta.scale;
-  size.textContent = msg('selectionSize', {
-    w, h, pw: Math.round(w * scale), ph: Math.round(h * scale),
-  });
+  size.textContent = formatSize(w, h, round(w * scale), round(h * scale));
 }
 window.focus();
