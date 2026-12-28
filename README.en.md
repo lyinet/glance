@@ -184,6 +184,8 @@ On Linux x86_64, the median of three runs’ total p50 times fell from 4.386 to 
 
 **Settings → Software updates** shows your installed version. Choose **Check for updates** to compare it with the latest public stable release on [GitHub](https://github.com/lyinet/glance/releases). Glance only checks on request. It sends no translation text, screenshots, or service settings. If your build is ahead, you can keep it. **View GitHub releases** opens your browser for manual download and installation.
 
+Each check still contacts GitHub. If GitHub confirms the release is unchanged (`304`), Glance reuses the verified result from this session without downloading the release details again. A failed check shows an error, not the previous result.
+
 ### Search settings and restore defaults
 
 In Settings, press <kbd>⌘F</kbd> and enter terms in English, Simplified Chinese or Traditional Chinese. Separate terms with spaces, for example `OCR Japanese`. Search matches built-in labels and aliases and keeps your edits. Press <kbd>Esc</kbd> to dismiss a preview, clear the search, then return to the main view.
@@ -298,7 +300,7 @@ Rust reports p50/p95 in ns from the start of synthetic SSE parsing to the first 
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
 
-Run `./scripts/bench-updates.sh` offline with Bash, Node.js and Cargo with `serde`, `serde_json`, `semver` and their dependencies cached. It tests the release decoder, then reports p50 and p95 in µs per check for 4 and 64 KiB responses and for localized success and rate-limit messages. Each scenario uses 21 warm-up and 101 timed batches of 16 checks. The UI uses simulated commands and DOM. Timings exclude network, IPC, painting and browser launch.
+Run `./scripts/bench-updates.sh` offline with Bash, Node.js and Cargo with `serde`, `serde_json`, `semver` and their dependencies cached. It tests the release decoder, then measures full 4 and 64 KiB responses (`200`), revalidation without a body (`304`), and localized success and rate-limit messages. Add `--compare` to include the original decoder from Git revision `e617bc062d75`. Each scenario uses 21 warm-up and 101 timed batches of 16 checks, reporting p50 and p95 of batch averages in µs per check. Timings exclude network, real IPC, painting and browser launch.
 
 Run `./scripts/bench-onboarding.sh` with Bash, Git, Node.js and local revision `997c0798e4d9`. The offline benchmark rotates through all three languages. It times the first denied render in fresh windows (3 warm-up pairs, 21 measured), then unchanged denial, unchanged approval and alternating access (21 warm-up pairs and 101 measured pairs of 16 checks each). It reports p50/p95 and status text writes using a simulated DOM and permission checks. It excludes app startup, native calls, system prompts and painting.
 

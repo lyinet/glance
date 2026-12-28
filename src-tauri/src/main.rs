@@ -68,6 +68,7 @@ pub struct AppState {
     capture_bench: Option<Mutex<capture_bench::Bench>>,
     hotkey_bench: Option<Mutex<hotkey_bench::Bench>>,
     pub cache: Mutex<Cache>,
+    update_cache: tokio::sync::Mutex<updates::ReleaseCache>,
     dictionary: tokio::sync::Mutex<Option<Arc<dictionary::Loaded>>>,
     pub lexicon: Mutex<lexicon::Lexicon>,
     pending_wordbook: Mutex<wordbook::Pending>,
@@ -1454,25 +1455,50 @@ fn open_dictionary_dir() -> Result<(), ()> {
 
 /// Manual check only. Never reuse the translation client, its headers or its settings.
 #[tauri::command]
-async fn check_for_updates() -> Result<updates::VersionCheck, updates::CheckError> {
-    use updates::CheckError::Network;
+async fn check_for_updates(
+    state: State<'_, AppState>,
+) -> Result<updates::VersionCheck, updates::CheckError> {
+    use reqwest::header::{ACCEPT, CACHE_CONTROL, ETAG, IF_NONE_MATCH};
+    use updates::{CheckError::Network, ReleaseResponse};
+    let mut cache = state.update_cache.lock().await;
     let client = reqwest::Client::builder()
         .user_agent("Glance")
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| Network)?;
-    let mut response = client
+    let mut request = client
         .get(updates::LATEST_RELEASE)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|_| Network)?;
-    let mut body = updates::ReleaseBody::new(response.status().as_u16(), response.content_length())?;
+        .header(ACCEPT, "application/vnd.github+json");
+    if let Some(tag) = cache.validator() {
+        request = request.header(IF_NONE_MATCH, tag);
+    }
+    let mut response = request.send().await.map_err(|_| Network)?;
+    let headers = response.headers();
+    let values = headers.get_all(ETAG);
+    let mut tags = values.iter();
+    let etag = match (tags.next(), tags.next()) {
+        (None, _) => None,
+        (Some(tag), None) => Some(tag.to_str().unwrap_or_default()),
+        _ => Some(""),
+    };
+    let store = headers
+        .get_all(CACHE_CONTROL)
+        .iter()
+        .all(|value| value.to_str().is_ok_and(updates::allows_storage));
+    let mut body = match cache.begin(
+        response.status().as_u16(),
+        response.content_length(),
+        etag,
+        store,
+    )? {
+        ReleaseResponse::Unchanged(result) => return Ok(result),
+        ReleaseResponse::Download(body) => body,
+    };
     while let Some(chunk) = response.chunk().await.map_err(|_| Network)? {
         body.append(&chunk)?;
     }
-    body.compare(env!("CARGO_PKG_VERSION"))
+    cache.finish(body, env!("CARGO_PKG_VERSION"))
 }
 
 /// Only the fixed project page can be opened, even if a release contains other links.
@@ -1638,6 +1664,7 @@ fn main() {
             hotkey_bench: (capture_mode.as_deref() == Some("hotkey"))
                 .then(|| Mutex::new(hotkey_bench::Bench::default())),
             cache: Mutex::new(Cache::new(CACHE_CAP)),
+            update_cache: tokio::sync::Mutex::default(),
             dictionary: tokio::sync::Mutex::new(None),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
             pending_wordbook: Mutex::new(wordbook::Pending::default()),

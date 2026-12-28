@@ -16,7 +16,7 @@ pub enum CheckError {
     Invalid,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Status {
     Available,
@@ -24,7 +24,7 @@ enum Status {
     Ahead,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VersionCheck {
     current: &'static str,
     latest: String,
@@ -39,11 +39,87 @@ struct Release {
     prerelease: bool,
 }
 
+#[derive(Default)]
+pub struct ReleaseCache(Option<(String, VersionCheck)>);
+
+pub enum ReleaseResponse {
+    Unchanged(VersionCheck),
+    Download(ReleaseBody),
+}
+
+pub fn allows_storage(control: &str) -> bool {
+    !control
+        .split(',')
+        .any(|directive| directive.trim().eq_ignore_ascii_case("no-store"))
+}
+
+fn opaque_tag(tag: &str) -> &str {
+    tag.strip_prefix("W/").unwrap_or(tag)
+}
+
+fn valid_tag(tag: &str) -> bool {
+    tag.len() <= 256
+        && opaque_tag(tag)
+            .strip_prefix('"')
+            .and_then(|value| value.strip_suffix('"'))
+            .is_some_and(|value| {
+                value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_graphic() && byte != b'"')
+            })
+}
+
+impl ReleaseCache {
+    pub fn validator(&self) -> Option<&str> {
+        self.0.as_ref().map(|(tag, _)| tag.as_str())
+    }
+
+    pub fn begin(
+        &mut self,
+        status: u16,
+        length: Option<u64>,
+        etag: Option<&str>,
+        store: bool,
+    ) -> Result<ReleaseResponse, CheckError> {
+        if status == 304 {
+            let (saved, result) = self.0.as_ref().ok_or(CheckError::Invalid)?;
+            if etag.is_some_and(|tag| opaque_tag(tag) != opaque_tag(saved)) {
+                self.0 = None;
+                return Err(CheckError::Invalid);
+            }
+            let result = result.clone();
+            if !store {
+                self.0 = None;
+            }
+            return Ok(ReleaseResponse::Unchanged(result));
+        }
+        self.0 = None;
+        let mut body = ReleaseBody::new(status, length)?;
+        body.etag = etag
+            .filter(|tag| store && valid_tag(tag))
+            .map(str::to_owned);
+        Ok(ReleaseResponse::Download(body))
+    }
+
+    pub fn finish(
+        &mut self,
+        body: ReleaseBody,
+        current: &'static str,
+    ) -> Result<VersionCheck, CheckError> {
+        let result = body.compare(current)?;
+        self.0 = body.etag.map(|tag| (tag, result.clone()));
+        Ok(result)
+    }
+}
+
 #[derive(Debug)]
-pub struct ReleaseBody(Vec<u8>);
+pub struct ReleaseBody {
+    bytes: Vec<u8>,
+    etag: Option<String>,
+}
 
 impl ReleaseBody {
-    pub fn new(status: u16, length: Option<u64>) -> Result<Self, CheckError> {
+    fn new(status: u16, length: Option<u64>) -> Result<Self, CheckError> {
         match status {
             200 => {}
             403 | 429 => return Err(CheckError::Limited),
@@ -53,20 +129,26 @@ impl ReleaseBody {
         if length.is_some_and(|n| n > MAX_BYTES as u64) {
             return Err(CheckError::Invalid);
         }
-        Ok(Self(Vec::new()))
+        Ok(Self {
+            bytes: Vec::with_capacity(length.unwrap_or_default() as usize),
+            etag: None,
+        })
     }
 
     pub fn append(&mut self, bytes: &[u8]) -> Result<(), CheckError> {
-        if bytes.len() > MAX_BYTES - self.0.len() {
+        if bytes.len() > MAX_BYTES - self.bytes.len() {
             return Err(CheckError::Invalid);
         }
-        self.0.extend_from_slice(bytes);
+        self.bytes.extend_from_slice(bytes);
         Ok(())
     }
 
-    pub fn compare(&self, current: &'static str) -> Result<VersionCheck, CheckError> {
+    fn compare(&self, current: &'static str) -> Result<VersionCheck, CheckError> {
         use CheckError::Invalid;
-        let release: Release = serde_json::from_slice(&self.0).map_err(|_| Invalid)?;
+        if self.bytes.iter().find(|byte| !byte.is_ascii_whitespace()) != Some(&b'{') {
+            return Err(Invalid);
+        }
+        let release: Release = serde_json::from_slice(&self.bytes).map_err(|_| Invalid)?;
         if release.draft || release.prerelease || release.tag_name.len() > 96 {
             return Err(Invalid);
         }
@@ -107,6 +189,98 @@ mod tests {
             body.append(part)?;
         }
         body.compare(current)
+    }
+
+    fn download(
+        cache: &mut ReleaseCache,
+        etag: Option<&str>,
+        store: bool,
+        tag: &str,
+    ) -> Result<VersionCheck, CheckError> {
+        let ReleaseResponse::Download(mut body) = cache.begin(200, None, etag, store)? else {
+            panic!("expected a response body");
+        };
+        let data = json!({"tag_name": tag, "draft": false, "prerelease": false});
+        body.append(data.to_string().as_bytes())?;
+        cache.finish(body, "0.99.0")
+    }
+
+    #[test]
+    fn only_reuses_a_confirmed_release_for_the_requested_validator() {
+        let mut cache = ReleaseCache::default();
+        assert!(matches!(
+            cache.begin(304, None, None, true),
+            Err(CheckError::Invalid)
+        ));
+        for (tag, version) in [(r#"W/"first""#, "v0.99.1"), (r#""next""#, "v0.99.0")] {
+            let expected = download(&mut cache, Some(tag), true, version).unwrap();
+            for returned in [Some(tag), Some(opaque_tag(tag)), None] {
+                assert_eq!(cache.validator(), Some(tag));
+                let reply = cache.begin(304, Some(u64::MAX), returned, true).unwrap();
+                assert!(matches!(reply, ReleaseResponse::Unchanged(value) if value == expected));
+            }
+        }
+        assert!(matches!(
+            cache.begin(304, None, Some(r#""other""#), true),
+            Err(CheckError::Invalid)
+        ));
+        assert_eq!(cache.validator(), None);
+    }
+
+    #[test]
+    fn invalid_or_missing_validators_do_not_prevent_a_fresh_check() {
+        let mut cache = ReleaseCache::default();
+        let long = format!("\"{}\"", "a".repeat(255));
+        for tag in [
+            None,
+            Some(""),
+            Some("*"),
+            Some("bare"),
+            Some("\"a\",\"b\""),
+            Some("W/\"a\nb\""),
+            Some(long.as_str()),
+        ] {
+            download(&mut cache, Some("\"old\""), true, "v0.99.0").unwrap();
+            let fresh = download(&mut cache, tag, true, "v0.99.1").unwrap();
+            assert_eq!(fresh.status, Status::Available);
+            assert_eq!(cache.validator(), None);
+        }
+    }
+
+    #[test]
+    fn no_store_prevents_retention_after_download_or_revalidation() {
+        let mut cache = ReleaseCache::default();
+        let tag = Some("\"release\"");
+        assert!(!allows_storage("public, No-Store , max-age=0"));
+        assert!(allows_storage("private, no-cache"));
+        download(&mut cache, tag, false, "v0.99.1").unwrap();
+        assert_eq!(cache.validator(), None);
+        let expected = download(&mut cache, tag, true, "v0.99.1").unwrap();
+        let reply = cache.begin(304, None, tag, false).unwrap();
+        assert!(matches!(reply, ReleaseResponse::Unchanged(value) if value == expected));
+        assert_eq!(cache.validator(), None);
+    }
+
+    #[test]
+    fn failed_or_partial_refreshes_never_return_the_previous_success() {
+        let mut cache = ReleaseCache::default();
+        let tag = Some("\"release\"");
+        for status in [403, 404, 429, 503, 200] {
+            download(&mut cache, tag, true, "v0.99.0").unwrap();
+            assert!(cache.begin(status, Some(u64::MAX), tag, true).is_err());
+            assert_eq!(cache.validator(), None);
+        }
+        download(&mut cache, tag, true, "v0.99.0").unwrap();
+        assert!(download(&mut cache, tag, true, "v0.99.1-rc.1").is_err());
+        assert_eq!(cache.validator(), None);
+        download(&mut cache, tag, true, "v0.99.0").unwrap();
+        let ReleaseResponse::Download(mut body) = cache.begin(200, Some(1), tag, true).unwrap()
+        else {
+            panic!("expected a response body");
+        };
+        body.append(b"{").unwrap();
+        assert!(body.append(&vec![0; MAX_BYTES]).is_err());
+        assert!(cache.begin(304, None, tag, true).is_err());
     }
 
     #[test]
@@ -174,6 +348,7 @@ mod tests {
             r#"{"tag_name":"v0.99.2"}"#,
             r#"{"tag_name":false,"draft":false,"prerelease":false}"#,
             "[]",
+            r#"["v0.99.2",false,false]"#,
             "null",
             "<html>",
             "{",
@@ -212,7 +387,7 @@ mod tests {
             body.append(&vec![b' '; MAX_BYTES - 1]).unwrap();
             body.append(b" ").unwrap();
             assert_eq!(body.append(b"x"), Err(CheckError::Invalid));
-            assert_eq!(body.0.len(), MAX_BYTES);
+            assert_eq!(body.bytes.len(), MAX_BYTES);
         }
     }
 
