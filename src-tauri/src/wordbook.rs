@@ -171,19 +171,14 @@ impl Batch {
         let mut seen = HashSet::with_capacity(total);
         let mut duplicates = Vec::new();
         for (index, e) in entries.iter_mut().enumerate() {
-            validate(e)?;
-            // Controls were rejected above. In ASCII only spaces can need folding.
-            if e.word.is_ascii()
-                && !e.word.starts_with(' ')
-                && !e.word.ends_with(' ')
-                && !e.word.contains("  ")
-            {
-                e.word.make_ascii_lowercase();
-            } else {
-                e.word = key(&e.word);
-                if e.word.is_empty() || e.word.chars().count() > IMPORT_WORD_MAX {
-                    return Err(Error::Invalid);
-                }
+            match validate(e)? {
+                WordShape::Ascii => e.word.make_ascii_lowercase(),
+                WordShape::Unicode => e.word = e.word.to_lowercase(),
+                WordShape::FoldSpaces => e.word = key(&e.word),
+            }
+            // Unicode lowercasing can expand one scalar into several.
+            if e.word.len() > IMPORT_WORD_MAX && e.word.chars().count() > IMPORT_WORD_MAX {
+                return Err(Error::Invalid);
             }
             if json {
                 e.tags = normalize_tags(&e.tags);
@@ -260,12 +255,48 @@ impl Batch {
     }
 }
 
+enum WordShape {
+    Ascii,
+    Unicode,
+    FoldSpaces,
+}
+
+// Classify spacing while checking controls. With single interior ASCII spaces,
+// key()'s split and join would just reconstruct the input, even for Unicode.
+fn word_shape(word: &str) -> Result<WordShape, Error> {
+    let mut previous_space = true;
+    let mut fold = false;
+    let mut ascii = true;
+    for c in word.chars() {
+        if c.is_control() {
+            return Err(Error::Invalid);
+        }
+        let space = if c.is_ascii() {
+            c == ' '
+        } else {
+            ascii = false;
+            c.is_whitespace()
+        };
+        fold |= space && (previous_space || c != ' ');
+        previous_space = space;
+    }
+    if previous_space && word.trim().is_empty() {
+        return Err(Error::Invalid);
+    }
+    Ok(if fold || previous_space {
+        WordShape::FoldSpaces
+    } else if ascii {
+        WordShape::Ascii
+    } else {
+        WordShape::Unicode
+    })
+}
+
 // Reject invalid fields as a unit. Never truncate a word into another word's key.
-fn validate(e: &Entry) -> Result<(), Error> {
+fn validate(e: &Entry) -> Result<WordShape, Error> {
     const LAST_SECOND: u64 = 253_402_300_799; // end of year 9999
-    if e.word.trim().is_empty()
-        || e.word.chars().any(char::is_control)
-        || e.stage as usize > INTERVALS.len()
+    let shape = word_shape(&e.word)?;
+    if e.stage as usize > INTERVALS.len()
         || !e.ease.is_finite()
         || !e.interval_days.is_finite()
         || [e.added, e.last_seen, e.due]
@@ -292,7 +323,7 @@ fn validate(e: &Entry) -> Result<(), Error> {
     {
         return Err(Error::Limit);
     }
-    Ok(())
+    Ok(shape)
 }
 
 // A small strict reader for the two supported CSV schemas. Quoted cells may
@@ -528,6 +559,33 @@ mod tests {
     }
 
     #[test]
+    fn import_matches_key_for_spacing_controls_and_unicode_case() {
+        let parts = [
+            "", " ", "  ", "\t", "\u{7f}", "\u{85}", "\u{a0}", "\u{2003}", "\u{2028}", "\u{3000}",
+            "\u{feff}", "A", "İ", "ΟΣ", "Σ", "字",
+        ];
+        for left in parts {
+            for middle in parts {
+                for right in parts {
+                    let word = format!("{left}{middle}{right}");
+                    let json = package(&serde_json::json!({ "word": word }).to_string());
+                    let decoded = Batch::decode(&json);
+                    if word.trim().is_empty() || word.chars().any(char::is_control) {
+                        assert!(matches!(decoded, Err(Error::Invalid)), "{word:?}");
+                    } else {
+                        assert_eq!(decoded.unwrap().entries[0].word, key(&word), "{word:?}");
+                    }
+                }
+            }
+        }
+        let limit = "İ".repeat(IMPORT_WORD_MAX / 2);
+        let csv = format!("word,meaning\n{limit},ok");
+        assert_eq!(Batch::decode(&csv).unwrap().entries[0].word, key(&limit));
+        let over = format!("{csv}\n{limit}A,too long");
+        assert!(matches!(Batch::decode(&over), Err(Error::Invalid)));
+    }
+
+    #[test]
     fn standalone_json_round_trip_preserves_progress_but_not_review_totals() {
         let dir = tmp();
         let mut src = Lexicon::default();
@@ -645,6 +703,33 @@ mod tests {
         let incremental = book.phrase_index.clone();
         book.rebuild_index();
         assert_eq!(book.phrase_index, incremental);
+    }
+
+    #[test]
+    fn interleaved_phrase_runs_match_rebuild_across_bucket_sizes() {
+        for size in [0, 1, 30, 31, 32, 33, 1_024] {
+            let mut book = Lexicon::default();
+            let mut seed = String::from("word,meaning\nstay put,local\n");
+            for n in 0..size {
+                seed.push_str(&format!("go item{n},local\n"));
+            }
+            Batch::decode(&seed).unwrap().apply(&mut book).unwrap();
+            for csv in [
+                "go x,1\ngo z,2\ngood day,3\ngo,4\ngo a,5\n行 人,6\n行動 方案,7",
+                "go much longer than before,1\nalone,2\ngo zz,3\ngo aa,4\ngo 中,5",
+                "go y,1\ngood evening,2\ngo still longer than before,3\ngo b,4\n行 走,5",
+            ] {
+                let input = format!("word,meaning\n{csv}");
+                Batch::decode(&input).unwrap().apply(&mut book).unwrap();
+                let actual = std::mem::take(&mut book.phrase_index);
+                book.rebuild_index();
+                assert_eq!(actual, book.phrase_index, "seed size {size}");
+            }
+            assert_eq!(book.phrase_index["go"][0], "go still longer than before");
+            assert_eq!(book.phrase_index["good"], ["good evening", "good day"]);
+            assert_eq!(book.phrase_index["行"], ["行 人", "行 走"]);
+            assert_eq!(book.phrase_index["stay"], ["stay put"]);
+        }
     }
 
     #[test]

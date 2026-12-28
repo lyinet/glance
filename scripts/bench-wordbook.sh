@@ -47,11 +47,13 @@ export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-wordbook --manifest-path "$tmp/Cargo.toml")
 if (( $# )); then
   export GIT_NO_LAZY_FETCH=1
-  base=5beb823d2ec8
+  base=4513a6f31175
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
-  # Share the Lexicon and storage implementation. Remove only the conflicting
-  # JSON export methods from the original wordbook module.
-  git show "$base:src-tauri/src/wordbook.rs" | sed '/^impl Lexicon {/,/^}/d' > "$tmp/prior.rs"
+  # Share the book and storage, but run the original index update on the
+  # baseline side. The JSON export methods would conflict on the shared type.
+  git show "$base:src-tauri/src/wordbook.rs" |
+    sed -e '/^impl Lexicon {/,/^}/d' -e 's/book.index_import(/book.prior_index_import(/' > "$tmp/prior.rs"
+  grep -q 'book\.prior_index_import(' "$tmp/prior.rs"
   cat >> "$tmp/lexicon.rs" <<'RS'
 
 #[allow(unused_imports)]
@@ -59,10 +61,16 @@ if (( $# )); then
 pub mod prior;
 
 impl Lexicon {
-    pub(crate) fn check_import_index(&mut self) {
+RS
+  git show "$base:src-tauri/src/lexicon.rs" |
+    sed -n -e '/^    fn sort_phrases(/,/^    }$/p' -e '/^    fn index_import(/,/^    }$/p' |
+    sed -e 's/sort_phrases(/prior_sort_phrases(/g' -e 's/fn index_import(/fn prior_index_import(/' >> "$tmp/lexicon.rs"
+  cat >> "$tmp/lexicon.rs" <<'RS'
+    pub(crate) fn check_import_index(&mut self) -> &HashMap<String, Entry> {
         let actual = std::mem::take(&mut self.phrase_index);
         self.rebuild_index();
         assert_eq!(actual, self.phrase_index);
+        &self.entries
     }
 }
 RS

@@ -740,8 +740,12 @@ impl Lexicon {
         self.review_cache = ReviewCache::Cold;
     }
 
+    fn phrase_order(a: &str, b: &str) -> std::cmp::Ordering {
+        b.len().cmp(&a.len()).then_with(|| a.cmp(b))
+    }
+
     fn sort_phrases(bucket: &mut [String]) {
-        bucket.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        bucket.sort_by(|a, b| Self::phrase_order(a, b));
     }
 
     /// 由词条表重建短语索引：多词词条按首词分桶，桶内长词在前（贪心先长后短）
@@ -759,33 +763,55 @@ impl Lexicon {
         self.phrase_index = idx;
     }
 
-    /// Only for a committed batch of distinct, normalized, new words. Sort each
-    /// affected bucket once, leaving unrelated phrases and their allocations alone.
-    fn index_import(&mut self, additions: &[Entry]) {
+    /// Only for a committed batch of distinct, normalized, new words.
+    fn index_import(&mut self, mut additions: &[Entry]) {
+        // Bound the cost of shifting a sorted bucket, even for reverse-order input.
+        const INSERT_LIMIT: usize = 32;
         self.invalidate_word_caches();
-        let fresh = self.phrase_index.is_empty();
-        let mut touched = HashSet::new();
-        for e in additions {
-            if let Some(first) = Self::phrase_first_word(&e.word) {
-                let bucket = match self.phrase_index.get_mut(first) {
-                    Some(bucket) => bucket,
-                    None => self.phrase_index.entry(first.to_owned()).or_default(),
-                };
-                bucket.push(e.word.clone());
-                if !fresh && bucket.len() > 1 {
-                    touched.insert(first);
-                }
+        let mut deferred = HashSet::new();
+        while let Some((entry, tail)) = additions.split_first() {
+            let Some(first) = Self::phrase_first_word(&entry.word) else {
+                additions = tail;
+                continue;
+            };
+            // Include the space so "go" never absorbs "good". Consecutive
+            // phrases share one lookup and one reservation for the entire run.
+            let prefix = &entry.word[..=first.len()];
+            let count = 1 + tail
+                .iter()
+                .take_while(|e| e.word.starts_with(prefix))
+                .count();
+            let (run, rest) = additions.split_at(count);
+            additions = rest;
+            let bucket = match self.phrase_index.get_mut(first) {
+                Some(bucket) => bucket,
+                None => self.phrase_index.entry(first.to_owned()).or_default(),
+            };
+            let old = bucket.len();
+            if count == 1 && old < INSERT_LIMIT {
+                let pos = bucket.partition_point(|s| Self::phrase_order(s, &entry.word).is_lt());
+                bucket.insert(pos, entry.word.clone());
+                continue;
+            }
+            // A shorter run can often be sorted without touching the old prefix.
+            let overlaps = bucket.last().is_some_and(|last| {
+                run.iter()
+                    .any(|e| Self::phrase_order(&e.word, last).is_lt())
+            });
+            bucket.extend(run.iter().map(|e| e.word.clone()));
+            if !overlaps {
+                Self::sort_phrases(&mut bucket[old..]);
+            } else if bucket.len() < INSERT_LIMIT {
+                Self::sort_phrases(bucket);
+            } else {
+                // Only large buckets can be unsorted between runs. They never
+                // re-enter the binary insertion path and are sorted just once.
+                deferred.insert(first);
             }
         }
-        if fresh {
-            for bucket in self.phrase_index.values_mut() {
+        for first in deferred {
+            if let Some(bucket) = self.phrase_index.get_mut(first) {
                 Self::sort_phrases(bucket);
-            }
-        } else {
-            for first in touched {
-                if let Some(bucket) = self.phrase_index.get_mut(first) {
-                    Self::sort_phrases(bucket);
-                }
             }
         }
     }

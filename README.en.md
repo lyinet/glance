@@ -176,9 +176,22 @@ Glance’s six-column CSV (`word,meaning,encounters,context,app,definition`) als
 
 Glance parses the file once at preview. When you confirm, it checks your wordbook again and keeps any matching words you added after the preview. Canceling or choosing another file discards the previous preview. CSV review schedules start when you confirm.
 
-Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark with 1,000 synthetic words. Requires Bash and Rust with cached Cargo dependencies. Add `--compare` to alternate between local Git revision `5beb823d2ec8` and the working tree. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports p50 / p95 for preview, confirmation and total time. A 10,000-entry mixed import with existing phrase buckets checks the incremental confirmation path.
+Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark. It requires Bash, Rust and cached Cargo dependencies. Add `--compare` to alternate between round three (local Git revision `4513a6f31175`) and the working tree. Each batch has 1,000 synthetic entries. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports preview, confirmation and total times.
 
-On Linux x86_64, the median of three runs’ total p50 times changed from 2.273 to 2.224 ms per batch for JSON, from 1.283 to 1.093 for six-column CSV and from 0.644 to 0.498 for two-column CSV. With 90% of the words already present, JSON changed from 2.166 to 1.957. The 10,000-entry mixed import with existing phrase buckets fell from 3.296 to 0.808, with the confirmation phase falling from 2.836 to 0.419. Importing JSON into an empty wordbook with an atomic disk write changed from 18.669 to 18.747 ms and is treated as even because storage variation dominates. Read-back checks run outside the timer. File selection, IPC, time waiting for confirmation and UI refresh are excluded.
+The table shows the median of each total-time percentile across four consecutive runs on Linux x86_64, in milliseconds per batch.
+
+| Scenario | Round 3 p50 / p95 | Round 4 p50 / p95 | p50 ratio |
+|---|---:|---:|---:|
+| JSON | 1.944 / 2.233 | 1.922 / 2.095 | 1.01× |
+| Six-column CSV | 1.005 / 1.089 | 0.964 / 1.006 | 1.04× |
+| Two-column CSV | 0.472 / 0.518 | 0.431 / 0.475 | 1.09× |
+| Two-column CSV, Japanese terms | 0.702 / 0.807 | 0.583 / 0.653 | 1.20× |
+| JSON, 90% already present | 1.982 / 2.314 | 1.955 / 2.101 | 1.01× |
+| Two-column CSV, 10,000 existing phrases with 1,000 first words | 0.774 / 0.991 | 0.625 / 0.691 | 1.24× |
+| Two-column CSV, 10,000 existing phrases sharing one first word | 0.672 / 0.781 | 0.561 / 0.734 | 1.20× |
+| JSON with atomic write | 31.652 / 40.056 | 30.512 / 38.273 | 1.04× |
+
+With 1,000 first words, confirming a mix of words and phrases fell from 0.434 to 0.304 ms at p50 and from 0.569 to 0.371 ms at p95. With one shared first word, all incoming phrases were shorter and confirmation p95 rose in one run. Disk timings varied widely. Entry, index and file read-back checks ran outside the timer. File selection, IPC, user wait time and UI refresh were excluded.
 
 ### Check for updates
 

@@ -27,14 +27,21 @@ macro_rules! measure_import {
     }};
 }
 
-fn sample(input: &str, baseline: bool, local: &str, overlap: usize, path: Option<&Path>) -> Times {
+fn sample(
+    input: &str,
+    baseline: bool,
+    local: &str,
+    overlap: usize,
+    expected: &[(String, String)],
+    path: Option<&Path>,
+) -> Times {
     let mut book = path
         .map(|p| Lexicon::load_at(p.to_owned()))
         .unwrap_or_default();
     let existing = if local.is_empty() {
         0
     } else {
-        // Seed both sides with round two, outside the timed interval.
+        // Seed both sides with round three, outside the timed interval.
         let report = prior::Batch::decode(local)
             .unwrap()
             .apply(&mut book)
@@ -49,26 +56,17 @@ fn sample(input: &str, baseline: bool, local: &str, overlap: usize, path: Option
     };
     assert_eq!(preview, (WORDS - overlap, overlap));
     assert_eq!(saved, preview);
-    book.check_import_index();
-    let entries = book.list();
+    let entries = book.check_import_index();
     assert_eq!(entries.len(), existing + WORDS - overlap);
     assert_eq!(
-        entries.iter().filter(|e| e.gloss == "local").count(),
+        entries.values().filter(|e| e.gloss == "local").count(),
         existing
     );
-    let n = WORDS - 1;
-    let key = if existing == LARGE {
-        format!("term{n}")
-    } else {
-        format!("word {n}")
-    };
-    let last = entries.iter().find(|e| e.word == key).unwrap();
-    let expected = if input.starts_with("word,meaning\n") {
-        format!("词{n}")
-    } else {
-        format!("词, \"{n}\"")
-    };
-    assert_eq!(last.gloss, expected);
+    for (key, gloss) in expected {
+        let entry = &entries[key];
+        assert_eq!(&entry.word, key);
+        assert_eq!(&entry.gloss, gloss);
+    }
     if let Some(path) = path {
         let reload = Lexicon::load_at(path.to_owned());
         assert_eq!(reload.wordbook_json().unwrap(), input.as_bytes());
@@ -85,11 +83,13 @@ fn percentiles(samples: &[Times], phase: usize) -> (f64, f64) {
 
 pub fn run(json: &str, csv: &str, disk: &Path) {
     let mut simple = String::from("word,meaning\n");
+    let mut unicode = simple.clone();
     let mut local = simple.clone();
     let mut mixed = simple.clone();
     let existing = WORDS * 9 / 10;
     for n in 0..WORDS {
         simple.push_str(&format!("Word {n},词{n}\n"));
+        unicode.push_str(&format!("日本語 {n},词{n}\n"));
         // Half single words, half new phrases under existing first words.
         if n % 2 == 0 {
             mixed.push_str(&format!("group{n} fresh,词{n}\n"));
@@ -101,22 +101,51 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         }
     }
     let mut large = String::from("word,meaning\n");
+    let mut dense = large.clone();
     for n in 0..LARGE {
         large.push_str(&format!("group{} item{n},local\n", n % WORDS));
+        dense.push_str(&format!("word local{n},local\n"));
     }
     println!("p50 / p95 · baseline → current · p50 ratio / 中位数比值 / 中位數比值");
-    for (label, input, seed, overlap, path) in [
-        ("JSON", json, "", 0, None),
-        ("CSV-6", csv, "", 0, None),
-        ("CSV-2", &simple, "", 0, None),
-        ("JSON-90% local", json, local.as_str(), existing, None),
-        ("CSV-2 + 10k", &mixed, &large, 0, None),
-        ("JSON + disk", json, "", 0, Some(disk)),
+    for (label, input, seed, overlap, prefix, path) in [
+        ("JSON", json, "", 0, "word ", None),
+        ("CSV-6", csv, "", 0, "word ", None),
+        ("CSV-2", &simple, "", 0, "word ", None),
+        ("CSV-2 Unicode", &unicode, "", 0, "日本語 ", None),
+        (
+            "JSON-90% local",
+            json,
+            local.as_str(),
+            existing,
+            "word ",
+            None,
+        ),
+        ("CSV-2 + 10k", &mixed, &large, 0, "term", None),
+        ("CSV-2 1×10k", &simple, &dense, 0, "word ", None),
+        ("JSON + disk", json, "", 0, "word ", Some(disk)),
     ] {
+        let simple_csv = input.starts_with("word,meaning\n");
+        let expected: Vec<_> = (0..WORDS)
+            .map(|n| {
+                let key = if prefix == "term" && n % 2 == 0 {
+                    format!("group{n} fresh")
+                } else {
+                    format!("{prefix}{n}")
+                };
+                let gloss = if n < overlap {
+                    "local".to_owned()
+                } else if simple_csv {
+                    format!("词{n}")
+                } else {
+                    format!("词, \"{n}\"")
+                };
+                (key, gloss)
+            })
+            .collect();
         let mut baseline = Vec::with_capacity(SAMPLES);
         let mut current = Vec::with_capacity(SAMPLES);
         for i in 0..WARM + SAMPLES {
-            let measure = |old| sample(input, old, seed, overlap, path);
+            let measure = |old| sample(input, old, seed, overlap, &expected, path);
             let (old, new) = if i % 2 == 0 {
                 (measure(true), measure(false))
             } else {
