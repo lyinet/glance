@@ -8,6 +8,8 @@ if [[ $# == 1 && $1 == --compare ]]; then
     git show "$base:ui/main.js"
     printf '\0'
     git show "$base:ui/lens.js"
+    printf '\0'
+    git show "$base:ui/lib/i18n.js"
   } | node --single-threaded scripts/bench-settings-sync.js "$base"
   exit
 fi

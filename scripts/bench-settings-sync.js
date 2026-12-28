@@ -9,8 +9,8 @@ if (process.argv.length !== 3 || !/^[0-9a-f]{12}$/.test(process.argv[2])) {
   process.exit(2);
 }
 const sources = readFileSync(0, 'utf8').split('\0');
-assert.ok(sources.length === 2 && sources.every(s => s.trim().length));
-const before = { 'main.js': sources[0], 'lens.js': sources[1] };
+assert.ok(sources.length === 3 && sources.every(s => s.trim().length));
+const before = { 'main.js': sources[0], 'lens.js': sources[1], 'lib/i18n.js': sources[2] };
 const warmup = 10, samples = 51, batch = 16;
 const clock = process.hrtime.bigint;
 

@@ -6,6 +6,7 @@
   const locales = ['en', 'zh-CN', 'zh-TW'];
   const normalize = (code) => locales.includes(code) ? code : 'en';
   let column = 0;
+  const bindingCache = new WeakMap();
 
   // Cache only catalog text, never caller-supplied keys, values or rendered strings.
   const formats = new Map();
@@ -35,13 +36,23 @@
     column = locales.indexOf(normalize(code));
     if (!doc) return;
     doc.documentElement.lang = locales[column];
-    for (const node of doc.querySelectorAll('[data-i18n]')) {
+    let bindings = bindingCache.get(doc);
+    if (!bindings) {
+      bindings = {
+        text: [...doc.querySelectorAll('[data-i18n]')],
+        attrs: ['title', 'aria-label', 'placeholder', 'alt'].map(attr => [
+          attr,
+          [...doc.querySelectorAll('[data-i18n-' + attr + ']')],
+        ]),
+      };
+      bindingCache.set(doc, bindings);
+    }
+    for (const node of bindings.text) {
       node.textContent = msg(node.dataset.i18n);
     }
-    for (const attr of ['title', 'aria-label', 'placeholder', 'alt']) {
-      const marker = 'data-i18n-' + attr;
-      for (const node of doc.querySelectorAll('[' + marker + ']')) {
-        node.setAttribute(attr, msg(node.getAttribute(marker)));
+    for (const [attr, nodes] of bindings.attrs) {
+      for (const node of nodes) {
+        node.setAttribute(attr, msg(node.getAttribute('data-i18n-' + attr)));
       }
     }
   }
