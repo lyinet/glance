@@ -475,6 +475,8 @@ struct DueCount {
 // Over-budget books use ordinary saves until an edit invalidates this decision.
 const REVIEW_CACHE_MAX_WORDS: usize = 32_768;
 const REVIEW_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+// At most 256 blocks per book. A changed length shifts only its own block.
+const REVIEW_BLOCK_ROWS: usize = 128;
 
 #[derive(Default)]
 enum ReviewCache {
@@ -485,16 +487,13 @@ enum ReviewCache {
 }
 
 struct ReviewRows {
-    // The compact envelope prefix and comma-separated entries, in the original
-    // map order. The closing bracket and live stats are appended only to save.
-    json: Vec<u8>,
-    rows: Vec<ReviewRow>,
+    // Concatenation preserves the exact prefix, commas and original map order.
+    // Each span is relative to its block, excluding the preceding comma.
+    blocks: Vec<Vec<u8>>,
+    positions: HashMap<String, usize>,
+    spans: Vec<std::ops::Range<usize>>,
+    scratch: Vec<u8>,
     bytes: usize,
-}
-
-struct ReviewRow {
-    key: String,
-    span: std::ops::Range<usize>,
 }
 
 impl ReviewRows {
@@ -506,13 +505,21 @@ impl ReviewRows {
         if entries.len() > REVIEW_CACHE_MAX_WORDS {
             return Ok(ReviewCache::Oversized);
         }
-        // Allow a typical definition and sighting without allocating per entry.
-        let mut json = Vec::with_capacity((entries.len() * 640).min(budget));
+        let mut positions = HashMap::with_capacity(entries.len());
+        let mut spans = Vec::with_capacity(entries.len());
+        let mut blocks = Vec::with_capacity(entries.len().div_ceil(REVIEW_BLOCK_ROWS));
+        let block = |remaining: usize| {
+            Vec::with_capacity((remaining.min(REVIEW_BLOCK_ROWS) * 640).min(budget))
+        };
+        let mut json = block(entries.len());
         json.extend_from_slice(prefix);
-        let mut rows = Vec::with_capacity(entries.len());
         let mut bytes = 0;
-        for (k, e) in entries {
-            if !rows.is_empty() {
+        for (i, (k, e)) in entries.iter().enumerate() {
+            if i != 0 {
+                if i % REVIEW_BLOCK_ROWS == 0 {
+                    blocks.push(json);
+                    json = block(entries.len() - i);
+                }
                 json.push(b',');
             }
             let start = json.len();
@@ -522,12 +529,31 @@ impl ReviewRows {
             if bytes > budget {
                 return Ok(ReviewCache::Oversized);
             }
-            rows.push(ReviewRow {
-                key: k.clone(),
-                span,
-            });
+            positions.insert(k.clone(), i);
+            spans.push(span);
         }
-        Ok(ReviewCache::Ready(Self { json, rows, bytes }))
+        blocks.push(json);
+        let mut rows = Self {
+            blocks,
+            positions,
+            spans,
+            scratch: Vec::new(),
+            bytes,
+        };
+        rows.trim_spare(budget);
+        Ok(ReviewCache::Ready(rows))
+    }
+
+    // Keep room for ordinary schedule growth without retaining more than the
+    // book's remaining budget. No reallocation for blocks already below the cap.
+    fn trim_spare(&mut self, budget: usize) {
+        let remaining = budget - self.bytes;
+        self.scratch.clear();
+        self.scratch.shrink_to(remaining.min(4096));
+        let spare = remaining.saturating_sub(self.scratch.capacity()) / self.blocks.len();
+        for json in &mut self.blocks {
+            json.shrink_to(json.len().saturating_add(spare));
+        }
     }
 
     fn refresh(
@@ -536,25 +562,32 @@ impl ReviewRows {
         entries: &HashMap<String, Entry>,
         budget: usize,
     ) -> serde_json::Result<bool> {
-        let mut rows = self.rows.iter_mut();
-        let (Some(row), Some(entry)) = (rows.find(|row| row.key == k), entries.get(k)) else {
+        let (Some(&i), Some(entry)) = (self.positions.get(k), entries.get(k)) else {
             return Ok(false);
         };
-        let encoded = serde_json::to_vec(entry)?;
-        let (old, new) = (row.span.len(), encoded.len());
+        self.scratch.clear();
+        serde_json::to_writer(&mut self.scratch, entry)?;
+        let span = self.spans[i].clone();
+        let (old, new) = (span.len(), self.scratch.len());
         let bytes = self.bytes - old + new;
         if bytes > budget {
             return Ok(false);
         }
-        self.json.splice(row.span.clone(), encoded);
-        self.bytes = bytes;
-        if new != old {
-            row.span.end = row.span.start + new;
-            for next in rows {
-                next.span.start = next.span.start - old + new;
-                next.span.end = next.span.end - old + new;
+        let block = i / REVIEW_BLOCK_ROWS;
+        let json = &mut self.blocks[block];
+        if new == old {
+            json[span].copy_from_slice(&self.scratch);
+        } else {
+            json.splice(span, self.scratch.iter().copied());
+            self.bytes = bytes;
+            self.spans[i].end = self.spans[i].start + new;
+            let end = ((block + 1) * REVIEW_BLOCK_ROWS).min(self.spans.len());
+            for next in &mut self.spans[i + 1..end] {
+                next.start = next.start - old + new;
+                next.end = next.end - old + new;
             }
         }
+        self.trim_spare(budget);
         Ok(true)
     }
 }
@@ -1172,7 +1205,8 @@ impl Lexicon {
         if only_due && (e.archived || e.mastered() || e.due > t) {
             return Err(GradeError::Stale);
         }
-        let previous = e.clone();
+        // Only these fields change. Retain the definition, tags and sightings in place.
+        let previous = (e.reviews, e.ease, e.interval_days, e.due, e.stage, e.lapses);
         let counts = self.daily_counts.clone();
         let best = self.best_streak;
         let (ease, iv) = next_schedule(e, grade);
@@ -1186,7 +1220,9 @@ impl Lexicon {
         }
         self.record_review_at(t);
         if self.save_review(Some(&k)).is_err() {
-            self.entries.insert(k, previous);
+            if let Some(e) = self.entries.get_mut(&k) {
+                (e.reviews, e.ease, e.interval_days, e.due, e.stage, e.lapses) = previous;
+            }
             self.daily_counts = counts;
             self.best_streak = best;
             return Err(GradeError::Save);
@@ -1216,7 +1252,7 @@ impl Lexicon {
         };
         let (prefix, suffix) = empty.as_bytes().split_at(pos + EMPTY_ENTRIES.len() - 1);
         if let ReviewCache::Ready(rows) = cache {
-            if !rows.json.starts_with(prefix) {
+            if !rows.blocks[0].starts_with(prefix) {
                 *cache = ReviewCache::Cold;
                 return Ok(false);
             }
@@ -1232,13 +1268,10 @@ impl Lexicon {
         let ReviewCache::Ready(rows) = cache else {
             return Ok(false);
         };
-        let end = rows.json.len();
-        rows.json.extend_from_slice(suffix);
-        crate::storage::atomic_write(&self.path, &rows.json, true)?;
-        rows.json.truncate(end);
-        // Vec growth can double capacity. Bound retained spare space as well.
-        rows.json
-            .shrink_to(end + (REVIEW_CACHE_MAX_BYTES - rows.bytes));
+        let mut parts = Vec::with_capacity(rows.blocks.len() + 1);
+        parts.extend(rows.blocks.iter().map(|block| std::io::IoSlice::new(block)));
+        parts.push(std::io::IoSlice::new(suffix));
+        crate::storage::atomic_write_slices(&self.path, &mut parts, true)?;
         Ok(true)
     }
 
@@ -2035,14 +2068,83 @@ mod tests {
                 let mut expected =
                     serde_json::to_vec(&entries.values().collect::<Vec<_>>()).unwrap();
                 assert_eq!(expected.pop(), Some(b']'));
-                assert!(cache.json == expected);
-                for row in &cache.rows {
+                assert!(cache.blocks.concat() == expected);
+                for (key, &i) in &cache.positions {
                     assert_eq!(
-                        cache.json[row.span.clone()],
-                        serde_json::to_vec(&entries[&row.key]).unwrap()
+                        cache.blocks[i / REVIEW_BLOCK_ROWS][cache.spans[i].clone()],
+                        serde_json::to_vec(&entries[key]).unwrap()
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cached_grades_preserve_exact_bytes_across_block_boundaries() {
+        let (mut book, path) = persisted_lex("review-blocks");
+        let n = REVIEW_BLOCK_ROWS;
+        for i in 0..=2 * n {
+            let word = format!("term{i}");
+            book.entries.insert(
+                word.clone(),
+                Entry {
+                    word,
+                    note: "詞\n\"entries\":[] 🐈".into(),
+                    ..Entry::default()
+                },
+            );
+        }
+        let order: Vec<_> = book.entries.keys().cloned().collect();
+        book.grade_due(&order[1], ReviewGrade::Easy).unwrap();
+        assert_full_save(&book);
+        for i in [n - 1, n, 2 * n, 0, 2 * n - 1, n + 1] {
+            let ReviewCache::Ready(cache) = &book.review_cache else {
+                panic!("expected cached blocks");
+            };
+            assert_eq!(cache.blocks.len(), 3);
+            let before = cache.blocks.clone();
+            book.grade_due(&order[i], ReviewGrade::Again).unwrap();
+            assert_full_save(&book);
+            let ReviewCache::Ready(cache) = &book.review_cache else {
+                panic!("cache dropped after rating");
+            };
+            for (j, (a, b)) in before.iter().zip(&cache.blocks).enumerate() {
+                assert_eq!(a != b, j == i / n);
+            }
+        }
+        book.set_goal(82).unwrap();
+        assert_full_save(&book);
+        let reopened = Lexicon::load_at(path.clone());
+        assert_eq!(reopened.entries.len(), order.len());
+        assert_eq!(reopened.entries[&order[2 * n]].lapses, 1);
+        assert_eq!(reopened.daily_goal, 82);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn block_growth_and_large_scratch_respect_the_shared_budget() {
+        let mut entries: HashMap<_, _> = (0..=REVIEW_BLOCK_ROWS)
+            .map(|i| (format!("w{i}"), Entry::default()))
+            .collect();
+        let initial = entries
+            .iter()
+            .map(|(k, v)| k.len() + serde_json::to_vec(v).unwrap().len())
+            .sum::<usize>();
+        let budget = initial + 8192;
+        let ReviewCache::Ready(mut cache) = ReviewRows::build(&entries, b"[", budget).unwrap()
+        else {
+            panic!("expected two blocks");
+        };
+        let keys: Vec<_> = entries.keys().cloned().collect();
+        for (i, len) in [(0, 8192), (0, 3), (REVIEW_BLOCK_ROWS, 8189), (0, 0)] {
+            let k = &keys[i];
+            entries.get_mut(k).unwrap().note = "x".repeat(len);
+            assert!(cache.refresh(k, &entries, budget).unwrap());
+            let spare: usize = cache.blocks.iter().map(|b| b.capacity() - b.len()).sum();
+            assert!(cache.bytes + spare + cache.scratch.capacity() <= budget);
+            let mut expected = serde_json::to_vec(&entries.values().collect::<Vec<_>>()).unwrap();
+            expected.pop();
+            assert!(cache.blocks.concat() == expected);
         }
     }
 
@@ -2058,13 +2160,13 @@ mod tests {
         else {
             panic!("exact fit should be cached");
         };
-        let before = cache.json.clone();
+        let before = cache.blocks.clone();
         assert!(cache.refresh("字", &entries, budget).unwrap());
         entries.get_mut("字").unwrap().note.push('\n');
         assert!(!cache.refresh("字", &entries, budget).unwrap());
         assert!(!cache.refresh("missing", &entries, budget).unwrap());
         assert_eq!(cache.bytes, budget);
-        assert_eq!(cache.json, before);
+        assert_eq!(cache.blocks, before);
     }
 
     #[test]
@@ -2089,7 +2191,7 @@ mod tests {
         let ReviewCache::Ready(rows) = &mut book.review_cache else {
             panic!("expected the rating to warm the cache");
         };
-        rows.json[0] = b'!';
+        rows.blocks[0][0] = b'!';
         book.set_goal(10).unwrap();
         assert!(matches!(book.review_cache, ReviewCache::Cold));
         assert_full_save(&book);

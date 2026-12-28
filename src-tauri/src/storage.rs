@@ -14,7 +14,17 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// 原子写入整个文件：临时文件 → fsync → rename 覆盖。
 /// `mode_0600` 为 true 时（Unix）权限收敛为仅当前用户可读写，否则 0644。
 pub fn atomic_write(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()> {
-    let tmp = write_synced_temp(path, bytes, mode_0600)?;
+    atomic_write_slices(path, &mut [io::IoSlice::new(bytes)], mode_0600)
+}
+
+/// Publish all parts as one file, with the same sync and rename as a flat buffer.
+/// Partial writes can advance the supplied descriptors, never their backing data.
+pub(crate) fn atomic_write_slices(
+    path: &Path,
+    parts: &mut [io::IoSlice<'_>],
+    mode_0600: bool,
+) -> io::Result<()> {
+    let tmp = write_synced_temp(path, parts, mode_0600)?;
     let result = fs::rename(&tmp, path);
     if result.is_err() {
         let _ = fs::remove_file(tmp);
@@ -24,7 +34,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<()
 
 /// 导出时保留已有文件。只写一次临时文件，重名时依次尝试 name-2.ext、name-3.ext。
 pub fn atomic_write_unique(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<PathBuf> {
-    let tmp = write_synced_temp(path, bytes, mode_0600)?;
+    let tmp = write_synced_temp(path, &mut [io::IoSlice::new(bytes)], mode_0600)?;
     let mut candidate = path.to_owned();
     let mut number = 1_u64;
     let result = loop {
@@ -48,8 +58,33 @@ pub fn atomic_write_unique(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Re
     result
 }
 
-fn write_synced_temp(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<PathBuf> {
-    use std::io::Write;
+fn write_all_slices(
+    writer: &mut impl io::Write,
+    mut parts: &mut [io::IoSlice<'_>],
+) -> io::Result<()> {
+    while let Some(first) = parts.first() {
+        if parts.len() == 1 {
+            return writer.write_all(first);
+        }
+        if first.is_empty() {
+            parts = &mut parts[1..];
+            continue;
+        }
+        match writer.write_vectored(parts) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => io::IoSlice::advance_slices(&mut parts, n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn write_synced_temp(
+    path: &Path,
+    parts: &mut [io::IoSlice<'_>],
+    mode_0600: bool,
+) -> io::Result<PathBuf> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         let fresh = !dir.exists();
         fs::create_dir_all(dir)?;
@@ -91,7 +126,7 @@ fn write_synced_temp(path: &Path, bytes: &[u8], mode_0600: bool) -> io::Result<P
         }
     };
     let result = (|| {
-        file.write_all(bytes)?;
+        write_all_slices(&mut file, parts)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -273,6 +308,69 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn sliced_writes_resume_across_boundaries_and_report_failures() {
+        use io::{ErrorKind, IoSlice, Write};
+
+        #[derive(Default)]
+        struct ShortWriter {
+            bytes: Vec<u8>,
+            calls: usize,
+            fail: Option<ErrorKind>,
+        }
+        impl Write for ShortWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.bytes.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn write_vectored(&mut self, parts: &[IoSlice<'_>]) -> io::Result<usize> {
+                self.calls += 1;
+                match (self.calls, self.fail) {
+                    (1, _) => Err(ErrorKind::Interrupted.into()),
+                    (3, Some(ErrorKind::WriteZero)) => Ok(0),
+                    (3, Some(e)) => Err(e.into()),
+                    _ => {
+                        let data: Vec<_> = parts
+                            .iter()
+                            .flat_map(|p| p.iter().copied())
+                            .take(3)
+                            .collect();
+                        self.write(&data)
+                    }
+                }
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for fail in [
+            None,
+            Some(ErrorKind::WriteZero),
+            Some(ErrorKind::PermissionDenied),
+        ] {
+            let mut writer = ShortWriter {
+                fail,
+                ..Default::default()
+            };
+            let mut parts = [
+                IoSlice::new(b""),
+                IoSlice::new(b"ab"),
+                IoSlice::new(b""),
+                IoSlice::new(b"cdef"),
+                IoSlice::new(b"ghij"),
+            ];
+            let result = write_all_slices(&mut writer, &mut parts);
+            if let Some(kind) = fail {
+                assert_eq!(result.unwrap_err().kind(), kind);
+                assert_eq!(writer.bytes, b"abc");
+            } else {
+                result.unwrap();
+                assert_eq!(writer.bytes, b"abcdefghij");
+            }
+        }
     }
 
     #[test]

@@ -26,11 +26,27 @@ mod storage {
         }
     }
 
-    pub fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+    fn timed_write(write: impl FnOnce() -> std::io::Result<()>) -> std::io::Result<()> {
         let start = Instant::now();
-        let result = crate::disk::atomic_write(path, bytes, private);
-        WRITE.set(Some((start, Instant::now())));
+        let result = write();
+        let previous = WRITE.replace(Some((start, Instant::now())));
+        assert!(
+            cfg!(test) || previous.is_none(),
+            "more than one atomic save"
+        );
         result
+    }
+
+    pub fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+        timed_write(|| crate::disk::atomic_write(path, bytes, private))
+    }
+
+    pub fn atomic_write_slices(
+        path: &Path,
+        parts: &mut [std::io::IoSlice<'_>],
+        private: bool,
+    ) -> std::io::Result<()> {
+        timed_write(|| crate::disk::atomic_write_slices(path, parts, private))
     }
 }
 mod textproc;
@@ -188,6 +204,75 @@ fn saved(path: &Path) -> Value {
     doc
 }
 
+// Avoid allocating and freeing a tree of strings for every word immediately
+// before the next sample. Verify the whole envelope and the multiset of rows.
+// Older revisions may serialize equivalent objects in a different field order.
+#[cfg(feature = "grade")]
+fn same_save(paths: &[PathBuf; 2]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Document<'a> {
+        #[serde(borrow)]
+        entries: Vec<&'a serde_json::value::RawValue>,
+        #[serde(flatten)]
+        rest: serde_json::Map<String, Value>,
+    }
+    let data = paths.each_ref().map(|p| std::fs::read(p).unwrap());
+    let [a, b] = data.each_ref().map(|bytes| {
+        let mut doc: Document<'_> = serde_json::from_slice(bytes).unwrap();
+        doc.entries.sort_unstable_by_key(|row| row.get());
+        doc
+    });
+    a.rest == b.rest
+        && (a
+            .entries
+            .iter()
+            .map(|r| r.get())
+            .eq(b.entries.iter().map(|r| r.get()))
+            || saved(&paths[0]) == saved(&paths[1]))
+}
+
+#[cfg(all(feature = "grade", test))]
+#[test]
+fn saved_comparison_checks_rows_and_stats_independently_of_order() {
+    let dir = std::env::temp_dir().join(format!("review-compare-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let paths = [dir.join("a.json"), dir.join("b.json")];
+    std::fs::write(
+        &paths[0],
+        br#"{"entries":[{"word":"a","due":1},{"word":"b"}],"daily_goal":5}"#,
+    )
+    .unwrap();
+    for (candidate, expected) in [
+        (
+            r#"{"entries":[{"word":"b"},{"word":"a","due":1}],"daily_goal":5}"#,
+            true,
+        ),
+        (
+            r#"{"entries":[{"word":"b"},{"due":1,"word":"a"}],"daily_goal":5}"#,
+            true,
+        ),
+        (
+            r#"{"entries":[{"word":"a","due":1},{"word":"b"}],"daily_goal":6}"#,
+            false,
+        ),
+        (
+            r#"{"entries":[{"word":"a","due":2},{"word":"b"}],"daily_goal":5}"#,
+            false,
+        ),
+        (
+            r#"{"entries":[{"word":"a","due":1},{"word":"a","due":1}],"daily_goal":5}"#,
+            false,
+        ),
+    ] {
+        std::fs::write(&paths[1], candidate).unwrap();
+        assert_eq!(same_save(&paths), expected);
+    }
+    for p in paths {
+        std::fs::remove_file(p).unwrap();
+    }
+    std::fs::remove_dir(dir).unwrap();
+}
+
 fn rating(dir: &Path) {
     let Books {
         mut a,
@@ -235,7 +320,7 @@ fn grades(dir: &Path, size: usize, cold: bool) {
     let (warm, samples) = if cold { (1, 21) } else { (3, 21) };
     let cards = a.due(warm + samples);
     let mut builds = [(); 2].map(|_| Vec::with_capacity(samples));
-    let mut phases = [(); 3].map(|_| [(); 2].map(|_| Vec::with_capacity(samples)));
+    let mut phases = [(); 4].map(|_| [(); 2].map(|_| Vec::with_capacity(samples)));
     let mut batch_ms = [0.0; 2];
     let kind = if cold { "first" } else { "next" };
     for (i, card) in cards.iter().enumerate() {
@@ -272,7 +357,7 @@ fn grades(dir: &Path, size: usize, cold: bool) {
                 if let Some(duration) = build {
                     builds[side].push(duration.as_secs_f64() * 1e6);
                 }
-                for (p, d) in [write - start, done - write, end - start]
+                for (p, d) in [write - start, done - write, end - done, end - start]
                     .into_iter()
                     .enumerate()
                 {
@@ -282,10 +367,7 @@ fn grades(dir: &Path, size: usize, cold: bool) {
             result
         });
         assert!(x == y, "grade stats mismatch");
-        assert!(
-            saved(&paths[0]) == saved(&paths[1]),
-            "saved schedule mismatch"
-        );
+        assert!(same_save(&paths), "saved schedule mismatch");
     }
     assert_eq!(cards.len(), warm + samples);
     // Older revisions have no row cache. Only compare builds when both sides have one.
@@ -293,7 +375,10 @@ fn grades(dir: &Path, size: usize, cold: bool) {
         assert!(builds.iter().all(|b| b.len() == samples));
         report(&format!("{size:5} first build"), builds);
     }
-    for (phase, times) in ["prepare", "atomic", "total"].into_iter().zip(phases) {
+    for (phase, times) in ["prepare", "atomic", "after", "total"]
+        .into_iter()
+        .zip(phases)
+    {
         report(&format!("{size:5} {kind} {phase}"), times);
     }
     if !cold {
@@ -311,7 +396,7 @@ fn main() {
     let dir = PathBuf::from(std::env::args_os().nth(1).unwrap());
     println!("First / 首次 1+21 · Next / 连续 / 連續 3+21 · A/B ↔ B/A");
     println!("Build ⊂ Prepare / 写前含建缓存 / 寫入前含建立快取");
-    println!("Prepare / 写前 / 寫前 · Atomic / 原子写入 / 原子寫入 · Total / 总计 / 總計");
+    println!("Prepare / 写前 / 寫前 · Atomic / 原子写入 / 原子寫入 · After / 写后 / 寫後 · Total / 总计 / 總計");
     for size in [1000, 5000] {
         grades(&dir, size, true);
         grades(&dir, size, false);
