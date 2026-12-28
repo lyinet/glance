@@ -802,7 +802,6 @@ $('#btn-capture').onclick = () => invoke('capture_now');
 $('#btn-close').onclick = hideWindow;
 $('#btn-lens').onclick = () => invoke('lens_toggle');
 $('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('main'));
-el.pin.onclick = togglePin;
 $('#btn-settings').onclick = () => (el.settings.hidden ? openSettings() : showView('main'));
 el.retry.onclick = retryRequest;
 el.editSource.onclick = () => toggleEdit(true);
@@ -818,17 +817,16 @@ el.retr.onclick = () => { toggleEdit(false); retranslate(); };
 el.edit.onclick = () => toggleEdit();
 el.mode.onclick = () => retranslate(mode === 'dict' ? 'translate' : 'dict');
 
-function setPin(value) {
+const setPin = (value) => {
   if (typeof value !== 'boolean') throw new TypeError('pinFailed');
   // The initial HTML already represents an unpinned window.
   const changed = !!pinned !== value;
   pinned = value;
   if (!changed) return;
-  el.pin.setAttribute('aria-pressed', String(pinned));
-  el.pin.title = pinned ? msg('unpinTip') : msg('pinTip');
-}
-async function togglePin() {
-  if (el.pin.disabled) return;
+  el.pin.setAttribute('aria-pressed', value ? 'true' : 'false');
+  el.pin.title = msg(value ? 'unpinTip' : 'pinTip');
+};
+const changePin = async () => {
   el.pin.disabled = true;
   try {
     if (pinned === null) setPin(await invoke('is_pinned'));
@@ -841,7 +839,12 @@ async function togglePin() {
   } finally {
     el.pin.disabled = false;
   }
-}
+};
+// Ignore overlapping requests before allocating another async operation.
+const togglePin = () => {
+  if (!el.pin.disabled) return changePin();
+};
+el.pin.onclick = togglePin;
 
 // ---------- 快捷键 ----------
 // 焦点在 input/textarea/select 里时，除 Esc 与 ⌘↩ 外快捷键全部让位（不抢输入语义）；
@@ -862,10 +865,12 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (shouldSuppressShortcut(active?.tagName, e.key, meta)) return;
+  // With no focused control, activeElement normally falls back to the body.
+  const activeTag = active?.tagName;
+  if (activeTag && activeTag !== 'BODY' && shouldSuppressShortcut(activeTag, e.key, meta)) return;
   // 回响视图内的单键操作：空格揭晓 / ←→ 翻遇见记录 / 1-4 评分
   if (curView === 'review' && !meta && !e.shiftKey) {
-    if (e.key === ' ' && rvCur && !rvRevealed && active?.tagName !== 'BUTTON') {
+    if (e.key === ' ' && rvCur && !rvRevealed && activeTag !== 'BUTTON') {
       e.preventDefault();
       if (!e.repeat) reveal();
       return;

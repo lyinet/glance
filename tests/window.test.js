@@ -120,7 +120,8 @@ test('pin waits for native confirmation and ignores overlapping clicks and key r
   assert.equal(shortcut(page), true);
   assert.equal(button.disabled, true);
   checkPin(button, false);
-  await button.click();
+  // The harness forwards the handler's return value, even on a disabled button.
+  assert.equal(button.click(), undefined);
   shortcut(page);
   assert.deepEqual(requests, [true]);
   finish();
@@ -134,6 +135,74 @@ test('pin waits for native confirmation and ignores overlapping clicks and key r
   finish();
   await flush();
   checkPin(button, false);
+});
+
+test('only a plain Command or Control P outside editable controls can toggle the pin', async () => {
+  const changes = [];
+  const page = await start('index', {}, { set_pinned: ({ pinned }) => changes.push(pinned) });
+  const button = page.id('btn-pin');
+  assert.equal(page.keydown('p'), false);
+  for (const flags of [
+    { altKey: true }, { shiftKey: true }, { ctrlKey: true },
+    { isComposing: true }, { keyCode: 229 },
+  ]) {
+    assert.equal(page.keydown('p', { metaKey: true, ...flags }), false);
+  }
+  page.keydown('p', { metaKey: true, defaultPrevented: true });
+  for (const tag of ['input', 'textarea', 'select']) {
+    page.document.createElement(tag).focus();
+    assert.equal(page.keydown('p', { ctrlKey: true }), false);
+    assert.equal(page.keydown('P', { metaKey: true }), false);
+  }
+  button.focus();
+  assert.equal(page.keydown('P', { ctrlKey: true, repeat: true }), true);
+  assert.deepEqual(changes, []);
+  assert.equal(page.keydown('P', { ctrlKey: true }), true);
+  await flush();
+  checkPin(button, true);
+  page.document.createElement('body').focus();
+  assert.equal(page.keydown('p', { metaKey: true }), true);
+  await flush();
+  checkPin(button, false);
+  assert.deepEqual(changes, [true, false]);
+});
+
+test('a pending pin follows language changes and stays retryable after rejection', async () => {
+  const writes = [];
+  let finish, fail;
+  const page = await start('index', {}, {
+    set_pinned: ({ pinned }) => new Promise((resolve, reject) => {
+      writes.push(pinned);
+      finish = resolve;
+      fail = reject;
+    }),
+  });
+  const pin = page.id('btn-pin');
+  const status = page.id('status');
+  const click = pin.click();
+  page.window.applyLanguage('zh-CN');
+  checkPin(pin, false, 1);
+  for (let i = 0; i < 8; i++) assert.equal(shortcut(page, i % 2 === 0), true);
+  assert.deepEqual(writes, [true]);
+  finish();
+  await click;
+  checkPin(pin, true, 1);
+  assert.equal(shortcut(page), true);
+  page.window.applyLanguage('zh-TW');
+  checkPin(pin, true, 2);
+  fail(Error('unavailable'));
+  await flush();
+  checkPin(pin, true, 2);
+  assert.equal(pin.disabled, false);
+  assert.equal(status.textContent, messages.pinFailed[2]);
+  const retry = pin.click();
+  page.window.applyLanguage('en');
+  checkPin(pin, true);
+  finish();
+  await retry;
+  checkPin(pin, false);
+  assert.equal(status.textContent, '');
+  assert.deepEqual(writes, [true, false, false]);
 });
 
 test('failed read or native change is retryable without a false pin indication', async () => {

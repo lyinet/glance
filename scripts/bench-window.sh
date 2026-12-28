@@ -2,15 +2,16 @@
 # Offline blur decision, pin controls or main-window focus refresh. Synthetic data only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# > 1 )) || [[ $# == 1 && $1 != --focus && $1 != --pin ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-window.sh [--focus | --pin]' >&2
+if (( $# > 2 )) || [[ $# == 1 && $1 != --focus && $1 != --pin ]] ||
+    [[ $# == 2 && ( $1 != --pin || -z $2 || $2 == -* ) ]]; then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-window.sh [--focus | --pin [REV]]' >&2
   exit 2
 fi
 if [[ ${1:-} == --pin ]]; then
   export GIT_NO_LAZY_FETCH=1
-  base=e8bf28028d4b
-  printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(node -v)" "$(uname -sm)"
-  git show "$base:ui/main.js" | node --single-threaded scripts/bench-pin.js
+  base=$(git rev-parse --verify --end-of-options "${2-1e5dd7466d45}^{commit}")
+  printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "${base:0:12}" "$(node -v)" "$(uname -sm)"
+  git cat-file blob "$base:ui/main.js" | node --single-threaded scripts/bench-pin.js
   exit
 fi
 mkdir -p src-tauri/target

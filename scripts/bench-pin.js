@@ -6,38 +6,83 @@ const { start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
 const baseline = readFileSync(0, 'utf8');
-const warmup = 10, pairs = 101, batch = 16;
+const warmup = 32, pairs = 101, batch = 16;
 
 async function runner(before) {
   let pinned = false, reads = 0, writes = 0;
+  let hold = false, release;
   const page = await start('index', {}, {
     is_pinned() { reads++; return pinned; },
     hotkey_status() { reads++; return []; },
     window_startup_status() { reads++; return { pinned, hotkey_errors: [] }; },
-    set_pinned(args) { writes++; pinned = args.pinned; },
+    set_pinned(args) {
+      writes++;
+      if (hold) return new Promise(resolve => {
+        release = () => { pinned = args.pinned; resolve(); };
+      });
+      pinned = args.pinned;
+    },
   }, undefined, before ? baseline : undefined);
   const button = page.id('btn-pin');
-  const expectedReads = before ? 2 : 1;
+  const otherButton = page.id('btn-close');
+  page.document.body.tagName = 'BODY';
+  const legacy = before && !page.window.initWindowStatus;
+  const expectedReads = legacy ? 2 : 1;
   assert.equal(reads, expectedReads);
   assert.equal(writes, 0);
 
-  // The baseline's two calls were inline. Replay that exact block, without config,
-  // permission or lexicon work, and restore the HTML defaults outside the timer.
-  const first = baseline.indexOf('updatePin(false);');
-  const end = baseline.indexOf("invoke('get_config').then", first);
-  assert.ok(first >= 0 && end > first);
-  const startup = before
-    ? vm.runInContext('() => {\n' + baseline.slice(first, end) + '\n}', page.window)
-    : page.window.initWindowStatus;
+  let startup = page.window.initWindowStatus;
+  if (legacy) {
+    // Before the combined command both calls were inline, just before get_config.
+    const first = baseline.indexOf('updatePin(false);');
+    const end = baseline.indexOf("invoke('get_config').then", first);
+    assert.ok(first >= 0 && end > first);
+    startup = vm.runInContext('() => {\n' + baseline.slice(first, end) + '\n}', page.window);
+  }
   const reset = vm.runInContext('() => { pinned = null; }', page.window);
   const actions = {
     startup, reload: startup,
     click: () => button.click(),
     shortcut: () => page.keydown('p', { metaKey: true }),
   };
-  return async function sample(name) {
+  function checkPin(expected) {
+    assert.equal(pinned, expected);
+    assert.equal(button['aria-pressed'], String(expected));
+    assert.equal(button.title, messages[expected ? 'unpinTip' : 'pinTip'][0]);
+    if (legacy) assert.equal(button.classList.contains('on'), expected);
+  }
+  async function sampleBlocked(repeat) {
+    // Time only key dispatch. Keep the pending click and its confirmation outside.
+    const initial = pinned;
+    reads = writes = 0;
+    hold = !repeat;
+    const pending = hold ? button.click() : null;
+    const flags = { metaKey: true, repeat };
+    let handled = 0;
+    const t = process.hrtime.bigint();
+    for (let i = 0; i < batch; i++) handled += page.keydown('p', flags);
+    const elapsed = Number(process.hrtime.bigint() - t);
+    assert.equal(handled, batch);
+    assert.equal(reads, 0);
+    assert.equal(writes, hold ? 1 : 0);
+    assert.equal(button.disabled, hold);
+    checkPin(initial);
+    if (hold) {
+      hold = false;
+      release();
+      release = undefined;
+      await pending;
+      assert.equal(writes, 1);
+      assert.equal(button.disabled, false);
+      checkPin(!initial);
+    }
+    return elapsed / batch / 1000;
+  }
+  async function sample(name) {
+    page.document.activeElement = name === 'focused' ? otherButton : page.document.body;
+    if (name === 'repeat' || name === 'busy') return sampleBlocked(name === 'repeat');
     const init = name === 'startup' || name === 'reload';
-    const action = actions[name];
+    const action = name === 'focused' ? actions.shortcut : actions[name];
     let total = 0;
     for (let i = 0; i < batch; i++) {
       if (init) {
@@ -50,20 +95,19 @@ async function runner(before) {
       reads = writes = 0;
       const expected = init ? pinned : !pinned;
       const t = process.hrtime.bigint();
-      action();
+      const result = action();
       // Drain the same mock IPC and cross-context promise jobs on both sides.
       for (let step = 0; step < 4; step++) await Promise.resolve();
       total += Number(process.hrtime.bigint() - t);
       assert.equal(reads, init ? expectedReads : 0);
       assert.equal(writes, init ? 0 : 1);
-      assert.equal(pinned, expected);
+      if (action === actions.shortcut) assert.equal(result, true);
       assert.equal(button.disabled, false);
-      assert.equal(button['aria-pressed'], String(expected));
-      assert.equal(button.title, messages[expected ? 'unpinTip' : 'pinTip'][0]);
-      if (before) assert.equal(button.classList.contains('on'), expected);
+      checkPin(expected);
     }
     return total / batch / 1000;
-  };
+  }
+  return { sample, expectedReads };
 }
 
 function stats(samples) {
@@ -79,16 +123,19 @@ async function main() {
     ['reload', 'Pinned reload / 置顶重载 / 置頂重載'],
     ['click', 'Click / 点击 / 點選'],
     ['shortcut', '⌘P'],
+    ['focused', '⌘P button focused / 按钮焦点 / 按鈕焦點'],
+    ['repeat', '⌘P repeat / 长按 / 長按'],
+    ['busy', '⌘P pending / 等待确认 / 等待確認'],
   ]) {
     const times = [[], []];
     for (let i = 0; i < warmup + pairs; i++) {
       for (const index of i % 2 ? [1, 0] : [0, 1]) {
-        const time = await versions[index](name);
+        const time = await versions[index].sample(name);
         if (i >= warmup) times[index].push(time);
       }
     }
     console.log('%s  %s → %s', label, stats(times[0]), stats(times[1]));
   }
-  console.log('Status reads / 状态读取 / 狀態讀取  2 → 1');
+  console.log('Status reads / 状态读取 / 狀態讀取  %d → %d', versions[0].expectedReads, versions[1].expectedReads);
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });
