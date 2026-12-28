@@ -156,8 +156,7 @@ test('a rejected command ends the busy state and a later retry can finish before
   assert.equal(retry.hidden, false);
   const pending = retry.click();
   event('retranslating', 3);
-  event('delta', 3, { text: 'saved' });
-  event('done', 3, { cached: true, fromHistory: true });
+  event('done', 3, { localText: 'saved', cached: true, fromHistory: true });
   resolve(3);
   await pending;
   assert.equal(id('translation').textContent, 'saved');

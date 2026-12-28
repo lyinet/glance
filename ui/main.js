@@ -477,21 +477,29 @@ listen('glance', ({ payload: e }) => {
         requestAnimationFrame(flushFrame);
       }
       break;
-    case 'done':
+    case 'done': {
       if (e.id !== current || !el.err.hidden || completedResult) return;
-      flush();
+      // A local hit is complete in one event. Only streams need the queued tail.
+      if (e.localText != null) {
+        pending = '';
+        el.tr.textContent = e.localText;
+      } else {
+        flush();
+      }
       el.tr.setAttribute('aria-busy', 'false');
       el.skeleton.hidden = true;
       el.tr.classList.remove('streaming');
-      if (e.cached) el.tr.classList.add('fade');
-      setResultActions(el.tr.textContent, e.targetLang);
+      const { cached, fromDictionary, fromHistory, ms } = e;
+      if (cached) el.tr.classList.add('fade');
+      setResultActions(e.localText ?? el.tr.textContent, e.targetLang);
       el.explain.disabled = mode === 'explain' || !sourceText.trim();
-      setStatus(() => joinStatus(ocrLabel(), e.fromDictionary ? msg('offlineDictionary')
-        : e.fromHistory ? msg('fromHistory')
-        : e.cached ? msg('cached') : modeLabel(mode) + ' ' + e.ms + ' ms'), e.fromDictionary);
+      setStatus(() => joinStatus(ocrLabel(), fromDictionary ? msg('offlineDictionary')
+        : fromHistory ? msg('fromHistory')
+        : cached ? msg('cached') : modeLabel(mode) + ' ' + ms + ' ms'), fromDictionary);
       break;
+    }
     case 'error':
-      showView('main');
+      if (curView !== 'main') showView('main');
       if (e.id !== current || el.result.hidden) {
         beginInput(e.id);
         setSource('', '');

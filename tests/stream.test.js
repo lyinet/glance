@@ -1,6 +1,60 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { start } = require('./ui-harness.js');
+const { locales } = require('../ui/lib/i18n.js');
+const messages = require('../ui/lib/messages.js');
+
+test('a local completion publishes the exact text, source and actions in one event in each locale', async () => {
+  for (const [column, ui_lang] of locales.entries()) {
+    const { id, emit, renderFrame } = await start('index', { ui_lang });
+    const tr = id('translation');
+    const text = '  東京\n' + '語'.repeat(4097) + ' 🌿 ';
+    let request = 0;
+    for (const [label, flags] of [
+      ['cached', { cached: true }],
+      ['fromHistory', { cached: true, fromHistory: true }],
+      ['offlineDictionary', { cached: false, fromDictionary: true }],
+    ]) {
+      const send = (kind, fields) => emit('glance', { kind, id: request, ...fields });
+      request++;
+      send('source', { text: 'Tokyo', mode: flags.fromDictionary ? 'dict' : 'translate' });
+      send('done', { ...flags, targetLang: 'ja', localText: text });
+      assert.equal(tr.textContent, text);
+      assert.equal(tr['aria-busy'], 'false');
+      assert.equal(tr.classList.contains('streaming'), false);
+      assert.equal(tr.classList.contains('fade'), flags.cached);
+      assert.equal(id('skeleton').hidden, true);
+      assert.equal(id('status').textContent, messages[label][column]);
+      assert.equal(id('status').title === 'dictionary.tsv', !!flags.fromDictionary);
+      for (const action of ['copy', 'speak-translation', 'explain']) assert.equal(id('btn-' + action).disabled, false);
+      send('delta', { text: 'late' });
+      send('done', { localText: 'duplicate' });
+      send('error', { id: request - 1, message: 'translationUnavailable' });
+      renderFrame();
+      assert.equal(id('error').hidden, true);
+      assert.equal(tr.textContent, text);
+    }
+  }
+});
+
+test('a queued frame cannot overwrite a local reply and a late local reply cannot undo an offline failure', async () => {
+  const { main, emit, tr } = await setup();
+  emit('delta', 1, 'old');
+  emit('delta', 1, 'queued');
+  emit('source', 2, 'Current');
+  const local = (id, localText) => main.emit('glance', { kind: 'done', id, localText, cached: true });
+  local(1, 'stale');
+  local(2, 'local');
+  main.renderFrame();
+  assert.equal(tr.textContent, 'local');
+  emit('source', 3, 'Retry me');
+  main.emit('glance', { kind: 'error', id: 3, message: 'translationUnavailable' });
+  local(3, 'too late');
+  assert.equal(tr.textContent, '');
+  assert.equal(main.id('source').value, 'Retry me');
+  assert.equal(main.id('btn-err-retry').hidden, false);
+  assert.equal(main.id('btn-speak-translation').disabled, true);
+});
 
 async function setup() {
   const main = await start('index', {});

@@ -83,7 +83,7 @@ pub struct AppState {
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
-enum UiEvent {
+enum UiEvent<'a> {
     Recognizing { id: u64 },
     Source {
         id: u64,
@@ -98,6 +98,9 @@ enum UiEvent {
     Retranslating { id: u64 },
     Done {
         id: u64,
+        // Local lookups already have the whole reply. Streams send it via Delta.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        local_text: Option<&'a str>,
         ms: u64,
         cached: bool,
         from_history: bool,
@@ -111,7 +114,7 @@ enum UiEvent {
     Collected { id: u64, word: String, encounters: u32, is_new: bool },
 }
 
-fn emit(app: &AppHandle, ev: UiEvent) {
+fn emit(app: &AppHandle, ev: UiEvent<'_>) {
     let _ = app.emit_to("main", "glance", ev);
 }
 
@@ -319,23 +322,26 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             if stale() {
                 return;
             }
-            // Only fresh provider results belong in the translation history.
-            let app_name = state.last_app.lock().clone();
-            if let Some(tag) = provider_tag {
-                state.history.lock().push(history::Record {
-                    source: text.clone(),
-                    result: full.to_string(),
-                    mode: mode.to_string(),
-                    cache_tag: Some(tag),
-                    app: app_name.clone(),
-                    ts: lexicon::now(),
-                    ..Default::default()
-                });
-            }
-            if mode == "dict" && cfg.auto_collect {
-                let added = state.lexicon.lock().add(&text, full, context.as_deref(), &app_name);
-                if let Some((word, encounters, is_new)) = added {
-                    emit(&app, UiEvent::Collected { id, word, encounters, is_new });
+            let collect = mode == "dict" && cfg.auto_collect;
+            if provider_tag.is_some() || collect {
+                let app_name = state.last_app.lock().clone();
+                // Only fresh provider results belong in the translation history.
+                if let Some(tag) = provider_tag {
+                    state.history.lock().push(history::Record {
+                        source: text.clone(),
+                        result: full.to_string(),
+                        mode: mode.to_string(),
+                        cache_tag: Some(tag),
+                        app: app_name.clone(),
+                        ts: lexicon::now(),
+                        ..Default::default()
+                    });
+                }
+                if collect {
+                    let added = state.lexicon.lock().add(&text, full, context.as_deref(), &app_name);
+                    if let Some((word, encounters, is_new)) = added {
+                        emit(&app, UiEvent::Collected { id, word, encounters, is_new });
+                    }
                 }
             }
             if cfg.auto_copy && mode != "explain" {
@@ -354,8 +360,10 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                 Ok(Some(hit)) => {
                     let ms = started.elapsed().as_millis() as u64;
                     logging::record_translate_ms(ms);
-                    emit(&app, UiEvent::Delta { id, text: hit.to_owned() });
-                    emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: true, target_lang });
+                    emit(&app, UiEvent::Done {
+                        id, local_text: Some(hit), ms, cached: false, from_history: false,
+                        from_dictionary: true, target_lang,
+                    });
                     finish(hit, None);
                     return;
                 }
@@ -380,8 +388,10 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             }
             log::info!("翻译命中缓存 mode={mode}");
             logging::record_translate_ms(0);
-            emit(&app, UiEvent::Delta { id, text: hit.clone() });
-            emit(&app, UiEvent::Done { id, ms: 0, cached: true, from_history, from_dictionary: false, target_lang });
+            emit(&app, UiEvent::Done {
+                id, local_text: Some(&hit), ms: 0, cached: true, from_history,
+                from_dictionary: false, target_lang,
+            });
             finish(&hit, None);
             return;
         }
@@ -408,7 +418,10 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                 log::info!("翻译完成 mode={mode} 耗时={ms}ms");
                 state.cache.lock().put(tag, text.clone(), full.clone());
                 finish(&full, Some(tag));
-                emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: false, target_lang });
+                emit(&app, UiEvent::Done {
+                    id, local_text: None, ms, cached: false, from_history: false,
+                    from_dictionary: false, target_lang,
+                });
             }
             Err(message) => {
                 log::warn!("翻译未完成 mode={mode}");
@@ -1803,8 +1816,10 @@ mod tests {
 
     #[test]
     fn done_event_carries_resolved_speech_target() {
+        let reply = String::from("  詞\n🌿 ");
         let event = UiEvent::Done {
             id: 1,
+            local_text: Some(&reply),
             ms: 0,
             cached: true,
             from_history: true,
@@ -1813,7 +1828,26 @@ mod tests {
         };
         let data = serde_json::to_value(event).unwrap();
         assert_eq!(data["kind"], "done");
+        assert_eq!(data["localText"], reply);
+        assert_eq!(data["fromHistory"], true);
+        assert_eq!(data["fromDictionary"], false);
         assert_eq!(data["targetLang"], "zh-TW");
+    }
+
+    #[test]
+    fn streamed_done_omits_text_to_keep_the_delta_protocol() {
+        let event = UiEvent::Done {
+            id: 2,
+            local_text: None,
+            ms: 42,
+            cached: false,
+            from_history: false,
+            from_dictionary: false,
+            target_lang: "ja",
+        };
+        let data = serde_json::to_value(event).unwrap();
+        assert!(data.get("localText").is_none());
+        assert_eq!(data["targetLang"], "ja");
     }
 
     #[test]

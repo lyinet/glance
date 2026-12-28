@@ -186,10 +186,9 @@ test('resolved targets disambiguate Han and numbers while preserving other scrip
 
 test('translation controls are localized, accessible and recover after unavailable or failed speech', async () => {
   for (const [i, lang] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
-    const { source, delta, done, translation, button, status, host, window, keydown, sent } = await page(lang);
+    const { source, done, translation, button, status, host, window, keydown, sent } = await page(lang);
     source('A');
-    delta('詞。');
-    done('zh-TW', 1, { fromDictionary: true });
+    done('zh-TW', 1, { fromDictionary: true, localText: '詞。' });
     const original = status.textContent;
     assert.equal(translation.textContent, messages.speakTranslation[i]);
     assert.equal(translation.title, messages.speakTranslationTip[i]);
@@ -202,6 +201,7 @@ test('translation controls are localized, accessible and recover after unavailab
     translation.focus();
     keydown('Enter');
     assert.equal(status.textContent, original);
+    assert.equal(sent[0].lang, 'zh-TW');
     assert.equal(translation.textContent, messages.stop[i]);
     assert.equal(translation['aria-label'], messages.stopTranslation[i]);
     assert.equal(button.textContent, messages.speak[i]);

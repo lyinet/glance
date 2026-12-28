@@ -2,6 +2,13 @@
 # Offline synthetic benchmarks for translation lookup and streaming. No app data or network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ ${1:-} == --offline && $# -eq 1 ]]; then
+  # This revision delivers local hits as delta + done.
+  export GIT_NO_LAZY_FETCH=1
+  base=5beb823d2ec8
+  git show "$base:ui/main.js" | node --single-threaded scripts/bench-offline.js "$base"
+  exit
+fi
 if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
   export GIT_NO_LAZY_FETCH=1
   base=$(git rev-parse --verify --end-of-options "${2:-9ddc9a107772}^{commit}")
@@ -46,7 +53,7 @@ TOML
   exit
 fi
 if [[ $# -gt 1 || ($# -eq 1 && ( -z "$1" || "$1" == -* )) ]]; then
-  echo "Usage / 用法 / 用法  $0 [REV | --stream [REV]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --stream [REV] | --offline]" >&2
   exit 2
 fi
 flags=(--edition=2021 -D warnings)
