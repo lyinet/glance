@@ -155,7 +155,7 @@ test('a connection failure and retry leave unrelated controls and hidden badges 
     Object.defineProperty(id(name), 'hidden', { get: () => assert.fail(name), set: () => assert.fail(name) });
   }
   Object.defineProperty(id('error-perm-actions'), 'hidden', {
-    get: () => true, set: () => assert.fail('permission actions'),
+    get: () => assert.fail('read permission actions'), set: () => assert.fail('permission actions'),
   });
   fail('translationUnavailable');
   assert.equal(retry.hidden, false);
@@ -167,6 +167,42 @@ test('a connection failure and retry leave unrelated controls and hidden badges 
   await retry.click();
   assert.equal(retry.hidden, true);
   assert.equal(id('error-actions').hidden, true);
+});
+
+test('empty and replacement failures block late output and reconcile controls without a new source', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, source, fail, retry, event, renderFrame } = await setup(lang);
+    source('Tokyo', 'dict');
+    event('delta', 1, { text: 'partial' });
+    event('delta', 1, { text: ' pending' });
+    fail('');
+    event('delta', 1, { text: 'late' });
+    event('done', 1, { cached: true, localText: 'stale' });
+    renderFrame();
+    assert.equal(id('error').hidden, false);
+    assert.equal(id('translation').textContent, '');
+    assert.equal(id('btn-copy').disabled, true);
+    assert.equal(retry.hidden, false);
+    fail('没有识别到文字');
+    assert.equal(id('error-perm-actions').hidden, false);
+    assert.equal(id('btn-err-capture').hidden, false);
+    assert.equal(retry.hidden, true);
+    fail('dictionaryMissing');
+    assert.equal(id('error-perm-actions').hidden, true);
+    assert.equal(id('btn-err-capture').hidden, true);
+    assert.equal(id('btn-err-settings').hidden, false);
+    assert.equal(retry.hidden, false);
+    await retry.click();
+    fail('translationIncomplete', 2);
+    assert.equal(id('error').textContent, messages.translationIncomplete[column]);
+    assert.equal(id('btn-err-settings').hidden, true);
+    assert.equal(retry.hidden, false);
+    await retry.click();
+    event('done', 3, { localText: 'Complete', cached: true, fromHistory: true });
+    assert.equal(id('status').textContent, messages.fromHistory[column]);
+    assert.equal(id('error').textContent, '');
+    assert.equal(id('translation').textContent, 'Complete');
+  }
 });
 
 test('retry clears a visible collection notice and retains hits only for explanations', async () => {
@@ -280,6 +316,33 @@ test('status titles and OCR labels follow local hits, locale changes and failure
     assert.equal(id('status').textContent, '');
     assert.equal(id('status').title, title);
   }
+});
+
+test('the service title follows a same-language model save and a quick switch after a dictionary hit', async () => {
+  const a = { id: 'a', name: 'First', model: 'one', base_url: 'http://localhost', temperature: 0 };
+  const b = { ...a, id: 'b', name: 'Second', model: 'two' };
+  const profiles = [a, b];
+  const { id, emit, form, save } = await start('index', { ...a, profiles, active_profile_id: a.id }, {
+    switch_profile: ({ id }) => {
+      assert.equal(id, b.id);
+      return { ...b, profiles, active_profile_id: b.id };
+    },
+  });
+  await emit('open-settings');
+  form.elements.model.value = 'updated';
+  await save();
+  const status = id('status');
+  emit('glance', { kind: 'source', id: 1, mode: 'dict', text: 'Tokyo' });
+  assert.equal(status.title, 'First · updated');
+  emit('glance', { kind: 'done', id: 1, fromDictionary: true, localText: '東京' });
+  assert.equal(status.title, 'dictionary.tsv');
+  const quick = id('profile-quick');
+  quick.value = b.id;
+  await quick.onchange();
+  assert.equal(status.title, 'Second · two');
+  emit('glance', { kind: 'source', id: 3, mode: 'translate', text: 'Hello' });
+  emit('glance', { kind: 'done', id: 3, cached: true, fromHistory: true, localText: '你好' });
+  assert.equal(status.title, 'Second · two');
 });
 
 test('strict dictionary failures switch recovery actions without resending in each locale', async () => {

@@ -51,6 +51,7 @@ let activeProfileId = 'default';
 let pinned = null; // The native window can outlive a WebView reload.
 let pending = '';         // 待渲染的增量，合并到一帧，减少重排
 let frameQueued = false;
+let waitingForText = false;
 let known = new Set();    // 遇见本里的词
 let sourceText = '';
 let sourceHasText = false;
@@ -88,6 +89,7 @@ const withOcr = label => ocrLabel ? ocrLabel + ' · ' + label : label;
 const dictionaryStatus = () => withOcr(msg('offlineDictionary'));
 const historyStatus = () => withOcr(msg('fromHistory'));
 const cachedStatus = () => withOcr(msg('cached'));
+const timedStatus = ms => () => withOcr(modeLabel(mode) + ' ' + ms + ' ms');
 const requestStatus = () => busyLabel(mode);
 
 // A language change can happen while the result is still on screen.
@@ -95,13 +97,13 @@ let statusLabel = null;
 let statusNotice = '';
 let statusFromDictionary = false;
 let statusTitle = el.status.title;
-let lastError = '';
+let serviceTitle = '';
+let lastError = null; // An empty error is still a failure and blocks late replies.
 let hiddenErrorText = false;
 let collectedCount = null;
 const renderStatus = () => {
   el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel?.() ?? '';
-  const title = statusFromDictionary ? 'dictionary.tsv'
-    : profileName && model ? profileName + ' · ' + model : profileName || model || '';
+  const title = statusFromDictionary ? 'dictionary.tsv' : serviceTitle;
   // Only this renderer owns the tooltip. Don't read it back for every status change.
   if (statusTitle !== title) el.status.title = statusTitle = title;
 };
@@ -344,7 +346,6 @@ function setMode(m) {
 }
 
 const setResultActions = (text, targetLang, partial = false) => {
-  if (speech.channel === 'translation') speech.stop();
   const trimmed = text?.trim() || '';
   // A snapshot taken mid-stream can still be copied when returning from a lookup.
   completedResult = text == null || partial ? null : { text: trimmed, targetLang };
@@ -356,6 +357,7 @@ const setResultActions = (text, targetLang, partial = false) => {
 const resultText = () => completedResult?.text ?? el.tr.textContent.trim();
 
 function clearTranslation() {
+  if (completedResult && speech.channel === 'translation') speech.stop();
   el.tr.textContent = '';
   el.tr.classList.remove('streaming', 'fade');
   setResultActions();
@@ -363,15 +365,24 @@ function clearTranslation() {
   clearCopyFeedback();
 }
 
+// The skeleton follows the request. Queued frames and terminal events need
+// the same state even when a new request replaces one still waiting for text.
+const setWaiting = waiting => {
+  if (waitingForText === waiting) return;
+  waitingForText = waiting;
+  el.skeleton.hidden = !waiting;
+};
+
 function resetResult({ keepHits = false, restored = false, retry = false } = {}) {
   activeRequest = null;
-  lastError = '';
+  const failed = lastError !== null;
+  lastError = null;
   restoredResult = restored;
   if (!restored) {
     el.result.scrollTop = 0;
     if (!retry) el.srcView.scrollTop = 0;
   }
-  el.skeleton.hidden = restored;
+  setWaiting(!restored);
   setHidden(el.collected, true);
   if (!keepHits) setHidden(el.hits, true);
   el.tr.setAttribute('aria-busy', restored ? 'false' : 'true');
@@ -387,7 +398,7 @@ function resetResult({ keepHits = false, restored = false, retry = false } = {})
     el.err.textContent = '';
     hiddenErrorText = false;
   }
-  if (!el.err.hidden) {
+  if (failed) {
     el.err.hidden = true;
     el.err.textContent = '';
     setHidden(el.errorActions, true);
@@ -413,7 +424,7 @@ function flushFrame() {
   frameQueued = false;
   // Completion or interruption may have drained the queue. A newer request
   // can also have leading whitespace waiting for its first visible text.
-  if (pending && el.skeleton.hidden) flush();
+  if (pending && !waitingForText) flush();
 }
 
 const setHidden = (node, hidden) => {
@@ -423,7 +434,7 @@ const setHidden = (node, hidden) => {
 // Capture, settings and edit share one slot. Reset hides the group but leaves
 // its selected child in place, including across a manual retry.
 let selectedRecoveryButton = null;
-const renderError = (editorHidden = el.src.hidden) => {
+const renderError = (editorHidden = el.src.hidden, first = false) => {
   const { text, action } = i18n.errorInfo(lastError);
   el.err.textContent = action === 'clipboard' ? text + ' ' + msg('clipboardHint') : text;
   const capture = action === 'capture' || action === 'noText';
@@ -433,35 +444,46 @@ const renderError = (editorHidden = el.src.hidden) => {
   const corrected = action === 'edit' && canSubmit && sourceText !== activeRequest.text;
   const edit = hasSource && action === 'edit' && !corrected;
   const retry = canSubmit && (action == null || settings || corrected);
-  setHidden(el.permissionActions, action !== 'permission' && action !== 'noText');
+  const permission = action === 'permission' || action === 'noText';
   const button = capture ? el.recapture : settings ? el.fixSettings : edit ? el.editSource : null;
   if (button !== selectedRecoveryButton) {
     if (selectedRecoveryButton) selectedRecoveryButton.hidden = true;
     if (button) button.hidden = false;
     selectedRecoveryButton = button;
   }
-  setHidden(el.retry, !retry);
-  setHidden(el.errorActions, !retry && !button);
+  // resetResult hides these three controls. Only subsequent edits, language
+  // changes or replacement errors need to reconcile existing visibility.
+  if (first) {
+    if (permission) el.permissionActions.hidden = false;
+    if (retry) el.retry.hidden = false;
+    if (retry || button) el.errorActions.hidden = false;
+  } else {
+    setHidden(el.permissionActions, !permission);
+    setHidden(el.retry, !retry);
+    setHidden(el.errorActions, !retry && !button);
+  }
 };
 
 const showError = error => {
+  const first = lastError === null;
   lastError = typeof error === 'string' ? error : String(error);
   hiddenErrorText = false;
   pending = '';
   const editorHidden = el.src.hidden;
   if (editorHidden) el.result.scrollTop = 0;
-  const waiting = !el.skeleton.hidden;
   if (completedResult || restoredResult) clearTranslation();
-  else if (!waiting) {
+  else if (first && !waitingForText) {
     el.tr.textContent = '';
     el.tr.classList.remove('streaming');
   }
-  el.tr.setAttribute('aria-busy', 'false');
-  if (waiting) el.skeleton.hidden = true;
-  el.err.hidden = false;
+  if (first) {
+    el.tr.setAttribute('aria-busy', 'false');
+    setWaiting(false);
+    el.err.hidden = false;
+  }
   // A source request already revealed the box in resetResult.
   if (!activeRequest) setHidden(el.sourceBox, true);
-  renderError(editorHidden);
+  renderError(editorHidden, first);
   setStatus();
 };
 
@@ -526,7 +548,7 @@ listen('glance', ({ payload: e }) => {
       setMode(e.mode);
       if (e.captureBench) {
         el.tr.setAttribute('aria-busy', 'false');
-        el.skeleton.hidden = true;
+        setWaiting(false);
         setStatus(() => ocrLabel);
         requestAnimationFrame(() => {
           if (current === e.id && curView === 'main' && !document.hidden && !el.result.hidden
@@ -551,12 +573,12 @@ listen('glance', ({ payload: e }) => {
       el.collected.hidden = false;
       break;
     case 'delta':
-      if (e.id !== current || !el.err.hidden || completedResult) return;
+      if (e.id !== current || lastError !== null || completedResult) return;
       pending += e.text;
-      if (!el.skeleton.hidden) {
+      if (waitingForText) {
         // Preserve leading whitespace without replacing the skeleton with a blank line.
         if (!e.text.trim()) return;
-        el.skeleton.hidden = true;
+        setWaiting(false);
         el.tr.classList.add('streaming');
         // The skeleton covers a fresh result. Only later frames have a tail to merge.
         el.tr.append(pending);
@@ -567,28 +589,28 @@ listen('glance', ({ payload: e }) => {
       }
       break;
     case 'done': {
-      if (e.id !== current || !el.err.hidden || completedResult) return;
+      if (e.id !== current || lastError !== null || completedResult) return;
       if (hiddenErrorText) {
         el.err.textContent = '';
         hiddenErrorText = false;
       }
       // A local hit is complete in one event. Only streams need the queued tail.
-      if (e.localText != null) {
+      const { localText, cached, fromDictionary, fromHistory, ms, targetLang } = e;
+      if (localText != null) {
         pending = '';
-        el.tr.textContent = e.localText;
+        el.tr.textContent = localText;
       } else {
         flush();
       }
       el.tr.setAttribute('aria-busy', 'false');
       // Only a visible first delta has replaced the skeleton with a stream.
-      if (el.skeleton.hidden) el.tr.classList.remove('streaming');
-      else el.skeleton.hidden = true;
-      const { cached, fromDictionary, fromHistory, ms } = e;
+      if (waitingForText) setWaiting(false);
+      else el.tr.classList.remove('streaming');
       if (cached) el.tr.classList.add('fade');
-      setResultActions(e.localText ?? el.tr.textContent, e.targetLang);
+      setResultActions(localText ?? el.tr.textContent, targetLang);
       el.explain.disabled = mode === 'explain' || !sourceHasText;
       setStatus(fromDictionary ? dictionaryStatus : fromHistory ? historyStatus
-        : cached ? cachedStatus : () => withOcr(modeLabel(mode) + ' ' + ms + ' ms'), fromDictionary);
+        : cached ? cachedStatus : timedStatus(ms), fromDictionary);
       break;
     }
     case 'error':
@@ -858,8 +880,8 @@ el.profileQuick.onchange = async () => {
   if (id === activeProfileId) return;
   try {
     const cfg = await invoke('switch_profile', { id });
-    syncProfilesFromConfig(cfg);
     model = cfg.model;
+    syncProfilesFromConfig(cfg);
     setStatus(() => msg('switched', { name: profileName }));
     // 一键重译：切换方案后当前原文立刻用新方案再翻一遍
     if (sourceText.trim()) retranslate();
@@ -3016,6 +3038,12 @@ function relabelProfileOptions() {
 // 后端返回的 profiles 里没有 api_key：保留本地已知的 Key，
 // 激活方案的 Key 由顶层 api_key 字段带回来。
 // keepLocalEdits：切换/删除时保留其它方案里还没保存的编辑
+// Only the active profile, model or locale can change the service tooltip.
+function updateServiceTitle(profile) {
+  profileName = profileLabel(profile);
+  serviceTitle = profileName && model ? profileName + ' · ' + model : profileName || model || '';
+}
+
 function syncProfilesFromConfig(cfg, { keepLocalEdits = false } = {}) {
   const local = new Map(profiles.map((p) => [p.id, p]));
   profiles = (cfg.profiles || []).map((p) => {
@@ -3026,7 +3054,7 @@ function syncProfilesFromConfig(cfg, { keepLocalEdits = false } = {}) {
   activeProfileId = cfg.active_profile_id || profiles[0]?.id || 'default';
   const act = activeProfile();
   if (act) act.api_key = cfg.api_key || '';
-  profileName = profileLabel(act);
+  updateServiceTitle(act);
   rebuildProfileSelect();
   renderProfileQuick();
 }
@@ -3061,7 +3089,7 @@ function applyLanguage(code) {
   renderHotkeys();
   checkHotkeys();
   renderSourceLanguage();
-  profileName = profileLabel(activeProfile());
+  updateServiceTitle(activeProfile());
   renderPermission();
   setDue(dueCount);
   if (pinned) el.pin.title = msg('unpinTip');
@@ -3100,7 +3128,7 @@ async function persistConfig({ saveLanguage = false } = {}) {
     renderHotkeys(cfg);
     if (statusNotice === 'hotkeyUnavailable' || statusNotice === 'hotkeyRestoreFailed') showNotice('');
     model = cfg.model;
-    profileName = profileLabel(activeProfile());
+    updateServiceTitle(activeProfile());
     applyLanguage(cfg.ui_lang);
     rebuildProfileSelect();
     renderProfileQuick();

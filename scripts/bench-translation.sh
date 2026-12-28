@@ -2,15 +2,18 @@
 # Offline synthetic benchmarks for translation lookup, history writes and streaming.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ ${1:-} == --offline && $# -eq 1 ]]; then
+if [[ ${1:-} == --offline && $# -eq 2 && $2 == --self ]]; then
+  exec node --single-threaded scripts/bench-offline.js --self
+fi
+if [[ ${1:-} == --offline && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
   # Pair each main window with its own error classification and localization.
   export GIT_NO_LAZY_FETCH=1
-  base=20f6659c2da9
+  base=$(git rev-parse --verify --end-of-options "${2:-9dedc1afcd74}^{commit}")
   {
     git show "$base:ui/main.js"
     printf '\0'
     git show "$base:ui/lib/i18n.js"
-  } | node --single-threaded scripts/bench-offline.js "$base"
+  } | node --single-threaded scripts/bench-offline.js "${base:0:12}"
   exit
 fi
 if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
@@ -101,7 +104,7 @@ TOML
   exit
 fi
 if [[ $# -gt 1 || ($# -eq 1 && ( -z "$1" || "$1" == -* )) ]]; then
-  echo "Usage / 用法 / 用法  $0 [REV | --write [REV] | --stream [REV] | --offline]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --write [REV] | --stream [REV] | --offline [REV | --self]]" >&2
   exit 2
 fi
 flags=(--edition=2021 -D warnings)

@@ -319,9 +319,28 @@ Each case uses two warm-up batches and 21 timed batches of 1,000 lookups. The re
 
 Run `./scripts/bench-translation.sh --write` for a short write benchmark with 200 and 1,000 synthetic records. It measures index rebuilds and one complete history write. The default baseline is `9930b74d8774`, just before round four. Pass a local revision after `--write` to change it. Each version uses its own history index and both use the working tree's atomic writer. The two paths alternate for 2 warm-up pairs and 21 measured pairs. Serialization, syncing and atomic replacement are included, then the file is reloaded and checked. This short benchmark does not represent whole-system performance.
 
-Run `./scripts/bench-translation.sh --offline` with Bash, Git and Node.js to compare the working tree against local revision `20f6659c2da9`. All 11 scenarios alternate the two versions for 21 warm-up pairs and 101 timed pairs each. Each sample averages English, Simplified Chinese and Traditional Chinese. Only the simulated main window’s handling of one completion or error event is timed. This excludes source and retry setup, dictionary and cache lookups, networking, IPC, subsequent frames and painting.
+Run `./scripts/bench-translation.sh --offline` with Bash, Git and Node.js to compare the local pre-round-five commit `9dedc1afcd74` with the working tree. Append a local revision to change the baseline or `--self` to run the working tree on both sides. Each case alternates the two versions for 21 warm-up pairs and 101 timed pairs. Each sample averages English, Simplified Chinese and Traditional Chinese. Timing covers one completion or error event in the simulated main window. It excludes source and retry setup, native lookups, network, IPC, subsequent frames and painting.
 
-All 11 scenarios had lower p50 times in each of four sequential runs on Linux x86_64 with Node.js 24.22.1. Dividing the baseline median p50 by the working tree median p50 gave speedups of 1.10× for memory hits, 1.09× for 4 KiB history hits, 1.12× for dictionary hits and 1.11× for history hits with OCR timing. A disconnect before the first chunk and an interrupted stream improved by factors of 1.35× and 1.30×. In strict offline mode, an unknown word, a missing dictionary and an invalid dictionary improved by 1.32×, 1.37× and 1.35×. After a missing dictionary, a manual retry that returned a hit or reported an invalid dictionary improved by 1.13× and 1.37× respectively. For 4 KiB history hits, p95 fell in only one run and the median p95 rose from 5.812 to 6.199 µs. Median p95 fell in the other ten scenarios.
+Five sequential runs on Linux x86_64 with Node.js 24.22.1. Arrows show the median of each percentile across runs, from baseline to working tree. The ratio divides the baseline median p50 by the working tree median p50. Of 70 comparisons, p50 fell in all 70 and p95 fell in 53. The same-code p50 ratios ranged from 0.94× to 1.03×.
+
+| Simulated event | p50 (µs) | p95 (µs) | p50 ratio |
+|---|---:|---:|---:|
+| Memory hit | 2.454 → 2.123 | 5.632 → 4.287 | 1.16× |
+| 4 KiB history hit | 1.926 → 1.589 | 5.034 → 3.933 | 1.21× |
+| Dictionary hit | 1.739 → 1.636 | 3.642 → 3.082 | 1.06× |
+| Offline before the first chunk | 2.447 → 1.933 | 6.557 → 4.800 | 1.27× |
+| Disconnect with a pending frame | 2.186 → 1.889 | 5.041 → 3.749 | 1.16× |
+| No match in strict offline mode | 2.554 → 2.180 | 6.253 → 3.822 | 1.17× |
+| Missing dictionary | 2.066 → 1.786 | 4.380 → 3.025 | 1.16× |
+| Invalid dictionary | 1.873 → 1.662 | 2.918 → 3.649 | 1.13× |
+| History hit with OCR timing | 2.664 → 2.276 | 4.654 → 4.770 | 1.17× |
+| Dictionary hit on retry after a missing file | 2.077 → 2.043 | 3.652 → 3.859 | 1.02× |
+| Invalid dictionary on retry after a missing file | 1.655 → 1.372 | 2.777 → 2.347 | 1.21× |
+| 4 KiB multibyte history hit | 2.253 → 2.006 | 5.391 → 4.704 | 1.12× |
+| Incomplete stream | 2.924 → 2.667 | 6.006 → 5.302 | 1.10× |
+| History hit on retry after disconnect | 2.490 → 2.183 | 7.986 → 4.747 | 1.14× |
+
+Median p95 rose for an invalid dictionary, a history hit with OCR timing and a dictionary hit on retry. A separate five-run check of those cases plus a missing dictionary used 51 warm-up pairs and 401 timed pairs per case. All four p95 values fell in every run. For an invalid dictionary, p95 rose in all five short runs but fell from 4.149 to 2.694 µs in the follow-up. The case mix and sample count differed, so the effect on tail latency remains uncertain.
 
 Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. It needs Git, Bash, Node.js and Cargo with `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies cached. The default baseline is the round-four commit `2387af6f8710`. A local revision can also be passed after `--stream`.
 

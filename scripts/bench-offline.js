@@ -7,10 +7,15 @@ const messages = require('../ui/lib/messages.js');
 
 const baseline = process.argv[2];
 if (!baseline) throw new Error('./scripts/bench-translation.sh --offline');
-const [main, i18n] = fs.readFileSync(0, 'utf8').split('\0');
-assert.ok(main && i18n);
-const previous = { 'main.js': main, 'lib/i18n.js': i18n };
+let previous;
+if (baseline !== '--self') {
+  const [main, i18n] = fs.readFileSync(0, 'utf8').split('\0');
+  assert.ok(main && i18n);
+  previous = { 'main.js': main, 'lib/i18n.js': i18n };
+}
 const clock = process.hrtime.bigint;
+const unicode = ' \n' + '漢'.repeat(1364) + '\r\n';
+assert.equal(Buffer.byteLength(unicode), 4096);
 const cases = [
   ['memory', 'cached', '  Translated text.\n'],
   ['history', 'fromHistory', 'word'.repeat(1024)],
@@ -23,15 +28,19 @@ const cases = [
   ['ocr-history', 'fromHistory', 'Saved text.', 17],
   ['retry-dictionary', 'offlineDictionary', '東京\nTokyo'],
   ['retry-invalid', 'dictionaryInvalid'],
+  ['history-utf8', 'fromHistory', unicode],
+  ['incomplete', 'translationIncomplete'],
+  ['retry-history', 'fromHistory', 'word'.repeat(1024)],
 ];
 
 async function open(column, before) {
   const profile = { id: 'local', name: 'Local', model: 'example', base_url: 'http://localhost' };
   let request = 0;
+  let expectedRetry;
   const { id, emit, renderFrame, document } = await start('index',
     { ...profile, ui_lang: locales[column], profiles: [profile], active_profile_id: profile.id },
     { retranslate(args) {
-      assert.deepEqual({ ...args }, { text: 'Tokyo', mode: 'dict', context: null });
+      assert.deepEqual({ ...args }, expectedRetry);
       // The native command announces the new request before returning its id.
       emit('glance', { kind: 'retranslating', id: ++request });
       return request;
@@ -53,11 +62,14 @@ async function open(column, before) {
     const retrying = name.startsWith('retry-');
     emit('glance', { kind: 'source', id, mode, text: input, ocrMs: retrying ? 17 : ocrMs });
     if (retrying) {
-      emit('glance', { kind: 'error', id, message: 'dictionaryMissing' });
-      assert.equal(error.textContent, messages.dictionaryMissing[column]);
-      assert.equal(settings.hidden, false);
+      const message = dict ? 'dictionaryMissing' : 'translationUnavailable';
+      emit('glance', { kind: 'error', id, message });
+      assert.equal(error.textContent, messages[message][column]);
+      assert.equal(settings.hidden, !dict);
       assert.equal(retry.hidden, false);
+      expectedRetry = { text: input, mode, context: null };
       await retry.click();
+      expectedRetry = undefined;
       assert.equal(request, id + 1);
       id = request;
       assert.equal(error.hidden, true);
@@ -65,7 +77,7 @@ async function open(column, before) {
       assert.equal(retry.hidden, true);
       assert.equal(tr['aria-busy'], 'true');
     }
-    if (name === 'interrupted') {
+    if (name === 'interrupted' || name === 'incomplete') {
       emit('glance', { kind: 'delta', id, text: 'partial' });
       emit('glance', { kind: 'delta', id, text: ' pending' });
       assert.equal(tr.textContent, 'partial');
@@ -109,7 +121,7 @@ async function open(column, before) {
 async function run() {
   const pages = [];
   for (const index of locales.keys()) pages.push([await open(index, true), await open(index, false)]);
-  console.log(baseline, '-> worktree | p50/p95 µs | 21 warmup + 101 pairs | mean over en/zh-CN/zh-TW');
+  console.log(previous ? baseline : 'worktree', '-> worktree | p50/p95 µs | 21 warmup + 101 pairs | mean over en/zh-CN/zh-TW');
   // Exercise transitions between different error actions and result sources on both sides.
   const results = new Map(cases.map(scenario => [scenario, [[], []]]));
   for (let i = -21; i < 101; i++) {

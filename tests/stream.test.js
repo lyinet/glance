@@ -151,6 +151,31 @@ test('a frame drained by an interruption does not touch the DOM again', async ()
   assert.equal(main.id('btn-err-retry').hidden, false);
 });
 
+test('replacement sources and local hits track waiting without reading the skeleton or alert', async () => {
+  const { main, emit, tr, skeleton } = await setup();
+  const changes = [];
+  Object.defineProperty(skeleton, 'hidden', {
+    get() { assert.fail('read skeleton'); }, set(value) { changes.push(value); },
+  });
+  Object.defineProperty(main.id('error'), 'hidden', {
+    get() { assert.fail('read alert'); }, set() { assert.fail('changed alert'); },
+  });
+  emit('source', 2, 'Replacement');
+  emit('delta', 2, '  ');
+  emit('delta', 2, 'Partial');
+  emit('delta', 2, ' tail');
+  emit('source', 3, 'Another');
+  emit('delta', 3, '\t');
+  main.renderFrame();
+  assert.equal(tr.textContent, '');
+  const localText = ' \n' + '漢'.repeat(1364) + '\r\n';
+  main.emit('glance', { kind: 'done', id: 3, localText, cached: true, fromHistory: true });
+  emit('delta', 3, 'late');
+  main.renderFrame();
+  assert.equal(tr.textContent, localText);
+  assert.deepEqual(changes, [true, false, true]);
+});
+
 async function setup() {
   const main = await start('index', {});
   const emit = (kind, id, text) => main.emit('glance', { kind, id, text, mode: 'translate' });
