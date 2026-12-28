@@ -381,7 +381,9 @@ Run `./scripts/bench-history.sh` for p50 / p95 times in microseconds for repeate
 
 Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deleting 8 of 200 synthetic entries individually and in one batch. The script needs local commit `40410fe28cd9` and cached Cargo dependencies. It alternates the two paths for 2 warm-up pairs and 21 measured pairs per action, reporting p50 / p95 in milliseconds per batch. Timings include atomic writes and exclude IPC and rendering. After each pair the script reloads both files and compares their bytes.
 
-Add `--compare` to compare batch operations against local commit `20baad62b1a5` and test pinning entries that are already pinned. The script compares snapshots, change counts and removal counts. It checks that a batch writes once if anything changed and skips the write otherwise. Each case reports total time in milliseconds and time outside `atomic_write` in microseconds, calculated per sample. The latter still includes serialization and snapshot creation.
+Add `--compare` to compare batch operations against local commit `20baad62b1a5` by default and test pinning entries that are already pinned. You can pass the hash of another local commit that supports batch operations. To measure the effect of sharing records with snapshots, run `./scripts/bench-history-batch.sh --compare 7d47d71b039e` four times in sequence. Take the median of the four p50 values and the median of the four p95 values separately.
+
+The script compares snapshots, change counts and removal counts. It checks that a batch writes once if anything changed and skips the write otherwise. Each case reports total time in milliseconds and time outside `atomic_write` in microseconds, calculated per sample. Both include snapshot creation and file serialization when data changes. Response encoding happens after timing stops.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 

@@ -83,7 +83,7 @@ publish = false
 name = "bench-translation-write"
 path = "main.rs"
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 log = "0.4"
 [profile.release]

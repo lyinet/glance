@@ -3,6 +3,7 @@ use crate::cache::TagIndex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// 历史上限可调范围（与 config.rs 口径一致；默认 200 在 config.rs 里）
 pub const LIMIT_MIN: usize = 50;
@@ -28,7 +29,8 @@ pub struct Record<Text = String> {
 }
 
 pub struct History {
-    items: VecDeque<Record>,
+    // Snapshots may outlive the history lock. Share immutable rows until a pin changes.
+    items: VecDeque<Arc<Record>>,
     // Logical VecDeque offsets only. Never persisted or sent over IPC.
     by_tag: TagIndex,
     path: PathBuf,
@@ -46,16 +48,26 @@ pub struct Snapshot {
     entries: Vec<Row>,
 }
 
-// Keep full u64 identities across JavaScript IPC and local cache data off the wire.
-#[derive(Serialize)]
 struct Row {
     id: String,
-    pinned: bool,
-    source: String,
-    result: String,
-    mode: String,
-    app: String,
-    ts: u64,
+    record: Arc<Record>,
+}
+
+// The IPC projection deliberately omits the cache tag and uses a decimal string ID.
+impl Serialize for Row {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let r = &self.record;
+        let mut row = serializer.serialize_struct("Row", 7)?;
+        row.serialize_field("id", &self.id)?;
+        row.serialize_field("pinned", &r.pinned)?;
+        row.serialize_field("source", &r.source)?;
+        row.serialize_field("result", &r.result)?;
+        row.serialize_field("mode", &r.mode)?;
+        row.serialize_field("app", &r.app)?;
+        row.serialize_field("ts", &r.ts)?;
+        row.end()
+    }
 }
 
 #[derive(Deserialize)]
@@ -88,12 +100,12 @@ pub struct BatchResult {
 struct HistoryData {
     /// 顶层 schema_version 由 storage::detect_schema_version 单独判定，
     /// 这里不需要字段（serde 自动忽略未知键）
-    items: VecDeque<Record>,
+    items: VecDeque<Arc<Record>>,
 }
 
 /// 按形态分发：裸数组走旧版解析，带 items/schema_version 的对象走信封，
 /// 其它形态报解析错误走 corrupt 留档（绝不当空历史悄悄吞掉）。
-fn parse_history_bytes(raw: &[u8]) -> Result<VecDeque<Record>, serde_json::Error> {
+fn parse_history_bytes(raw: &[u8]) -> Result<VecDeque<Arc<Record>>, serde_json::Error> {
     let v = serde_json::from_slice::<serde_json::Value>(raw)?;
     match &v {
         serde_json::Value::Array(_) => serde_json::from_value(v),
@@ -118,7 +130,7 @@ struct HistoryEnvelope<T> {
 // One state per logical queue position. None removes the row, Some sets its pin.
 // Serialize borrowed text so even a failed write leaves the live queue untouched.
 struct BatchItems<'a> {
-    items: &'a VecDeque<Record>,
+    items: &'a VecDeque<Arc<Record>>,
     pins: &'a [Option<bool>],
 }
 
@@ -174,7 +186,7 @@ impl History {
         let mut upgraded = disk_version.is_some_and(|v| v < crate::storage::CURRENT_SCHEMA_VERSION);
         for r in &mut items {
             if r.id == 0 {
-                r.id = next_id;
+                Arc::make_mut(r).id = next_id;
                 next_id = next_id.saturating_add(1);
                 upgraded = true;
             }
@@ -249,7 +261,7 @@ impl History {
 
     /// Retain the newest unpinned rows that fit. A fresh push can always keep
     /// its first row, even if pins already fill the limit.
-    fn trim(items: &mut VecDeque<Record>, limit: usize, skip: usize) {
+    fn trim(items: &mut VecDeque<Arc<Record>>, limit: usize, skip: usize) {
         if items.len() <= limit {
             return;
         }
@@ -274,7 +286,7 @@ impl History {
         self.items
             .retain(|x| x.pinned || x.source != r.source || x.mode != r.mode);
         self.assign_id(&mut r);
-        self.items.push_front(r);
+        self.items.push_front(Arc::new(r));
         // 新条目不算可淘汰名额：全固定时再推一条允许暂时超限
         Self::trim(&mut self.items, self.limit, 1);
         self.save();
@@ -293,7 +305,7 @@ impl History {
     }
 
     // Stable pinned-first order without sorting or copying cache metadata.
-    fn ordered(&self) -> impl Iterator<Item = &Record> {
+    fn ordered(&self) -> impl Iterator<Item = &Arc<Record>> {
         self.items
             .iter()
             .filter(|r| r.pinned)
@@ -304,27 +316,21 @@ impl History {
         self.ordered()
             .map(|r| Record {
                 cache_tag: None,
-                ..r.clone()
+                ..r.as_ref().clone()
             })
             .collect()
     }
 
     pub fn snapshot(&self) -> Snapshot {
+        let mut entries = Vec::with_capacity(self.items.len());
+        entries.extend(self.ordered().map(|r| Row {
+            id: r.id.to_string(),
+            record: Arc::clone(r),
+        }));
         Snapshot {
             revision: self.revision,
             limit: self.limit,
-            entries: self
-                .ordered()
-                .map(|r| Row {
-                    id: r.id.to_string(),
-                    pinned: r.pinned,
-                    source: r.source.clone(),
-                    result: r.result.clone(),
-                    mode: r.mode.clone(),
-                    app: r.app.clone(),
-                    ts: r.ts,
-                })
-                .collect(),
+            entries,
         }
     }
 
@@ -409,7 +415,9 @@ impl History {
                 let pin = pins[pos];
                 pos += 1;
                 if let Some(pinned) = pin {
-                    row.pinned = pinned;
+                    if row.pinned != pinned {
+                        Arc::make_mut(row).pinned = pinned;
+                    }
                 }
                 pin.is_some()
             });
@@ -476,7 +484,7 @@ impl History {
                 }
                 self.assign_id(&mut r);
                 used_ids.insert(r.id);
-                self.items.push_back(r);
+                self.items.push_back(Arc::new(r));
                 added += 1;
             }
         }
@@ -604,18 +612,65 @@ mod tests {
     }
 
     #[test]
+    fn batch_snapshots_share_records_and_keep_their_original_wire_values() {
+        let mut h = mem_history();
+        let mut first = rec("first", "dict", 1);
+        first.cache_tag = Some(71);
+        h.push(first);
+        h.push(rec("second", "translate", 2));
+
+        let initial = h.snapshot();
+        let original = serde_json::to_vec(&initial).unwrap();
+        assert!(Arc::ptr_eq(&initial.entries[0].record, &h.items[0]));
+        assert!(Arc::ptr_eq(&initial.entries[1].record, &h.items[1]));
+        let pinned = h.batch(&h.selection(&[1]), Action::Pin).unwrap();
+        let after_pin = serde_json::to_vec(&pinned).unwrap();
+        assert!(Arc::ptr_eq(&pinned.snapshot.entries[0].record, &h.items[1]));
+        assert!(Arc::ptr_eq(
+            &pinned.snapshot.entries[1].record,
+            &initial.entries[0].record
+        ));
+        assert!(!Arc::ptr_eq(
+            &pinned.snapshot.entries[0].record,
+            &initial.entries[1].record
+        ));
+        assert_eq!(h.cached("first", "dict", 71).as_deref(), Some("译:first"));
+
+        let unchanged = h.batch(&h.selection(&[1]), Action::Pin).unwrap();
+        assert_eq!(unchanged.changed, 0);
+        assert!(Arc::ptr_eq(
+            &unchanged.snapshot.entries[0].record,
+            &h.items[1]
+        ));
+        h.batch(&h.selection(&[1]), Action::Unpin).unwrap();
+        h.batch(&h.selection(&[2, 1]), Action::Delete).unwrap();
+        assert!(h.items.is_empty());
+        assert_eq!(h.cached("first", "dict", 71), None);
+        assert_eq!(serde_json::to_vec(&initial).unwrap(), original);
+        assert_eq!(serde_json::to_vec(&pinned).unwrap(), after_pin);
+        assert_eq!(
+            serde_json::to_value(&pinned.snapshot.entries[0]).unwrap(),
+            serde_json::json!({
+                "id": "1", "pinned": true, "source": "first", "result": "译:first",
+                "mode": "dict", "app": "Safari", "ts": 1
+            })
+        );
+        let _ = std::fs::remove_file(h.path);
+    }
+
+    #[test]
     fn batch_keeps_surviving_text_buffers_and_physical_order_across_wraparound() {
         let mut h = mem_history();
         h.items.reserve(6);
         // Fill the deque, then rotate it so a batch crosses the allocation boundary.
         let n = h.items.capacity() as u64;
         for id in 1..=n {
-            h.items.push_back(Record {
+            h.items.push_back(Arc::new(Record {
                 id,
                 pinned: id % 2 == 0,
                 cache_tag: Some(71),
                 ..rec(&format!("row-{id}"), "dict", id)
-            });
+            }));
         }
         h.items.rotate_left(1);
         assert!(!h.items.as_slices().1.is_empty());
@@ -660,12 +715,12 @@ mod tests {
         let mut h = mem_history();
         h.limit = 2;
         for id in 1..=4 {
-            h.items.push_back(Record {
+            h.items.push_back(Arc::new(Record {
                 id,
                 pinned: id != 4,
                 cache_tag: Some(71),
                 ..rec(&id.to_string(), "dict", id)
-            });
+            }));
         }
         h.save();
         let selection = h.selection(&[1, 3, 4]);
@@ -863,7 +918,7 @@ mod tests {
         assert_eq!(h.cached("b", "dict", 7).as_deref(), Some("other source"));
         assert!(h.delete(newest));
         assert_eq!(h.cached("a", "dict", 7).as_deref(), Some("old"));
-        let same_size = h.items.iter().cloned().collect();
+        let same_size = h.items.iter().map(|r| r.as_ref().clone()).collect();
         h.import_records(same_size, false);
         assert_eq!(h.by_tag.candidates(7).next(), None);
         assert_eq!(h.cached("a", "dict", 7), None);
@@ -873,10 +928,12 @@ mod tests {
     #[test]
     fn replay_rechecks_tags_when_buckets_split_and_merge() {
         let mut h = mem_history();
-        let row = |tag, result: &str| Record {
-            cache_tag: tag,
-            result: result.into(),
-            ..rec("same", "translate", 1)
+        let row = |tag, result: &str| {
+            Arc::new(Record {
+                cache_tag: tag,
+                result: result.into(),
+                ..rec("same", "translate", 1)
+            })
         };
         // At four rows the tags 1 and 5 collide. At five they split.
         h.items.extend([
@@ -896,7 +953,7 @@ mod tests {
         check(&mut h);
         h.items.pop_back();
         check(&mut h);
-        h.items[1].cache_tag = None;
+        Arc::make_mut(&mut h.items[1]).cache_tag = None;
         h.index_translations();
         assert_eq!(h.cached("same", "translate", 5), None);
         assert_eq!(h.cached("same", "translate", 1).as_deref(), Some("new"));
@@ -908,7 +965,7 @@ mod tests {
         for n in 0..=LIMIT_MIN {
             let mut row = rec(&n.to_string(), "translate", n as u64);
             row.cache_tag = Some(n as u64);
-            h.items.push_front(row);
+            h.items.push_front(Arc::new(row));
         }
         h.set_limit(LIMIT_MIN);
         assert_eq!(h.cached("0", "translate", 0), None);
@@ -1328,7 +1385,7 @@ mod tests {
         std::fs::write(&path, b"original").unwrap();
         std::fs::write(dir.join("history-2.csv"), b"prior").unwrap();
         let mut h = mem_history();
-        h.items.push_back(rec("hidden", "dict", 1));
+        h.items.push_back(Arc::new(rec("hidden", "dict", 1)));
         let actual = h.export_csv(&path, &h.selection(&[])).unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), b"original");

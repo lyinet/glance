@@ -5,11 +5,12 @@ cd "$(dirname "$0")/.."
 export GIT_NO_LAZY_FETCH=1
 base=40410fe28cd9
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-history-batch)
-if [[ $# == 1 && $1 == --compare ]]; then
-  base=20baad62b1a5
+if [[ ${1:-} == --compare && ( $# == 1 || ( $# == 2 && $2 =~ ^[0-9a-fA-F]{7,40}$ ) ) ]]; then
+  base=${2:-20baad62b1a5}
+  git rev-parse --verify --end-of-options "$base^{commit}" >/dev/null || exit 2
   args+=(--features compare)
 elif (( $# )); then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare [SHA]]' >&2
   exit 2
 fi
 mkdir -p src-tauri/target
@@ -36,7 +37,7 @@ path = "main.rs"
 [features]
 compare = []
 [dependencies]
-serde = { version = "1", features = ["derive"] }
+serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 log = "0.4"
 [profile.release]
@@ -48,7 +49,7 @@ args+=(--manifest-path "$tmp/Cargo.toml")
 echo "Baseline / 基线 / 基準 $base | $(rustc --version)"
 cargo test "${args[@]}" -- --test-threads=1
 echo 'serial / 逐条 / 逐筆  ·  batch / 批量 / 批次  ·  pin / 固定 / 釘選  ·  unpin / 取消固定 / 取消釘選  ·  delete / 删除 / 刪除'
-if [[ $# == 1 ]]; then
+if [[ ${1:-} == --compare ]]; then
   echo 'repin / 重复固定 / 重複釘選  ·  excl. atomic_write / 扣除原子写入 / 扣除原子寫入'
 fi
 cargo run "${args[@]}" -- "$tmp"
