@@ -838,6 +838,47 @@ test('history lowercase shortcut preserves Unicode mappings inside mixed scripts
   }
 });
 
+test('history search switches between literal and lowercase comparisons across edits and filters', () => {
+  const rows = [
+    { source: 'İ書籤K', result: 'メモ', mode: 'dict' },
+    { source: '書籤Ｋ', result: '書籤Kiwi', mode: 'subtitle', pinned: true },
+    { source: '書', result: '籤', app: '書籤K', mode: 'translate' },
+    { source: '書籤', result: 'K', app: 'メモ' },
+    { source: '書', result: '籤K' },
+  ].map(Object.freeze);
+  const search = H.createHistorySearch(rows);
+  for (const [query, ids, filter] of [
+    [' 書籤 ', '0123'], ['書籤k', '012'], ['書籤KI', '1'], ['書籤', '0123'],
+    ['書籤k', '12', 'translate'], ['書籤', '1', 'pinned'], ['書籤ｋ', '1'],
+    ['\u0307書籤', '0'], ['İ書籤', '0'], ['メモ', '03'], ['メモ', '0', 'dict'],
+    ['書籤', '0123'], ['書籤K', '012'], ['書籤', '0123'],
+  ]) {
+    const actual = search({ query, filter });
+    assert.equal(actual.length, ids.length);
+    actual.forEach((row, index) => assert.equal(row, rows[ids[index]]));
+    actual.length = 0;
+  }
+});
+
+test('literal history queries preserve field boundaries, coercion and late matches', () => {
+  const rows = [
+    { source: '1'.repeat(256) + '12-1', result: null },
+    { source: 0, result: 123, app: '【简体】' },
+    { source: '12-', result: '1', app: 123 },
+    { source: '１２３！？', result: '１２', app: '３' },
+    { source: '【简', result: '体】', app: '1简体-7' },
+  ];
+  const search = H.createHistorySearch(rows);
+  for (const [query, ids] of [
+    ['12', '012'], ['12-1', '0'], ['123', '12'], ['0', ''], ['【简体】', '1'],
+    ['１', '3'], ['１２３！？', '3'], ['1简体', '4'], ['简体', '14'], ['简体-7', '4'], ['【简体', '1'],
+  ]) {
+    const expected = Array.from(ids, i => rows[i]);
+    assert.deepEqual(search({ query }), expected);
+    assert.deepEqual(H.filterHistory(rows, { query }), expected);
+  }
+});
+
 test('history search verifies the whole term after early, overlapping and missing endings', () => {
   for (const [query, match, miss] of [
     ['AbA', 'aaaba', 'aabba'],

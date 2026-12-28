@@ -217,6 +217,39 @@ async function compare() {
     }));
     pairs(recent ? 'recent×5/200' : 'input×5/200', [before, current].map(v => () => v.inputCycle(steps)), 5, 31);
   }
+
+  // No numeric suffixes. Also charge both queries to the same sample when
+  // switching scripts, so deferring the first lowercase pass stays visible.
+  const terms = [
+    '书签', '地圖', 'お茶', '空港', '音乐', '電車', 'かばん', '森林', '图书馆',
+    '檔案', 'けしき', '散步', '车票', '雲端', 'つくえ', '写真', '翻译', '筆記',
+    'カメラ', '道路', '简体', '繁體', 'てがみ', '公園', '字典', '檢索', 'さくら',
+    '海岸', '历史', '時刻表', 'ラジオ', '自然', '灯光', '語言', 'たまご', '山頂',
+  ];
+  assert.equal(terms.length, words.length);
+  const bilingual = makeEntries(200);
+  const translation = '午餐前，我们会在阅览室里读一遍当天的记录。'.repeat(60);
+  for (const [i, row] of bilingual.entries()) {
+    row.source = passage + (words[i] || '');
+    row.result = translation + (terms[i] || '');
+  }
+  for (const label of ['first-cjk', 'new-cjk', 'cjk-en×2']) {
+    pairs(label + '/200', versions.map(create => {
+      const shared = label === 'new-cjk' ? create(bilingual) : null;
+      return i => {
+        const n = i + warmup;
+        const expected = [bilingual[n]];
+        let search;
+        const start = shared || (opts => {
+          search = create(bilingual);
+          return search(opts);
+        });
+        const first = scan(start, { options: { query: terms[n] }, expected });
+        if (label !== 'cjk-en×2') return first;
+        return first + scan(search, { options: { query: words[n] }, expected });
+      };
+    }), warmup, terms.length - warmup);
+  }
 }
 
 if (BASE) compare().catch(error => { console.error(error.message); process.exitCode = 1; });

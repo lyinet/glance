@@ -270,17 +270,25 @@
   const HISTORY_FILTERS = ['all', 'pinned', 'dict', 'translate'];
   const isHistoryFilter = (f) => HISTORY_FILTERS.includes(f);
 
+  function historyText(value) {
+    return typeof value === 'string' ? value : String(value || '');
+  }
+
   // ASCII without capitals, CJK punctuation, kana and common Han characters
   // already have their lowercase form. Let JS handle every other script.
   const needsLower = /[^\x00-\x40\x5b-\x7f\u3000-\u30ff\u3400-\u9fff\uff01-\uff20]/;
   function lower(value) {
-    const text = typeof value === 'string' ? value : String(value || '');
+    const text = historyText(value);
     // Native lowercase is fast on ASCII. Only try the extra scan when
     // either end looks non-ASCII, and always verify the *whole* field.
     if ((text.charCodeAt(0) >= 128 || text.charCodeAt(text.length - 1) >= 128) &&
         !needsLower.test(text)) return text;
     return text.toLowerCase();
   }
+
+  // Search raw fields only when lowercasing can neither create nor change
+  // any character in the query. Even lowercase 'k' can come from 'K'.
+  const literalHistoryQuery = /^[\x20-\x40\x5b-\x60\x7b-\x7e\u3000-\u30ff\u3400-\u9fff\uff01-\uff20]+$/;
 
   function containsHistoryText(text, q, last) {
     if (text.length < q.length) return false;
@@ -294,9 +302,7 @@
   // Cache each field separately by position in this immutable snapshot.
   // Joining fields would let a query match across their boundaries.
   function createHistorySearch(entries) {
-    const source = new Array(entries.length);
-    const result = new Array(entries.length);
-    const app = new Array(entries.length);
+    let source, result, app;
     // Keep a short edit history, never a caller's mutable result array.
     const recent = [];
     return ({ query, filter } = {}) => {
@@ -317,10 +323,18 @@
     function scan(q, f, from) {
       const rows = [];
       const matches = [];
-      // A leading non-Latin-1 character already rules out one-byte text.
+      // Keep the last-character shortcut for Latin-1 prefixes, including
+      // long runs of digits. A wider first character rules out one-byte text.
+      const first = q.charCodeAt(0);
+      const literal = first > 0xff && literalHistoryQuery.test(q);
+      if (q && !literal && !source) {
+        source = new Array(entries.length);
+        result = new Array(entries.length);
+        app = new Array(entries.length);
+      }
       // Ordinary English endings are common in prose. Only probe for more
       // distinctive endings (e.g. a number, punctuation or script change).
-      const last = q.length > 1 && q.charCodeAt(0) <= 0xff && /[^a-z]$/.test(q)
+      const last = q.length > 1 && first <= 0xff && /[^a-z]$/.test(q)
         ? q[q.length - 1] : '';
       const count = from ? from.length : entries.length;
       for (let j = 0; j < count; j++) {
@@ -331,9 +345,15 @@
           if (f === 'dict' && h.mode !== 'dict') continue;
           if (f === 'translate' && h.mode === 'dict') continue; // Includes subtitles.
         }
-        if (q && !containsHistoryText(source[i] ??= lower(h.source), q, last) &&
-            !containsHistoryText(result[i] ??= lower(h.result), q, last) &&
-            !(app[i] ??= lower(h.app)).includes(q)) continue;
+        if (literal) {
+          if (!historyText(h.source).includes(q) &&
+              !historyText(h.result).includes(q) &&
+              !historyText(h.app).includes(q)) continue;
+        } else if (q) {
+          if (!containsHistoryText(source[i] ??= lower(h.source), q, last) &&
+              !containsHistoryText(result[i] ??= lower(h.result), q, last) &&
+              !containsHistoryText(app[i] ??= lower(h.app), q)) continue;
+        }
         matches.push(i);
         rows.push(h);
       }
