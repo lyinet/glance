@@ -51,13 +51,14 @@ test('manual retry clears a failed stream, ignores old frames and runs only once
     await flush();
     assert.equal(id('translation').textContent, 'complete');
     assert.equal(id('translation')['aria-busy'], 'false');
+    assert.equal(id('error').textContent, '');
     assert.equal(id('btn-copy').disabled, false);
     assert.equal(id('error-actions').hidden, true);
     assert.equal(id('source').value, 'Read this sentence.');
   }
 });
 
-test('three manual retries keep the source position and discard failed output in every locale', async () => {
+test('four manual retries keep the source position and discard failed output in every locale', async () => {
   for (const [column, lang] of locales.entries()) {
     const { id, calls, source, event, fail, retry, renderFrame, keydown } = await setup(lang);
     const text = 'Read this sentence. '.repeat(40).trim();
@@ -65,7 +66,7 @@ test('three manual retries keep the source position and discard failed output in
     const words = id('source-view'), translation = id('translation');
     const first = words.firstElementChild;
     words.scrollTop = 72;
-    for (const [index, message] of ['translationUnavailable', '服务端错误（503）', 'translationIncomplete'].entries()) {
+    for (const [index, message] of ['translationUnavailable', '服务端错误（503）', 'translationIncomplete', 'requestFailed'].entries()) {
       const current = index + 1;
       if (index === 1) event('delta', current, { text: '  ' });
       if (index === 2) {
@@ -92,9 +93,9 @@ test('three manual retries keep the source position and discard failed output in
       event('retranslating', current + 1);
       fail('translationIncomplete', current);
     }
-    event('delta', 4, { text: 'fresh' });
+    event('delta', 5, { text: 'fresh' });
     renderFrame();
-    event('done', 4);
+    event('done', 5);
     assert.equal(translation.textContent, 'fresh');
     assert.equal(id('btn-copy').disabled, false);
     source('New input', 'translate', 5);

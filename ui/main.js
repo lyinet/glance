@@ -53,6 +53,7 @@ let pending = '';         // 待渲染的增量，合并到一帧，减少重排
 let frameQueued = false;
 let known = new Set();    // 遇见本里的词
 let sourceText = '';
+let sourceHasText = false;
 let sourceApp = '';
 let sourceLanguage = null;
 const ocrNames = new Map([
@@ -89,6 +90,7 @@ let statusLabel = null;
 let statusNotice = '';
 let statusFromDictionary = false;
 let lastError = '';
+let hiddenErrorText = false;
 let collectedCount = null;
 const renderStatus = () => {
   el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel?.() ?? '';
@@ -297,6 +299,7 @@ function setSource(text, app, { capture = false, language = null, words = null }
   speech.stop();
   pendingWords = null;
   sourceText = text;
+  sourceHasText = text.trim().length > 0;
   if (sourceLanguage !== language) {
     sourceLanguage = language;
     renderSourceLanguage();
@@ -358,12 +361,20 @@ function resetResult({ keepHits = false, restored = false, retry = false } = {})
     el.result.scrollTop = 0;
     if (!retry) el.srcView.scrollTop = 0;
   }
+  if (!retry && hiddenErrorText) {
+    el.err.textContent = '';
+    hiddenErrorText = false;
+  }
   el.skeleton.hidden = restored;
   if (!el.err.hidden) {
     el.err.hidden = true;
-    el.err.textContent = '';
-    el.errorActions.hidden = el.permissionActions.hidden = true;
-    el.retry.hidden = true;
+    // Retry replaces the message on the next failure, so keep the hidden text
+    // out of this hot path. A fresh result still clears it as before.
+    if (retry) hiddenErrorText = true;
+    else el.err.textContent = '';
+    setHidden(el.errorActions, true);
+    setHidden(el.permissionActions, true);
+    setHidden(el.retry, true);
   }
   el.collected.hidden = true;
   if (!keepHits) el.hits.hidden = true;
@@ -402,7 +413,7 @@ const renderError = () => {
   const capture = action === 'capture' || action === 'noText';
   const settings = action === 'settings';
   const hasSource = activeRequest && el.src.hidden;
-  const canSubmit = hasSource && sourceText.trim().length > 0;
+  const canSubmit = hasSource && sourceHasText;
   const corrected = action === 'edit' && canSubmit && sourceText !== activeRequest.text;
   const edit = hasSource && action === 'edit' && !corrected;
   const retry = canSubmit && (action == null || settings || corrected);
@@ -416,6 +427,7 @@ const renderError = () => {
 
 function showError(error) {
   lastError = typeof error === 'string' ? error : String(error);
+  hiddenErrorText = false;
   pending = '';
   if (el.src.hidden) el.result.scrollTop = 0;
   const waiting = !el.skeleton.hidden;
@@ -535,6 +547,10 @@ listen('glance', ({ payload: e }) => {
       break;
     case 'done': {
       if (e.id !== current || !el.err.hidden || completedResult) return;
+      if (hiddenErrorText) {
+        el.err.textContent = '';
+        hiddenErrorText = false;
+      }
       // A local hit is complete in one event. Only streams need the queued tail.
       if (e.localText != null) {
         pending = '';
