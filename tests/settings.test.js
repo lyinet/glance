@@ -421,6 +421,73 @@ test('settings prefixes narrow only after normalization and recover on edits and
   assert.deepEqual(groups('咖'), ['second']);
 });
 
+test('settings letter masks only reject impossible rows and never replace literal matching', () => {
+  const rows = ['one', 'two', 'three', 'four'].map(name => ({
+    getAttribute: attr => attr === 'data-setting' ? name : name === 'four' ? 'ＺＯＯＭ' : '',
+  }));
+  const find = indexSettings(rows, {
+    one: ['act', '操作', '操作'],
+    two: ['cat', '猫', '貓'],
+    three: ['cattle', '牛', '牛'],
+    four: ['size', '缩放', '縮放'],
+  });
+  const groups = text => find(text).map(hit => hit.group);
+  assert.deepEqual(groups('ＣＡＴ'), ['two', 'three']);
+  assert.deepEqual(groups('catt'), ['three']);
+  // The sole remaining hit is the third row. The first row lacks "l" and "e".
+  assert.deepEqual(groups('cattle'), ['three']);
+  assert.deepEqual(groups('cattt'), []);
+  assert.deepEqual(groups('act'), ['one']);
+  assert.deepEqual(groups('猫\tcat'), ['two']);
+  assert.deepEqual(groups('貓 act'), []);
+  assert.deepEqual(groups('ＺｏｏＭ　縮'), ['four']);
+  assert.deepEqual(groups('缩放'), ['four']);
+  assert.deepEqual(groups('zooom'), []);
+  assert.deepEqual(groups('牛'), ['three']);
+});
+
+test('settings search writes only visibility changes, including the last match under a heading', async () => {
+  const main = await open(prefs());
+  const input = main.id('settings-search');
+  const rows = main.document.querySelectorAll('[data-setting]');
+  const headings = main.document.querySelectorAll('[data-setting-heading]');
+  const initial = search(main, 'translation Japanese');
+  assert.equal(initial.length, 2);
+  const heading = headings.find(node => node.getAttribute('data-setting-heading') === 'translation');
+  const writes = [];
+  for (const node of [...rows, ...headings]) {
+    let hidden = node.hidden;
+    Object.defineProperty(node, 'hidden', {
+      get() { throw Error('unexpected visibility read'); },
+      set(value) {
+        assert.notEqual(value, hidden);
+        hidden = value;
+        writes.push(node);
+      },
+    });
+  }
+  function edit(value) {
+    writes.length = 0;
+    input.value = value;
+    input.oninput();
+  }
+  edit('ocr');
+  assert.equal(writes.length, 1);
+  assert.ok(initial.includes(writes[0]));
+  edit('ＯＣＲ');
+  assert.equal(writes.length, 0);
+  edit('missing-setting');
+  assert.equal(writes.length, 2);
+  assert.ok(writes.includes(heading));
+  edit('missing-setting-x');
+  assert.equal(writes.length, 0);
+  edit('translation Japanese');
+  assert.equal(writes.length, 3);
+  assert.ok([heading, ...initial].every(node => writes.includes(node)));
+  edit('');
+  assert.equal(writes.length, rows.length + headings.length - 3);
+});
+
 test('settings search updates same-count groups without rewriting unchanged feedback', async () => {
   const main = await open(prefs());
   const clear = main.id('settings-clear');

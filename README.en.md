@@ -385,7 +385,11 @@ The wordbook filters and sorts the full collection, then displays 40 entries per
 
 Run `node --single-threaded scripts/bench-settings-search.js` to check trilingual search. Each round measures 13 queries with index rebuilding, index reuse and a simulated UI. After 10 warmups, 51 rounds alternate the measurement order and report p50 / p95 of the mean time per query.
 
-`./scripts/bench-settings-search.sh --compare` compares local commit `7a1281fd3031` with the working tree in one process. It also measures a sequence of 24 edits covering typing, backspacing, replacing and clearing text. Both versions use the current markup and trilingual catalog, with constant-time ID lookups for the simulated search controls. The script checks match order, headings and result messages outside the timer. Timings exclude layout and painting. The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
+`./scripts/bench-settings-search.sh --compare` compares local commit `7a1281fd3031` with the working tree in one process. It also measures a sequence of 24 edits covering typing, backspacing, replacing and clearing text. Both versions use the current markup and trilingual catalog, with constant-time ID lookups for the simulated search controls. The script checks match order, headings, scroll position and result messages outside the timer. Timings exclude layout and painting.
+
+Run `./scripts/bench-settings-search.sh --five` for the fifth comparison against local commit `7a483ec7c570`. It times rebuilding separately from index reuse and UI filtering, then adds 25 edits covering term reordering, full-width input, simplified and traditional Chinese, and recovery from zero matches. For a five-run summary, run the command five times in sequence and take the median of each reported percentile.
+
+The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
 

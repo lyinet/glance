@@ -3195,34 +3195,43 @@ let searchSettings;
 function createSettingsFilter() {
   const rows = document.querySelectorAll('[data-setting]');
   const search = window.indexSettings(rows, window.GlanceMessages);
+  // The filter owns visibility. Bind each static node once and reuse its flag
+  // across edits, including headings shared by multiple matching rows.
+  const nodes = [];
+  function bind(node, heading) {
+    const state = { node, heading, visible: !node.hidden, matched: false };
+    nodes.push(state);
+    return state;
+  }
   const headings = new Map();
   for (const heading of document.querySelectorAll('[data-setting-heading]')) {
-    headings.set(heading.getAttribute('data-setting-heading'), heading);
+    headings.set(heading.getAttribute('data-setting-heading'), bind(heading));
   }
+  const states = new Map();
+  for (const { row, group } of search('')) states.set(row, bind(row, headings.get(group)));
   const sync = $('#settings-sync');
   const clear = $('#settings-clear');
   const results = $('#settings-results');
-  // Only this filter controls visibility of the static rows and headings.
-  let visible = new Set([...rows, ...headings.values()].filter(node => !node.hidden));
   let lastCount = null;
   let lastLocale = i18n.locale;
   return value => {
     const query = value.trim();
     const matches = search(query);
-    const next = new Set();
-    for (const { row, group } of matches) {
-      next.add(row);
-      const heading = headings.get(group);
-      if (heading) next.add(heading);
+    for (let i = 0; i < matches.length; i++) {
+      const state = states.get(matches[i].row);
+      state.matched = true;
+      if (state.heading) state.heading.matched = true;
     }
-    for (const node of visible) {
-      if (next.has(node)) continue;
-      node.hidden = true;
-      // Invalidate a pending preview even if its IPC reply arrives after clearing.
-      if (node === sync) resetTransfer();
+    for (let i = 0; i < nodes.length; i++) {
+      const state = nodes[i];
+      if (state.visible !== state.matched) {
+        state.visible = state.matched;
+        state.node.hidden = !state.visible;
+        // Invalidate a pending preview even if its IPC reply arrives after clearing.
+        if (state.node === sync && !state.visible) resetTransfer();
+      }
+      state.matched = false;
     }
-    for (const node of next) if (!visible.has(node)) node.hidden = false;
-    visible = next;
 
     // Whitespace can still be cleared, but it does not activate filtering.
     const empty = value === '';

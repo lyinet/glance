@@ -7,9 +7,10 @@ const indexSettings = require('../ui/lib/settings-search.js');
 const messages = require('../ui/lib/messages.js');
 const { start } = require('../tests/ui-harness.js');
 
-const compare = process.argv[2] === '--compare' && /^[a-f0-9]{12}$/.test(process.argv[3]);
+const five = process.argv[2] === '--five';
+const compare = (five || process.argv[2] === '--compare') && /^[a-f0-9]{12}$/.test(process.argv[3]);
 if (process.argv.length !== (compare ? 4 : 2)) {
-  console.error('Usage / 用法 / 用法: ./scripts/bench-settings-search.sh [--compare]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five]');
   process.exit(2);
 }
 
@@ -24,6 +25,11 @@ const prefixes = text => Array.from(text, (_, i) => text.slice(0, i + 1));
 const edits = [
   ...prefixes('translation 目標'), 'translation 目', 'translation ', 'translation Japanese', '',
   ...prefixes('自動複製'), '自動', '',
+];
+const corrections = [
+  'a', 'au', 'aut', 'auto', 'auto c', 'auto co', 'auto cop', 'auto copy', 'auto cop', 'auto',
+  'copy auto', 'ＣＯＰＹ　auto', '自', '自動', '自动', '自动复制', '自動複製', '自動複製x',
+  '自動複製', 'ocr', 'ＯＣＲ', '快捷键', '快速鍵', '   ', '',
 ];
 
 function previousScripts() {
@@ -65,6 +71,7 @@ async function prepare(scripts) {
     }
     assert.equal(clear.hidden, !query);
     assert.equal(view.classList.contains('searching'), !!query.trim());
+    assert.equal(view.scrollTop, 0);
     assert.equal(results.textContent, !query.trim() ? '' : actual.length
       ? messages.settingsMatches[0].replace('{count}', actual.length) : messages.settingsNoResults[0]);
   }
@@ -111,17 +118,24 @@ async function run() {
     return [query, matches.map(row => rows.indexOf(row))];
   });
   if (compare) console.log(process.argv[3], '→ Worktree / 工作区 / 工作區');
+  // In the fifth comparison, isolate the allocation-heavy rebuild from reuse.
+  const build = ['Rebuild / 重建 / 重建', 'rebuild'];
+  if (five) measure(versions, mixed, [build]);
   measure(versions, mixed, [
-    ['Rebuild / 重建 / 重建', 'rebuild'],
+    ...(five ? [] : [build]),
     ['Reuse / 复用 / 重用', 'reuse'],
     ['UI mock / 模拟界面 / 模擬介面', 'ui'],
   ]);
   if (compare) {
     // Use a fresh baseline index per edit as an oracle independent of prefix reuse.
-    const typing = edits.map(query => [query, rebuild(query).map(hit => rows.indexOf(hit.row))]);
-    measure(versions, typing, [
+    const expected = queries => queries.map(query => [query, rebuild(query).map(hit => rows.indexOf(hit.row))]);
+    measure(versions, expected(edits), [
       ['Reuse edits / 连续输入复用 / 連續輸入重用', 'reuse'],
       ['UI edits / 连续输入界面 / 連續輸入介面', 'ui'],
+    ]);
+    if (five) measure(versions, expected(corrections), [
+      ['Reuse corrections / 改写复用 / 改寫重用', 'reuse'],
+      ['UI corrections / 改写界面 / 改寫介面', 'ui'],
     ]);
   }
 }
