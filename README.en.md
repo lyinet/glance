@@ -126,7 +126,7 @@ You can also inspect [Releases](https://github.com/lyinet/glance/releases) or [T
 ### First run and screen access
 
 1. **Set up the translation service.** Glance starts in English. Choose **Set up service**, enter an OpenAI-compatible endpoint and model, and supply a key if your provider requires one. Local Ollama and LM Studio endpoints can leave the key blank. Use **Test connection**, then **Save**. The **Configured** label only confirms that the settings are filled in.
-2. **Try the clipboard first.** Copy text and use the shortcut shown in the guide (⌘⇧2 by default), or choose **Translate Clipboard** from the menu bar. This works without Screen Recording.
+2. **Try the clipboard first.** Copy text and use the shortcut shown in the guide (⌘⇧2 by default), or choose **Translate Clipboard** from the menu bar. Clipboard translation works without Screen Recording. Once the service is configured, you can use it even while Glance is checking screen access.
 3. **Enable screen access for Capture or Subtitle Lens.** Glance recognizes text on your Mac and passes the text to your translation service. The guide, returning to the window and **Check again** only check access. **Open System Settings** may prompt for permission. Under **Privacy & Security**, allow Screen Recording for Glance. If Glance is missing, choose **Show Glance.app** and add it with **+**. Return and choose **Check again**. If access is still blocked, quit and restart Glance. You can also recheck in Settings under Diagnostics.
 
 Configuration lives in `~/Library/Application Support/Glance/`; `config.json` is mode 600 and API keys live only in the macOS Keychain.
@@ -303,6 +303,8 @@ New results start at the top. Returning from a word lookup or explanation restor
 Run `./scripts/bench-updates.sh` offline with Bash, Node.js and Cargo with `serde`, `serde_json`, `semver` and their dependencies cached. It tests the release decoder, then measures full 4 and 64 KiB responses (`200`), revalidation without a body (`304`), and localized success and rate-limit messages. Add `--compare` to include the original decoder from Git revision `e617bc062d75`. Each scenario uses 21 warm-up and 101 timed batches of 16 checks, reporting p50 and p95 of batch averages in µs per check. Timings exclude network, real IPC, painting and browser launch.
 
 Run `./scripts/bench-onboarding.sh` with Bash, Git, Node.js and local revision `997c0798e4d9`. The offline benchmark rotates through all three languages. It times the first denied render in fresh windows (3 warm-up pairs, 21 measured), then unchanged denial, unchanged approval and alternating access (21 warm-up pairs and 101 measured pairs of 16 checks each). It reports p50/p95 and status text writes using a simulated DOM and permission checks. It excludes app startup, native calls, system prompts and painting.
+
+Add `--compare` to use `65ed98a31f84` as the baseline and time a fourth refresh case that alternates between denial and a failed check. For both alternating cases, the script counts `hidden` writes and `classList` calls outside the timed runs.
 
 Run `./scripts/bench-retry.sh` with Bash, Git, Node.js and local revision `98f48ff0aca1` to measure error display and manual retry offline. It rotates through all three languages with 21 warmup pairs and 101 timed pairs per sample size (8 and 512 words). It compares Edit → Translate again with Retry and reports p50 / p95 in microseconds. Synthetic text and a simulated DOM exclude user delays, painting, native communication and network time.
 

@@ -64,6 +64,11 @@ function element(a = {}, text = '') {
     classList: {
       add: key => classes.add(key), remove: (...keys) => keys.forEach(key => classes.delete(key)),
       contains: key => classes.has(key),
+      replace(from, to) {
+        if (!classes.delete(from)) return false;
+        classes.add(to);
+        return true;
+      },
       toggle(key, on = !classes.has(key)) {
         if (on) classes.add(key);
         else classes.delete(key);

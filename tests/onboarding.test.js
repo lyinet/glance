@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { start, flush } = require('./ui-harness.js');
+const { start, flush, read } = require('./ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const { locales } = require('../ui/lib/i18n.js');
 
@@ -33,12 +33,36 @@ function checkPanels(id, status, column = 0) {
     assert.equal(tag.textContent, messages[status][column]);
     assert.equal(tag.classList.contains('ok'), status === 'granted');
     assert.equal(tag.classList.contains('bad'), status === 'denied');
-    assert.equal(id(open).hidden, !help);
-    assert.equal(id(reveal).hidden, !help);
+    // The two groups hide their buttons together. Diagnostics hides only Open and Reveal.
+    assert.equal(id(open).hidden, name === 'diag' && !help);
+    assert.equal(id(reveal).hidden, name === 'diag' && !help);
     assert.equal(id(name + '-recheck').textContent, messages.checkAgain[column]);
     if (name !== 'onb') assert.equal(id(name + '-recheck').type, 'button');
   }
 }
+
+test('hidden permission groups contain all three controls and cannot trigger a system action', async () => {
+  // The lightweight DOM flattens markup, so check the actual containers too.
+  const html = read('index.html');
+  const guide = html.match(/id="onb-perm-actions"[^>]* hidden>([\s\S]*?)<\/div>/)[1];
+  const banner = html.match(/id="settings-perm-banner"[^>]* hidden>[\s\S]*?class="perm-banner-actions">([\s\S]*?)<\/div>/)[1];
+  const actions = [];
+  let checks = 0;
+  const { id } = await start('index', config(cloud), {
+    check_screen_permission() { checks++; return true; },
+    open_screen_permission_settings: () => actions.push('request'),
+    reveal_app_in_finder: () => actions.push('finder'),
+  });
+  checkPanels(id, 'granted');
+  for (const [name, open, reveal] of panels) {
+    for (const control of [open, reveal, name + '-recheck']) {
+      if (name !== 'diag') assert.ok((name === 'onb' ? guide : banner).includes('id="' + control + '"'));
+      await id(control).click();
+    }
+  }
+  assert.deepEqual(actions, []);
+  assert.equal(checks, 2); // Startup and the always-available diagnostics recheck.
+});
 
 test('first run separates translation setup from optional screen access in all locales', async () => {
   for (const [i, code] of locales.entries()) {
@@ -78,6 +102,76 @@ test('startup does not flash a configured service or screen shortcut before chec
   permission.resolve(false);
   await flush();
   checkPanels(id, 'denied');
+});
+
+test('a configured clipboard shortcut is available while screen access is still pending', async () => {
+  for (const [column, code] of locales.entries()) {
+    const permission = deferred();
+    const { id, locale } = await start('index', config(local, column ? code : undefined),
+      { check_screen_permission: () => permission.promise });
+    assert.equal(locale(), code);
+    assert.equal(id('setup-loading').hidden, true);
+    assert.equal(id('onboarding').hidden, false);
+    assert.equal(id('empty-default').hidden, true);
+    assert.equal(id('onb-clipboard').hidden, false);
+    assert.equal(id('onb-clipboard-keys').textContent, '⌘⇧8');
+    checkPanels(id, 'checking', column);
+    permission.resolve(true);
+    await flush();
+    checkPanels(id, 'granted', column);
+    assert.equal(id('onboarding').hidden, true);
+    assert.equal(id('empty-default').hidden, false);
+  }
+});
+
+test('returning from settings skips permission controls that disappeared while away', async () => {
+  for (const endpoint of [cloud, local]) {
+    let granted = false;
+    const { id, window, document } = await start('index', config(endpoint),
+      { check_screen_permission: () => granted });
+    id('onb-recheck').focus();
+    await id('btn-settings').click();
+    granted = true;
+    window.dispatchEvent({ type: 'focus' });
+    await flush();
+    assert.equal(document.activeElement, id('ui-lang'));
+    id('btn-cancel').click();
+    assert.equal(document.activeElement?.id, endpoint === cloud ? 'onb-settings' : 'btn-capture');
+  }
+});
+
+test('relabeling permission status never announces an intermediate check or changes visibility', async () => {
+  let granted = false;
+  const { id, window } = await start('index', config(), { check_screen_permission: () => granted });
+  const labels = [], changes = [];
+  for (const [name] of panels) {
+    const tag = id(name + '-perm');
+    const text = Object.getOwnPropertyDescriptor(tag, 'textContent');
+    Object.defineProperty(tag, 'textContent', { ...text, set(value) {
+      labels.push(value);
+      text.set.call(this, value);
+    } });
+  }
+  for (const name of ['setup-loading', 'onboarding', 'empty-default', 'onb-capture',
+    'onb-perm-actions', 'onb-perm-tip', 'settings-perm-banner', ...panels.flatMap(p => p.slice(1))]) {
+    const node = id(name);
+    let hidden = node.hidden;
+    Object.defineProperty(node, 'hidden', {
+      get() { return hidden; }, set(value) { changes.push(name); hidden = value; },
+    });
+  }
+  window.applyLanguage('zh-CN');
+  checkPanels(id, 'denied', 1);
+  assert.deepEqual(labels, Array(3).fill(messages.denied[1]));
+  assert.deepEqual(changes, []);
+  granted = null;
+  await window.refreshPermission();
+  checkPanels(id, 'permissionUnknown', 1);
+  assert.deepEqual(changes, []);
+  granted = false;
+  await window.refreshPermission();
+  checkPanels(id, 'denied', 1);
+  assert.deepEqual(changes, []);
 });
 
 test('preflight and focus never request access, read the clipboard or open another app', async () => {

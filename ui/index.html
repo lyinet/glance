@@ -63,11 +63,11 @@
           <li>
             <span class="n" aria-hidden="true">2</span>
             <strong class="step-txt" data-i18n="grant">Screen Recording · Optional</strong>
-            <span id="onb-perm" class="perm-tag" role="status" data-i18n="checking">Checking…</span>
+            <span id="onb-perm" class="perm-tag" role="status"></span>
             <p id="onb-scope" class="onb-tip" data-i18n="permissionScope">Capture and Subtitle Lens need screen access to recognize text on your Mac. The translation service receives the text. Clipboard translation needs no screen access.</p>
             <div id="onb-perm-actions" class="onb-actions" hidden>
-              <button id="onb-perm-open" class="ghost primary" hidden data-i18n="systemSettings" aria-describedby="onb-perm-tip">Open System Settings</button>
-              <button id="onb-perm-reveal" class="ghost" hidden data-i18n="revealApp">Show Glance.app</button>
+              <button id="onb-perm-open" class="ghost primary" data-i18n="systemSettings" aria-describedby="onb-perm-tip">Open System Settings</button>
+              <button id="onb-perm-reveal" class="ghost" data-i18n="revealApp">Show Glance.app</button>
               <button id="onb-recheck" aria-describedby="onb-perm" class="ghost" data-i18n="checkAgain">Check again</button>
             </div>
             <p id="onb-perm-tip" class="onb-tip" hidden data-i18n="permissionTip">Opening System Settings may prompt for access. In Privacy &amp; Security, enable Screen Recording for Glance. If missing, add Glance.app with +.</p>
@@ -324,12 +324,12 @@
       </fieldset>
 
       <div id="settings-perm-banner" class="perm-banner" hidden>
-        <div class="perm-banner-head"><strong data-i18n="permissionTitle">Screen access for Capture and Subtitle Lens</strong> <span id="top-perm" role="status" class="perm-tag" data-i18n="checking">Checking…</span></div>
+        <div class="perm-banner-head"><strong data-i18n="permissionTitle">Screen access for Capture and Subtitle Lens</strong> <span id="top-perm" role="status" class="perm-tag"></span></div>
         <p data-i18n="permissionScope">Capture and Subtitle Lens need screen access to recognize text on your Mac. The translation service receives the text. Clipboard translation needs no screen access.</p>
         <p id="top-perm-tip" data-i18n="permissionTip">Opening System Settings may prompt for access. In Privacy &amp; Security, enable Screen Recording for Glance. If missing, add Glance.app with +.</p>
         <div class="perm-banner-actions">
-          <button type="button" id="btn-top-open-perm" class="ghost primary" hidden aria-describedby="top-perm-tip" data-i18n="systemSettings">Open System Settings</button>
-          <button type="button" id="btn-top-reveal-app" class="ghost" hidden data-i18n="revealApp">Show Glance.app</button>
+          <button type="button" id="btn-top-open-perm" class="ghost primary" aria-describedby="top-perm-tip" data-i18n="systemSettings">Open System Settings</button>
+          <button type="button" id="btn-top-reveal-app" class="ghost" data-i18n="revealApp">Show Glance.app</button>
           <button type="button" id="top-recheck" aria-describedby="top-perm" class="ghost" data-i18n="checkAgain">Check again</button>
         </div>
         <p id="top-perm-msg" class="perm-msg" role="status" hidden></p>
@@ -485,7 +485,7 @@
       <div class="diag" data-setting="diagnostics logHint screenPermission permissionTitle systemSettings revealApp checkAgain openLogs copyDiag" data-setting-aliases="permissions 权限 權限">
         <div id="diag-stats" class="diag-stats"></div>
         <div class="diag-perm">
-          <span data-i18n="screenPermission">Screen Recording</span><span id="diag-perm" role="status" class="perm-tag" data-i18n="checking">Checking…</span>
+          <span data-i18n="screenPermission">Screen Recording</span><span id="diag-perm" role="status" class="perm-tag"></span>
           <button type="button" id="btn-open-perm" aria-describedby="top-perm-tip" class="ghost primary" hidden data-i18n="systemSettings">Open System Settings</button>
           <button type="button" id="btn-reveal-app" class="ghost" hidden data-i18n="revealApp">Show Glance.app</button>
           <button type="button" id="diag-recheck" aria-describedby="diag-perm" class="ghost" data-i18n="checkAgain">Check again</button>

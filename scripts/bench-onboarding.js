@@ -6,6 +6,7 @@ const { start, flush } = require('../tests/ui-harness.js');
 const { locales } = require('../ui/lib/i18n.js');
 const messages = require('../ui/lib/messages.js');
 const baseline = process.argv[2];
+const compare = process.argv[3] === '--compare';
 if (!baseline) throw new Error('./scripts/bench-onboarding.sh');
 const [main, html] = fs.readFileSync(0, 'utf8').split('\0');
 assert.ok(main && html, baseline);
@@ -48,18 +49,20 @@ async function firstRender(column, scripts) {
 }
 
 async function open(column, scripts) {
-  let granted = false, checks = 0;
+  let access = false, checks = 0;
   const { id, window, document } = await start('index', {
     ui_lang: locales[column], base_url: 'http://localhost:1234', model: 'demo',
-  }, { check_screen_permission() { checks++; return granted; } }, undefined, scripts);
+  }, { check_screen_permission() { checks++; return access; } }, undefined, scripts);
   indexIds(document);
   const refresh = window.refreshPermission;
   const tags = ['onb-perm', 'top-perm', 'diag-perm'].map(id);
   function verify() {
+    const granted = access === true;
+    const label = granted ? 'granted' : access === false ? 'denied' : 'permissionUnknown';
     for (const node of tags) {
-      assert.equal(node.textContent, messages[granted ? 'granted' : 'denied'][column]);
+      assert.equal(node.textContent, messages[label][column]);
       assert.equal(node.classList.contains('ok'), granted);
-      assert.equal(node.classList.contains('bad'), !granted);
+      assert.equal(node.classList.contains('bad'), access === false);
     }
     for (const name of ['onboarding', 'settings-perm-banner', 'onb-perm-actions', 'btn-open-perm']) {
       assert.equal(id(name).hidden, granted, name);
@@ -67,14 +70,14 @@ async function open(column, scripts) {
     assert.equal(id('empty-default').hidden, !granted);
   }
   return {
-    async sample(initial, toggle) {
-      granted = initial;
+    async sample(initial, alternate) {
+      access = initial;
       await refresh();
       verify();
       const before = checks;
       const t = clock();
       for (let n = 0; n < batch; n++) {
-        if (toggle) granted = !granted;
+        access = n % 2 ? initial : alternate;
         await refresh();
       }
       const ns = Number(clock() - t);
@@ -84,7 +87,7 @@ async function open(column, scripts) {
     },
     async audit() {
       // Count writes separately so instrumentation does not alter the timings.
-      let writes = 0;
+      let writes = 0, visibility = 0, styles = 0;
       for (const tag of tags) {
         const descriptor = Object.getOwnPropertyDescriptor(tag, 'textContent');
         Object.defineProperty(tag, 'textContent', { ...descriptor, set(value) {
@@ -92,14 +95,41 @@ async function open(column, scripts) {
           descriptor.set.call(this, value);
         } });
       }
-      for (const next of [true, false, false, true, true]) {
-        const expected = scripts || granted !== next ? 3 : 0;
-        writes = 0;
-        granted = next;
+      if (compare) {
+        for (const { classList } of tags) {
+          for (const method of ['toggle', 'replace']) {
+            const apply = classList[method];
+            classList[method] = (...args) => { styles++; return apply(...args); };
+          }
+        }
+        for (const name of ['setup-loading', 'onboarding', 'empty-default', 'onb-capture',
+          'onb-perm-actions', 'onb-perm-tip', 'settings-perm-banner', 'onb-perm-open',
+          'onb-perm-reveal', 'btn-top-open-perm', 'btn-top-reveal-app', 'btn-open-perm', 'btn-reveal-app']) {
+          const node = id(name);
+          let hidden = node.hidden;
+          Object.defineProperty(node, 'hidden', {
+            get() { return hidden; }, set(value) { visibility++; hidden = value; },
+          });
+        }
+      }
+      async function check(next) {
+        const changed = access !== next;
+        writes = visibility = styles = 0;
+        access = next;
         await refresh();
         verify();
-        assert.equal(writes, expected);
+        assert.equal(writes, (scripts && !compare) || changed ? 3 : 0);
+        if (!changed) assert.equal(visibility + styles, 0);
+        return { visibility, styles };
       }
+      const grant = await check(true);
+      await check(true);
+      assert.deepEqual(await check(false), grant);
+      await check(false);
+      if (!compare) return;
+      const unknown = await check(null);
+      assert.deepEqual(await check(false), unknown);
+      return { grant, unknown };
     },
   };
 }
@@ -121,20 +151,35 @@ async function run() {
   const pages = [];
   for (const column of locales.keys()) pages.push([await open(column, previous), await open(column)]);
   console.log(`refresh  ${warmup}+${pairs} × ${batch}`);
-  for (const [name, initial, toggle] of [
-    ['denied', false, false], ['granted', true, false], ['toggle', false, true],
+  for (const [name, initial, alternate] of [
+    ['denied', false, false], ['granted', true, true], ['toggle', false, true],
+    ...(compare ? [['denied/unknown', false, null]] : []),
   ]) {
     const samples = [[], []];
     for (let n = 0; n < warmup + pairs; n++) {
       const pair = pages[n % pages.length];
       for (const side of n % 2 ? [1, 0] : [0, 1]) {
-        const time = await pair[side].sample(initial, toggle);
+        const time = await pair[side].sample(initial, alternate);
         if (n >= warmup) samples[side].push(time);
       }
     }
     console.log(name, ...samples.map(stats));
   }
-  for (const pair of pages) for (const page of pair) await page.audit();
-  console.log('status text writes/check  stable 3 → 0  change 3 → 3');
+  let counts;
+  for (const [before, after] of pages) {
+    const pair = [await before.audit(), await after.audit()];
+    if (counts) assert.deepEqual(pair, counts);
+    counts = pair;
+  }
+  console.log('status text writes/check  stable %d → 0  change 3 → 3', compare ? 0 : 3);
+  if (compare) {
+    const [before, after] = counts;
+    assert.deepEqual(after.grant, { visibility: 8, styles: 3 });
+    assert.deepEqual(after.unknown, { visibility: 0, styles: 3 });
+    for (const [key, label] of [['visibility', 'hidden writes'], ['styles', 'classList calls']]) {
+      console.log(label + '/check  toggle %d → %d  denied/unknown %d → %d',
+        before.grant[key], after.grant[key], before.unknown[key], after.unknown[key]);
+    }
+  }
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

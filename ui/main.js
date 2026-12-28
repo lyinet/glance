@@ -965,8 +965,12 @@ function showView(v) {
   if (v === 'main' && previous !== v) {
     let target = mainReturn;
     mainReturn = null;
-    if (target === el.setup && (target.hidden || el.onboarding.hidden)) {
-      target = el.result.hidden && !el.onbActions.hidden ? $('#onb-perm-open') : null;
+    const guideVisible = el.result.hidden && !el.onboarding.hidden;
+    if (target === el.setup && (target.hidden || !guideVisible)) {
+      target = guideVisible && !el.onbActions.hidden ? guidePanel.open : null;
+      target?.focus();
+    } else if (isPermissionControl(guidePanel, target) && (!guideVisible || el.onbActions.hidden)) {
+      target = guideVisible && needsSetup ? el.setup : null;
       target?.focus();
     } else target?.focus({ preventScroll: true });
     if (!target || document.activeElement !== target || target === document.body) {
@@ -986,12 +990,16 @@ function goView(v) {
 }
 
 // ---------- 首次运行引导 ----------
+let emptyPanel = el.loading;
 function renderEmpty() {
-  const waiting = needsSetup === null || (!needsSetup && screenPerm === null);
-  const showOnb = !waiting && (needsSetup || screenPerm !== true) && el.result.hidden;
-  el.loading.hidden = !waiting;
-  el.onboarding.hidden = !showOnb;
-  el.emptyDefault.hidden = waiting || showOnb;
+  // Clipboard translation can start before the optional screen check settles.
+  let next = el.emptyDefault;
+  if (needsSetup === null) next = el.loading;
+  else if (el.result.hidden && (needsSetup || screenPerm !== true)) next = el.onboarding;
+  if (next === emptyPanel) return;
+  emptyPanel.hidden = true;
+  next.hidden = false;
+  emptyPanel = next;
 }
 
 function syncSetup(config) {
@@ -1083,9 +1091,16 @@ const permissionPanels = [
   ['top', $('#btn-top-open-perm'), $('#btn-top-reveal-app')],
   ['diag', $('#btn-open-perm'), $('#btn-reveal-app')],
 ].map(([name, open, reveal]) => ({
-  name, open, reveal, tag: $('#' + name + '-perm'), check: $('#' + name + '-recheck'),
+  open, reveal, tag: $('#' + name + '-perm'), check: $('#' + name + '-recheck'),
   feedback: $('#' + name + '-perm-msg'), notice: null,
 }));
+const [guidePanel, bannerPanel, diagnosticsPanel] = permissionPanels;
+
+const needsPermissionHelp = value => value === false || value === 'unknown';
+
+function isPermissionControl(panel, target) {
+  return target === panel.open || target === panel.reveal || target === panel.check;
+}
 
 let permissionBusy = false;
 function setPermissionBusy(busy) {
@@ -1096,34 +1111,49 @@ function setPermissionBusy(busy) {
 }
 
 function permissionNotice(panel, label, error = false) {
+  if (!label && !panel.notice) return;
   panel.notice = label;
   panel.feedback.hidden = !label;
   panel.feedback.textContent = label ? label() : '';
   panel.feedback.classList.toggle('bad', error);
 }
 
-function renderPermission(changed = false) {
-  const p = screenPermissionStatus(screenPerm);
-  const help = screenPerm === false || screenPerm === 'unknown';
-  const focused = !help && document.activeElement;
+function renderPermission(previous = screenPerm) {
+  const { label, ok } = screenPermissionStatus(screenPerm);
+  const granted = ok === true, denied = ok === false;
+  const grantChanged = granted !== (previous === true);
+  const denialChanged = denied !== (previous === false);
+  // A failed read and a denial offer the same controls but have different labels.
+  const help = needsPermissionHelp(screenPerm);
+  const helpChanged = help !== needsPermissionHelp(previous);
+  const focused = helpChanged && !help && document.activeElement;
   let leaving;
   for (const panel of permissionPanels) {
-    if (focused && (focused === panel.open || focused === panel.reveal || focused === panel.check)) leaving = panel;
-    panel.tag.textContent = p.label;
-    panel.tag.classList.toggle('ok', p.ok === true);
-    panel.tag.classList.toggle('bad', p.ok === false);
-    panel.open.hidden = panel.reveal.hidden = !help;
-    if (changed && panel.notice) permissionNotice(panel, null);
-    else if (panel.notice) panel.feedback.textContent = panel.notice();
+    panel.tag.textContent = label;
+    if (grantChanged && denialChanged) {
+      panel.tag.classList.replace(granted ? 'bad' : 'ok', granted ? 'ok' : 'bad');
+    } else if (grantChanged) panel.tag.classList.toggle('ok', granted);
+    else if (denialChanged) panel.tag.classList.toggle('bad', denied);
+    if (focused && isPermissionControl(panel, focused)) leaving = panel;
+    if (panel.notice) {
+      if (previous === screenPerm) panel.feedback.textContent = panel.notice();
+      else if (panel !== manualCheck) permissionNotice(panel, null);
+    }
   }
-  el.onbActions.hidden = el.onbTip.hidden = el.permBanner.hidden = !help;
-  el.onbCapture.hidden = p.ok !== true;
-  renderEmpty();
+  if (helpChanged) {
+    // The guide and banner hide their entire action group. Diagnostics keeps Check Again.
+    el.onbActions.hidden = el.onbTip.hidden = el.permBanner.hidden = !help;
+    diagnosticsPanel.open.hidden = diagnosticsPanel.reveal.hidden = !help;
+  }
+  if (grantChanged) {
+    el.onbCapture.hidden = !granted;
+    renderEmpty();
+  }
   if (leaving) {
-    if (curView === 'main' && leaving.name === 'onb' && el.result.hidden) {
+    if (curView === 'main' && leaving === guidePanel && el.result.hidden) {
       (needsSetup ? el.setup : $('#btn-capture')).focus();
-    } else if (curView === 'settings' && leaving.name !== 'onb') {
-      (leaving.name === 'top' ? $('#ui-lang') : leaving.check).focus();
+    } else if (curView === 'settings' && leaving !== guidePanel) {
+      (leaving === bannerPanel ? $('#ui-lang') : leaving.check).focus();
     }
   }
 }
@@ -1141,9 +1171,10 @@ async function refreshPermission(source) {
   if (request !== permissionRequest) return;
   const next = typeof value === 'boolean' ? value : 'unknown';
   if (next !== screenPerm) {
+    const previous = screenPerm;
     screenPerm = next;
     permissionRevision++;
-    renderPermission(true);
+    renderPermission(previous);
   }
   if (manualCheck) {
     setPermissionBusy(false);
@@ -1158,11 +1189,15 @@ async function refreshPermission(source) {
 const openPermSettings = () => invoke('open_screen_permission_settings');
 const revealApp = () => invoke('reveal_app_in_finder');
 for (const panel of permissionPanels) {
+  // Keep these live regions out of the static translation pass during a locale switch.
+  panel.tag.textContent = msg('checking');
   panel.check.onclick = () => {
-    if (!permissionBusy) return refreshPermission(panel);
+    if (!permissionBusy && (panel === diagnosticsPanel || needsPermissionHelp(screenPerm))) {
+      return refreshPermission(panel);
+    }
   };
-  async function run(button, action, failure, success) {
-    if (button.hidden || permissionBusy) return;
+  async function run(action, failure, success) {
+    if (permissionBusy || !needsPermissionHelp(screenPerm)) return;
     const revision = permissionRevision;
     setPermissionBusy(true);
     permissionNotice(panel, null);
@@ -1173,8 +1208,8 @@ for (const panel of permissionPanels) {
       if (revision === permissionRevision) permissionNotice(panel, failure, true);
     } finally { setPermissionBusy(false); }
   }
-  panel.open.onclick = () => run(panel.open, openPermSettings, () => msg('openSettingsFailed'), () => msg('permOpened'));
-  panel.reveal.onclick = () => run(panel.reveal, revealApp, () => msg('revealFailed'));
+  panel.open.onclick = () => run(openPermSettings, () => msg('openSettingsFailed'), () => msg('permOpened'));
+  panel.reveal.onclick = () => run(revealApp, () => msg('revealFailed'));
 }
 
 // Keep the original failure and its actions available if recovery itself fails.
