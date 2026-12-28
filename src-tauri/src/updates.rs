@@ -1,7 +1,7 @@
 //! Small, bounded decoder for the public GitHub Releases response. No app data or I/O.
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::cmp::Ordering;
+use std::{borrow::Cow, cmp::Ordering, sync::Arc};
 
 pub const LATEST_RELEASE: &str = "https://api.github.com/repos/lyinet/glance/releases/latest";
 pub const RELEASES_PAGE: &str = "https://github.com/lyinet/glance/releases";
@@ -27,14 +27,15 @@ enum Status {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct VersionCheck {
     current: &'static str,
-    latest: String,
+    latest: Arc<str>,
     status: Status,
 }
 
 // Ignore descriptions, URLs and assets. Only a stable version is displayed.
 #[derive(Deserialize)]
-struct Release {
-    tag_name: String,
+struct Release<'a> {
+    #[serde(borrow)]
+    tag_name: Cow<'a, str>,
     draft: bool,
     prerelease: bool,
 }
@@ -44,7 +45,7 @@ pub struct ReleaseCache(Option<(String, VersionCheck)>);
 
 pub enum ReleaseResponse {
     Unchanged(VersionCheck),
-    Download(ReleaseBody),
+    Download(ReleaseDownload),
 }
 
 pub fn allows_storage(control: &str) -> bool {
@@ -94,31 +95,31 @@ impl ReleaseCache {
             return Ok(ReleaseResponse::Unchanged(result));
         }
         self.0 = None;
-        let mut body = ReleaseBody::new(status, length)?;
-        body.etag = etag
+        let mut download = ReleaseDownload::new(status, length)?;
+        download.etag = etag
             .filter(|tag| store && valid_tag(tag))
             .map(str::to_owned);
-        Ok(ReleaseResponse::Download(body))
+        Ok(ReleaseResponse::Download(download))
     }
 
     pub fn finish(
         &mut self,
-        body: ReleaseBody,
+        body: ReleaseBody<'_>,
         current: &'static str,
     ) -> Result<VersionCheck, CheckError> {
         let result = body.compare(current)?;
-        self.0 = body.etag.map(|tag| (tag, result.clone()));
+        self.0 = body.download.etag.map(|tag| (tag, result.clone()));
         Ok(result)
     }
 }
 
 #[derive(Debug)]
-pub struct ReleaseBody {
-    bytes: Vec<u8>,
+pub struct ReleaseDownload {
+    length_hint: usize,
     etag: Option<String>,
 }
 
-impl ReleaseBody {
+impl ReleaseDownload {
     fn new(status: u16, length: Option<u64>) -> Result<Self, CheckError> {
         match status {
             200 => {}
@@ -130,16 +131,45 @@ impl ReleaseBody {
             return Err(CheckError::Invalid);
         }
         Ok(Self {
-            bytes: Vec::with_capacity(length.unwrap_or_default() as usize),
+            length_hint: length.unwrap_or_default() as usize,
             etag: None,
         })
     }
 
+    // A complete first chunk can be parsed in place, but only after reaching EOF.
+    pub fn start(self, first: &[u8]) -> Result<ReleaseBody<'_>, CheckError> {
+        if first.len() > MAX_BYTES {
+            return Err(CheckError::Invalid);
+        }
+        Ok(ReleaseBody {
+            download: self,
+            bytes: Cow::Borrowed(first),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct ReleaseBody<'a> {
+    download: ReleaseDownload,
+    bytes: Cow<'a, [u8]>,
+}
+
+impl ReleaseBody<'_> {
     pub fn append(&mut self, bytes: &[u8]) -> Result<(), CheckError> {
         if bytes.len() > MAX_BYTES - self.bytes.len() {
             return Err(CheckError::Invalid);
         }
-        self.bytes.extend_from_slice(bytes);
+        match &mut self.bytes {
+            Cow::Owned(buffer) => buffer.extend_from_slice(bytes),
+            Cow::Borrowed(_) if bytes.is_empty() => {}
+            Cow::Borrowed(first) => {
+                let capacity = self.download.length_hint.max(first.len() + bytes.len());
+                let mut buffer = Vec::with_capacity(capacity);
+                buffer.extend_from_slice(first);
+                buffer.extend_from_slice(bytes);
+                self.bytes = Cow::Owned(buffer);
+            }
+        }
         Ok(())
     }
 
@@ -168,7 +198,7 @@ impl ReleaseBody {
         };
         Ok(VersionCheck {
             current,
-            latest: tag.to_owned(),
+            latest: Arc::from(tag),
             status,
         })
     }
@@ -184,8 +214,10 @@ mod tests {
             "tag_name": tag, "draft": false, "prerelease": false,
             "body": "ignored", "html_url": "https://example.invalid", "assets": [{}]
         });
-        let mut body = ReleaseBody::new(200, None)?;
-        for part in input.to_string().as_bytes().chunks(7) {
+        let bytes = serde_json::to_vec(&input).unwrap();
+        let mut parts = bytes.chunks(7);
+        let mut body = ReleaseDownload::new(200, None)?.start(parts.next().unwrap())?;
+        for part in parts {
             body.append(part)?;
         }
         body.compare(current)
@@ -197,12 +229,12 @@ mod tests {
         store: bool,
         tag: &str,
     ) -> Result<VersionCheck, CheckError> {
-        let ReleaseResponse::Download(mut body) = cache.begin(200, None, etag, store)? else {
+        let ReleaseResponse::Download(download) = cache.begin(200, None, etag, store)? else {
             panic!("expected a response body");
         };
         let data = json!({"tag_name": tag, "draft": false, "prerelease": false});
-        body.append(data.to_string().as_bytes())?;
-        cache.finish(body, "0.99.0")
+        let bytes = serde_json::to_vec(&data).unwrap();
+        cache.finish(download.start(&bytes)?, "0.99.0")
     }
 
     #[test]
@@ -217,7 +249,11 @@ mod tests {
             for returned in [Some(tag), Some(opaque_tag(tag)), None] {
                 assert_eq!(cache.validator(), Some(tag));
                 let reply = cache.begin(304, Some(u64::MAX), returned, true).unwrap();
-                assert!(matches!(reply, ReleaseResponse::Unchanged(value) if value == expected));
+                let ReleaseResponse::Unchanged(value) = reply else {
+                    panic!("expected a revalidated result");
+                };
+                assert_eq!(value, expected);
+                assert!(Arc::ptr_eq(&value.latest, &expected.latest));
             }
         }
         assert!(matches!(
@@ -274,11 +310,11 @@ mod tests {
         assert!(download(&mut cache, tag, true, "v0.99.1-rc.1").is_err());
         assert_eq!(cache.validator(), None);
         download(&mut cache, tag, true, "v0.99.0").unwrap();
-        let ReleaseResponse::Download(mut body) = cache.begin(200, Some(1), tag, true).unwrap()
+        let ReleaseResponse::Download(download) = cache.begin(200, Some(1), tag, true).unwrap()
         else {
             panic!("expected a response body");
         };
-        body.append(b"{").unwrap();
+        let mut body = download.start(b"{").unwrap();
         assert!(body.append(&vec![0; MAX_BYTES]).is_err());
         assert!(cache.begin(304, None, tag, true).is_err());
     }
@@ -353,8 +389,10 @@ mod tests {
             "<html>",
             "{",
         ] {
-            let mut body = ReleaseBody::new(200, None).unwrap();
-            body.append(text.as_bytes()).unwrap();
+            let body = ReleaseDownload::new(200, None)
+                .unwrap()
+                .start(text.as_bytes())
+                .unwrap();
             assert_eq!(body.compare("0.99.0"), Err(CheckError::Invalid));
         }
     }
@@ -370,7 +408,7 @@ mod tests {
             (503, CheckError::Network),
         ] {
             assert_eq!(
-                ReleaseBody::new(status, Some(u64::MAX)).unwrap_err(),
+                ReleaseDownload::new(status, Some(u64::MAX)).unwrap_err(),
                 expected
             );
         }
@@ -379,15 +417,71 @@ mod tests {
     #[test]
     fn caps_declared_and_streamed_size_even_if_header_is_wrong() {
         assert_eq!(
-            ReleaseBody::new(200, Some(MAX_BYTES as u64 + 1)).unwrap_err(),
+            ReleaseDownload::new(200, Some(MAX_BYTES as u64 + 1)).unwrap_err(),
             CheckError::Invalid
         );
+        let bytes = vec![b' '; MAX_BYTES + 1];
         for length in [None, Some(1), Some(MAX_BYTES as u64)] {
-            let mut body = ReleaseBody::new(200, length).unwrap();
-            body.append(&vec![b' '; MAX_BYTES - 1]).unwrap();
+            let download = || ReleaseDownload::new(200, length).unwrap();
+            assert_eq!(download().start(&bytes).unwrap_err(), CheckError::Invalid);
+            let mut full = download().start(&bytes[..MAX_BYTES]).unwrap();
+            assert!(matches!(full.bytes, Cow::Borrowed(_)));
+            assert_eq!(full.append(b"x"), Err(CheckError::Invalid));
+            let mut body = download().start(&bytes[..MAX_BYTES - 1]).unwrap();
             body.append(b" ").unwrap();
             assert_eq!(body.append(b"x"), Err(CheckError::Invalid));
             assert_eq!(body.bytes.len(), MAX_BYTES);
+        }
+    }
+
+    #[test]
+    fn borrows_the_first_chunk_until_more_data_arrives() {
+        let first = br#"{"draft":false,"prerelease":false,"tag_name":"v0.99.2"}"#;
+        let mut body = ReleaseDownload::new(200, Some(4096))
+            .unwrap()
+            .start(first)
+            .unwrap();
+        body.append(b"").unwrap();
+        assert!(matches!(body.bytes, Cow::Borrowed(bytes) if bytes.as_ptr() == first.as_ptr()));
+        let expected = body.compare("0.99.0").unwrap();
+        assert_eq!(expected.status, Status::Available);
+        body.append(b" ").unwrap();
+        assert!(matches!(&body.bytes, Cow::Owned(buf) if buf.capacity() >= 4096));
+        assert_eq!(body.compare("0.99.0").unwrap(), expected);
+    }
+
+    #[test]
+    fn trailing_data_invalidates_even_a_complete_first_chunk_and_matching_length() {
+        let first = br#"{"draft":false,"prerelease":false,"tag_name":"v0.99.2"}"#;
+        let mut cache = ReleaseCache::default();
+        let tag = Some(r#""update""#);
+        download(&mut cache, tag, true, "v0.99.0").unwrap();
+        let ReleaseResponse::Download(download) = cache
+            .begin(200, Some(first.len() as u64), tag, true)
+            .unwrap()
+        else {
+            panic!("expected a response body");
+        };
+        let mut body = download.start(first).unwrap();
+        body.append(b"{}").unwrap();
+        assert_eq!(cache.finish(body, "0.99.0"), Err(CheckError::Invalid));
+        assert_eq!(cache.validator(), None);
+    }
+
+    #[test]
+    fn escaped_tags_and_utf8_are_independent_of_chunk_boundaries() {
+        let data =
+            r#"{"body":"更新","draft":false,"prerelease":false,"tag_name":"\u00760.99.\u0032"}"#
+                .as_bytes();
+        for cut in 0..=data.len() {
+            let mut body = ReleaseDownload::new(200, None)
+                .unwrap()
+                .start(&data[..cut])
+                .unwrap();
+            body.append(&data[cut..]).unwrap();
+            let result = body.compare("0.99.0").unwrap();
+            assert_eq!(&*result.latest, "0.99.2");
+            assert_eq!(result.status, Status::Available);
         }
     }
 

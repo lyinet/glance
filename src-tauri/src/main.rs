@@ -60,6 +60,12 @@ struct TrayItems {
     quit: MenuItem<tauri::Wry>,
 }
 
+#[derive(Default)]
+struct UpdateSession {
+    client: Option<reqwest::Client>,
+    cache: updates::ReleaseCache,
+}
+
 pub struct AppState {
     // A translation holds an immutable snapshot. Edits detach the old snapshot
     // and its cached prefix, even when no request is currently in flight.
@@ -70,7 +76,7 @@ pub struct AppState {
     capture_bench: Option<Mutex<capture_bench::Bench>>,
     hotkey_bench: Option<Mutex<hotkey_bench::Bench>>,
     pub cache: Mutex<TranslationCache>,
-    update_cache: tokio::sync::Mutex<updates::ReleaseCache>,
+    update_session: tokio::sync::Mutex<UpdateSession>,
     dictionary: tokio::sync::Mutex<Option<Arc<dictionary::Loaded>>>,
     pub lexicon: Mutex<lexicon::Lexicon>,
     pending_wordbook: Mutex<wordbook::Pending>,
@@ -1486,21 +1492,29 @@ async fn check_for_updates(
     state: State<'_, AppState>,
 ) -> Result<updates::VersionCheck, updates::CheckError> {
     use reqwest::header::{ACCEPT, CACHE_CONTROL, ETAG, IF_NONE_MATCH};
-    use updates::{CheckError::Network, ReleaseResponse};
-    let mut cache = state.update_cache.lock().await;
-    let client = reqwest::Client::builder()
-        .user_agent("Glance")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|_| Network)?;
+    use updates::{CheckError, ReleaseResponse};
+    let mut session = state.update_session.lock().await;
+    let UpdateSession { client, cache } = &mut *session;
+    // Build on the first manual check. Failed builds leave the next click free to retry.
+    let client = match client {
+        Some(client) => client,
+        None => client.insert(
+            reqwest::Client::builder()
+                .user_agent("Glance")
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(10))
+                .pool_max_idle_per_host(1)
+                .build()
+                .map_err(|_| CheckError::Network)?,
+        ),
+    };
     let mut request = client
         .get(updates::LATEST_RELEASE)
         .header(ACCEPT, "application/vnd.github+json");
     if let Some(tag) = cache.validator() {
         request = request.header(IF_NONE_MATCH, tag);
     }
-    let mut response = request.send().await.map_err(|_| Network)?;
+    let mut response = request.send().await.map_err(|_| CheckError::Network)?;
     let headers = response.headers();
     let values = headers.get_all(ETAG);
     let mut tags = values.iter();
@@ -1513,16 +1527,22 @@ async fn check_for_updates(
         .get_all(CACHE_CONTROL)
         .iter()
         .all(|value| value.to_str().is_ok_and(updates::allows_storage));
-    let mut body = match cache.begin(
+    let download = match cache.begin(
         response.status().as_u16(),
         response.content_length(),
         etag,
         store,
     )? {
         ReleaseResponse::Unchanged(result) => return Ok(result),
-        ReleaseResponse::Download(body) => body,
+        ReleaseResponse::Download(download) => download,
     };
-    while let Some(chunk) = response.chunk().await.map_err(|_| Network)? {
+    let first = response
+        .chunk()
+        .await
+        .map_err(|_| CheckError::Network)?
+        .ok_or(CheckError::Invalid)?;
+    let mut body = download.start(&first)?;
+    while let Some(chunk) = response.chunk().await.map_err(|_| CheckError::Network)? {
         body.append(&chunk)?;
     }
     cache.finish(body, env!("CARGO_PKG_VERSION"))
@@ -1691,7 +1711,7 @@ fn main() {
             hotkey_bench: (capture_mode.as_deref() == Some("hotkey"))
                 .then(|| Mutex::new(hotkey_bench::Bench::default())),
             cache: Mutex::new(TranslationCache::new(CACHE_CAP)),
-            update_cache: tokio::sync::Mutex::default(),
+            update_session: tokio::sync::Mutex::default(),
             dictionary: tokio::sync::Mutex::new(None),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
             pending_wordbook: Mutex::new(wordbook::Pending::default()),

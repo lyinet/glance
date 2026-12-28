@@ -75,11 +75,17 @@ for (const [column, locale] of locales.entries()) {
     assert.equal(form.elements.model.value, 'unsaved');
   });
 
-  test('bounded error messages and reliable manual retry / ' + locale, async () => {
-    let failure;
+  test('each recheck replaces the previous result, including failures and manual retry / ' + locale, async () => {
+    let failure, checks = 0;
     const { check, status } = await open(locale, {
-      check_for_updates: () => { if (failure) throw failure; return available; },
+      check_for_updates: () => { checks++; if (failure) throw failure; return available; },
     });
+    const success = messages.updateAvailable[column].replace('{latest}', available.latest);
+    for (let i = 1; i <= 2; i++) {
+      await check.click();
+      assert.equal(checks, i);
+      assert.equal(status.textContent, success);
+    }
     for (const [error, key] of [
       ['unavailable', 'updateUnavailable'], ['limited', 'updateLimited'],
       ['invalid', 'updateInvalid'], ['network', 'updateFailed'],
@@ -89,11 +95,13 @@ for (const [column, locale] of locales.entries()) {
       await check.click();
       assert.equal(status.textContent, messages[key][column]);
       assert.ok(status.classList.contains('err'));
+      assert.equal(status.classList.contains('ok'), false);
       assert.equal(check['aria-disabled'], 'false');
     }
     failure = null;
     await check.click();
-    assert.equal(status.textContent, messages.updateAvailable[column].replace('{latest}', available.latest));
+    assert.equal(checks, 8);
+    assert.equal(status.textContent, success);
     assert.equal(status.classList.contains('err'), false);
   });
 }
