@@ -117,6 +117,7 @@
     histSelect: ["Select", "多选", "多選"],
     histGroup: ["Selected entries", "已选记录", "已選記錄"],
     histAll: ["Select all matches", "全选匹配项", "全選符合項目"],
+    histAllKeys: ["With an entry focused, press {keys} to select all matches.", "焦点在记录上时，按 {keys} 全选匹配项。", "焦點在記錄上時，按 {keys} 全選符合項目。"],
     histNone: ["Deselect all", "取消全选", "取消全選"],
     histCsv: ["Export selection", "导出所选", "匯出所選"],
     histCount: ["{count} of {total} selected", "已选 {count} 条，共匹配 {total} 条", "已選 {count} 筆，共符合 {total} 筆"],

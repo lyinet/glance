@@ -913,6 +913,13 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (!meta) return;
+  if (k === 'a' && curView === 'lexicon' && histPicking && !histBusy && !histPending &&
+      (active === histAll || active?.closest?.('.hist-item')) &&
+      histAllKeys.some(key => e[key.modifier]) && window.getSelection?.()?.isCollapsed !== false) {
+    e.preventDefault();
+    if (!e.repeat) setAllHistSelected(true);
+    return;
+  }
   if (k === 'p') { e.preventDefault(); if (!e.repeat) togglePin(); return; }
   // ⌘1 翻译结果 / ⌘2 遇见本 / ⌘3 回响复习 / ⌘4 历史记录
   const v = viewForShortcut(k);
@@ -1052,6 +1059,7 @@ function renderHotkeys(config) {
   if (!changed && !relabel) return;
   const wasBound = registeredHotkeys.has(speakHotkey);
   if (changed) registeredHotkeys = new Set(hotkeyHints.map(hint => hint.canonical));
+  if (curView === 'lexicon' && lexTab === 'history') syncHistoryKeys();
   // Language changes also reset translated titles even if the shortcuts stay put.
   if (relabel || wasBound !== registeredHotkeys.has(speakHotkey)) syncSpeakBtn();
   if (relabel || previousLens !== lensHint.key) {
@@ -1200,8 +1208,13 @@ function highlight(sentence, word) {
 let lexTab = 'words';
 let histSnapshot = null, histRows = [], histGeneration = 0;
 let histPicking = false, histBusy = false, histPending = null;
-const histSelected = new Set();
+// Only rows toggled since the last bulk choice differ from the default.
+// Reset both together whenever the displayed result set changes.
+let histDefaultSelected = false;
+const histToggled = new Set();
 let histSelectedPins = 0;
+const histKeys = $('#hist-keys'), listKeys = $('#list-keys');
+let histAllKeys = [], histAllShortcuts = '';
 const histSelect = $('#hist-select'), histDone = $('#hist-done'), histAll = $('#hist-all');
 const histPin = $('#hist-pin'), histUnpin = $('#hist-unpin'), histDelete = $('#hist-delete');
 const histCsv = $('#hist-csv'), histConfirm = $('#hist-confirm');
@@ -1343,7 +1356,8 @@ function disarmHistClear() {
   el.histClear.setAttribute('aria-label', msg('clearTip'));
 }
 function resetHistSelection() {
-  histSelected.clear();
+  histDefaultSelected = false;
+  histToggled.clear();
   histSelectedPins = 0;
   clearHistConfirmation();
   disarmHistClear();
@@ -1356,7 +1370,8 @@ function resetHistory() {
   histBusy = histPicking = false;
   el.lexList.setAttribute('aria-busy', 'false');
   resetHistSelection();
-  $('#list-keys').textContent = msg('listKeys');
+  listKeys.textContent = msg('listKeys');
+  histAll.removeAttribute('aria-keyshortcuts');
 }
 
 // A reload or a batch reply can replace content even when IDs are unchanged.
@@ -1372,6 +1387,7 @@ function setHistorySnapshot(snapshot) {
 
 async function loadHistory() {
   resetHistory();
+  syncHistoryKeys();
   const generation = histGeneration;
   try {
     const snapshot = await invoke('history_list');
@@ -1397,26 +1413,56 @@ function setHistPicking(enabled) {
   else (histSelect.disabled ? el.lexSearch : histSelect).focus();
 }
 
+function syncHistoryKeys() {
+  histAllKeys = [
+    { modifier: 'metaKey', binding: 'CommandOrControl+A', aria: 'Meta+A', label: '⌘A' },
+    { modifier: 'ctrlKey', binding: 'Control+A', aria: 'Control+A', label: 'Ctrl+A' },
+  ].filter(key => !registeredHotkeys.has(key.binding));
+  histAllShortcuts = histAllKeys.map(key => key.aria).join(' ');
+  const keys = histAllKeys.map(key => key.label).join(' / ');
+  histKeys.textContent = msg('histKeys') + (keys ? ' ' + msg('histAllKeys', { keys }) : '');
+  if (histPicking) updateHistTools();
+}
+
+function histSelectedCount() {
+  return histDefaultSelected ? histRows.length - histToggled.size : histToggled.size;
+}
+
+function isHistSelected(h) {
+  return histDefaultSelected !== histToggled.has(h);
+}
+
 function updateHistTools() {
-  const count = histSelected.size;
   const total = histRows.length;
-  const all = count > 0 && count === total;
   const locked = histBusy || !!histPending;
   histSelect.hidden = el.histClear.hidden = el.histExport.hidden = histPicking;
   histDone.hidden = !histPicking || !!histPending;
   $('#hist-batch').hidden = !histPicking || !!histPending;
-  const keys = $('#list-keys');
-  const hint = msg(histPicking ? 'histKeys' : 'listKeys');
-  if (keys.textContent !== hint) keys.textContent = hint;
+  const hint = histPicking ? histKeys.textContent : msg('listKeys');
+  if (listKeys.textContent !== hint) listKeys.textContent = hint;
   histDone.disabled = histBusy;
   histSelect.disabled = histAll.disabled = locked || !total;
   el.histClear.disabled = histPicking || locked || !histSnapshot || histSnapshot.pinnedCount === histSnapshot.entries.length;
   el.histExport.disabled = locked || !histSnapshot;
-  histAll.textContent = all ? msg('histNone') : msg('histAll');
+  el.lexList.setAttribute('aria-busy', String(histBusy));
+  updateHistSelection();
+}
+
+function updateHistSelection() {
+  const count = histSelectedCount(), total = histRows.length;
+  const all = count > 0 && count === total;
+  const locked = histBusy || !!histPending;
+  const label = all ? msg('histNone') : msg('histAll');
+  if (histAll.textContent !== label) histAll.textContent = label;
+  // The shortcut only selects. Never advertise it for the Deselect all action.
+  const shortcuts = histPicking && !all && !histAll.disabled ? histAllShortcuts : '';
+  if ((histAll.getAttribute('aria-keyshortcuts') || '') !== shortcuts) {
+    if (shortcuts) histAll.setAttribute('aria-keyshortcuts', shortcuts);
+    else histAll.removeAttribute('aria-keyshortcuts');
+  }
   histPin.disabled = locked || count === histSelectedPins;
   histUnpin.disabled = locked || !histSelectedPins;
   histDelete.disabled = histCsv.disabled = locked || !count;
-  el.lexList.setAttribute('aria-busy', String(histBusy));
   if (histPicking) {
     const status = msg('histCount', { count, total });
     if (el.lexStats.textContent !== status) sayLex(status);
@@ -1425,17 +1471,25 @@ function updateHistTools() {
 
 histSelect.onclick = () => setHistPicking(true);
 histDone.onclick = () => setHistPicking(false);
-histAll.onclick = () => {
-  if (histBusy || histPending || !histPicking) return;
-  const select = histSelected.size !== histRows.length;
-  histSelected.clear();
-  histSelectedPins = 0;
-  histRows.forEach((h, i) => {
-    if (select) { histSelected.add(h); if (h.pinned) histSelectedPins++; }
-    el.lexList.children[i].firstElementChild.setAttribute('aria-pressed', String(select));
-  });
-  updateHistTools();
-};
+histAll.onclick = () => setAllHistSelected(histSelectedCount() !== histRows.length);
+
+function setAllHistSelected(select) {
+  if (!histPicking || histBusy || histPending || !histRows.length ||
+      histSelectedCount() === (select ? histRows.length : 0)) return;
+  // Restoring a bulk choice touches only its exceptions. Flipping it skips
+  // the exceptions, which already have the requested pressed state.
+  const pressed = String(select), items = histSnapshot.items;
+  const change = h => {
+    items.get(h).firstElementChild.setAttribute('aria-pressed', pressed);
+    if (h.pinned) histSelectedPins += select ? 1 : -1;
+  };
+  if (select === histDefaultSelected) histToggled.forEach(change);
+  else if (!histToggled.size) histRows.forEach(change);
+  else histRows.forEach(h => { if (!histToggled.has(h)) change(h); });
+  histDefaultSelected = select;
+  histToggled.clear();
+  updateHistSelection();
+}
 
 function clearHistConfirmation() {
   histPending = null;
@@ -1467,8 +1521,8 @@ $('#hist-apply').onclick = () => {
 // Resolve in display order, independent of the order of clicks. Never re-run
 // the query on the native side or interpret an empty selection as "all".
 function runSelected(action, origin) {
-  if (!histPicking || histBusy || histPending || !histSelected.size) return;
-  const rows = histRows.filter(h => histSelected.has(h));
+  if (!histPicking || histBusy || histPending || !histSelectedCount()) return;
+  const rows = histRows.filter(isHistSelected);
   if (action === 'delete') {
     return confirmHistAction(action, rows, origin, msg('histDeletePrompt', {
       count: rows.length, pinned: histSelectedPins,
@@ -1596,7 +1650,7 @@ function setHistoryRowMode(item, h) {
   item.classList.remove('open');
   if (histPicking) {
     toggle.removeAttribute('aria-expanded');
-    toggle.setAttribute('aria-pressed', String(histSelected.has(h)));
+    toggle.setAttribute('aria-pressed', String(isHistSelected(h)));
     // Detached actions stay out of both the Tab order and the accessibility tree.
     item.historyActions?.remove();
     item.stops.length = 1;
@@ -1629,12 +1683,15 @@ function createHistoryRow(h) {
       toggle.setAttribute('aria-expanded', String(item.classList.toggle('open')));
       return;
     }
-    if (histPending) clearHistConfirmation();
-    const select = !histSelected.delete(h);
-    if (select) histSelected.add(h);
+    const pending = histPending;
+    if (pending) clearHistConfirmation();
+    const select = !isHistSelected(h);
+    if (select === histDefaultSelected) histToggled.delete(h);
+    else histToggled.add(h);
     if (h.pinned) histSelectedPins += select ? 1 : -1;
     toggle.setAttribute('aria-pressed', String(select));
-    updateHistTools();
+    if (pending) updateHistTools();
+    else updateHistSelection();
   };
   item.ondblclick = ev => { if (!histPicking && !ev?.target.closest('.h-acts')) openHistory(h); };
   return item;

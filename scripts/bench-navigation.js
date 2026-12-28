@@ -49,7 +49,7 @@ async function fixture(count, baseline) {
 
 // Time real keyboard transitions. Keep selection, reference checks and assertions
 // outside both intervals. Both versions use the same markup, messages and harness.
-async function selectionFixture(count, baseline) {
+async function historyPage(count, baseline) {
   const entries = Array.from({ length: count }, (_, i) => ({
     id: String(count - i), pinned: i < count / 5, source: 'item ' + i,
     result: 'text ' + i, mode: 'translate', ts: 0,
@@ -59,6 +59,19 @@ async function selectionFixture(count, baseline) {
   }, undefined, baseline ? before : undefined);
   await page.emit('open-lexicon');
   await page.id('tab-history').click();
+  return { page, entries };
+}
+
+function reportSelection(count, baseline, times, operations) {
+  for (const [name, values] of Object.entries(times)) {
+    values.sort((a, b) => a - b);
+    const p = f => values[Math.ceil(values.length * f) - 1].toFixed(2);
+    console.log([count, name, baseline ? 'base' : 'current', p(.5), p(.95), operations[name]].join('\t'));
+  }
+}
+
+async function selectionFixture(count, baseline) {
+  const { page, entries } = await historyPage(count, baseline);
   const list = page.id('lex-list'), select = page.id('hist-select');
   const stats = page.id('lex-stats').textContent;
   const times = { enter: [], cancel: [] };
@@ -95,23 +108,76 @@ async function selectionFixture(count, baseline) {
       assert.equal(list.firstElementChild.firstElementChild['aria-pressed'], 'true');
       transition('cancel', 'Escape', record);
     },
-    report() {
-      for (const [name, values] of Object.entries(times)) {
-        values.sort((a, b) => a - b);
-        const p = f => values[Math.ceil(values.length * f) - 1].toFixed(2);
-        console.log([count, name, baseline ? 'base' : 'current', p(.5), p(.95), replaced].join('\t'));
-      }
-    },
+    report: () => reportSelection(count, baseline, times, { enter: replaced, cancel: replaced }),
   };
 }
 
-async function compareSelection() {
-  const warmup = 8, samples = 41;
+// Enter on the same button in both versions. Count attribute writes separately
+// and restore the original setters before warmup.
+async function selectAllFixture(count, baseline) {
+  const { page, entries } = await historyPage(count, baseline);
+  const { id, keydown, document } = page;
+  id('hist-select').click();
+  const list = id('lex-list'), all = id('hist-all'), stats = id('lex-stats');
+  const rows = list.children.map(item => item.firstElementChild);
+  const middle = count / 2;
+  const times = { select: [], refill: [], clear: [] };
+  const writes = {};
+  let changes = 0;
+  function press(name, record) {
+    all.focus();
+    changes = 0;
+    const t = process.hrtime.bigint();
+    keydown('Enter');
+    const elapsed = Number(process.hrtime.bigint() - t);
+    if (record) times[name].push(elapsed / 1000);
+    const selected = name !== 'clear';
+    assert.ok(document.activeElement === all);
+    assert.equal(stats.textContent, (selected ? count : 0) + ' of ' + count + ' selected');
+    assert.equal(all.textContent, selected ? 'Deselect all' : 'Select all matches');
+    assert.equal(id('hist-pin').disabled, !selected);
+    assert.equal(id('hist-unpin').disabled, !selected);
+    assert.equal(list.children.length, count);
+    for (let i = 0; i < count; i++) {
+      const item = list.children[i];
+      assert.equal(item.entryKey, entries[i].id);
+      assert.ok(item.firstElementChild === rows[i]);
+      assert.equal(rows[i].tabIndex, i === middle ? 0 : -1);
+      assert.equal(rows[i]['aria-pressed'], String(selected));
+    }
+    if (writes[name] === undefined) {
+      writes[name] = changes;
+      assert.equal(changes, name === 'refill' && !baseline ? 1 : count);
+    }
+  }
+  function run(record) {
+    rows[middle].focus();
+    press('select', record);
+    rows[middle].focus();
+    keydown(' ');
+    assert.equal(rows[middle]['aria-pressed'], 'false');
+    assert.equal(stats.textContent, (count - 1) + ' of ' + count + ' selected');
+    press('refill', record);
+    press('clear', record);
+  }
+  const setters = rows.map(row => row.setAttribute);
+  rows.forEach((row, i) => {
+    row.setAttribute = (key, value) => {
+      if (key === 'aria-pressed') changes++;
+      setters[i].call(row, key, value);
+    };
+  });
+  run(false);
+  rows.forEach((row, i) => { row.setAttribute = setters[i]; });
+  return { run, report: () => reportSelection(count, baseline, times, writes) };
+}
+
+async function compareSelection(makeFixture, warmup, samples, metric) {
   console.log({ warmup, samples });
-  console.log('rows\taction\tvariant\tp50_us\tp95_us\tbuttons_replaced');
+  console.log('rows\taction\tvariant\tp50_us\tp95_us\t' + metric);
   for (const count of [40, 400]) {
-    const a = await selectionFixture(count, true);
-    const b = await selectionFixture(count, false);
+    const a = await makeFixture(count, true);
+    const b = await makeFixture(count, false);
     for (let i = 0; i < warmup + samples; i++) {
       (i % 2 ? b : a).run(i >= warmup);
       (i % 2 ? a : b).run(i >= warmup);
@@ -123,7 +189,8 @@ async function compareSelection() {
 
 async function run() {
   assert.ok(before.length);
-  if (process.argv[2] === '--compare') return compareSelection();
+  if (process.argv[2] === '--compare') return compareSelection(selectionFixture, 8, 41, 'buttons_replaced');
+  if (process.argv[2] === '--select-all') return compareSelection(selectAllFixture, 80, 201, 'pressed_writes');
   console.log({ warmup, samples, batch });
   console.log('rows\tvariant\tp50_ns\tp95_ns\tlist_queries/key');
   for (const count of [40, 400]) {

@@ -11,11 +11,11 @@ const entries = [
   { id: '1', pinned: false, source: 'other', app: 'Other', mode: 'translate' },
 ].map((h, i) => ({ ...h, ts: 10 - i, result: 'text ' + i }));
 
-async function history(overrides = {}, ui_lang = 'en') {
+async function history(overrides = {}, ui_lang = 'en', config = {}) {
   const calls = [];
   let revision = 5, data = structuredClone(entries);
   const snapshot = () => ({ entries: structuredClone(data), revision, limit: 200 });
-  const page = await start('index', { ui_lang }, {
+  const page = await start('index', { ui_lang, ...config }, {
     lexicon_list: () => [],
     history_list: snapshot,
     history_batch(args) {
@@ -87,7 +87,8 @@ test('history selection keeps the current button, one Tab stop and localized pin
     const stats = id('lex-stats').textContent;
     const pinned = [messages.pinned[i], entries[0].source, entries[0].result].join(' · ');
     assert.equal(id('hist-select')['aria-describedby'], 'hist-keys');
-    assert.equal(id('hist-keys').textContent, messages.histKeys[i]);
+    const hint = messages.histKeys[i] + ' ' + messages.histAllKeys[i].replace('{keys}', '⌘A / Ctrl+A');
+    assert.equal(id('hist-keys').textContent, hint);
     row(2).focus();
     keydown('Enter');
     assert.equal(row(2)['aria-expanded'], 'true');
@@ -95,7 +96,7 @@ test('history selection keeps the current button, one Tab stop and localized pin
       id('hist-select').focus();
       keydown('Enter');
       assert.ok(document.activeElement === buttons[index]);
-      assert.equal(id('list-keys').textContent, messages.histKeys[i]);
+      assert.equal(id('list-keys').textContent, hint);
       assert.equal(list.querySelectorAll('.h-act').length, 0);
       assert.equal(row(0)['aria-label'], pinned);
       for (const [j, button] of buttons.entries()) {
@@ -134,6 +135,119 @@ test('history selection keeps the current button, one Tab stop and localized pin
     keydown('Enter');
     assert.equal(id('translation').textContent, entries[3].result);
   }
+});
+
+test('select all from a history row keeps focus and respects filters, display order and pinned counts', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const { id, row, click, filter, keydown, document, calls } = await history({}, lang);
+    filter('dict');
+    click('select');
+    keydown('End');
+    const all = id('hist-all'), last = row(1);
+    assert.equal(all['aria-controls'], 'lex-list');
+    assert.equal(all['aria-keyshortcuts'], 'Meta+A Control+A');
+    assert.equal(keydown('a', { metaKey: true }), true);
+    assert.equal(all['aria-keyshortcuts'], undefined);
+    assert.equal(all.textContent, messages.histNone[i]);
+    assert.equal(keydown('A', { ctrlKey: true }), true);
+    assert.ok(document.activeElement === last);
+    assert.equal(last.tabIndex, 0);
+    assert.equal(row(0).tabIndex, -1);
+    assert.equal(id('lex-stats').textContent, messages.histCount[i].replace('{count}', 2).replace('{total}', 2));
+    keydown('Home');
+    keydown(' ');
+    assert.equal(id('hist-unpin').disabled, true);
+    assert.equal(id('hist-pin').disabled, false);
+    await click('csv');
+    assert.deepEqual(calls[0].selection.ids, ['2']);
+    assert.equal(keydown('a', { ctrlKey: true }), true);
+    assert.equal(id('hist-unpin').disabled, false);
+    await click('csv');
+    assert.deepEqual(calls[1].selection.ids, [entries[0].id, '2']);
+    filter('all');
+    assert.equal(id('hist-csv').disabled, true);
+    for (let j = 0; j < entries.length; j++) assert.equal(row(j)['aria-pressed'], 'false');
+  }
+});
+
+test('select all only changes missing pressed states and announces the new count once', async () => {
+  const { id, row, click, keydown } = await history();
+  click('select');
+  const writes = [], status = [], stats = id('lex-stats');
+  Object.defineProperty(stats, 'textContent', {
+    get: () => status.at(-1), set: value => status.push(value),
+  });
+  entries.forEach((_, i) => {
+    const button = row(i), set = button.setAttribute;
+    button.setAttribute = (key, value) => {
+      if (key === 'aria-pressed') writes.push([i, value]);
+      set.call(button, key, value);
+    };
+  });
+  row(2).click();
+  writes.length = 0;
+  click('all');
+  assert.deepEqual(writes, [[0, 'true'], [1, 'true'], [3, 'true']]);
+  row(0).click();
+  writes.length = 0;
+  click('all');
+  keydown('a', { metaKey: true });
+  assert.deepEqual(writes, [[0, 'true']]);
+  assert.deepEqual(status, [1, 4, 3, 4].map(n => n + ' of 4 selected'));
+  writes.length = 0;
+  click('all');
+  assert.deepEqual(writes, entries.map((_, i) => [i, 'false']));
+  assert.equal(id('hist-delete').disabled, true);
+  assert.equal(id('hist-unpin').disabled, true);
+});
+
+test('select all yields to text selection, search, composition, other shortcuts and confirmations', async () => {
+  const { id, row, click, keydown, window } = await history({}, 'en', { hotkey_capture: 'CommandOrControl+A' });
+  const select = (flags = {}) => keydown('a', { ctrlKey: true, ...flags });
+  row(0).focus();
+  assert.equal(select(), false);
+  click('select');
+  assert.equal(id('hist-all')['aria-keyshortcuts'], 'Control+A');
+  assert.ok(!id('list-keys').textContent.includes('⌘A'));
+  assert.equal(keydown('a', { metaKey: true }), false);
+  for (const flags of [{ isComposing: true }, { keyCode: 229 }, { shiftKey: true }, { altKey: true },
+    { metaKey: true }, { defaultPrevented: true }]) select(flags);
+  select({ repeat: true });
+  window.getSelection = () => ({ isCollapsed: false });
+  assert.equal(select(), false);
+  window.getSelection = () => ({ isCollapsed: true });
+  for (const name of ['lex-search', 'hist-done', 'tab-history']) {
+    id(name).focus();
+    assert.equal(select(), false);
+  }
+  assert.equal(id('hist-delete').disabled, true);
+  row(0).focus();
+  keydown(' ');
+  click('delete');
+  row(1).focus();
+  assert.equal(select(), false);
+  assert.equal(id('hist-confirm').hidden, false);
+  assert.equal(row(1)['aria-pressed'], 'false');
+  keydown('Escape');
+  id('hist-all').focus();
+  assert.equal(select(), true);
+  assert.equal(row(1)['aria-pressed'], 'true');
+  keydown('Escape');
+  assert.equal(id('hist-all')['aria-keyshortcuts'], undefined);
+});
+
+test('history omits both local shortcuts when both are assigned globally', async () => {
+  const { id, click, keydown } = await history({}, 'zh-TW', {
+    hotkey_capture: 'CommandOrControl+A', hotkey_clipboard: 'Control+A',
+  });
+  click('select');
+  assert.equal(id('hist-all')['aria-keyshortcuts'], undefined);
+  assert.equal(id('list-keys').textContent, messages.histKeys[2]);
+  assert.equal(keydown('a', { metaKey: true }), false);
+  assert.equal(keydown('a', { ctrlKey: true }), false);
+  assert.equal(id('hist-delete').disabled, true);
+  click('all');
+  assert.equal(id('hist-delete').disabled, false);
 });
 
 test('changing selection from a confirmation keeps focus on the row and cancels the pending deletion', async () => {
@@ -398,12 +512,17 @@ test('stale export and mutation reload without repeating the action or retaining
 
 test('in-flight operations reject repeated actions and late replies cannot replace a newer view', async () => {
   let resolve, writes = 0;
-  const { click, row, id } = await history({
+  const { click, row, id, keydown } = await history({
     history_batch: () => { writes++; return new Promise(r => { resolve = r; }); },
   });
   click('select');
   click('all');
+  row(0).click();
   const pending = click('pin');
+  assert.equal(id('hist-all')['aria-keyshortcuts'], undefined);
+  assert.equal(keydown('a', { metaKey: true }), false);
+  click('all');
+  assert.equal(row(0)['aria-pressed'], 'false');
   assert.equal(id('hist-delete').disabled, true);
   await click('pin');
   assert.equal(writes, 1);
