@@ -1,13 +1,23 @@
 #!/usr/bin/env bash
-# Compare the local pre-round commands and the working tree, on synthetic books only.
+# Compare local revisions on synthetic books only. Never fetch missing objects.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export GIT_NO_LAZY_FETCH=1
+base=78c3b07c20fe
+mode=round
 if (( $# )); then
-  echo 'Usage / 用法  ./scripts/bench-review.sh' >&2
+  if (( $# <= 2 )) && [[ $1 == --grade && ${2-HEAD} != -* && -n ${2-HEAD} ]]; then
+    mode=grade
+    base=${2-47e8aa3a2025}
+  else
+    echo 'Usage / 用法 / 用法  ./scripts/bench-review.sh [--grade [REV]]' >&2
+    exit 2
+  fi
+fi
+if ! base=$(git rev-parse --verify --quiet --short=12 --end-of-options "${base}^{commit}"); then
+  echo 'Unknown local revision / 本地版本不存在 / 本機版本不存在' >&2
   exit 2
 fi
-base=78c3b07c20fe
-git rev-parse --verify "${base}^{commit}" >/dev/null
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/review.XXXXXXXX")
 trap 'rm -rf -- "${tmp:?}"' EXIT
@@ -26,6 +36,10 @@ git show "$base:src-tauri/src/lexicon.rs" | prepare | sed \
   -e '/^#\[path = "wordbook.rs"\]/d' -e '/^pub mod wordbook;/d' \
   -e '/^mod tests {/,$d' > "$tmp/baseline.rs"
 echo 'mod tests {}' >> "$tmp/baseline.rs"
+if [[ $mode == grade ]] && ! grep -q 'pub fn grade_due(' "$tmp/baseline.rs"; then
+  echo 'REV needs grade_due / 基线需有 grade_due / 基準需有 grade_due' >&2
+  exit 2
+fi
 sed -n '/^use serde::/p; /^#\[derive(Debug, Clone, Serialize, Deserialize, Default)\]/,/^}/p' src-tauri/src/history.rs > "$tmp/history.rs"
 sed -n '/^pub fn looks_like_term(/,/^}/p' src-tauri/src/textproc.rs > "$tmp/textproc.rs"
 cat > "$tmp/Cargo.toml" <<'TOML'
@@ -37,9 +51,11 @@ edition = "2021"
 [[bin]]
 name = "glance-review-bench"
 path = "main.rs"
+[features]
+grade = []
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 log = "0.4"
 [profile.release]
 opt-level = "s"
@@ -47,6 +63,9 @@ codegen-units = 1
 TOML
 export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-review --manifest-path "$tmp/Cargo.toml")
+if [[ $mode == grade ]]; then
+  args+=(--features grade)
+fi
 cargo test "${args[@]}" -- --test-threads=1
-echo "A $base / B workspace · µs p50/p95 · 开启 / Opening · 评分 / Rating · 合成数据 / Synthetic data"
+echo "A $base / B workspace · µs p50/p95 · Rating / 评分 / 評分 · Synthetic data / 合成数据 / 合成資料"
 cargo run "${args[@]}" -- "$tmp"

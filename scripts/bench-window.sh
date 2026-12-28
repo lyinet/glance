@@ -32,7 +32,7 @@ if (( $# )); then
   printf '%s → working tree / 工作区 / 工作區 | %s | %s | %s\n' "$base" "$(rustc --version)" "$(node -v)" "$(uname -sm)"
   cat >> "$tmp/Cargo.toml" <<'TOML'
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 log = "0.4"
 TOML
   cp src-tauri/src/{lexicon,wordbook,storage}.rs "$tmp/"

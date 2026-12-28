@@ -37,7 +37,7 @@ path = "main.rs"
 compare = []
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 log = "0.4"
 [profile.release]
 opt-level = "s"

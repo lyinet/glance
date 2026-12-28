@@ -1,9 +1,29 @@
 //! Time actual Rust queries, JSON responses and atomic rating saves, without Tauri.
 #![allow(dead_code)]
 mod baseline;
+#[cfg(feature = "grade")]
+#[path = "storage.rs"]
+mod disk;
 mod history;
 mod lexicon;
+#[cfg(not(feature = "grade"))]
 mod storage;
+#[cfg(feature = "grade")]
+mod storage {
+    pub use crate::disk::*;
+    use std::{cell::Cell, path::Path, time::Instant};
+
+    thread_local! {
+        pub static WRITE: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
+    }
+
+    pub fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
+        let start = Instant::now();
+        let result = crate::disk::atomic_write(path, bytes, private);
+        WRITE.set(Some((start, Instant::now())));
+        result
+    }
+}
 mod textproc;
 mod logging {
     pub fn record_corrupt_backup(_: &std::path::Path) {}
@@ -71,7 +91,12 @@ fn compare<T>(
         }
         check(results);
     }
+    report(label, times);
+}
+
+fn report(label: &str, times: [Vec<f64>; 2]) {
     let [[a, b], [c, d]] = times.map(|mut t| {
+        let samples = t.len();
         t.sort_unstable_by(f64::total_cmp);
         [50, 95].map(|p| t[(samples * p).div_ceil(100) - 1])
     });
@@ -191,6 +216,85 @@ fn rating(dir: &Path) {
     );
 }
 
+#[cfg(feature = "grade")]
+fn grades(dir: &Path, size: usize, cold: bool) {
+    let Books {
+        mut a,
+        mut b,
+        paths,
+    } = books(dir, size, size * 9 / 10);
+    let (warm, samples) = if cold { (1, 9) } else { (3, 21) };
+    let cards = a.due(warm + samples);
+    let mut phases = [(); 3].map(|_| [(); 2].map(|_| Vec::with_capacity(samples)));
+    let mut batch_ms = [0.0; 2];
+    let kind = if cold { "first" } else { "next" };
+    for (i, card) in cards.iter().enumerate() {
+        // Reopen the previous save outside the timer for a fresh first rating.
+        if cold {
+            a = baseline::Lexicon::load_at(paths[0].clone());
+            b = lexicon::Lexicon::load_at(paths[1].clone());
+        }
+        let label = ["again", "hard", "good", "easy"][i % 4];
+        let [x, y] = [i % 2, 1 - i % 2].map(|side| {
+            storage::WRITE.set(None);
+            let start = Instant::now();
+            let result = if side == 0 {
+                encode(
+                    a.grade_due(&card.word, baseline::ReviewGrade::parse(label).unwrap())
+                        .unwrap(),
+                )
+            } else {
+                encode(
+                    b.grade_due(&card.word, lexicon::ReviewGrade::parse(label).unwrap())
+                        .unwrap(),
+                )
+            };
+            let end = Instant::now();
+            // Also account for the first cache build in a complete sequence of ratings.
+            batch_ms[side] += (end - start).as_secs_f64() * 1e3;
+            let (write, done) = storage::WRITE.take().expect("missing atomic save");
+            if i >= warm {
+                for (p, d) in [write - start, done - write, end - start]
+                    .into_iter()
+                    .enumerate()
+                {
+                    phases[p][side].push(d.as_secs_f64() * 1e6);
+                }
+            }
+            result
+        });
+        assert!(x == y, "grade stats mismatch");
+        assert!(
+            saved(&paths[0]) == saved(&paths[1]),
+            "saved schedule mismatch"
+        );
+    }
+    assert_eq!(cards.len(), warm + samples);
+    for (phase, times) in ["prepare", "atomic", "total"].into_iter().zip(phases) {
+        report(&format!("{size:5} {kind} {phase}"), times);
+    }
+    if !cold {
+        let [a, b] = batch_ms;
+        println!(
+            "{size:5} batch / 整批 ({} ×, ms)  {a:.2} -> {b:.2}   {:.2}x",
+            cards.len(),
+            a / b
+        );
+    }
+}
+
+#[cfg(feature = "grade")]
+fn main() {
+    let dir = PathBuf::from(std::env::args_os().nth(1).unwrap());
+    println!("First / 首次 1+9 · Next / 连续 / 連續 3+21 · A/B ↔ B/A");
+    println!("Prepare / 写前 / 寫前 · Atomic / 原子写入 / 原子寫入 · Total / 总计 / 總計");
+    for size in [1000, 5000] {
+        grades(&dir, size, true);
+        grades(&dir, size, false);
+    }
+}
+
+#[cfg(not(feature = "grade"))]
 fn main() {
     let dir = PathBuf::from(std::env::args_os().nth(1).unwrap());
     println!("open 5+51 pairs · grade 3+21 pairs · alternating order");

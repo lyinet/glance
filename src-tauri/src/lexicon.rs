@@ -2,6 +2,7 @@
 //! 之后它每一次出现在你的屏幕上（网页、视频字幕、PDF、游戏……），Glance 都会认出来，
 //! 记下「第几次遇见」和遇见时的那句话——你的屏幕就是你的课本。
 use serde::{Deserialize, Serialize};
+use serde_json::value::{to_raw_value, RawValue};
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -446,6 +447,7 @@ impl Lexicon {
             e.added = added;
             e.due = due;
             self.due_cache = None;
+            self.review_cache = ReviewCache::Cold;
         }
     }
 
@@ -470,11 +472,64 @@ struct DueCount {
     count: usize,
 }
 
+// Reuse only JSON produced by the Entry serializer, never raw input from disk.
+// Over-budget books use ordinary saves until an edit invalidates this decision.
+const REVIEW_CACHE_MAX_WORDS: usize = 32_768;
+const REVIEW_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Default)]
+enum ReviewCache {
+    #[default]
+    Cold,
+    Oversized,
+    Ready(ReviewRows),
+}
+
+struct ReviewRows {
+    keys: Vec<String>,
+    rows: Vec<Box<RawValue>>,
+    bytes: usize,
+}
+
+impl ReviewRows {
+    fn build(entries: &HashMap<String, Entry>, budget: usize) -> serde_json::Result<ReviewCache> {
+        if entries.len() > REVIEW_CACHE_MAX_WORDS {
+            return Ok(ReviewCache::Oversized);
+        }
+        let mut keys = Vec::with_capacity(entries.len());
+        let mut rows = Vec::with_capacity(entries.len());
+        let mut bytes = 0;
+        for (k, e) in entries {
+            let row = to_raw_value(e)?;
+            bytes += k.len() + row.get().len();
+            if bytes > budget {
+                return Ok(ReviewCache::Oversized);
+            }
+            keys.push(k.clone());
+            rows.push(row);
+        }
+        Ok(ReviewCache::Ready(Self { keys, rows, bytes }))
+    }
+
+    // Keep the original serialization order without relying on future map iteration order.
+    fn refresh(&mut self, k: &str, entries: &HashMap<String, Entry>) -> serde_json::Result<bool> {
+        let row = self.keys.iter().position(|key| key == k).and_then(|i| self.rows.get_mut(i));
+        let (Some(row), Some(entry)) = (row, entries.get(k)) else {
+            return Ok(false);
+        };
+        self.bytes -= row.get().len();
+        *row = to_raw_value(entry)?;
+        self.bytes += row.get().len();
+        Ok(self.bytes <= REVIEW_CACHE_MAX_BYTES)
+    }
+}
+
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
     // Only the running app and its WebView share these. Never persisted.
     word_revision: u64,
     due_cache: Option<DueCount>,
+    review_cache: ReviewCache,
     /// 多词短语首词 → 以它开头的词条 key 列表（长词在前）。
     /// 纯内存索引：load/add/remove/import 时同步，scan 的 O(1) 入口，不落盘。
     phrase_index: HashMap<String, Vec<String>>,
@@ -498,6 +553,7 @@ impl Default for Lexicon {
             entries: HashMap::new(),
             word_revision: 0,
             due_cache: None,
+            review_cache: ReviewCache::Cold,
             phrase_index: HashMap::new(),
             path: PathBuf::new(),
             persist: false,
@@ -618,6 +674,7 @@ impl Lexicon {
             entries,
             word_revision: 0,
             due_cache: None,
+            review_cache: ReviewCache::Cold,
             phrase_index: HashMap::new(),
             path: p,
             persist: true,
@@ -646,6 +703,7 @@ impl Lexicon {
         // Includes replacement with the same number of words and wordbook imports.
         self.word_revision += 1;
         self.due_cache = None;
+        self.review_cache = ReviewCache::Cold;
         let mut idx: HashMap<String, Vec<String>> = HashMap::new();
         for k in self.entries.keys() {
             if let Some(first) = Self::phrase_first_word(k) {
@@ -692,20 +750,24 @@ impl Lexicon {
         if !self.persist {
             return Ok(());
         }
-        let data = LexiconData {
-            schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
-            // The serializer can borrow every word, including its examples and notes.
-            entries: self.entries.values().chain(additions).collect(),
-            daily_goal: self.daily_goal,
-            daily_counts: self.daily_counts.clone(),
-            best_streak: self.best_streak,
-        };
+        let data = self.snapshot(self.entries.values().chain(additions).collect());
         let json = serde_json::to_vec(&data)?;
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
+    fn snapshot<T>(&self, entries: Vec<T>) -> LexiconData<T> {
+        LexiconData {
+            schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
+            entries,
+            daily_goal: self.daily_goal,
+            daily_counts: self.daily_counts.clone(),
+            best_streak: self.best_streak,
+        }
+    }
+
     fn mark_dirty(&mut self) {
         self.due_cache = None;
+        self.review_cache = ReviewCache::Cold;
         self.dirty = true;
     }
 
@@ -1023,7 +1085,7 @@ impl Lexicon {
             e.lapses = e.lapses.saturating_add(1);
         }
         self.record_review_at(t);
-        if self.save_review().is_err() {
+        if self.save_review(Some(&k)).is_err() {
             self.entries.insert(k, previous);
             self.daily_counts = counts;
             self.best_streak = best;
@@ -1033,9 +1095,34 @@ impl Lexicon {
         Ok(self.echo_stats())
     }
 
-    // Clear any pending encounters only after the atomic write succeeds.
-    fn save_review(&mut self) -> std::io::Result<()> {
-        self.save_with(&[])?;
+    // Take the old cache out before changing it. Any encoding or write error
+    // drops the speculative rows before the caller rolls back the grade.
+    fn save_review(&mut self, changed: Option<&str>) -> std::io::Result<()> {
+        let mut cache = std::mem::take(&mut self.review_cache);
+        if let Some(k) = changed.filter(|_| self.persist) {
+            match &mut cache {
+                ReviewCache::Cold => {
+                    cache = ReviewRows::build(&self.entries, REVIEW_CACHE_MAX_BYTES)?;
+                }
+                ReviewCache::Ready(rows) => {
+                    if !rows.refresh(k, &self.entries)? {
+                        cache = ReviewCache::Oversized;
+                    }
+                }
+                ReviewCache::Oversized => {}
+            }
+        }
+        if let ReviewCache::Ready(rows) = &mut cache {
+            let data = self.snapshot(std::mem::take(&mut rows.rows));
+            let mut json = Vec::with_capacity(rows.bytes + 4096);
+            serde_json::to_writer(&mut json, &data)?;
+            crate::storage::atomic_write(&self.path, &json, true)?;
+            rows.rows = data.entries;
+        } else {
+            self.save_with(&[])?;
+        }
+        self.review_cache = cache;
+        // Clear pending encounters only after the atomic write succeeds.
         self.dirty = false;
         self.last_flushed = Some(Instant::now());
         Ok(())
@@ -1075,7 +1162,7 @@ impl Lexicon {
     pub fn set_goal(&mut self, goal: u32) -> std::io::Result<EchoStats> {
         let previous = self.daily_goal;
         self.daily_goal = goal.clamp(GOAL_MIN, GOAL_MAX);
-        if let Err(err) = self.save_review() {
+        if let Err(err) = self.save_review(None) {
             self.daily_goal = previous;
             return Err(err);
         }
@@ -1752,6 +1839,138 @@ mod tests {
         assert_eq!(l.entries["ready"].lapses, 1);
         assert_eq!(l.entries["ready"].reviews, 1);
         assert!(l.review_round().cards.is_empty());
+    }
+
+    #[test]
+    fn consecutive_grades_and_goal_match_full_encoding() {
+        let (mut l, path) = persisted_lex("review-cache");
+        for word in ["alpha", "beta", "gamma", "take off"] {
+            l.entries.insert(word.into(), Entry {
+                word: word.into(),
+                definition: "line\n\"quoted\" \\ 繁體 🚀".into(),
+                note: "],\"daily_goal\":90,\u{0000}".into(),
+                tags: vec!["語言".into(), word.into()],
+                ..Entry::default()
+            });
+        }
+        for (word, grade) in [
+            ("ALPHA", ReviewGrade::Again),
+            ("beta", ReviewGrade::Hard),
+            ("gamma", ReviewGrade::Good),
+            ("take   off", ReviewGrade::Easy),
+        ] {
+            l.grade_due(word, grade).unwrap();
+            assert!(matches!(l.review_cache, ReviewCache::Ready(_)));
+            assert_full_save(&l);
+        }
+        l.set_goal(41).unwrap();
+        assert_full_save(&l);
+        l.review_grade("alpha", ReviewGrade::Good).unwrap();
+        assert_full_save(&l);
+        let reopened = Lexicon::load_at(path.clone());
+        assert_eq!(reopened.daily_goal, 41);
+        assert_eq!(reopened.entries["alpha"].reviews, 2);
+        assert_eq!(reopened.entries["alpha"].lapses, 1);
+        assert_eq!(reopened.daily_counts.values().sum::<u32>(), 5);
+        let _ = std::fs::remove_file(path);
+    }
+
+    fn assert_full_save(l: &Lexicon) {
+        let expected = serde_json::to_vec(&l.snapshot(l.entries.values().collect())).unwrap();
+        assert!(std::fs::read(&l.path).unwrap() == expected);
+    }
+
+    #[test]
+    fn cached_grades_keep_edits_encounters_and_imports() {
+        let (mut l, path) = persisted_lex("review-edits");
+        l.add("alpha", "alpha\nword", None, "Reader").unwrap();
+        l.add("beta", "beta\nword", None, "Reader").unwrap();
+        let grade = |book: &mut Lexicon| {
+            book.review_grade("alpha", ReviewGrade::Good).unwrap();
+            assert_full_save(book);
+        };
+        grade(&mut l);
+        l.update_entry("beta", "edited", "記", &["tag".into()], true, false).unwrap();
+        grade(&mut l);
+        assert_eq!(l.scan("I read beta today.", "Reader").len(), 1);
+        grade(&mut l);
+        wordbook::Batch::decode("word,meaning\ntake off,fly").unwrap().apply(&mut l).unwrap();
+        grade(&mut l);
+        l.remove("take off");
+        grade(&mut l);
+        l.import_entries(["alpha", "other"].map(|w| Entry {
+            word: w.into(), gloss: "new".into(), ..Entry::default()
+        }).to_vec(), false);
+        grade(&mut l);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn failed_cached_grade_cannot_leak_into_another_save() {
+        let (mut l, path) = persisted_lex("cached-retry");
+        for word in ["alpha", "beta", "gamma"] {
+            l.entries.insert(word.into(), Entry { word: word.into(), ..Entry::default() });
+        }
+        l.grade_due("alpha", ReviewGrade::Hard).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        l.path = path.join("impossible.json");
+        assert_eq!(l.grade_due("beta", ReviewGrade::Easy).unwrap_err(), GradeError::Save);
+        assert!(matches!(l.review_cache, ReviewCache::Cold));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        l.path = path.clone();
+        l.grade_due("gamma", ReviewGrade::Again).unwrap();
+        assert_full_save(&l);
+        assert_eq!(Lexicon::load_at(path.clone()).entries["beta"].reviews, 0);
+        l.grade_due("beta", ReviewGrade::Good).unwrap();
+        assert_full_save(&l);
+        assert_eq!(l.daily_counts.values().sum::<u32>(), 3);
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn failed_cached_goal_preserves_the_last_grade_and_allows_retry() {
+        let (mut book, path) = persisted_lex("cached-goal");
+        book.entries.insert("alpha".into(), Entry { word: "alpha".into(), ..Entry::default() });
+        book.grade_due("alpha", ReviewGrade::Good).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let flushed = book.last_flushed;
+        assert_eq!(book.grade_due("alpha", ReviewGrade::Again).unwrap_err(), GradeError::Stale);
+        assert!(matches!(book.review_cache, ReviewCache::Ready(_)));
+
+        book.path = path.join("impossible.json");
+        assert!(book.set_goal(41).is_err());
+        assert_eq!(book.daily_goal, DEFAULT_GOAL);
+        assert_eq!(book.last_flushed, flushed);
+        assert!(matches!(book.review_cache, ReviewCache::Cold));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        book.path = path.clone();
+        book.set_goal(41).unwrap();
+        assert_full_save(&book);
+        let reopened = Lexicon::load_at(path.clone());
+        assert_eq!(reopened.daily_goal, 41);
+        assert_eq!(reopened.entries["alpha"].reviews, 1);
+        assert_eq!(reopened.daily_counts.values().sum::<u32>(), 1);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn over_budget_ratings_fall_back_to_regular_saves() {
+        let (mut l, path) = persisted_lex("review-budget");
+        l.entries.insert("alpha".into(), Entry { word: "alpha".into(), ..Entry::default() });
+        l.review_cache = ReviewRows::build(&l.entries, 8).unwrap();
+        l.grade_due("alpha", ReviewGrade::Again).unwrap();
+        assert!(matches!(l.review_cache, ReviewCache::Oversized));
+        assert_full_save(&l);
+        l.set_goal(41).unwrap();
+        assert!(matches!(l.review_cache, ReviewCache::Oversized));
+        assert_full_save(&l);
+        l.toggle_star("alpha").unwrap();
+        assert!(matches!(l.review_cache, ReviewCache::Cold));
+        l.review_grade("alpha", ReviewGrade::Easy).unwrap();
+        assert!(matches!(l.review_cache, ReviewCache::Ready(_)));
+        assert_full_save(&l);
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
