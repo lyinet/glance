@@ -9,9 +9,13 @@ if (( $# > 2 )) || [[ $# == 1 && $1 != --focus && $1 != --pin ]] ||
 fi
 if [[ ${1:-} == --pin ]]; then
   export GIT_NO_LAZY_FETCH=1
-  base=$(git rev-parse --verify --end-of-options "${2-1e5dd7466d45}^{commit}")
+  base=$(git rev-parse --verify --end-of-options "${2-5dbefcc029e5}^{commit}")
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "${base:0:12}" "$(node -v)" "$(uname -sm)"
-  git cat-file blob "$base:ui/main.js" | node --single-threaded scripts/bench-pin.js
+  {
+    git cat-file blob "$base:ui/main.js"
+    printf '\0'
+    git cat-file blob "$base:ui/lib/helpers.js"
+  } | node --single-threaded scripts/bench-pin.js
   exit
 fi
 mkdir -p src-tauri/target

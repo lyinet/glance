@@ -606,7 +606,12 @@ test('resolveEscAction 分层解析：一次只退一步', () => {
 });
 
 test('isEditableTarget / shouldSuppressShortcut 输入控件让位', () => {
-  for (const t of ['input', 'TEXTAREA', 'Select']) assert.ok(H.isEditableTarget(t), t);
+  for (const t of ['INPUT', 'input', 'TEXTAREA', 'TextArea', 'SELECT', 'Select']) {
+    assert.ok(H.isEditableTarget(t), t);
+    assert.ok(H.shouldSuppressShortcut(t, 'p', true), t);
+    assert.ok(!H.shouldSuppressShortcut(t, 'Escape', false), t);
+    assert.ok(!H.shouldSuppressShortcut(t, 'Enter', true), t);
+  }
   for (const t of ['BUTTON', 'DIV', undefined, null]) assert.ok(!H.isEditableTarget(t));
   // 输入框里：普通键、⌘C、⌘B、⌘1 全部让位
   assert.ok(H.shouldSuppressShortcut('INPUT', 'c', true));

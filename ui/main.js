@@ -933,9 +933,11 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  // With no focused control, activeElement normally falls back to the body.
+  // Page and toolbar focus need no editable-tag normalization. Recheck focus
+  // on every event, including repeats while a native change is pending.
   const activeTag = active?.tagName;
-  if (activeTag && activeTag !== 'BODY' && shouldSuppressShortcut(activeTag, e.key, meta)) return;
+  if (activeTag && activeTag !== 'BODY' && activeTag !== 'BUTTON' &&
+      shouldSuppressShortcut(activeTag, e.key, meta)) return;
   // 回响视图内的单键操作：空格揭晓 / ←→ 翻遇见记录 / 1-4 评分
   if (curView === 'review' && !meta && !e.shiftKey) {
     if (e.key === ' ' && rvCur && !rvRevealed && activeTag !== 'BUTTON') {

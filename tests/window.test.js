@@ -167,6 +167,44 @@ test('only a plain Command or Control P outside editable controls can toggle the
   assert.deepEqual(changes, [true, false]);
 });
 
+test('pin shortcuts follow focus between a toolbar button and editors during a pending change', async () => {
+  const writes = [];
+  let finish;
+  const page = await start('index', {}, {
+    set_pinned: ({ pinned }) => new Promise(resolve => {
+      writes.push(pinned);
+      finish = resolve;
+    }),
+  });
+  const pin = page.id('btn-pin');
+  const other = page.id('btn-close');
+  other.focus();
+  assert.equal(shortcut(page, true), true);
+  assert.deepEqual(writes, []);
+  assert.equal(shortcut(page), true);
+  for (const tag of ['input', 'textarea', 'select']) {
+    page.document.createElement(tag).focus();
+    assert.equal(shortcut(page), false);
+    assert.equal(shortcut(page, true), false);
+    other.focus();
+    assert.equal(shortcut(page), true);
+    assert.equal(shortcut(page, true), true);
+  }
+  assert.equal(pin.disabled, true);
+  checkPin(pin, false);
+  assert.deepEqual(writes, [true]);
+  finish();
+  await flush();
+  checkPin(pin, true);
+  assert.equal(pin.disabled, false);
+  assert.equal(page.document.activeElement, other);
+  assert.equal(page.keydown('P', { ctrlKey: true }), true);
+  assert.deepEqual(writes, [true, false]);
+  finish();
+  await flush();
+  checkPin(pin, false);
+});
+
 test('a pending pin follows language changes and stays retryable after rejection', async () => {
   const writes = [];
   let finish, fail;
