@@ -15,7 +15,7 @@ const stop = items => items.filter(x => x.tabIndex === 0);
 async function app(ui_lang = 'en', handlers = {}) {
   return start('index', { ui_lang }, {
     lexicon_list: () => ['alpha', 'beta', 'gamma'].map(word),
-    history_list: () => records(3),
+    history_list: () => ({ revision: 0, entries: records(3) }),
     retranslate: () => 2,
     ...handlers,
   });
@@ -173,13 +173,13 @@ test('Home/End stay within a page, Tab reaches tags and delete, text inputs keep
 test('history follows pinned identities and focuses a neighbor or search after deletion', async () => {
   let data = records(3);
   const { id, document, emit, keydown } = await app('en', {
-    history_list: () => structuredClone(data),
-    history_toggle_pin: ({ id }) => {
-      const pinned = data.splice(data.findIndex(h => h.id === id), 1)[0];
-      data.unshift(pinned);
-      return pinned.pinned = true;
+    history_list: () => ({ revision: 0, entries: structuredClone(data) }),
+    history_batch: ({ action, selection: { ids: [id], revision } }) => {
+      const row = data.splice(data.findIndex(h => h.id === id), 1)[0];
+      if (action === 'pin') data.unshift({ ...row, pinned: true });
+      else assert.equal(action, 'delete');
+      return { changed: 1, snapshot: { revision: revision + 1, entries: structuredClone(data) } };
     },
-    history_delete: ({ id }) => { data = data.filter(h => h.id !== id); },
   });
   await emit('open-lexicon');
   await id('tab-history').click();
@@ -255,7 +255,7 @@ test('review leaves Space on buttons, moves focus on reveal and grade, and stops
 });
 
 test('arrow navigation uses sibling links without querying the whole history', async () => {
-  const { id, emit, keydown, document } = await app('en', { history_list: () => records(120) });
+  const { id, emit, keydown, document } = await app('en', { history_list: () => ({ revision: 0, entries: records(120) }) });
   await emit('open-lexicon');
   await id('tab-history').click();
   const list = id('lex-list');
@@ -275,7 +275,7 @@ test('a late history reply cannot replace the wordbook after using Home on the t
   keydown('End');
   assert.equal(document.activeElement, id('tab-history'));
   keydown('Home');
-  resolveHistory(records(5));
+  resolveHistory({ revision: 0, entries: records(5) });
   await flush();
   assert.equal(document.activeElement, id('tab-words'));
   assert.equal(id('lex-list').firstElementChild.dataset.word, 'alpha');

@@ -750,6 +750,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !meta) {
     e.preventDefault();
     if (e.repeat) return;
+    if (curView === 'lexicon' && lexTab === 'history' && (histPending || histPicking || histClearTimer)) {
+      if (histPending) dismissHistAction();
+      else if (histPicking) setHistPicking(false);
+      else disarmHistClear();
+      return;
+    }
     if (curView === 'lexicon' && pendingWordsImport !== null) {
       $('#word-cancel').click();
       return;
@@ -814,7 +820,10 @@ function showView(v) {
   const previous = curView;
   if (previous === 'main' && v !== 'main') mainReturn = document.activeElement;
   if (curView === 'settings') { stopRecording(); resetTransfer(); }
-  if (previous === 'lexicon' && v !== previous) clearBookTransfer();
+  if (previous === 'lexicon' && v !== previous) {
+    clearBookTransfer();
+    resetHistory();
+  }
   if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
@@ -1025,7 +1034,14 @@ function highlight(sentence, word) {
   return frag;
 }
 
-let lexTab = 'words', histEntries = [];
+let lexTab = 'words';
+let histSnapshot = null, histRows = [], histGeneration = 0;
+let histPicking = false, histBusy = false, histPending = null;
+const histSelected = new Set();
+let histSelectedPins = 0;
+const histSelect = $('#hist-select'), histDone = $('#hist-done'), histAll = $('#hist-all');
+const histPin = $('#hist-pin'), histUnpin = $('#hist-unpin'), histDelete = $('#hist-delete');
+const histCsv = $('#hist-csv'), histConfirm = $('#hist-confirm');
 let lexFilter = 'all', lexTag = '', lexSort = 'recent', pendingRestore = null;
 const LEX_PAGE_SIZE = 40;
 // 同一批词条翻页或筛选后仍能继续编辑，重新加载后允许旧草稿随词条回收。
@@ -1103,7 +1119,10 @@ function navigateLibrary(e, active) {
 
 // 切换 遇见本/历史 页签；render=true 时顺带重取历史并重绘（⌘4 直达历史走这里）
 async function setLexTab(tab, { render = false } = {}) {
-  if (tab !== lexTab) clearBookTransfer();
+  if (tab !== lexTab) {
+    clearBookTransfer();
+    resetHistory();
+  }
   lexTab = tab;
   lexTabs.forEach(x => {
     const selected = x.dataset.tab === tab;
@@ -1113,11 +1132,7 @@ async function setLexTab(tab, { render = false } = {}) {
   });
   for (const node of [$('#lex-panel'), el.lexList]) node.setAttribute('aria-labelledby', 'tab-' + tab);
   if (render) {
-    if (tab === 'history') {
-      const entries = await invoke('history_list');
-      if (lexTab !== tab) return;
-      histEntries = entries;
-    }
+    if (tab === 'history' && !await loadHistory()) return;
     renderLexicon();
   }
 }
@@ -1151,6 +1166,7 @@ function rebuildTagFilter() {
 
 // 历史筛选胶囊
 document.querySelectorAll('#hist-filters .fpill').forEach((b) => (b.onclick = () => {
+  resetHistSelection();
   histFilter = b.dataset.hfilter;
   selectFilter('#hist-filters .fpill', b);
   renderHistory();
@@ -1163,69 +1179,244 @@ function disarmHistClear() {
   el.histClear.classList.remove('arm');
   el.histClear.setAttribute('aria-label', msg('clearTip'));
 }
-el.histClear.onclick = async () => {
+function resetHistSelection() {
+  histSelected.clear();
+  histSelectedPins = 0;
+  histPending = null;
+  histConfirm.hidden = true;
+  disarmHistClear();
+}
+
+function resetHistory() {
+  histGeneration++;
+  histSnapshot = null;
+  histRows = [];
+  histBusy = histPicking = false;
+  resetHistSelection();
+  $('#list-keys').textContent = msg('listKeys');
+}
+
+async function loadHistory() {
+  resetHistory();
+  const generation = histGeneration;
+  try {
+    const snapshot = await invoke('history_list');
+    if (generation !== histGeneration || lexTab !== 'history') return false;
+    histSnapshot = snapshot;
+  } catch {
+    if (generation !== histGeneration || lexTab !== 'history') return false;
+  }
+  return true;
+}
+
+function setHistPicking(enabled) {
+  if (histBusy || !histSnapshot) return;
+  resetHistSelection();
+  histPicking = enabled;
+  renderHistory();
+  if (enabled) el.lexList.firstElementChild?.firstElementChild.focus();
+  else (histSelect.disabled ? el.lexSearch : histSelect).focus();
+}
+
+function updateHistTools() {
+  const count = histSelected.size;
+  const total = histRows.length;
+  const all = count > 0 && count === total;
+  const locked = histBusy || !!histPending;
+  histSelect.hidden = el.histClear.hidden = el.histExport.hidden = histPicking;
+  histDone.hidden = !histPicking || !!histPending;
+  $('#hist-batch').hidden = !histPicking || !!histPending;
+  $('#list-keys').textContent = histPicking ? msg('histKeys') : msg('listKeys');
+  histDone.disabled = histBusy;
+  histSelect.disabled = histAll.disabled = locked || !total;
+  el.histClear.disabled = histPicking || locked || !histSnapshot?.entries.some(h => !h.pinned);
+  el.histExport.disabled = locked || !histSnapshot;
+  histAll.textContent = all ? msg('histNone') : msg('histAll');
+  histPin.disabled = locked || count === histSelectedPins;
+  histUnpin.disabled = locked || !histSelectedPins;
+  histDelete.disabled = histCsv.disabled = locked || !count;
+  el.lexList.setAttribute('aria-busy', String(histBusy));
+  if (histPicking) sayLex(msg('histCount', { count, total }));
+}
+
+histSelect.onclick = () => setHistPicking(true);
+histDone.onclick = () => setHistPicking(false);
+histAll.onclick = () => {
+  if (histBusy || histPending || !histPicking) return;
+  const select = histSelected.size !== histRows.length;
+  histSelected.clear();
+  histSelectedPins = 0;
+  histRows.forEach((h, i) => {
+    if (select) { histSelected.add(h); if (h.pinned) histSelectedPins++; }
+    el.lexList.children[i].firstElementChild.setAttribute('aria-pressed', String(select));
+  });
+  updateHistTools();
+};
+
+function dismissHistAction() {
+  const origin = histPending?.origin;
+  histPending = null;
+  histConfirm.hidden = true;
+  updateHistTools();
+  origin?.focus();
+}
+
+function confirmHistAction(action, rows, origin, prompt) {
+  histPending = { action, rows, origin };
+  $('#hist-warning').textContent = prompt;
+  histConfirm.hidden = false;
+  updateHistTools();
+  $('#hist-dismiss').focus();
+}
+$('#hist-dismiss').onclick = dismissHistAction;
+$('#hist-apply').onclick = () => {
+  if (!histPending || histBusy) return;
+  const { action, rows, origin } = histPending;
+  dismissHistAction();
+  return runHistory(action, rows, origin, true);
+};
+
+// Resolve in display order, independent of the order of clicks. Never re-run
+// the query on the native side or interpret an empty selection as "all".
+function runSelected(action, origin) {
+  if (!histPicking || histBusy || histPending || !histSelected.size) return;
+  const rows = histRows.filter(h => histSelected.has(h));
+  if (action === 'delete') {
+    return confirmHistAction(action, rows, origin, msg('histDeletePrompt', {
+      count: rows.length, pinned: histSelectedPins,
+    }));
+  }
+  return runHistory(action, rows, origin);
+}
+
+async function runHistory(action, rows, origin, confirmed = false) {
+  if (!histSnapshot || histBusy || histPending) return;
+  disarmHistClear();
+  if (action === 'unpin' && !confirmed) {
+    const { entries, limit } = histSnapshot;
+    const excess = entries.length - limit;
+    if (excess > 0) {
+      const available = entries.filter(h => !h.pinned).length + rows.filter(h => h.pinned).length;
+      return confirmHistAction(action, rows, origin, msg('histLimitPrompt', { count: Math.min(excess, available) }));
+    }
+  }
+  const selection = { revision: histSnapshot.revision, ids: rows.map(h => h.id) };
+  const generation = histGeneration;
+  histBusy = true;
+  updateHistTools();
+  let notice;
+  try {
+    if (action === 'export') {
+      const path = await invoke('history_export', { selection });
+      notice = msg('exported', { path });
+    } else {
+      const report = await invoke('history_batch', { selection, action });
+      if (generation !== histGeneration) return;
+      const wasPicking = histPicking;
+      histSnapshot = report.snapshot;
+      histBusy = histPicking = false;
+      resetHistSelection();
+      renderHistory();
+      if (wasPicking) (histRows.length ? histSelect : el.lexSearch).focus();
+      else if (origin === el.histClear) el.lexSearch.focus();
+      const n = { count: report.changed };
+      notice = origin === el.histClear ? msg('cleared', n)
+        : action === 'pin' ? msg('histPinned', n)
+        : action === 'delete' ? msg('histDeleted', n)
+        : joinStatus(msg('histUnpinned', n), report.removed ? msg('histDeleted', { count: report.removed }) : null);
+    }
+  } catch (err) {
+    if (generation !== histGeneration) return;
+    notice = errorText(err);
+    if (String(err) === 'historyStale') {
+      if (!await loadHistory()) return;
+      renderHistory();
+      el.lexSearch.focus();
+      if (histSnapshot) sayLex(notice);
+    }
+  } finally {
+    if (generation === histGeneration) {
+      histBusy = false;
+      updateHistTools();
+      if (notice) sayLex(notice);
+      if (origin.disabled === false && document.activeElement === document.body && !origin.hidden) origin.focus();
+    }
+  }
+}
+
+histPin.onclick = () => runSelected('pin', histPin);
+histUnpin.onclick = () => runSelected('unpin', histUnpin);
+histDelete.onclick = () => runSelected('delete', histDelete);
+histCsv.onclick = () => runSelected('export', histCsv);
+el.histClear.onclick = () => {
+  if (histBusy || histPicking || !histSnapshot || histPending) return;
+  const unpinned = histSnapshot.entries.filter(h => !h.pinned);
+  if (!unpinned.length) return;
   if (!histClearTimer) {
-    el.histClear.textContent = msg('confirmClear');
+    const count = unpinned.length;
+    el.histClear.textContent = msg('confirmClear', { count });
     el.histClear.classList.add('arm');
-    el.histClear.setAttribute('aria-label', msg('confirmClearLabel'));
+    el.histClear.setAttribute('aria-label', msg('confirmClearLabel', { count }));
     histClearTimer = setTimeout(disarmHistClear, 4000);
     return;
   }
-  disarmHistClear();
-  try {
-    const removed = await invoke('history_clear', { keepPinned: true });
-    histEntries = await invoke('history_list');
-    renderHistory();
-    el.lexStats.textContent = msg('cleared', { count: removed });
-  } catch (err) { el.lexStats.textContent = errorText(err); }
+  return runHistory('delete', unpinned, el.histClear);
 };
-
-el.histExport.onclick = async () => {
-  try {
-    const path = await invoke('history_export', { query: el.lexSearch.value, filter: histFilter });
-    sayLex(msg('exported', { path }));
-  } catch (err) { sayLex(errorText(err)); }
+el.histExport.onclick = () => {
+  if (!histPicking) return runHistory('export', histRows, el.histExport);
 };
 
 function renderHistory() {
   if (lexTab !== 'history') return;
   el.lexPages.hidden = true;
-  const list = filterHistory(histEntries, { query: el.lexSearch.value, filter: histFilter });
+  const entries = histSnapshot?.entries || [];
+  histRows = filterHistory(entries, { query: el.lexSearch.value, filter: histFilter });
   el.lexEmpty.hidden = true;
-  const focus = resetEntries(list, h => h.id);
-  if (!histEntries.length) { el.lexStats.textContent = msg('noHistory'); return; }
-  const pinnedN = histEntries.filter((h) => h.pinned).length;
-  el.lexStats.textContent = joinStatus(msg('historyStats', { count: histEntries.length }),
-    pinnedN ? msg('pinnedCount', { count: pinnedN }) : null);
-  if (!list.length) { el.lexStats.textContent = msg('noMatches'); return; }
-  for (const h of list) {
+  const focus = resetEntries(histRows, h => h.id);
+  const pinnedN = entries.filter(h => h.pinned).length;
+  sayLex(!histSnapshot ? msg('historyReadFailed') : !entries.length ? msg('noHistory') : !histRows.length ? msg('noMatches')
+    : joinStatus(msg('historyStats', { count: entries.length }),
+      pinnedN ? msg('pinnedCount', { count: pinnedN }) : null));
+  updateHistTools();
+  for (const h of histRows) {
     const item = document.createElement('div');
     item.className = 'lex-item hist-item' + (h.pinned ? ' pinned' : '');
     const toggle = elem('button', 'entry-toggle');
-    toggle.setAttribute('aria-expanded', 'false');
     toggle.append(elem('span', 'src', h.source), elem('span', 'res', h.result));
     const meta = elem('div', 'meta');
-    const metaTxt = elem('span', 'txt', joinStatus(modeLabel(h.mode), h.app, ago(h.ts)));
+    const metaTxt = elem('span', 'txt', joinStatus(h.pinned ? msg('pinned') : null, modeLabel(h.mode), h.app, ago(h.ts)));
+    meta.append(metaTxt);
+    item.append(toggle, meta);
+    if (histPicking) {
+      item.classList.add('picking');
+      if (h.pinned) toggle.setAttribute('aria-label', joinStatus(msg('pinned'), h.source, h.result));
+      toggle.setAttribute('aria-pressed', String(histSelected.has(h)));
+      item.onclick = () => {
+        if (histBusy) return;
+        if (histPending) dismissHistAction();
+        selectEntry(item);
+        const select = !histSelected.delete(h);
+        if (select) histSelected.add(h);
+        if (h.pinned) histSelectedPins += select ? 1 : -1;
+        toggle.setAttribute('aria-pressed', String(select));
+        updateHistTools();
+      };
+      appendEntry(item, h.id, []);
+      continue;
+    }
+    toggle.setAttribute('aria-expanded', 'false');
     const acts = elem('span', 'h-acts');
     const pinBtn = elem('button', 'h-act', h.pinned ? msg('unpin') : msg('pinEntry'));
     pinBtn.setAttribute('aria-label', h.pinned ? msg('unpinRecord') : msg('pinRecord'));
-    pinBtn.onclick = async (ev) => {
+    pinBtn.onclick = (ev) => {
       ev.stopPropagation();
-      try {
-        h.pinned = await invoke('history_toggle_pin', { id: h.id });
-        histEntries = await invoke('history_list'); // 固定后顺序可能变化
-        renderHistory();
-      } catch (err) { el.lexStats.textContent = errorText(err); }
+      return runHistory(h.pinned ? 'unpin' : 'pin', [h], pinBtn);
     };
     const delBtn = elem('button', 'h-act', msg('delete'));
     delBtn.setAttribute('aria-label', msg('deleteRecord'));
-    delBtn.onclick = async (ev) => {
+    delBtn.onclick = (ev) => {
       ev.stopPropagation();
-      try {
-        await invoke('history_delete', { id: h.id });
-        histEntries = histEntries.filter((x) => x.id !== h.id);
-        renderHistory();
-      } catch (err) { el.lexStats.textContent = errorText(err); }
+      return runHistory('delete', [h], delBtn);
     };
     const open = () => {
       showView('main');
@@ -1236,8 +1427,7 @@ function renderHistory() {
     const openBtn = elem('button', 'h-act', msg('openRecord'));
     openBtn.onclick = ev => { ev.stopPropagation(); open(); };
     acts.append(openBtn, pinBtn, delBtn);
-    meta.append(metaTxt, acts);
-    item.append(toggle, meta);
+    meta.append(acts);
     item.onclick = () => {
       selectEntry(item);
       item.classList.toggle('open');
@@ -1468,14 +1658,17 @@ function appendWordDetails(item, e) {
 async function openLexicon() {
   const from = curView;
   lexEntries = await invoke('lexicon_list');
-  if (lexTab === 'history') histEntries = await invoke('history_list');
+  if (lexTab === 'history' && !await loadHistory()) return;
   showView('lexicon');
   renderLexicon();
   if (from === 'report') $('#lex-report').focus();
   else if (from === 'review') $('#lex-review').focus();
   else lexTabs[lexTab === 'history' ? 1 : 0].focus();
 }
-el.lexSearch.oninput = () => renderLexicon();
+el.lexSearch.oninput = () => {
+  if (lexTab === 'history') resetHistSelection();
+  renderLexicon();
+};
 
 // ---------- 回响：用你亲眼见过的句子复习 ----------
 let dueCount = 0;

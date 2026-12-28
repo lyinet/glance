@@ -164,8 +164,22 @@
         <button class="fpill" aria-pressed="false" data-hfilter="dict" data-i18n="lookups">Words</button>
         <button class="fpill" aria-pressed="false" data-hfilter="translate" data-i18n="sentences">Sentences</button>
       </div>
+      <button id="hist-select" class="ghost primary" data-i18n="histSelect" aria-controls="hist-batch">Select</button>
+      <button id="hist-done" class="ghost" data-i18n="cancel" hidden>Cancel</button>
       <button id="hist-export" class="ghost" title="Export the current history search as CSV" data-i18n-title="historyCsvTip" data-i18n="historyCsv">Export filtered</button>
       <button id="hist-clear" class="ghost" title="Clear history except pinned entries" data-i18n-title="clearTip" data-i18n="clear">Clear unpinned</button>
+      <div id="hist-batch" role="group" aria-label="Selected entries" data-i18n-aria-label="histGroup" hidden>
+        <button id="hist-all" class="ghost" data-i18n="histAll">Select all matches</button>
+        <button id="hist-pin" class="ghost" data-i18n="pinEntry">Pin</button>
+        <button id="hist-unpin" class="ghost" data-i18n="unpin">Unpin</button>
+        <button id="hist-csv" class="ghost" data-i18n="histCsv">Export selection</button>
+        <button id="hist-delete" class="ghost" data-i18n="delete">Delete</button>
+      </div>
+      <div id="hist-confirm" hidden>
+        <span id="hist-warning" role="alert"></span>
+        <button id="hist-dismiss" class="ghost" data-i18n="cancel">Cancel</button>
+        <button id="hist-apply" class="ghost" data-i18n="histConfirm" aria-describedby="hist-warning">Confirm</button>
+      </div>
     </div>
     <div class="lex-head">
       <input id="lex-search" aria-keyshortcuts="Meta+F" placeholder="Search" data-i18n-placeholder="search" spellcheck="false" aria-label="Search wordbook and history" data-i18n-aria-label="searchLabel" />

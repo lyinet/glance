@@ -10,7 +10,7 @@ async function fixture(count, baseline) {
     id, source: 'item ' + id, result: 'text', mode: 'translate', ts: 0,
   }));
   const page = await start('index', {}, {
-    lexicon_list: () => [], history_list: () => rows,
+    lexicon_list: () => [], history_list: () => baseline ? rows : { revision: 0, entries: rows },
   }, undefined, baseline ? before : undefined);
   await page.emit('open-lexicon');
   await page.id('tab-history').click();

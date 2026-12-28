@@ -31,7 +31,12 @@ for (const size of [1000, 5000, 20000]) {
     const matches = H.filterHistory(entries, { query, filter: i % 3 === 0 ? 'dict' : 'all' });
     const elapsed = (performance.now() - start) * 1000;
     if (i >= 0) times.push(elapsed);
-    if (i >= 0 && !Array.isArray(matches)) throw new Error('history search result is not an array');
+    // Check the exact subset outside the measured interval.
+    const index = Math.floor(size / 2);
+    const hit = i % 2 && (i % 3 !== 0 || index % 4 === 0);
+    if (matches.length !== (hit ? 1 : 0) || (hit && matches[0] !== entries[index])) {
+      throw new Error('unexpected history search result');
+    }
   }
   console.log(`${String(size).padStart(5)} records | search p50/p95 ${stats(times)} µs`);
 }

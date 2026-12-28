@@ -12,7 +12,7 @@ const file = (s = csv) => ({ size: Buffer.byteLength(s), arrayBuffer: async () =
 async function open(handlers = {}, ui_lang = 'en') {
   const calls = [];
   const app = await start('index', { ui_lang }, {
-    history_list: () => [], lexicon_list: () => [],
+    history_list: () => ({ revision: 0, entries: [] }), lexicon_list: () => [],
     preview_wordbook: args => { calls.push(['preview', args.content]); return report; },
     import_wordbook: args => { calls.push(['apply', args.content]); return report; },
     import_backup: () => calls.push(['backup']), ...handlers,

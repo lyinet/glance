@@ -121,7 +121,7 @@ test('explanation returns to the same scrolled card with its word hits', async (
 test('opening history starts a separate card and drops pending lookup events', async () => {
   const { emit, result, source, position, id, tr, document } = await setup({
     lexicon_list: () => [],
-    history_list: () => [{ source: 'Saved', result: '存档', mode: 'subtitle', ts: 1 }],
+    history_list: () => ({ revision: 0, entries: [{ id: '1', source: 'Saved', result: '存档', mode: 'subtitle', ts: 1 }] }),
   });
   emit('source', 'Previous sentence.');
   source.firstElementChild.click();

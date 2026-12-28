@@ -147,6 +147,12 @@ Click **Listen** or press ⌘S to start. Press it again to stop. Glance splits t
 
 Replay starts from the beginning. The window keeps segment text and language choices for up to eight recent sources in memory. Sources longer than 8,192 UTF-16 code units are split on demand and skip the cache. Hiding the window clears the cache. Glance saves no audio.
 
+### Manage history in batches
+
+Press ⌘4 to open **History**. Search or filter first, then choose **Select**. Click entries or use ↑, ↓ and Space. **Select all matches** covers only the current results. Pin, unpin, export the selection to CSV or delete it. The deletion prompt shows how many entries you selected and how many are pinned. Escape cancels the prompt. Press it again to leave selection mode. Changing the search, filter or tab clears the selection.
+
+**Clear unpinned** applies to the entire history, including hidden matches. If unpinning would trigger the history limit, Glance asks first and blocks any operation that would remove an unselected entry. If history changes in the background, review the refreshed list and select again.
+
 ### Import and export words
 
 Open **Wordbook** with ⌘B. **Export words JSON** saves all entries, including notes, tags, examples and their source apps, stars, archive status and review schedules. The file leaves out history, settings and daily totals. Treat it as private. JSON, CSV and Anki TSV exports go to Downloads. Existing files are kept and a suffix such as `-2` is added to the new filename.
@@ -290,6 +296,8 @@ Run `./scripts/bench-dictionary.sh` with Bash and `rustc`. It uses 1,000, 20,000
 Run `./scripts/bench-lexicon.sh [REV]` with Bash, Git and `rustc` for a short offline wordbook and Echo benchmark. It compares `6bb20c368392` by default with the working tree on 1,000, 5,000 and 20,000 synthetic entries. It times the full list in most-recently-seen order and the earliest 30 reviews with either many or only 10 entries due. Each case warms up for 5 pairs, alternates order for 101 measured pairs, checks every field and result order, and reports p50 / p95 in µs. Timings cover Rust in-memory queries only and exclude disk I/O, IPC and rendering.
 
 Run `./scripts/bench-history.sh` for a short history-search benchmark. Node.js runs 101 searches over synthetic sets of 1,000, 5,000 and 20,000 records, reporting p50 / p95 filtering time in microseconds. IPC, DOM, layout, painting and disk export are excluded.
+
+Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deleting 8 of 200 synthetic entries individually and in one batch. The script needs local commit `40410fe28cd9` and cached Cargo dependencies. It alternates the two paths for 2 warm-up pairs and 21 measured pairs per action, reporting p50 / p95 in milliseconds per batch. Timings include atomic writes and exclude IPC and rendering. After each pair the script reloads both files and compares their bytes.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 

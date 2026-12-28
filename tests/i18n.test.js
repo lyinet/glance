@@ -275,16 +275,23 @@ test('local history can finish before the retranslate command resolves', async (
   assert.equal(main.id('translation').textContent, 'New');
 });
 
-test('history export forwards the current search and shows the actual saved path', async () => {
+test('history export forwards the displayed IDs and revision and shows the actual saved path', async () => {
   let args;
   const path = '/tmp/Glance-history-20261228-120000-2.csv';
   const main = await start('index', config(), {
+    lexicon_list: () => [],
+    history_list: () => ({ revision: 2, entries: [
+      { id: '9', source: 'a', result: 'b', app: 'Safari', mode: 'dict', ts: 1 },
+      { id: '8', source: 'c', result: 'd', app: 'Books', mode: 'dict', ts: 2 },
+    ] }),
     history_export: input => { args = input; return path; },
   });
+  await main.emit('open-lexicon');
+  await main.id('tab-history').click();
   main.id('lex-search').value = 'Safari';
+  main.id('lex-search').oninput();
   await main.id('hist-export').onclick();
-  assert.equal(args.query, 'Safari');
-  assert.equal(args.filter, 'all');
+  assert.deepEqual(structuredClone(args), { selection: { revision: 2, ids: ['9'] } });
   assert.equal(main.id('lex-stats').textContent, messages.exported[0].replace('{path}', path));
 });
 
@@ -292,8 +299,12 @@ test('history export errors use the current interface language', async () => {
   for (const [i, ui_lang] of i18n.locales.entries()) {
     let error;
     const main = await start('index', { ...config(), ui_lang }, {
+      lexicon_list: () => [],
+      history_list: () => ({ revision: 0, entries: [] }),
       history_export: () => Promise.reject(error),
     });
+    await main.emit('open-lexicon');
+    await main.id('tab-history').click();
     for (const [reason, key] of [
       ['missingHome', 'missingHome'],
       ['找不到用户目录', 'missingHome'],

@@ -1,6 +1,6 @@
 //! 最近的翻译记录（本机保存，默认最多 200 条，可在 50..=1000 间调）
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 /// 历史上限可调范围（与 config.rs 口径一致；默认 200 在 config.rs 里）
@@ -31,6 +31,48 @@ pub struct History {
     limit: usize,
     /// 下一个待发的 id（只增不减，重启后也不与存量冲突）
     next_id: u64,
+    // Process-local. Every mutation, including a same-size restore, invalidates old views.
+    revision: u64,
+}
+
+#[derive(Serialize)]
+pub struct Snapshot {
+    revision: u64,
+    limit: usize,
+    entries: Vec<Row>,
+}
+
+// Keep full u64 identities across JavaScript IPC and local cache data off the wire.
+#[derive(Serialize)]
+struct Row {
+    id: String,
+    pinned: bool,
+    source: String,
+    result: String,
+    mode: String,
+    app: String,
+    ts: u64,
+}
+
+#[derive(Deserialize)]
+pub struct Selection {
+    pub revision: u64,
+    pub ids: Vec<String>,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Action {
+    Pin,
+    Unpin,
+    Delete,
+}
+
+#[derive(Serialize)]
+pub struct BatchResult {
+    pub changed: usize,
+    pub removed: usize,
+    pub snapshot: Snapshot,
 }
 
 /// history.json 的两种落盘形态：
@@ -70,7 +112,9 @@ struct HistoryEnvelope<'a> {
 }
 
 fn path() -> PathBuf {
-    let base = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
     base.join("Library/Application Support/Glance/history.json")
 }
 
@@ -99,8 +143,7 @@ impl History {
             .max()
             .unwrap_or(0)
             .saturating_add(1);
-        let mut upgraded = disk_version
-            .is_some_and(|v| v < crate::storage::CURRENT_SCHEMA_VERSION);
+        let mut upgraded = disk_version.is_some_and(|v| v < crate::storage::CURRENT_SCHEMA_VERSION);
         for r in &mut items {
             if r.id == 0 {
                 r.id = next_id;
@@ -108,16 +151,15 @@ impl History {
                 upgraded = true;
             }
         }
-        let h = Self {
+        let mut h = Self {
             items,
             path: p,
             limit: limit.clamp(LIMIT_MIN, LIMIT_MAX),
             next_id,
+            revision: 0,
         };
         // 补发过 id 或完成 v0→v1 迁移就顺手落盘；未来版本文件绝不主动回写
-        if upgraded
-            && disk_version.is_none_or(|v| v <= crate::storage::CURRENT_SCHEMA_VERSION)
-        {
+        if upgraded && disk_version.is_none_or(|v| v <= crate::storage::CURRENT_SCHEMA_VERSION) {
             h.save();
         }
         h
@@ -126,18 +168,22 @@ impl History {
     /// 调整容量上限（设置里改了 history_limit）：收敛范围，立刻按新规回收
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = limit.clamp(LIMIT_MIN, LIMIT_MAX);
-        self.evict_over_limit(0);
+        Self::trim(&mut self.items, self.limit, 0);
         self.save();
     }
 
-    fn save(&self) {
+    fn write_items(&self, items: &VecDeque<Record>) -> std::io::Result<()> {
         let data = HistoryEnvelope {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
-            items: &self.items,
+            items,
         };
-        if let Ok(json) = serde_json::to_vec(&data) {
-            let _ = crate::storage::atomic_write(&self.path, &json, true);
-        }
+        let json = serde_json::to_vec(&data)?;
+        crate::storage::atomic_write(&self.path, &json, true)
+    }
+
+    fn save(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        let _ = self.write_items(&self.items);
     }
 
     /// 给一条记录分配新 id（带 id 进来的——如备份恢复——就尊重原值）
@@ -148,17 +194,26 @@ impl History {
         self.next_id = self.next_id.max(r.id).saturating_add(1);
     }
 
-    /// 超出上限时从最旧开始逐条移除未固定的记录；全是固定记录时允许超限。
-    /// skip 以内的头部条目不参与淘汰（刚推入的新记录不能把自己挤掉）。
-    fn evict_over_limit(&mut self, skip: usize) {
-        while self.items.len() > self.limit {
-            match self.items.iter().rposition(|r| !r.pinned).filter(|&i| i >= skip) {
-                Some(i) => {
-                    self.items.remove(i);
-                }
-                None => break,
-            }
+    /// Retain the newest unpinned rows that fit. A fresh push can always keep
+    /// its first row, even if pins already fill the limit.
+    fn trim(items: &mut VecDeque<Record>, limit: usize, skip: usize) {
+        if items.len() <= limit {
+            return;
         }
+        let pinned = items.iter().skip(skip).filter(|r| r.pinned).count();
+        let mut slots = limit.saturating_sub(pinned + skip);
+        let mut position = 0;
+        items.retain(|row| {
+            position += 1;
+            if position <= skip || row.pinned {
+                return true;
+            }
+            if slots == 0 {
+                return false;
+            }
+            slots -= 1;
+            true
+        });
     }
 
     pub fn push(&mut self, mut r: Record) {
@@ -168,30 +223,8 @@ impl History {
         self.assign_id(&mut r);
         self.items.push_front(r);
         // 新条目不算可淘汰名额：全固定时再推一条允许暂时超限
-        self.evict_over_limit(1);
+        Self::trim(&mut self.items, self.limit, 1);
         self.save();
-    }
-
-    /// 固定/取消固定一条记录，返回新的固定状态；id 不存在返回 None
-    pub fn toggle_pin(&mut self, id: u64) -> Option<bool> {
-        let r = self.items.iter_mut().find(|r| r.id == id)?;
-        r.pinned = !r.pinned;
-        let pinned = r.pinned;
-        // 取消固定后可能立刻超限
-        self.evict_over_limit(0);
-        self.save();
-        Some(pinned)
-    }
-
-    /// 按 id 删除一条记录，返回是否真的删掉了
-    pub fn delete(&mut self, id: u64) -> bool {
-        if let Some(i) = self.items.iter().position(|r| r.id == id) {
-            self.items.remove(i);
-            self.save();
-            true
-        } else {
-            false
-        }
     }
 
     /// Search the already loaded records, without sorting, writing or re-pinning.
@@ -207,55 +240,125 @@ impl History {
             .map(|r| r.result.clone())
     }
 
-    pub fn list(&self) -> Vec<Record> {
-        let mut v: Vec<Record> = self.items.iter().cloned().collect();
-        // Do not send local cache metadata to the webview or backup files.
-        for record in &mut v {
-            record.cache_tag = None;
-        }
-        // 固定的浮到最前（稳定排序：固定组内仍按时间倒序）
-        v.sort_by_key(|r| !r.pinned);
-        v
+    // Stable pinned-first order without sorting or copying cache metadata.
+    fn ordered(&self) -> impl Iterator<Item = &Record> {
+        self.items
+            .iter()
+            .filter(|r| r.pinned)
+            .chain(self.items.iter().filter(|r| !r.pinned))
     }
 
-    /// 搜索历史记录。查询覆盖原文、译文和来源应用，筛选口径与历史页一致。
-    /// 只读已加载数据，不排序、不写盘，也不泄露本地缓存标签。
-    pub fn search(&self, query: &str, filter: &str) -> Vec<Record> {
-        let q = query.trim().to_lowercase();
-        let filter = match filter {
-            "pinned" | "dict" | "translate" => filter,
-            _ => "all",
-        };
-        self.list()
-            .into_iter()
-            .filter(|r| {
-                if filter == "pinned" && !r.pinned {
-                    return false;
-                }
-                if filter == "dict" && r.mode != "dict" {
-                    return false;
-                }
-                if filter == "translate" && r.mode == "dict" {
-                    return false;
-                }
-                q.is_empty()
-                    || r.source.to_lowercase().contains(&q)
-                    || r.result.to_lowercase().contains(&q)
-                    || r.app.to_lowercase().contains(&q)
+    pub fn list(&self) -> Vec<Record> {
+        self.ordered()
+            .map(|r| Record {
+                cache_tag: None,
+                ..r.clone()
             })
             .collect()
     }
 
-    /// 导出当前搜索结果为 UTF-8 CSV，返回避开重名后的实际路径。
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            revision: self.revision,
+            limit: self.limit,
+            entries: self
+                .ordered()
+                .map(|r| Row {
+                    id: r.id.to_string(),
+                    pinned: r.pinned,
+                    source: r.source.clone(),
+                    result: r.result.clone(),
+                    mode: r.mode.clone(),
+                    app: r.app.clone(),
+                    ts: r.ts,
+                })
+                .collect(),
+        }
+    }
+
+    // Validate both identity and order under the same lock as the operation.
+    // Empty means zero rows, never "all". Ambiguous duplicate IDs fail closed.
+    fn selected(&self, selection: &Selection) -> Result<HashSet<u64>, &'static str> {
+        if selection.revision != self.revision || selection.ids.len() > self.items.len() {
+            return Err("historyStale");
+        }
+        let mut ids = HashSet::with_capacity(selection.ids.len());
+        for raw in &selection.ids {
+            let id = raw.parse::<u64>().map_err(|_| "historyStale")?;
+            if id == 0 || !ids.insert(id) {
+                return Err("historyStale");
+            }
+        }
+        let mut expected = selection.ids.iter();
+        for row in self.ordered().filter(|r| ids.contains(&r.id)) {
+            if expected.next().map(String::as_str) != Some(row.id.to_string().as_str()) {
+                return Err("historyStale");
+            }
+        }
+        if expected.next().is_some() {
+            return Err("historyStale");
+        }
+        Ok(ids)
+    }
+
+    pub fn batch(
+        &mut self,
+        selection: &Selection,
+        action: Action,
+    ) -> Result<BatchResult, &'static str> {
+        let ids = self.selected(selection)?;
+        let mut changed = 0;
+        let mut items = VecDeque::with_capacity(self.items.len());
+        for row in &self.items {
+            let selected = ids.contains(&row.id);
+            if selected && action == Action::Delete {
+                changed += 1;
+                continue;
+            }
+            let mut next = row.clone();
+            if selected && row.pinned != (action == Action::Pin) {
+                next.pinned = action == Action::Pin;
+                changed += 1;
+            }
+            items.push_back(next);
+        }
+        if changed > 0 && action == Action::Unpin && items.len() > self.limit {
+            // Unpin can trigger capacity eviction. Never discard a hidden or
+            // otherwise unselected entry as a side effect of editing a subset.
+            let would_drop_others = items
+                .iter()
+                .rev()
+                .filter(|r| !r.pinned)
+                .take(items.len() - self.limit)
+                .any(|r| !ids.contains(&r.id));
+            if would_drop_others {
+                return Err("historyCapacity");
+            }
+            Self::trim(&mut items, self.limit, 0);
+        }
+        let removed = self.items.len() - items.len();
+        if changed > 0 {
+            self.write_items(&items).map_err(|_| "historySaveFailed")?;
+            self.items = items;
+            self.revision = self.revision.wrapping_add(1);
+        }
+        Ok(BatchResult {
+            changed,
+            removed,
+            snapshot: self.snapshot(),
+        })
+    }
+
+    /// Use the exact visible subset. The WebView is the only search implementation.
     pub fn export_csv(
         &self,
         path: &std::path::Path,
-        query: &str,
-        filter: &str,
-    ) -> std::io::Result<PathBuf> {
-        let records = self.search(query, filter);
+        selection: &Selection,
+    ) -> Result<PathBuf, &'static str> {
+        let ids = self.selected(selection)?;
+        let records = self.ordered().filter(|r| ids.contains(&r.id));
         let mut out = String::from("\u{feff}id,source,result,mode,app,timestamp,pinned\n");
-        for r in &records {
+        for r in records {
             out.push_str(&format!(
                 "{},{},{},{},{},{},{}\n",
                 r.id,
@@ -268,15 +371,7 @@ impl History {
             ));
         }
         crate::storage::atomic_write_unique(path, out.as_bytes(), false)
-    }
-
-    /// 清空历史；keep_pinned=true 时固定记录保留。返回删除条数。
-    pub fn clear(&mut self, keep_pinned: bool) -> usize {
-        let before = self.items.len();
-        self.items.retain(|r| keep_pinned && r.pinned);
-        let removed = before - self.items.len();
-        self.save();
-        removed
+            .map_err(|_| "historyExportFailed")
     }
 
     /// 数据文件路径（导入备份前给现有数据留档用）
@@ -311,8 +406,10 @@ impl History {
                 added += 1;
             }
         }
-        self.items.make_contiguous().sort_by_key(|r| std::cmp::Reverse(r.ts));
-        self.evict_over_limit(0);
+        self.items
+            .make_contiguous()
+            .sort_by_key(|r| std::cmp::Reverse(r.ts));
+        Self::trim(&mut self.items, self.limit, 0);
         self.save();
         added
     }
@@ -321,7 +418,10 @@ impl History {
 /// RFC 4180 单元格引用，同时阻止 Excel / Numbers 将文本当成公式执行。
 fn csv_cell(s: &str) -> String {
     let mut body = s.replace('"', "\"\"");
-    if matches!(body.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r')) {
+    if matches!(
+        body.chars().next(),
+        Some('=' | '+' | '-' | '@' | '\t' | '\r')
+    ) {
         body.insert(0, '\'');
     }
     format!("\"{body}\"")
@@ -358,7 +458,175 @@ mod tests {
             path: tmp(),
             limit: 200,
             next_id: 1,
+            revision: 0,
         }
+    }
+
+    // Exercise the single-row and clear paths through the same public batch API.
+    impl History {
+        fn selection(&self, ids: &[u64]) -> Selection {
+            Selection {
+                revision: self.revision,
+                ids: ids.iter().map(u64::to_string).collect(),
+            }
+        }
+
+        fn toggle_pin(&mut self, id: u64) -> Option<bool> {
+            let pin = !self.items.iter().find(|r| r.id == id)?.pinned;
+            self.batch(
+                &self.selection(&[id]),
+                if pin { Action::Pin } else { Action::Unpin },
+            )
+            .unwrap();
+            Some(pin)
+        }
+
+        fn delete(&mut self, id: u64) -> bool {
+            self.batch(&self.selection(&[id]), Action::Delete).is_ok()
+        }
+
+        fn clear(&mut self, keep_pinned: bool) -> usize {
+            let ids: Vec<_> = self
+                .ordered()
+                .filter(|r| !keep_pinned || !r.pinned)
+                .map(|r| r.id)
+                .collect();
+            self.batch(&self.selection(&ids), Action::Delete)
+                .unwrap()
+                .removed
+        }
+    }
+
+    #[test]
+    fn batch_is_idempotent_ordered_and_durable() {
+        let mut h = mem_history();
+        for i in 1..=4 {
+            let mut r = rec(&i.to_string(), "dict", i);
+            r.cache_tag = Some(i);
+            r.pinned = i == 1;
+            h.push(r);
+        }
+        let revision = h.revision;
+        let report = h.batch(&h.selection(&[1, 3, 2]), Action::Pin).unwrap();
+        assert_eq!(
+            (report.changed, report.removed, report.snapshot.revision),
+            (2, 0, revision + 1)
+        );
+        let ids = |h: &History| h.ordered().map(|r| r.id).collect::<Vec<_>>();
+        assert_eq!(ids(&h), [3, 2, 1, 4]);
+        let mut h = History::load_at(h.path.clone(), 200);
+        assert_eq!(ids(&h), [3, 2, 1, 4]);
+        assert!(h.cached("3", "dict", 3).is_some());
+        let report = h.batch(&h.selection(&[3, 1, 4]), Action::Unpin).unwrap();
+        assert_eq!(report.changed, 2);
+        assert_eq!(ids(&h), [2, 4, 3, 1]);
+        let report = h.batch(&h.selection(&[2, 3]), Action::Delete).unwrap();
+        assert_eq!((report.changed, report.removed), (2, 2));
+        let reloaded = History::load_at(h.path.clone(), 200);
+        assert_eq!(ids(&reloaded), [4, 1]);
+        assert!(reloaded.cached("3", "dict", 3).is_none());
+        let _ = std::fs::remove_file(&h.path);
+    }
+
+    #[test]
+    fn unpin_cannot_evict_an_unselected_entry() {
+        let mut h = mem_history();
+        h.limit = 2;
+        h.push(rec("old", "dict", 1));
+        h.push(rec("new", "dict", 2));
+        h.batch(&h.selection(&[2, 1]), Action::Pin).unwrap();
+        h.push(rec("latest", "dict", 3));
+        h.batch(&h.selection(&[3]), Action::Pin).unwrap();
+        h.push(rec("visible", "dict", 4));
+        let before = std::fs::read(&h.path).unwrap();
+        let selection = h.selection(&[3]);
+        assert_eq!(
+            h.batch(&selection, Action::Unpin).err(),
+            Some("historyCapacity")
+        );
+        assert_eq!(selection.revision, h.revision);
+        assert_eq!(std::fs::read(&h.path).unwrap(), before);
+        assert_eq!(h.list().len(), 4);
+        let report = h.batch(&h.selection(&[3, 1]), Action::Unpin).unwrap();
+        assert_eq!((report.changed, report.removed), (2, 2));
+        assert_eq!(h.list().iter().map(|r| r.id).collect::<Vec<_>>(), [2, 4]);
+        let _ = std::fs::remove_file(h.path);
+    }
+
+    #[test]
+    fn stale_unknown_repeated_or_reordered_ids_never_write() {
+        let mut h = mem_history();
+        h.push(rec("one", "dict", 1));
+        h.push(rec("two", "dict", 2));
+        let before = std::fs::read(&h.path).unwrap();
+        let csv = tmp();
+        for ids in [&[1, 2], &[2, 2], &[2, 9], &[2, 0]] {
+            let selection = h.selection(ids);
+            assert_eq!(
+                h.batch(&selection, Action::Delete).err(),
+                Some("historyStale")
+            );
+            assert_eq!(h.export_csv(&csv, &selection).err(), Some("historyStale"));
+        }
+        assert_eq!(std::fs::read(&h.path).unwrap(), before);
+        let old = h.selection(&[2]);
+        let mut replacement = h.list();
+        replacement[0].result = "replacement".into();
+        h.import_records(replacement, false);
+        assert_eq!(h.batch(&old, Action::Pin).err(), Some("historyStale"));
+        assert_eq!(h.export_csv(&csv, &old).err(), Some("historyStale"));
+        assert!(!csv.exists());
+        assert!(h.items.iter().all(|r| !r.pinned));
+        let _ = std::fs::remove_file(&h.path);
+    }
+
+    #[test]
+    fn failed_commit_preserves_revision_records_and_local_cache() {
+        let mut h = mem_history();
+        let mut r = rec("protected", "dict", 7);
+        r.cache_tag = Some(123);
+        h.push(r);
+        let original = h.path.clone();
+        let before = std::fs::read(&original).unwrap();
+        h.path = original.join("blocked");
+        let selection = h.selection(&[1]);
+        for action in [Action::Pin, Action::Delete] {
+            assert_eq!(h.batch(&selection, action).err(), Some("historySaveFailed"));
+            assert_eq!(h.revision, selection.revision);
+            assert!(!h.items[0].pinned);
+            assert!(h.cached("protected", "dict", 123).is_some());
+        }
+        for (selection, action) in [
+            (selection, Action::Unpin),
+            (h.selection(&[]), Action::Delete),
+        ] {
+            assert_eq!(h.batch(&selection, action).unwrap().changed, 0);
+            assert_eq!(selection.revision, h.revision);
+        }
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+        let _ = std::fs::remove_file(original);
+    }
+
+    #[test]
+    fn batch_rejects_ambiguous_ids_and_preserves_large_ids_on_the_wire() {
+        let mut h = mem_history();
+        let mut r = rec("large", "dict", 1);
+        r.id = 9007199254740993;
+        h.push(r);
+        let v = serde_json::to_value(h.snapshot()).unwrap();
+        assert_eq!(v["entries"][0]["id"], "9007199254740993");
+        let selection: Selection = serde_json::from_value(serde_json::json!({
+            "revision": v["revision"], "ids": [v["entries"][0]["id"]]
+        }))
+        .unwrap();
+        assert_eq!(h.batch(&selection, Action::Pin).unwrap().changed, 1);
+        let selection = h.selection(&[9007199254740993]);
+        h.items.push_back(h.items[0].clone());
+        assert_eq!(
+            h.batch(&selection, Action::Delete).err(),
+            Some("historyStale")
+        );
+        let _ = std::fs::remove_file(h.path);
     }
 
     #[test]
@@ -371,7 +639,10 @@ mod tests {
         let mut h = History::load_at(h.path, 200);
         let original = h.list();
         assert_eq!(original[0].cache_tag, None);
-        assert_eq!(h.cached("hello", "translate", u64::MAX).as_deref(), Some("译:hello"));
+        assert_eq!(
+            h.cached("hello", "translate", u64::MAX).as_deref(),
+            Some("译:hello")
+        );
         assert_eq!(h.cached("Hello", "translate", u64::MAX), None);
         assert_eq!(h.cached("hello", "dict", u64::MAX), None);
         assert_eq!(h.cached("hello", "translate", 0), None);
@@ -535,7 +806,10 @@ mod tests {
         h.push(rec("hello", "translate", 1));
         h.push(rec("world", "translate", 2));
         // 合并：完全相同的记录去重，新的进来并按 ts 倒序
-        let added = h.import_records(vec![rec("hello", "translate", 1), rec("new", "dict", 9)], true);
+        let added = h.import_records(
+            vec![rec("hello", "translate", 1), rec("new", "dict", 9)],
+            true,
+        );
         assert_eq!(added, 1);
         let items = h.list();
         assert_eq!(items.len(), 3);
@@ -677,7 +951,7 @@ mod tests {
     fn push_never_evicts_pinned_while_unpinned_exist() {
         let mut h = mem_history();
         h.limit = 5; // 白盒：绕过 set_limit 的 50 下限
-        // 先放 3 条并固定最早的 a
+                     // 先放 3 条并固定最早的 a
         for (s, ts) in [("a", 1u64), ("b", 2), ("c", 3)] {
             h.push(rec(s, "translate", ts));
         }
@@ -745,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn search_matches_text_fields_and_filters_without_cache_metadata() {
+    fn snapshot_and_export_keep_pinned_order_without_cache_metadata() {
         let mut h = mem_history();
         let mut word = rec("Hello World", "translate", 1);
         word.result = "你好世界".into();
@@ -758,12 +1032,17 @@ mod tests {
         lookup.pinned = true;
         h.push(lookup);
 
-        assert_eq!(h.search("safari", "all").len(), 1);
-        assert_eq!(h.search("起飞", "dict").len(), 1);
-        assert_eq!(h.search("hello", "pinned").len(), 0);
-        assert_eq!(h.search("", "translate")[0].source, "Hello World");
-        assert_eq!(h.search("", "unknown").len(), 2);
-        assert_eq!(h.search("", "all")[0].cache_tag, None);
+        let snapshot = serde_json::to_value(h.snapshot()).unwrap();
+        assert_eq!(snapshot["entries"][0]["source"], "Take off");
+        assert_eq!(snapshot["entries"][1]["result"], "你好世界");
+        assert!(!snapshot.to_string().contains("cache_tag"));
+        assert!(h.list().iter().all(|r| r.cache_tag.is_none()));
+        let path = tmp();
+        h.export_csv(&path, &h.selection(&[2, 1])).unwrap();
+        let csv = std::fs::read_to_string(&path).unwrap();
+        assert!(csv.find("Take off").unwrap() < csv.find("Hello World").unwrap());
+        assert!(!csv.contains("cache_tag"));
+        let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_file(&h.path);
     }
 
@@ -774,9 +1053,9 @@ mod tests {
         h.push(rec("word", "dict", 1));
         h.push(rec("sentence", "translate", 2));
         let path = dir.join("Glance-history-20261228-120000.csv");
-        assert_eq!(h.export_csv(&path, "", "dict").unwrap(), path);
+        assert_eq!(h.export_csv(&path, &h.selection(&[1])).unwrap(), path);
         let first = std::fs::read_to_string(&path).unwrap();
-        let second_path = h.export_csv(&path, "", "translate").unwrap();
+        let second_path = h.export_csv(&path, &h.selection(&[2])).unwrap();
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
         assert_eq!(
@@ -797,7 +1076,9 @@ mod tests {
         let path = dir.join("history.csv");
         std::fs::write(&path, b"original").unwrap();
         std::fs::write(dir.join("history-2.csv"), b"prior").unwrap();
-        let actual = mem_history().export_csv(&path, "", "all").unwrap();
+        let mut h = mem_history();
+        h.items.push_back(rec("hidden", "dict", 1));
+        let actual = h.export_csv(&path, &h.selection(&[])).unwrap();
 
         assert_eq!(std::fs::read(&path).unwrap(), b"original");
         assert_eq!(std::fs::read(dir.join("history-2.csv")).unwrap(), b"prior");
@@ -817,7 +1098,7 @@ mod tests {
         h.push(r);
         h.push(rec("other", "dict", 43));
         let path = tmp();
-        assert_eq!(h.export_csv(&path, "numbers", "translate").unwrap(), path);
+        assert_eq!(h.export_csv(&path, &h.selection(&[1])).unwrap(), path);
         let csv = std::fs::read_to_string(&path).unwrap();
         assert!(csv.starts_with("\u{feff}id,source,result,mode,app,timestamp,pinned\n"));
         assert!(csv.contains("\"'=SUM(A1)\""));
@@ -849,10 +1130,8 @@ mod tests {
 
     fn tmp_dir(name: &str) -> PathBuf {
         // 独立目录：留档断言不被共享 temp 目录里的其它文件污染
-        let dir = std::env::temp_dir().join(format!(
-            "glance-history-test-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("glance-history-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -903,17 +1182,13 @@ mod tests {
         let bak = p.with_file_name("history.json.v0.pre-migrate.bak");
         assert_eq!(std::fs::read(&bak).unwrap(), V041_HISTORY.as_bytes());
         // 磁盘已重写成 v1 信封
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(disk["schema_version"], 1);
         assert_eq!(disk["items"].as_array().unwrap().len(), 3);
         assert_eq!(disk["items"][0]["source"], "hello");
         // 幂等：重载 v1 信封不再产生留档，id 稳定
         let h2 = History::load_at(p.clone(), 200);
-        assert_eq!(
-            h2.list().iter().map(|r| r.id).collect::<Vec<_>>(),
-            ids
-        );
+        assert_eq!(h2.list().iter().map(|r| r.id).collect::<Vec<_>>(), ids);
         let names = bak_names(&dir);
         assert_eq!(names.len(), 1, "{names:?}");
         let _ = std::fs::remove_dir_all(&dir);
@@ -963,13 +1238,15 @@ mod tests {
         let dir = tmp_dir("v0env");
         let p = dir.join("history.json");
         // 假想的无版本信封（手写/其它工具产物）：同样按 v0 升级
-        std::fs::write(&p, r#"{"items":[{"id":4,"source":"s","result":"r","mode":"dict","app":"a","ts":1}]}"#)
-            .unwrap();
+        std::fs::write(
+            &p,
+            r#"{"items":[{"id":4,"source":"s","result":"r","mode":"dict","app":"a","ts":1}]}"#,
+        )
+        .unwrap();
         let h = History::load_at(p.clone(), 200);
         assert_eq!(h.list().len(), 1);
         assert!(dir.join("history.json.v0.pre-migrate.bak").exists());
-        let disk: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+        let disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert_eq!(disk["schema_version"], 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

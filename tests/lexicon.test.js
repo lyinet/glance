@@ -13,7 +13,7 @@ function entries(n) {
 
 async function openBook(data, ui_lang, handlers = {}) {
   const app = await start('index', { ui_lang }, {
-    lexicon_list: () => structuredClone(data), history_list: () => [], ...handlers,
+    lexicon_list: () => structuredClone(data), history_list: () => ({ revision: 0, entries: [] }), ...handlers,
   });
   await app.emit('open-lexicon');
   return app;

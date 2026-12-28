@@ -109,6 +109,9 @@
 
   function legacyErrorText(text) {
     if (text === 'missingHome') return msg('missingHome');
+    if (text === 'historyCapacity') return msg('historyCapacity');
+    if (text === 'historyStale') return msg('historyStale');
+    if (text === 'historySaveFailed') return msg('historySaveFailed');
     if (text === 'historyExportFailed') return msg('historyExportFailed');
     if (text === '这个词不在遇见本里') return msg('missingWordEntry');
     if (text.startsWith('还没看到字幕')) return msg('noSubtitles');

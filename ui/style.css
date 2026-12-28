@@ -346,7 +346,18 @@ button.solid:hover { filter: brightness(1.15); }
 .h-act { height: 20px; padding: 0 8px; border-radius: 10px; font-size: 11px; color: var(--fg-3); background: var(--chip-2); }
 .h-act:hover { color: var(--fg); }
 .hist-item.pinned .meta .txt { color: var(--hot); }
-#hist-clear.arm { color: var(--danger); font-weight: 600; }
+#hist-bar .fpills { flex-basis: 100%; }
+#hist-batch, #hist-confirm { flex: 1 0 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+#hist-bar .ghost { padding: 0 10px; }
+#hist-bar button:disabled { opacity: .5; cursor: default; }
+#hist-warning { flex: 1 1 210px; font-size: 13px; overflow-wrap: anywhere; }
+.hist-item.picking { padding-inline-start: 40px; }
+.hist-item.picking .entry-toggle::before { content: ""; position: absolute; left: 10px; top: 12px;
+  width: 18px; height: 18px; border: 1px solid var(--fg-3); border-radius: 6px; display: grid; place-items: center; }
+.hist-item.picking .entry-toggle[aria-pressed="true"]::before { content: "✓"; background: var(--ink);
+  color: var(--on-ink); border-color: var(--ink); font-weight: 700; }
+.hist-item.picking:has([aria-pressed="true"]) { background: var(--chip); }
+#hist-delete, #hist-apply, #hist-clear.arm { color: var(--danger); font-weight: 600; }
 #btn-speak.on { color: var(--hot); font-weight: 600; }
 #profile-quick { width: auto; max-width: 130px; height: 30px; padding: 0 26px 0 12px; border-radius: 15px; font-size: 12px;
   color: var(--fg-2); background-color: var(--chip); box-shadow: inset 0 0 0 1px var(--rim);
