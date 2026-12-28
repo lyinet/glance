@@ -37,9 +37,9 @@ function reader() {
     host: audio.host, onChange() {}, onError() { assert.fail('speech error'); },
     guessLanguage(text) { guesses.push(text); return guessSpeechLang(text); },
   });
-  async function read(text) {
+  async function read(text, options) {
     const offset = audio.sent.length;
-    queue.start(text);
+    queue.start(text, options);
     while (queue.speaking) {
       assert.ok(audio.sent.length - offset <= text.length);
       audio.sent.at(-1).onend();
@@ -393,6 +393,62 @@ test('interrupted plans are lazy, resume planning on replay and never reuse utte
   assert.equal(guesses.length, 4);
 });
 
+test('cached repeated segments reuse language detection while preserving every utterance', async () => {
+  const { read, guesses } = reader();
+  const text = '湖'.repeat(8000);
+  const parts = await read(text);
+  assert.equal(parts.length, 37);
+  assert.deepEqual(guesses, ['湖'.repeat(220), '湖'.repeat(80)]);
+  const replay = await read(text);
+  assert.equal(guesses.length, 2);
+  for (const batch of [parts, replay]) {
+    assert.equal(batch.length, 37);
+    assert.equal(batch.map(u => u.text).join(''), text);
+    assert.ok(batch.every(u => u.lang === 'zh-CN' && u.onend === null && u.onerror === null));
+  }
+  assert.equal(new Set([...parts, ...replay]).size, 74);
+});
+
+test('language reuse starts strictly above eight chunks measured in UTF-16 units', async () => {
+  const chunk = '🌊'.repeat(110);
+  for (const suffix of ['', '!']) {
+    const { read, guesses } = reader();
+    const text = chunk.repeat(8) + suffix;
+    const parts = await read(text);
+    assert.equal(parts.map(u => u.text).join(''), text);
+    assert.deepEqual(guesses, suffix ? [chunk, suffix] : Array(8).fill(chunk));
+  }
+});
+
+test('extending an interrupted plan reuses only the last identical segment, never its target voice', async () => {
+  const { queue, sent, read, guesses } = reader();
+  const han = '湖'.repeat(220);
+  const kana = han.slice(0, 110) + 'あ' + han.slice(111);
+  const text = han.repeat(3) + kana.repeat(3) + han.repeat(3);
+  queue.start(text, { channel: 'translation', targetLang: 'zh-TW' });
+  assert.equal(sent[0].lang, 'zh-TW');
+  assert.deepEqual(guesses, [han]);
+  queue.stop();
+
+  const source = await read(text);
+  assert.deepEqual(guesses.map(s => s[110]), ['湖', 'あ', '湖']);
+  const result = await read(text, { channel: 'translation', targetLang: 'ko' });
+  assert.equal(guesses.length, 3);
+  for (const [batch, voice] of [[source, 'zh-CN'], [result, 'ko-KR']]) {
+    assert.equal(batch.map(u => u.text).join(''), text);
+    assert.deepEqual(batch.map(u => u.lang), [voice, voice, voice, 'ja-JP', 'ja-JP', 'ja-JP', voice, voice, voice]);
+  }
+});
+
+test('blank lines between repeated sentences neither speak nor reset the last spoken language', async () => {
+  const { read, guesses } = reader();
+  const sentence = '湖'.repeat(199) + '。';
+  const lines = Array(9).fill(sentence);
+  const parts = await read(lines.join('\n\n'));
+  assert.deepEqual(parts.map(u => u.text), lines);
+  assert.deepEqual(guesses, [sentence]);
+});
+
 test('eight-entry LRU refreshes hits, bypasses oversized text and releases plans on clear', async () => {
   const { read, guesses, queue } = reader();
   for (let i = 0; i < 8; i++) await read(String(i));
@@ -406,8 +462,10 @@ test('eight-entry LRU refreshes hits, bypasses oversized text and releases plans
   assert.equal(guesses.length, 11);
   for (const size of [8192, 8193]) {
     const input = '文'.repeat(size);
+    const cold = guesses.length;
     const count = (await read(input)).length;
     const before = guesses.length;
+    assert.equal(before - cold, size > 8192 ? count : 2);
     await read(input);
     assert.equal(guesses.length - before, size > 8192 ? count : 0);
   }

@@ -32,6 +32,18 @@
     return start + CHUNK;
   }
 
+  function segmentLanguage(saved, chunk, guessLanguage) {
+    // The last spoken part can belong to a prefix cached before cancellation.
+    for (let i = saved.length - 1; i >= 0; i--) {
+      const { text, lang } = saved[i];
+      if (!text) continue;
+      // Reject different endings before comparing a long common prefix.
+      if (text.charCodeAt(text.length - 1) === chunk.charCodeAt(chunk.length - 1) && text === chunk) return lang;
+      break;
+    }
+    return guessLanguage(chunk);
+  }
+
   // Each job walks the cached prefix, extending it only when speech reaches it.
   function nextPart(job, guessLanguage) {
     const { text, saved } = job;
@@ -51,7 +63,10 @@
           }
         }
         const chunk = text.slice(start, end).trim();
-        part = { end, text: chunk, lang: chunk && guessLanguage(chunk), neutral: undefined };
+        const lang = chunk && (saved && text.length > CHUNK * 8
+          ? segmentLanguage(saved, chunk, guessLanguage)
+          : guessLanguage(chunk));
+        part = { end, text: chunk, lang, neutral: undefined };
         saved?.push(part);
       }
       job.index++;

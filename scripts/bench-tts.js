@@ -14,11 +14,15 @@ const mixed = [
 const quotes = [
   ['「東京駅。」', 'zh-CN'], ['“Ready?”', 'en-US'], ['『はい！』', 'ja-JP'], ['（출발！）', 'ko-KR'],
 ];
+const cjk = [...Array(36).fill(['湖'.repeat(220), 'zh-CN']), ['湖'.repeat(80), 'zh-CN']];
+// Same lengths, but even the last code unit must match to reuse detection.
+const varied = cjk.map(([s, lang], i) => [s.slice(0, -1) + String.fromCharCode(0x4e00 + i), lang]);
 const cases = [
   ['Short / 短句 / 短句', 'Hello!', [['Hello!', 'en-US']]],
   ['Mixed / 混合 / 混合', mixed.map(([s]) => s).join(' ').concat('\n').repeat(16).trim(), Array(16).fill(mixed).flat()],
   ['Quotes / 引号 / 引號', quotes.map(([s]) => s).join(' ').concat(' ').repeat(16).trim(), Array(16).fill(quotes).flat()],
-  ['CJK / 长文 / 長文', '湖'.repeat(8000), [...Array(36).fill(['湖'.repeat(220), 'zh-CN']), ['湖'.repeat(80), 'zh-CN']]],
+  ['CJK / 长文 / 長文', '湖'.repeat(8000), cjk, { coldGuesses: 2 }],
+  ['Varied CJK / 尾字变化 / 尾字變化', varied.map(([s]) => s).join(''), varied],
 ];
 
 function version(base) {
@@ -74,14 +78,19 @@ async function sample(text, expected, cold, runner) {
   const end = performance.now();
   assert.equal(card ? card.button.classList.contains('on') : queue.speaking, false);
   assert.equal(sent.length, expected.length);
-  if (!card) assert.equal(runner.guesses, cold ? expected.length : 0);
+  if (!card) {
+    // A compatible baseline may predate reuse and classify every segment.
+    if (!cold) assert.equal(runner.guesses, 0);
+    else if (runner.scripts) assert.ok(runner.guesses === expected.length || runner.guesses === runner.coldGuesses);
+    else assert.equal(runner.guesses, runner.coldGuesses);
+  }
   for (const [i, [chunk, lang]] of expected.entries()) {
     assert.equal(sent[i].text, chunk);
     assert.equal(sent[i].lang, lang);
     assert.equal(sent[i].onend, null);
     assert.equal(sent[i].onerror, null);
   }
-  return { first: (first - start) * 1000, total: (end - start) * 1000 };
+  return { first: (first - start) * 1000, total: (end - start) * 1000, guesses: runner.guesses };
 }
 
 function stats(samples, field) {
@@ -94,16 +103,17 @@ async function run() {
     ['東京駅。', 'ja-JP'], ['2026!', 'ja-JP'], ['Next train.', 'en-US'], ['안녕!', 'ko-KR'],
   ]).flat();
   cases.push(
-    ['Result JA / 日语译文 / 日語譯文', ja.map(([s]) => s).join(' '), ja, 'ja'],
+    ['Result JA / 日语译文 / 日語譯文', ja.map(([s]) => s).join(' '), ja, { targetLang: 'ja' }],
     ['Result TW / 繁中译文 / 繁中譯文', '湖'.repeat(8000),
-      [...Array(36).fill(['湖'.repeat(220), 'zh-TW']), ['湖'.repeat(80), 'zh-TW']], 'zh-TW'],
+      cjk.map(([s]) => [s, 'zh-TW']), { targetLang: 'zh-TW' }],
   );
   console.log('TTS · mock / 模拟 / 模擬 ·', warmup, '+', pairs, 'pairs · µs p50/p95 · cold → replay / 首读 → 重播 / 首讀 → 重播');
   const runners = dir ? [version(dir), version()] : [version()];
   if (dir) console.log('A', revision, '· B worktree / 工作区 / 工作區');
-  for (const [name, text, expected, targetLang] of cases) {
+  for (const [name, text, expected, { targetLang, coldGuesses = expected.length } = {}] of cases) {
     for (const runner of runners) {
       runner.card = targetLang && await resultCard(text, targetLang, runner);
+      runner.coldGuesses = coldGuesses;
       runner.cold = [];
       runner.replay = [];
     }
@@ -120,7 +130,8 @@ async function run() {
     for (const [index, { cold, replay }] of runners.entries()) {
       const pair = field => stats(cold, field) + ' → ' + stats(replay, field);
       const label = dir ? (index ? 'B ' : 'A ') : '';
-      console.log(label + name, '(' + expected.length + ')', 'first/首段', pair('first'), 'total/全程', pair('total'));
+      const guesses = targetLang ? '' : ' guess/判断/判斷 ' + cold[0].guesses + ' → ' + replay[0].guesses;
+      console.log(label + name, '(' + expected.length + ')', 'first/首段', pair('first'), 'total/全程', pair('total') + guesses);
     }
   }
 }
