@@ -654,7 +654,7 @@ mod tests {
         book.add_manual("stay put", "local", "", "").unwrap();
         let json = package(r#"{"word":"one","due":1},{"word":"two","due":2}"#);
         let before = book.focus_snapshot(None);
-        book.review_cache = ReviewRows::build(&book.entries, usize::MAX).unwrap();
+        book.review_cache = ReviewRows::build(&book.entries, &[], usize::MAX).unwrap();
         assert!(matches!(book.review_cache, ReviewCache::Ready(_)));
         Batch::decode(&json).unwrap().apply(&mut book).unwrap();
         assert!(matches!(book.review_cache, ReviewCache::Cold));
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(after.words.unwrap().len(), 3);
         assert_eq!(book.phrase_index.len(), 1);
 
-        book.review_cache = ReviewRows::build(&book.entries, usize::MAX).unwrap();
+        book.review_cache = ReviewRows::build(&book.entries, &[], usize::MAX).unwrap();
         let report = Batch::decode(&json).unwrap().apply(&mut book).unwrap();
         assert_eq!(report.added, 0);
         assert!(matches!(book.review_cache, ReviewCache::Ready(_)));

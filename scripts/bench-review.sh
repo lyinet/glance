@@ -8,7 +8,7 @@ mode=round
 if (( $# )); then
   if (( $# <= 2 )) && [[ $1 == --grade && ${2-HEAD} != -* && -n ${2-HEAD} ]]; then
     mode=grade
-    base=${2-47e8aa3a2025}
+    base=${2-2387af6f8710}
   else
     echo 'Usage / 用法 / 用法  ./scripts/bench-review.sh [--grade [REV]]' >&2
     exit 2
@@ -23,9 +23,13 @@ tmp=$(mktemp -d "$PWD/src-tauri/target/review.XXXXXXXX")
 trap 'rm -rf -- "${tmp:?}"' EXIT
 cp src-tauri/src/{wordbook,storage}.rs "$tmp/"
 cp scripts/bench-review.rs "$tmp/main.rs"
-# Both builds get the same clock for byte-equivalent schedules. Tests keep the real clock.
+# Time only the actual cache constructor in grade runs. Tests keep the real clock.
 prepare() {
   sed -e 's/^    fn load_at(/    pub(crate) fn load_at(/' \
+      -e '/^impl ReviewRows {$/,/^}$/ {
+/-> serde_json::Result<ReviewCache> {$/a\
+        #[cfg(all(feature = "grade", not(test)))] let _timer = crate::storage::BuildTimer(Instant::now());
+}' \
       -e '/^pub fn now() -> u64 {/i\
 #[cfg(not(test))] pub fn now() -> u64 { 1_800_000_000 }\
 #[cfg(test)]

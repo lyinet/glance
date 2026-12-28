@@ -14,7 +14,16 @@ mod storage {
     use std::{cell::Cell, path::Path, time::Instant};
 
     thread_local! {
+        pub static BUILD: Cell<Option<std::time::Duration>> = const { Cell::new(None) };
         pub static WRITE: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
+    }
+
+    pub struct BuildTimer(pub Instant);
+
+    impl Drop for BuildTimer {
+        fn drop(&mut self) {
+            BUILD.set(Some(self.0.elapsed()));
+        }
     }
 
     pub fn atomic_write(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
@@ -223,8 +232,9 @@ fn grades(dir: &Path, size: usize, cold: bool) {
         mut b,
         paths,
     } = books(dir, size, size * 9 / 10);
-    let (warm, samples) = if cold { (1, 9) } else { (3, 21) };
+    let (warm, samples) = if cold { (1, 21) } else { (3, 21) };
     let cards = a.due(warm + samples);
+    let mut builds = [(); 2].map(|_| Vec::with_capacity(samples));
     let mut phases = [(); 3].map(|_| [(); 2].map(|_| Vec::with_capacity(samples)));
     let mut batch_ms = [0.0; 2];
     let kind = if cold { "first" } else { "next" };
@@ -236,6 +246,7 @@ fn grades(dir: &Path, size: usize, cold: bool) {
         }
         let label = ["again", "hard", "good", "easy"][i % 4];
         let [x, y] = [i % 2, 1 - i % 2].map(|side| {
+            storage::BUILD.set(None);
             storage::WRITE.set(None);
             let start = Instant::now();
             let result = if side == 0 {
@@ -253,7 +264,14 @@ fn grades(dir: &Path, size: usize, cold: bool) {
             // Also account for the first cache build in a complete sequence of ratings.
             batch_ms[side] += (end - start).as_secs_f64() * 1e3;
             let (write, done) = storage::WRITE.take().expect("missing atomic save");
+            let build = storage::BUILD.take();
+            if side == 1 {
+                assert_eq!(build.is_some(), cold || i == 0, "unexpected cache state");
+            }
             if i >= warm {
+                if let Some(duration) = build {
+                    builds[side].push(duration.as_secs_f64() * 1e6);
+                }
                 for (p, d) in [write - start, done - write, end - start]
                     .into_iter()
                     .enumerate()
@@ -270,6 +288,11 @@ fn grades(dir: &Path, size: usize, cold: bool) {
         );
     }
     assert_eq!(cards.len(), warm + samples);
+    // Older revisions have no row cache. Only compare builds when both sides have one.
+    if cold && !builds[0].is_empty() {
+        assert!(builds.iter().all(|b| b.len() == samples));
+        report(&format!("{size:5} first build"), builds);
+    }
     for (phase, times) in ["prepare", "atomic", "total"].into_iter().zip(phases) {
         report(&format!("{size:5} {kind} {phase}"), times);
     }
@@ -286,7 +309,8 @@ fn grades(dir: &Path, size: usize, cold: bool) {
 #[cfg(feature = "grade")]
 fn main() {
     let dir = PathBuf::from(std::env::args_os().nth(1).unwrap());
-    println!("First / 首次 1+9 · Next / 连续 / 連續 3+21 · A/B ↔ B/A");
+    println!("First / 首次 1+21 · Next / 连续 / 連續 3+21 · A/B ↔ B/A");
+    println!("Build ⊂ Prepare / 写前含建缓存 / 寫入前含建立快取");
     println!("Prepare / 写前 / 寫前 · Atomic / 原子写入 / 原子寫入 · Total / 总计 / 總計");
     for size in [1000, 5000] {
         grades(&dir, size, true);
