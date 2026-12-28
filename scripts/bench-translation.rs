@@ -51,6 +51,8 @@ const INNER_START: usize = LONG_START - 8;
 const OVERFLOW: usize = INNER_START - 1;
 const SECOND_LONG: usize = OVERFLOW - 1;
 const SECOND_MODEL: usize = SECOND_LONG - 1;
+const SHORT_INNER: usize = SECOND_MODEL - 8;
+const SHORT_WORDS: usize = SHORT_INNER - 8;
 const LONG_MISS: usize = COUNT + 1;
 
 fn uses_other_model(i: usize) -> bool {
@@ -78,6 +80,17 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         .collect();
     let other = other_model(&cfg);
     texts[SECOND_MODEL] = texts[0].clone();
+    for (text, ch) in texts[SHORT_WORDS..SHORT_INNER]
+        .iter_mut()
+        .zip("一二三四五六七八".chars())
+    {
+        *text = format!("第{ch}");
+        assert_eq!(text.len(), 6);
+    }
+    // Keep the beginning, middle, end and byte length identical.
+    for (i, text) in texts[SHORT_INNER..SECOND_MODEL].iter_mut().enumerate() {
+        *text = format!("Example {i} with a common middle and ending.");
+    }
     // Each 4 KiB text differs only in the penultimate byte.
     let common = "例文. ".repeat(511);
     for (text, mark) in texts[LONG_START..COUNT].iter_mut().zip("abcdef!.".chars()) {
@@ -338,6 +351,8 @@ fn main() {
     println!("# inner · 8 edits outside samples / 8 段采样区外改动 / 8 段取樣區外改動");
     println!("# random · 16 in random order / 16 段乱序 / 16 段亂序 | mixed · 16 long + 2 short / 16 长 2 短 / 16 長 2 短");
     println!("# gap · 8 inner hits + 1 miss / 8 段命中后 1 次未命中 / 8 段命中後 1 次未命中");
+    println!("# short · 3 or 8 in rotation, 8 in random order / 3 或 8 句轮换、8 句乱序 / 3 或 8 句輪替、8 句亂序");
+    println!("# words · 8 two-character words / 8 个双字词 / 8 個雙字詞 | same · 8 sentences with identical ends / 8 句首尾相同 / 8 句首尾相同");
     #[cfg(compare)]
     println!("path                   A p50     A p95     B p50     B p95    p50    p95");
     let cycle = |first, width| {
@@ -351,9 +366,11 @@ fn main() {
     let random = (0..COUNT)
         .map(|_| {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            INNER_START + (seed >> 28) as usize
+            (seed >> 28) as usize
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let short_random = random.iter().map(|i| i % 8).collect();
+    let long_random = random.into_iter().map(|i| INNER_START + i).collect();
     let mixed = (INNER_START..COUNT)
         .flat_map(|i| [i, i % 2])
         .cycle()
@@ -367,6 +384,11 @@ fn main() {
     for (name, trace, tier) in [
         ("memory", cycle(0, 1), Some(false)),
         ("memory-pair", cycle(0, 2), Some(false)),
+        ("memory-short-3", cycle(0, 3), Some(false)),
+        ("memory-short-8", cycle(0, 8), Some(false)),
+        ("memory-short-rand", short_random, Some(false)),
+        ("memory-short-words", cycle(SHORT_WORDS, 8), Some(false)),
+        ("memory-short-same", cycle(SHORT_INNER, 8), Some(false)),
         ("memory-256", cycle(0, 256), Some(false)),
         ("memory-4KiB", cycle(COUNT - 1, 1), Some(false)),
         ("memory-4KiB-pair", cycle(COUNT - 2, 2), Some(false)),
@@ -374,7 +396,7 @@ fn main() {
         ("memory-4KiB-8", cycle(LONG_START, 8), Some(false)),
         ("memory-4KiB-inner", cycle(INNER_START, 8), Some(false)),
         ("memory-4KiB-16", cycle(INNER_START, 16), Some(false)),
-        ("memory-4KiB-random", random, Some(false)),
+        ("memory-4KiB-random", long_random, Some(false)),
         ("memory-mixed", mixed, Some(false)),
         ("memory-4KiB-17", cycle(OVERFLOW, 17), Some(false)),
         ("memory-4KiB-gap", gap, Some(false)),

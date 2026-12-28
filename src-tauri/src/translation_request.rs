@@ -124,14 +124,35 @@ impl LongHits {
     }
 }
 
+const SHORT_SETS: usize = 8;
+
+// Two candidates per set keep alternating texts hot even when they share
+// the sampled bytes. This selector never contributes to a saved tag.
+#[inline]
+fn short_set(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let sample = match (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
+        (Some(head), Some(tail)) => {
+            u32::from_le_bytes(*head).rotate_left(13) ^ u32::from_be_bytes(*tail)
+        }
+        _ => match bytes {
+            [] => 0,
+            [first, ..] => u32::from(*first) << 8 | u32::from(bytes[bytes.len() - 1]),
+        },
+    };
+    // Fibonacci hashing spreads small differences over the high bits.
+    let mixed = (sample ^ bytes.len() as u32).wrapping_mul(0x9e37_79b9);
+    (mixed >> (u32::BITS - SHORT_SETS.ilog2())) as usize
+}
+
 #[derive(Default)]
 struct TranslationPrefix {
     config: Weak<Config>,
     target: &'static str,
     hash: DefaultHasher,
     // Short requests shouldn't evict long hits or scan all their slots.
-    short: [HitSlot; 2],
-    short_count: usize,
+    short: [[HitSlot; 2]; SHORT_SETS],
+    short_count: [u8; SHORT_SETS],
     long: LongHits,
 }
 
@@ -144,13 +165,16 @@ impl TranslationPrefix {
     }
 
     fn clear_hits(&mut self) {
-        self.short_count = 0;
+        self.short_count.fill(0);
         self.long.clear();
     }
 
     #[inline(always)]
     fn lookup_short(&mut self, entries: &mut Cache, text: &str) -> (u64, Option<String>) {
-        for &slot in &self.short[..self.short_count] {
+        let set = short_set(text);
+        let slots = &mut self.short[set];
+        let count = &mut self.short_count[set];
+        for &slot in &slots[..*count as usize] {
             if let Some(hit) = entries.get_at(slot, text) {
                 return (slot.tag(), Some(hit));
             }
@@ -159,8 +183,8 @@ impl TranslationPrefix {
         let Some((slot, hit)) = entries.get_with_slot(tag, text) else {
             return (tag, None);
         };
-        self.short = [slot, self.short[0]];
-        self.short_count = (self.short_count + 1).min(2);
+        *slots = [slot, slots[0]];
+        *count = (*count + 1).min(2);
         (tag, Some(hit))
     }
 
@@ -347,10 +371,18 @@ mod tests {
 
     #[test]
     fn reusing_a_slot_with_the_same_tag_invalidates_the_inactive_prefix_too() {
+        check_recycled_slot(
+            format!("a{}", "猫".repeat(64)),
+            format!("b{}", "猫".repeat(64)),
+        );
+        let (a, b) = ("word 猫 identical", "word 犬 identical");
+        assert_eq!(short_set(a), short_set(b));
+        check_recycled_slot(a.into(), b.into());
+    }
+
+    fn check_recycled_slot(a: String, b: String) {
         let cfg = Arc::new(Config::default());
         let mut cache = TranslationCache::new(2);
-        let a = format!("a{}", "猫".repeat(64));
-        let b = format!("b{}", "猫".repeat(64));
         let en = Mode::Translate.cache_tag(&cfg, "en", &a);
         let ja = Mode::Translate.cache_tag(&cfg, "ja", &a);
         let other = Mode::Translate.cache_tag(&cfg, "en", &b);
@@ -374,6 +406,69 @@ mod tests {
         assert_eq!(
             cache.lookup_translation(&cfg, "ja", &a),
             (ja, Some("japanese".into()))
+        );
+    }
+
+    #[test]
+    fn colliding_short_hints_check_the_full_source_and_promote_the_second_hit() {
+        let cfg = Arc::new(Config::default());
+        let mut cache = TranslationCache::new(2);
+        let [a, b, c] = [
+            "word 猫 identical",
+            "word 犬 identical",
+            "word 魚 identical",
+        ];
+        let tag = |s| Mode::Translate.cache_tag(&cfg, "en", s);
+        assert_eq!(short_set(a), short_set(b));
+        assert_eq!(short_set(a), short_set(c));
+        for s in [a, b] {
+            cache.put(tag(s), s.into(), s.into());
+        }
+        for s in [a, b, a] {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", s),
+                (tag(s), Some(s.into()))
+            );
+        }
+        // A is the second hint, but the most recent hit in the main LRU.
+        assert_eq!(cache.lookup_translation(&cfg, "en", c), (tag(c), None));
+        assert_eq!(cache.prefixes[cache.active].short_count[short_set(a)], 2);
+        cache.put(tag(c), c.into(), c.into());
+        assert_eq!(cache.get(tag(b), b), None);
+        assert_eq!(cache.get(tag(a), a).as_deref(), Some(a));
+    }
+
+    #[test]
+    fn short_sets_fill_independently_and_writes_clear_both_targets() {
+        let cfg = Arc::new(Config::default());
+        let mut cache = TranslationCache::new(512);
+        let texts: Vec<_> = (0..256).map(|i| format!("word {i:03}")).collect();
+        for target in ["en", "ja"] {
+            for s in &texts {
+                let tag = Mode::Translate.cache_tag(&cfg, target, s);
+                cache.put(tag, s.clone(), target.into());
+            }
+        }
+        for s in &texts {
+            for target in ["en", "ja"] {
+                let tag = Mode::Translate.cache_tag(&cfg, target, s);
+                assert_eq!(
+                    cache.lookup_translation(&cfg, target, s),
+                    (tag, Some(target.into()))
+                );
+            }
+        }
+        for prefix in &cache.prefixes {
+            assert_eq!(prefix.short_count, [2; SHORT_SETS]);
+        }
+        let tag = Mode::Translate.cache_tag(&cfg, "en", &texts[0]);
+        cache.put(tag, texts[0].clone(), "edited".into());
+        for prefix in &cache.prefixes {
+            assert_eq!(prefix.short_count, [0; SHORT_SETS]);
+        }
+        assert_eq!(
+            cache.lookup_translation(&cfg, "en", &texts[0]),
+            (tag, Some("edited".into()))
         );
     }
 
@@ -421,7 +516,8 @@ mod tests {
             read(&mut cache, short(i % 2));
         }
         let prefix = &cache.prefixes[cache.active];
-        assert_eq!((prefix.short_count, prefix.long.count), (2, LONG_SLOTS));
+        assert_eq!(prefix.short_count.iter().sum::<u8>(), 2);
+        assert_eq!(prefix.long.count, LONG_SLOTS);
         let slots = prefix.long.slots;
         let miss = long(LONG_SLOTS);
         for _ in 0..3 {
@@ -477,15 +573,24 @@ mod tests {
             ..Config::default()
         });
         let contexts = [(&cfg, "en"), (&cfg, "ja"), (&other, "en")];
-        let mut texts = vec![
-            String::new(),
-            "1234567".into(),
-            "12345678".into(),
-            "123456789".into(),
-        ];
+        let mut texts = [
+            "",
+            "a",
+            "é",
+            "猫",
+            "🦀",
+            "猫ab",
+            "你好",
+            "1234567",
+            "12345678",
+            "123456789",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
         texts.extend([127, 128, 129].map(|n| "x".repeat(n)));
         texts.extend((0..12).map(|i| format!("{}{:02}{}", "猫".repeat(32), i, "a".repeat(64))));
-        let mut cache = TranslationCache::new(64);
+        let mut cache = TranslationCache::new(contexts.len() * texts.len());
         for (i, (cfg, target)) in contexts.iter().enumerate() {
             for (j, source) in texts.iter().enumerate() {
                 cache.put(
