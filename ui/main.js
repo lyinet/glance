@@ -87,7 +87,8 @@ let lastError = '';
 let collectedCount = null;
 function renderStatus() {
   el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel();
-  el.status.title = statusFromDictionary ? 'dictionary.tsv' : [profileName, model].filter(Boolean).join(' · ');
+  el.status.title = statusFromDictionary ? 'dictionary.tsv'
+    : profileName && model ? profileName + ' · ' + model : profileName || model || '';
 }
 function setStatus(label, fromDictionary = false) {
   statusNotice = '';
@@ -315,31 +316,38 @@ function setResultActions(text, targetLang, partial = false) {
   el.copy.disabled = !trimmed;
 }
 
-function resetResult({ keepHits = false, restored = false } = {}) {
-  activeRequest = null;
-  lastError = '';
-  restoredResult = restored;
-  if (!restored) {
-    el.result.scrollTop = 0;
-    el.srcView.scrollTop = 0;
-  }
-  el.empty.hidden = true;
-  el.result.hidden = false;
-  el.skeleton.hidden = restored;
-  el.err.hidden = true;
-  el.err.textContent = '';
-  el.errorActions.hidden = el.permissionActions.hidden = true;
-  el.retry.hidden = true;
-  el.sourceBox.hidden = false;
-  el.collected.hidden = true;
-  if (!keepHits) el.hits.hidden = true;
-  el.tr.setAttribute('aria-busy', String(!restored));
+function clearTranslation() {
   el.tr.textContent = '';
   el.tr.classList.remove('streaming', 'fade');
   setResultActions();
   el.explain.disabled = true;
   el.copy.classList.remove('done');
+}
+
+function resetResult({ keepHits = false, restored = false, retry = false } = {}) {
+  activeRequest = null;
+  lastError = '';
+  restoredResult = restored;
+  if (!restored) {
+    el.result.scrollTop = 0;
+    if (!retry) el.srcView.scrollTop = 0;
+  }
+  el.skeleton.hidden = restored;
+  if (!el.err.hidden) {
+    el.err.hidden = true;
+    el.err.textContent = '';
+    el.errorActions.hidden = el.permissionActions.hidden = true;
+    el.retry.hidden = true;
+  }
+  el.collected.hidden = true;
+  if (!keepHits) el.hits.hidden = true;
+  el.tr.setAttribute('aria-busy', String(!restored));
   pending = '';
+  if (retry) return;
+  el.empty.hidden = true;
+  el.result.hidden = false;
+  el.sourceBox.hidden = false;
+  clearTranslation();
 }
 
 function flush() {
@@ -374,14 +382,15 @@ function renderError() {
 function showError(error) {
   lastError = String(error);
   pending = '';
-  el.tr.textContent = '';
-  el.tr.setAttribute('aria-busy', 'false');
-  setResultActions();
-  el.explain.disabled = true;
-  el.skeleton.hidden = true;
-  el.tr.classList.remove('streaming');
-  el.err.hidden = false;
   if (el.src.hidden) el.result.scrollTop = 0;
+  if (completedResult || restoredResult) clearTranslation();
+  else if (el.skeleton.hidden) {
+    el.tr.textContent = '';
+    el.tr.classList.remove('streaming');
+  }
+  el.tr.setAttribute('aria-busy', 'false');
+  el.skeleton.hidden = true;
+  el.err.hidden = false;
   el.sourceBox.hidden = !activeRequest;
   renderError();
   setStatus(() => '');
@@ -526,11 +535,11 @@ listen('review-count', ({ payload }) => {
   if (payload !== dueCount) setDue(payload);
 });
 
-async function request(text, forceMode, context) {
+async function request(text, forceMode, context, { retry = false } = {}) {
   if (!text) return;
-  resetResult({ keepHits: forceMode === 'explain' });
+  resetResult({ keepHits: forceMode === 'explain', retry });
   ocrMs = 0;
-  if (forceMode) setMode(forceMode);
+  if (forceMode && !retry) setMode(forceMode);
   setStatus(() => busyLabel(forceMode || mode));
   const args = { text, mode, context: context ?? null };
   const attempt = { ...args, id: null };
@@ -555,7 +564,7 @@ const retranslate = (forceMode) => {
 function retryRequest() {
   if (curView !== 'main' || el.err.hidden || el.retry.hidden || !activeRequest) return;
   const { text, mode, context } = activeRequest;
-  const result = sourceText === text ? request(text, mode, context) : retranslate();
+  const result = sourceText === text ? request(text, mode, context, { retry: true }) : retranslate();
   el.tr.focus({ preventScroll: true });
   return result;
 }

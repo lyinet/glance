@@ -57,6 +57,51 @@ test('manual retry clears a failed stream, ignores old frames and runs only once
   }
 });
 
+test('three manual retries keep the source position and discard failed output in every locale', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, calls, source, event, fail, retry, renderFrame, keydown } = await setup(lang);
+    const text = 'Read this sentence. '.repeat(40).trim();
+    source(text);
+    const words = id('source-view'), translation = id('translation');
+    const first = words.firstElementChild;
+    words.scrollTop = 72;
+    for (const [index, message] of ['translationUnavailable', '服务端错误（503）', 'translationIncomplete'].entries()) {
+      const current = index + 1;
+      if (index === 1) event('delta', current, { text: '  ' });
+      if (index === 2) {
+        event('delta', current, { text: 'partial' });
+        event('delta', current, { text: ' queued' });
+      }
+      fail(message, current);
+      assert.equal(calls.length, index);
+      assert.equal(translation.textContent, '');
+      assert.equal(translation['aria-busy'], 'false');
+      assert.equal(retry.hidden, false);
+      if (index === 1) keydown('Enter', { metaKey: true });
+      else retry.click();
+      retry.click();
+      assert.equal(calls.length, current);
+      assert.deepEqual(calls[index], { text, mode: 'translate', context: null });
+      assert.equal(words.scrollTop, 72);
+      assert.ok(words.firstElementChild === first);
+      assert.equal(id('status').textContent, messages.translating[column]);
+      assert.equal(id('error').hidden, true);
+      assert.equal(translation['aria-busy'], 'true');
+      assert.equal(translation.classList.contains('streaming'), false);
+      for (const name of ['copy', 'speak-translation', 'explain']) assert.equal(id('btn-' + name).disabled, true);
+      event('retranslating', current + 1);
+      fail('translationIncomplete', current);
+    }
+    event('delta', 4, { text: 'fresh' });
+    renderFrame();
+    event('done', 4);
+    assert.equal(translation.textContent, 'fresh');
+    assert.equal(id('btn-copy').disabled, false);
+    source('New input', 'translate', 5);
+    assert.equal(words.scrollTop, 0);
+  }
+});
+
 test('retry preserves word context, explanation mode and the original back target', async () => {
   for (const mode of ['dict', 'explain']) {
     const { calls, source, event, fail, id, retry } = await setup();
@@ -76,6 +121,34 @@ test('retry preserves word context, explanation mode and the original back targe
     assert.equal(id('translation').textContent, 'whole');
     assert.equal(id('error').hidden, true);
   }
+});
+
+test('an early failure and retry do not rewrite the translation or mode labels', async () => {
+  const { source, id, fail, retry, calls } = await setup();
+  source('Example', 'dict');
+  for (const name of ['translation', 'chip', 'btn-mode']) {
+    Object.defineProperty(id(name), 'textContent', { set() { assert.fail(name); } });
+  }
+  fail('translationUnavailable');
+  await retry.click();
+  assert.deepEqual(calls, [{ text: 'Example', mode: 'dict', context: null }]);
+});
+
+test('retry after finishing a changed lookup resets position and sends only the new text', async () => {
+  const { source, event, fail, id, retry, calls } = await setup();
+  source();
+  id('source-view').firstElementChild.click();
+  event('retranslating', 2);
+  fail('dictionaryMiss', 2);
+  id('btn-err-edit').click();
+  id('source').value = 'New word';
+  id('btn-edit').click();
+  id('lookup-view').scrollTop = 28;
+  await retry.click();
+  assert.equal(id('lookup-view').scrollTop, 0);
+  assert.deepEqual(calls[1], { text: 'New word', mode: 'dict', context: null });
+  event('done', 3, { localText: 'New definition' });
+  assert.equal(id('translation').textContent, 'New definition');
 });
 
 test('editing a failed lookup sends the edit without its old context, never an empty submission', async () => {
@@ -191,6 +264,7 @@ test('Back restores the failed sentence and its retry after a word lookup', asyn
   const { source, event, fail, id, calls, retry } = await setup();
   source();
   fail('translationUnavailable');
+  id('source-view').scrollTop = 28;
   id('source-view').firstElementChild.click();
   event('retranslating', 2);
   id('btn-back').click();
@@ -198,6 +272,10 @@ test('Back restores the failed sentence and its retry after a word lookup', asyn
   assert.equal(id('error').textContent, messages.translationUnavailable[0]);
   await retry.click();
   assert.deepEqual(calls[1], { text: 'Read this sentence.', mode: 'translate', context: null });
+  assert.equal(id('source-view').scrollTop, 28);
+  assert.equal(id('translation').classList.contains('fade'), false);
+  event('done', 3, { localText: 'Recovered' });
+  assert.equal(id('translation').textContent, 'Recovered');
 });
 
 test('a failed new capture or clipboard read cannot retry a previous source', async () => {

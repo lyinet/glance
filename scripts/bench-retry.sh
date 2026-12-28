@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# )); then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-retry.sh' >&2
+baseline=98f48ff0aca1
+if [[ $# == 1 && $1 == --compare ]]; then
+  baseline=0dd29c801448
+elif (( $# )); then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-retry.sh [--compare]' >&2
   exit 2
 fi
-baseline=98f48ff0aca1
+export GIT_NO_LAZY_FETCH=1
 {
   git show "$baseline:ui/main.js"
   printf '\0'
   git show "$baseline:ui/lib/i18n.js"
-} | node --single-threaded scripts/bench-retry.js "$baseline"
+} | node --single-threaded scripts/bench-retry.js "$baseline" "$@"

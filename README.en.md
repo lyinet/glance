@@ -213,7 +213,7 @@ When you return to the main window, Glance still checks screen recording access 
 
 ### If translation fails
 
-When Retry appears in the main window, click it or press <kbd>⌘↩</kbd> to try again with your current settings. Unchanged text keeps the original lookup context or explanation mode. In the editor, the same shortcut submits your changes. Use Open Settings for configuration errors and split long text into smaller sections. If capture or clipboard access fails, follow the prompt to get new text. Glance won’t resend your previous source.
+When Retry appears in the main window, click it or press <kbd>⌘↩</kbd> to try again with your current settings. If the text is unchanged, Retry keeps your scroll position in the source and preserves the lookup context or explanation mode. In the editor, the same shortcut submits your changes. Use Open Settings for configuration errors and split long text into smaller sections. If capture or clipboard access fails, follow the prompt to get new text. Glance won’t resend your previous source.
 
 ## Shortcuts
 
@@ -305,6 +305,8 @@ Run `./scripts/bench-updates.sh` offline with Bash, Node.js and Cargo with `serd
 Run `./scripts/bench-onboarding.sh` with Bash, Git, Node.js and local revision `997c0798e4d9`. The offline benchmark rotates through all three languages. It times the first denied render in fresh windows (3 warm-up pairs, 21 measured), then unchanged denial, unchanged approval and alternating access (21 warm-up pairs and 101 measured pairs of 16 checks each). It reports p50/p95 and status text writes using a simulated DOM and permission checks. It excludes app startup, native calls, system prompts and painting.
 
 Run `./scripts/bench-retry.sh` with Bash, Git, Node.js and local revision `98f48ff0aca1` to measure error display and manual retry offline. It rotates through all three languages with 21 warmup pairs and 101 timed pairs per sample size (8 and 512 words). It compares Edit → Translate again with Retry and reports p50 / p95 in microseconds. Synthetic text and a simulated DOM exclude user delays, painting, native communication and network time.
+
+Run `./scripts/bench-retry.sh --compare` to compare the same Retry action in local revision `0dd29c801448` and the working tree. Each sample simulates an offline error, HTTP 503 and an interrupted stream, with one manual retry after each failure. The benchmark times the three alerts separately and pools 303 retry clicks per text length. The app does not perform these three retries automatically.
 
 Run `node --single-threaded --test --test-isolation=none --test-concurrency=1 tests/i18n.test.js` to audit English defaults, Simplified and Traditional Chinese, placeholders and accessible labels in the main window, Subtitle Lens and area selector. English is the first-launch default. A saved choice takes precedence. Run `./scripts/bench-i18n.sh` with Bash, Git, Node.js and local revision `5da9674e106f` to compare plain messages, interpolation and language changes across the three pages offline. The simulated DOM excludes native rendering.
 
