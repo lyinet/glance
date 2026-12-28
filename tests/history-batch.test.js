@@ -168,6 +168,90 @@ test('the live region announces one count per change without repeating it for co
   assert.deepEqual(writes.slice(1), ['0 of 4 selected', '1 of 4 selected', writes[0]]);
 });
 
+test('live search reuses matching buttons and restores navigation and actions after backspace', async () => {
+  for (const lang of locales) {
+    const { id, row, search, document, keydown, calls } = await history({}, lang);
+    const list = id('lex-list'), input = id('lex-search');
+    const first = row(0), second = row(1), third = row(2);
+    const pin = list.children[2].querySelectorAll('.h-act')[1];
+    third.click();
+    input.focus();
+    search('BOO');
+    assert.ok(row(0) === first);
+    assert.ok(row(1) === third);
+    assert.equal(third['aria-expanded'], 'false');
+    assert.equal(third.parent.classList.contains('open'), false);
+    assert.ok(document.activeElement === input);
+    assert.ok(list.lastElementChild.nextElementSibling === null);
+    assert.equal(keydown('ArrowDown'), false);
+    assert.ok(document.activeElement === input);
+    first.focus();
+    keydown('ArrowDown');
+    assert.ok(document.activeElement === third);
+    keydown('ArrowDown');
+    assert.ok(document.activeElement === first);
+    input.focus();
+    search('books');
+    search('no hits');
+    assert.equal(list.children.length, 0);
+    search('');
+    assert.ok(row(1) === second);
+    assert.ok(row(2) === third);
+    assert.equal(list.querySelectorAll('.h-act').length, 12);
+    assert.ok(list.children[2].querySelectorAll('.h-act')[1] === pin);
+    assert.deepEqual(list.children.map(item => item.entryIndex), [0, 1, 2, 3]);
+    pin.focus();
+    await pin.click();
+    assert.deepEqual(calls, [{ action: 'pin', selection: { revision: 5, ids: ['2'] } }]);
+    assert.equal(list.children[1].entryKey, '2');
+    assert.ok(row(1) !== third);
+  }
+});
+
+test('search restores hidden rows in the active mode and drops selection and confirmation', async () => {
+  const { id, click, row, search, filter, calls } = await history();
+  const first = row(0), second = row(1);
+  search('books');
+  click('select');
+  click('all');
+  click('delete');
+  search(' books ');
+  assert.equal(id('hist-confirm').hidden, true);
+  assert.equal(first['aria-pressed'], 'false');
+  search('');
+  assert.ok(row(1) === second);
+  assert.equal(second['aria-pressed'], 'false');
+  assert.equal(second['aria-expanded'], undefined);
+  assert.equal(id('lex-list').querySelectorAll('.h-act').length, 0);
+  filter('translate');
+  click('done');
+  filter('all');
+  assert.ok(row(0) === first);
+  assert.equal(first['aria-pressed'], undefined);
+  assert.equal(first['aria-expanded'], 'false');
+  assert.equal(id('lex-list').querySelectorAll('.h-act').length, 12);
+  await click('export');
+  assert.deepEqual(calls, [{ selection: { revision: 5, ids: entries.map(h => h.id) } }]);
+});
+
+test('reloading history replaces cached text and buttons even for the same IDs and revision', async () => {
+  let reads = 0;
+  const { id, search, row, click, calls } = await history({
+    history_list: () => ({ revision: 5, entries: [{ ...entries[0], source: ++reads === 1 ? 'before' : 'after' }] }),
+  });
+  const previous = row(0);
+  search('before');
+  await id('tab-words').click();
+  await id('tab-history').click();
+  assert.equal(id('lex-list').children.length, 0);
+  await click('export');
+  assert.deepEqual(calls[0].selection, { revision: 5, ids: [] });
+  search('after');
+  assert.ok(row(0) !== previous);
+  assert.equal(row(0).firstElementChild.textContent, 'after');
+  assert.equal(reads, 2);
+});
+
 test('search during selection restores actions for the filtered rows and handles an empty result', async () => {
   const { id, click, row, search, calls, document, keydown } = await history();
   click('select');

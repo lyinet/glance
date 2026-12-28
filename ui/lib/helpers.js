@@ -249,22 +249,50 @@
   const HISTORY_FILTERS = ['all', 'pinned', 'dict', 'translate'];
   const isHistoryFilter = (f) => HISTORY_FILTERS.includes(f);
 
-  // 历史条目过滤：filter = all | pinned | dict(查词) | translate(句译)；
-  // query 搜 原文/译文/来源应用（大小写不敏感）
-  function filterHistory(entries, { query = '', filter = 'all' } = {}) {
-    const q = String(query || '').trim().toLowerCase();
-    const f = isHistoryFilter(filter) ? filter : 'all';
-    return (entries || []).filter((h) => {
-      if (f === 'pinned' && !h.pinned) return false;
-      if (f === 'dict' && h.mode !== 'dict') return false;
-      if (f === 'translate' && h.mode === 'dict') return false;
-      if (!q) return true;
-      return (
-        String(h.source || '').toLowerCase().includes(q) ||
-        String(h.result || '').toLowerCase().includes(q) ||
-        String(h.app || '').toLowerCase().includes(q)
-      );
-    });
+  const lower = value => (typeof value === 'string' ? value : String(value || '')).toLowerCase();
+
+  // Cache each field separately by position in this immutable snapshot.
+  // Joining fields would let a query match across their boundaries.
+  function createHistorySearch(entries) {
+    const source = new Array(entries.length);
+    const result = new Array(entries.length);
+    const app = new Array(entries.length);
+    let previous = '', mode = 'all', matches = null;
+    return ({ query, filter } = {}) => {
+      const q = String(query || '').trim().toLowerCase();
+      const f = isHistoryFilter(filter) ? filter : 'all';
+      // Adding a letter can change a Greek final sigma. Test containment
+      // after folding, and restart from all rows when broadening a filter.
+      const narrow = (mode === 'all' || mode === f) && q.includes(previous);
+      const from = narrow ? matches : null;
+      previous = q;
+      mode = f;
+      if (!q && f === 'all') {
+        matches = null;
+        return entries.slice();
+      }
+      const rows = [];
+      matches = [];
+      const count = from ? from.length : entries.length;
+      for (let j = 0; j < count; j++) {
+        const i = from ? from[j] : j;
+        const h = entries[i];
+        if (f === 'pinned' && !h.pinned) continue;
+        if (f === 'dict' && h.mode !== 'dict') continue;
+        if (f === 'translate' && h.mode === 'dict') continue; // Includes subtitles.
+        if (q && !(source[i] ??= lower(h.source)).includes(q) &&
+            !(result[i] ??= lower(h.result)).includes(q) &&
+            !(app[i] ??= lower(h.app)).includes(q)) continue;
+        matches.push(i);
+        rows.push(h);
+      }
+      return rows;
+    };
+  }
+
+  // One-shot callers may mutate their records between calls.
+  function filterHistory(entries, options) {
+    return createHistorySearch(entries || [])(options);
   }
 
   // 朗读发音的语言猜测：按文字体系给 speechSynthesis 选语言。
@@ -574,7 +602,7 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
     lexiconFilterEntries, lexiconSortEntries,
-    HISTORY_FILTERS, isHistoryFilter, filterHistory, guessSpeechLang,
+    HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,
     SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,
     previewIntervals, formatIntervalDays,
     ECHO_MODES, ECHO_MODE_LABELS, ECHO_GRADES, isEchoMode, echoModeLabel, nextEchoMode,

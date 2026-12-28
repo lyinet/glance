@@ -10,7 +10,7 @@ const {
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs, inspectHotkeys, normalizeHotkey, recordedHotkey,
-  filterHistory, guessSpeechLang, screenPermissionStatus,
+  createHistorySearch, guessSpeechLang, screenPermissionStatus,
 } = window.GlanceHelpers;
 
 const el = {
@@ -1292,13 +1292,24 @@ function resetHistory() {
   $('#list-keys').textContent = msg('listKeys');
 }
 
+// A reload or a batch reply can replace content even when IDs are unchanged.
+// Keep search state, counts and detached buttons local to this snapshot.
+function setHistorySnapshot(snapshot) {
+  histSnapshot = snapshot && {
+    ...snapshot,
+    search: createHistorySearch(snapshot.entries),
+    pinnedCount: snapshot.entries.reduce((n, h) => n + (h.pinned ? 1 : 0), 0),
+    items: new Map(),
+  };
+}
+
 async function loadHistory() {
   resetHistory();
   const generation = histGeneration;
   try {
     const snapshot = await invoke('history_list');
     if (generation !== histGeneration || lexTab !== 'history') return false;
-    histSnapshot = snapshot;
+    setHistorySnapshot(snapshot);
   } catch {
     if (generation !== histGeneration || lexTab !== 'history') return false;
   }
@@ -1332,7 +1343,7 @@ function updateHistTools() {
   if (keys.textContent !== hint) keys.textContent = hint;
   histDone.disabled = histBusy;
   histSelect.disabled = histAll.disabled = locked || !total;
-  el.histClear.disabled = histPicking || locked || !histSnapshot?.entries.some(h => !h.pinned);
+  el.histClear.disabled = histPicking || locked || !histSnapshot || histSnapshot.pinnedCount === histSnapshot.entries.length;
   el.histExport.disabled = locked || !histSnapshot;
   histAll.textContent = all ? msg('histNone') : msg('histAll');
   histPin.disabled = locked || count === histSelectedPins;
@@ -1423,7 +1434,7 @@ async function runHistory(action, rows, origin, confirmed = false) {
       const report = await invoke('history_batch', { selection, action });
       if (generation !== histGeneration) return;
       const wasPicking = histPicking;
-      histSnapshot = report.snapshot;
+      setHistorySnapshot(report.snapshot);
       histBusy = histPicking = false;
       resetHistSelection();
       renderHistory();
@@ -1478,7 +1489,7 @@ el.histExport.onclick = () => {
 
 function showHistoryStats() {
   const entries = histSnapshot?.entries || [];
-  const pinnedN = entries.filter(h => h.pinned).length;
+  const pinnedN = histSnapshot?.pinnedCount;
   sayLex(!histSnapshot ? msg('historyReadFailed') : !entries.length ? msg('noHistory') : !histRows.length ? msg('noMatches')
     : joinStatus(msg('historyStats', { count: entries.length }),
       pinnedN ? msg('pinnedCount', { count: pinnedN }) : null));
@@ -1515,8 +1526,8 @@ function historyActions(h, onfocus) {
 function setHistoryRowMode(item, h) {
   const toggle = item.firstElementChild;
   item.classList.toggle('picking', histPicking);
+  item.classList.remove('open');
   if (histPicking) {
-    item.classList.remove('open');
     toggle.removeAttribute('aria-expanded');
     toggle.setAttribute('aria-pressed', String(histSelected.has(h)));
     // Detached actions stay out of both the Tab order and the accessibility tree.
@@ -1531,43 +1542,56 @@ function setHistoryRowMode(item, h) {
       if (action.tabIndex !== toggle.tabIndex) action.tabIndex = toggle.tabIndex;
       item.stops.push(action);
     }
-    item.lastElementChild.append(acts);
+    if (item.lastElementChild.lastElementChild !== acts) item.lastElementChild.append(acts);
   }
+}
+
+function createHistoryRow(h) {
+  const item = document.createElement('div');
+  item.className = 'lex-item hist-item' + (h.pinned ? ' pinned' : '');
+  const toggle = elem('button', 'entry-toggle');
+  toggle.append(elem('span', 'src', h.source), elem('span', 'res', h.result));
+  const meta = elem('div', 'meta');
+  meta.append(elem('span', 'txt'));
+  item.append(toggle, meta);
+  if (h.pinned) toggle.setAttribute('aria-label', joinStatus(msg('pinned'), h.source, h.result));
+  item.onclick = () => {
+    if (histPicking && histBusy) return;
+    selectEntry(item);
+    if (!histPicking) {
+      toggle.setAttribute('aria-expanded', String(item.classList.toggle('open')));
+      return;
+    }
+    if (histPending) clearHistConfirmation();
+    const select = !histSelected.delete(h);
+    if (select) histSelected.add(h);
+    if (h.pinned) histSelectedPins += select ? 1 : -1;
+    toggle.setAttribute('aria-pressed', String(select));
+    updateHistTools();
+  };
+  item.ondblclick = ev => { if (!histPicking && !ev?.target.closest('.h-acts')) openHistory(h); };
+  return item;
 }
 
 function renderHistory() {
   if (lexTab !== 'history') return;
   el.lexPages.hidden = true;
-  histRows = filterHistory(histSnapshot?.entries || [], { query: el.lexSearch.value, filter: histFilter });
+  histRows = histSnapshot?.search({ query: el.lexSearch.value, filter: histFilter }) || [];
   el.lexEmpty.hidden = true;
   const focus = resetEntries(histRows, h => h.id);
   if (!histPicking) showHistoryStats();
   updateHistTools();
   for (const h of histRows) {
-    const item = document.createElement('div');
-    item.className = 'lex-item hist-item' + (h.pinned ? ' pinned' : '');
-    const toggle = elem('button', 'entry-toggle');
-    toggle.append(elem('span', 'src', h.source), elem('span', 'res', h.result));
-    const meta = elem('div', 'meta');
-    const metaTxt = elem('span', 'txt', joinStatus(h.pinned ? msg('pinned') : null, modeLabel(h.mode), h.app, ago(h.ts)));
-    meta.append(metaTxt);
-    item.append(toggle, meta);
-    if (h.pinned) toggle.setAttribute('aria-label', joinStatus(msg('pinned'), h.source, h.result));
-    item.onclick = () => {
-      if (histPicking && histBusy) return;
-      selectEntry(item);
-      if (!histPicking) {
-        toggle.setAttribute('aria-expanded', String(item.classList.toggle('open')));
-        return;
-      }
-      if (histPending) clearHistConfirmation();
-      const select = !histSelected.delete(h);
-      if (select) histSelected.add(h);
-      if (h.pinned) histSelectedPins += select ? 1 : -1;
-      toggle.setAttribute('aria-pressed', String(select));
-      updateHistTools();
-    };
-    item.ondblclick = ev => { if (!histPicking && !ev?.target.closest('.h-acts')) openHistory(h); };
+    let item = histSnapshot.items.get(h);
+    if (!item) {
+      item = createHistoryRow(h);
+      histSnapshot.items.set(h, item);
+    }
+    // Hidden rows can return after a mode switch. Refresh age, Tab stops and
+    // selection state while keeping the controls and their handlers.
+    const meta = item.lastElementChild.firstElementChild;
+    const label = joinStatus(h.pinned ? msg('pinned') : null, modeLabel(h.mode), h.app, ago(h.ts));
+    if (meta.textContent !== label) meta.textContent = label;
     appendEntry(item, h.id, []);
     setHistoryRowMode(item, h);
   }

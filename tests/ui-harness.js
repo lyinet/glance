@@ -20,7 +20,14 @@ function element(a = {}, text = '') {
     get firstElementChild() { return this.children[0]; },
     get lastElementChild() { return this.children.at(-1); },
     get textContent() { return text; },
-    set textContent(value) { text = value; this.children = []; this.lastChild = null; },
+    set textContent(value) {
+      for (const child of this.children) {
+        if (child.parent === this) child.parent = child.previousElementSibling = child.nextElementSibling = null;
+      }
+      text = value;
+      this.children = [];
+      this.lastChild = null;
+    },
     style: { setProperty() {} }, focus() {}, addEventListener() {},
     scrollIntoView() {},
     select() { this.selectionStart = 0; this.selectionEnd = this.value.length; },

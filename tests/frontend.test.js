@@ -702,6 +702,47 @@ test('filterHistory 搜索覆盖原文/译文/来源应用', () => {
   assert.deepEqual(H.filterHistory([], { query: 'x' }), []);
 });
 
+test('snapshot history search agrees with a fresh scan after edits, filter changes and empty results', () => {
+  const records = Object.freeze([
+    { id: '9007199254740993', source: 'Alpha', result: 'BETA', app: 'Books', pinned: true, mode: 'dict' },
+    { id: '2', source: 'Alphabet', result: '繁體', app: 'Mail', mode: 'translate' },
+    { id: '1', source: 'ΟΟΣΑ', result: '简体', app: 'ALPHA', mode: 'subtitle' },
+    { id: '0', source: 'A\0B', result: 'İstanbul', pinned: true },
+  ].map(Object.freeze));
+  const search = H.createHistorySearch(records);
+  for (const [query, indices, filter] of [
+    ['', '0123'], [' AL ', '012'], ['alp', '012'], ['alpha', '0', 'dict'],
+    ['alpha', '12', 'translate'], ['alphabet', '1'], ['ALPHA', '012'],
+    ['alpha', '0', 'pinned'], ['alpha', '012', 'invalid'], ['bet', '01'],
+    ['beta', '0'], ['betamail', ''], ['a\0b', '3'], ['a\0beta', ''],
+    ['İS', '3'], ['ΟΟΣ', ''], ['ΟΟΣΑ', '2'], ['\u0085', ''], ['\uFEFF繁', '1'],
+    ['简', '2'], ['never', ''], ['never here', ''], ['b', '013'],
+    ['  ', '03', 'pinned'], ['', '123', 'translate'], ['', '0123'], [null, '0123'],
+  ]) {
+    const expected = Array.from(indices, index => records[index]);
+    assert.deepEqual(H.filterHistory(records, { query, filter }), expected);
+    const actual = search({ query, filter });
+    assert.deepEqual(actual, expected);
+    actual.forEach((row, i) => assert.equal(row, expected[i]));
+  }
+  assert.deepEqual(H.createHistorySearch([])(), []);
+});
+
+test('history search skips text on empty queries and rules out rejected rows on refinement', () => {
+  let reads = 0;
+  const search = H.createHistorySearch([
+    { source: 'match' }, { get source() { reads++; return 'other'; } },
+  ]);
+  assert.equal(search().length, 2);
+  assert.equal(reads, 0);
+  assert.equal(search({ query: 'ma' }).length, 1);
+  assert.equal(reads, 1);
+  assert.equal(search({ query: ' MAT ' }).length, 1);
+  assert.equal(reads, 1);
+  assert.equal(search({ query: 'other' }).length, 1);
+  assert.equal(reads, 1);
+});
+
 test('isHistoryFilter 与 HISTORY_FILTERS 一致', () => {
   assert.deepEqual(H.HISTORY_FILTERS, ['all', 'pinned', 'dict', 'translate']);
   for (const f of H.HISTORY_FILTERS) assert.ok(H.isHistoryFilter(f), f);
