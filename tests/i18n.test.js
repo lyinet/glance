@@ -40,10 +40,10 @@ function auditPage(html, page, used = new Set()) {
     if (token.startsWith('<!')) continue;
     if (token.startsWith('</')) {
       const parent = stack.pop();
-      assert.equal(parent?.tag, token.slice(2, -1).trim(), page);
+      assert.equal(parent?.tag, token.slice(2, -1).trim().toLowerCase(), page);
       if (parent.key != null) check(parent.key, parent.text.trim(), parent.where);
     } else if (token.startsWith('<')) {
-      const tag = token.match(/^<([\w-]+)/)[1];
+      const tag = token.match(/^<([\w-]+)/)[1].toLowerCase();
       const a = Object.create(null);
       const attrs = /\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
       for (const [, raw, double, single, bare] of token.matchAll(attrs)) {
@@ -63,6 +63,14 @@ function auditPage(html, page, used = new Set()) {
       for (const attr of markers) {
         const key = a['data-i18n-' + attr];
         if (key != null || /\p{L}/u.test(decode(a[attr] || ''))) check(key, a[attr], where + ' ' + attr);
+      }
+      // These attributes expose copy but apply() cannot translate them. Leave
+      // form data and identifier references such as aria-labelledby alone.
+      const unsupported = ['aria-description', 'aria-valuetext', 'aria-roledescription', 'aria-placeholder'];
+      if (tag === 'input' && /^(button|submit|reset)$/i.test(a.type)) unsupported.push('value');
+      if (tag === 'option' || tag === 'optgroup') unsupported.push('label');
+      for (const attr of unsupported) {
+        if (attr in a) assert.doesNotMatch(decode(a[attr]), /\p{L}/u, where + ' untranslated ' + attr);
       }
       if (token.endsWith('/>') || /^(meta|link|input|img|br|hr|source|wbr)$/.test(tag)) {
         assert.equal(a['data-i18n'], undefined, where);
@@ -123,6 +131,55 @@ test('reusing templates never reuses values, interpolates inherited fields or ex
   assert.equal(i18n.msg('switched', dynamic), messages.switched[0].replace('{name}', '4'));
 });
 
+test('cached page bindings re-read changed text and attribute keys on each document', (t) => {
+  t.after(() => i18n.apply('en'));
+  function page() {
+    let writes = 0, text;
+    const node = {
+      dataset: { i18n: 'show' },
+      get textContent() { return text; },
+      set textContent(value) { writes++; text = value; },
+      getAttribute(marker) { return this[marker]; },
+      setAttribute(attr, value) { writes++; this[attr] = value; },
+    };
+    for (const attr of markers) node['data-i18n-' + attr] = 'show';
+    const queries = [];
+    const doc = {
+      documentElement: {},
+      querySelectorAll(selector) {
+        queries.push(selector);
+        return selector === '[data-i18n]' || selector.slice(1, -1) in node ? [node] : [];
+      },
+    };
+    i18n.apply('en', doc);
+    return { node, doc, queries, get writes() { return writes; } };
+  }
+  const first = page(), second = page();
+  first.node.dataset.i18n = 'hide';
+  for (const [i, attr] of markers.entries()) first.node['data-i18n-' + attr] = i % 2 ? 'hide' : 'cancel';
+  for (const code of ['zh-CN', 'zh-TW', 'unknown']) {
+    const column = i18n.locales.indexOf(i18n.normalize(code));
+    i18n.apply(code, first.doc);
+    assert.equal(first.doc.documentElement.lang, i18n.locales[column]);
+    assert.equal(first.node.textContent, messages.hide[column]);
+    for (const [i, attr] of markers.entries()) {
+      assert.equal(first.node[attr], messages[i % 2 ? 'hide' : 'cancel'][column]);
+      assert.equal(second.node[attr], messages.show[0]);
+    }
+    assert.equal(first.queries.length, markers.length + 1);
+    assert.equal(second.node.textContent, messages.show[0]);
+  }
+  const writes = first.writes;
+  i18n.apply('en', first.doc);
+  assert.equal(first.writes, writes);
+  first.node.dataset.i18n = 'show';
+  first.node.title = 'stale';
+  i18n.apply('en', first.doc);
+  assert.equal(first.writes, writes + 2);
+  assert.equal(first.node.textContent, messages.show[0]);
+  assert.equal(first.node.title, messages.cancel[0]);
+});
+
 test('all three pages mark visible copy and use English fallbacks and valid message keys', () => {
   const files = new Set();
   const used = new Set();
@@ -141,7 +198,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable', 'duplicateShortcut', 'shortcutFailed',
     'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed', 'settingsExportFailed',
     'settingsFontSize', 'settingsSource', 'settingsOn', 'settingsOff', 'hide',
-    'dict', 'translating', 'lookingUp', 'explaining', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed',
+    'dict', 'translating', 'lookingUp', 'explaining', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed', 'copied',
     'reviewLoading', 'reviewLoadFailed', 'reviewChanged', 'reviewSaveFailed', 'reviewGoalFailed',
     'practiceFinish',
     'imageSaved', 'imageNotCopied', 'merged', 'replaced',
@@ -172,10 +229,15 @@ test('the page audit rejects missing copy, invalid bindings and stale English', 
     '<input placeholder=Missing>', '<button ARIA-LABEL="Missing"></button>',
     '<span data-i18n>…</span>', '<span data-i18n="hide" data-i18n="show">Show</span>',
     '<span>&#x4E2D;&#25991;</span>', '<div data-setting="unknownSetting"></div>',
-    '<div data-setting="encounter"></div>',
+    '<div data-setting="encounter"></div>', '<button aria-description="Copy now"></button>',
+    '<input ARIA-VALUETEXT="Small">', '<div aria-roledescription="Slide"></div>',
+    '<div aria-placeholder="Search"></div>', '<input type="SUBMIT" value="Save">',
+    '<input type=reset value="清除">', '<INPUT TYPE=button VALUE="&#83;how">',
+    '<optgroup label="Actions"></optgroup>', '<option label="Show"></option>',
   ]) assert.throws(() => auditPage(html, 'fixture'), assert.AssertionError);
   auditPage('<span data-i18n="show">&#83;how</span>', 'fixture');
   auditPage('<input title=Show data-i18n-title=show>', 'fixture');
+  auditPage('<input type="hidden" value="internal"><option value="en" lang="en">English</option>', 'fixture');
 });
 
 test('native error labels follow the interface and leave external details literal', (t) => {
@@ -530,6 +592,71 @@ test('a new language event wins over a stale selector startup response', async (
   assert.match(selector.id('hint-sub').textContent, /Tab 切換螢幕 · Esc 取消/);
   selector.emit('ui-language', 'zh-CN');
   assert.equal(selector.id('hint-title').textContent, '重新框选字幕区域');
+});
+
+async function copyFixture() {
+  const pending = [], timers = [];
+  const main = await start('index', config(), {
+    copy: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  });
+  const button = main.id('btn-copy');
+  // The test DOM parses static elements into a flat list. Attach the actual translated span.
+  const label = main.document.querySelectorAll('[data-i18n]').find(n => n.dataset.i18n === 'copyTranslation');
+  button.append(label);
+  main.window.setTimeout = (run, ms) => { if (ms === 1200) timers.push(run); return timers.length; };
+  function result(id) {
+    main.emit('glance', { kind: 'source', id, text: 'Sample', app: 'Reader', mode: 'translate' });
+    main.emit('glance', { kind: 'delta', id, text: 'Sample ' + id });
+    main.emit('glance', { kind: 'done', id });
+  }
+  result(1);
+  return { main, button, label, pending, timers, result };
+}
+
+test('copy feedback follows live language changes until the latest notice expires', async () => {
+  const { main, button, label, pending, timers } = await copyFixture();
+  for (const [i, key] of [[1, 'copied'], [2, 'copyFailed'], [0, 'copied']]) {
+    button.click();
+    const reply = pending.shift();
+    if (key === 'copied') reply.resolve();
+    else reply.reject();
+    await flush();
+    assert.equal(label.textContent, messages[key][i18n.locales.indexOf(main.locale())]);
+    await main.emit('open-settings');
+    main.id('ui-lang').value = i18n.locales[i];
+    await main.save();
+    if (timers.length > 1) timers.shift()();
+    assert.equal(label.textContent, messages[key][i]);
+    assert.equal(button.classList.contains('done'), key === 'copied');
+  }
+  timers.shift()();
+  assert.equal(label.textContent, messages.copyTranslation[0]);
+  assert.equal(button.classList.contains('done'), false);
+});
+
+test('late copy replies cannot replace newer feedback or relabel the next result', async () => {
+  const { button, label, pending, timers, result } = await copyFixture();
+  button.click();
+  button.click();
+  pending[1].reject();
+  await flush();
+  pending[0].resolve();
+  await flush();
+  assert.equal(label.textContent, messages.copyFailed[0]);
+  button.click();
+  result(2);
+  pending[2].resolve();
+  await flush();
+  assert.equal(label.textContent, messages.copyTranslation[0]);
+  assert.equal(button.classList.contains('done'), false);
+  assert.equal(timers.length, 1);
+  button.click();
+  pending[3].resolve();
+  await flush();
+  assert.equal(label.textContent, messages.copied[0]);
+  result(3);
+  assert.equal(label.textContent, messages.copyTranslation[0]);
+  assert.equal(button.classList.contains('done'), false);
 });
 
 test('switching languages relabels active results and permission errors without editing content', async () => {

@@ -35,24 +35,34 @@
   function apply(code, doc = root.document) {
     column = locales.indexOf(normalize(code));
     if (!doc) return;
-    doc.documentElement.lang = locales[column];
+    const lang = locales[column];
+    const sameLanguage = doc.documentElement.lang === lang;
+    if (!sameLanguage) doc.documentElement.lang = lang;
     let bindings = bindingCache.get(doc);
     if (!bindings) {
       bindings = {
         text: [...doc.querySelectorAll('[data-i18n]')],
-        attrs: ['title', 'aria-label', 'placeholder', 'alt'].map(attr => [
-          attr,
-          [...doc.querySelectorAll('[data-i18n-' + attr + ']')],
-        ]),
+        attrs: ['title', 'aria-label', 'placeholder', 'alt'].map(attr => {
+          const marker = 'data-i18n-' + attr;
+          return { attr, marker, nodes: [...doc.querySelectorAll('[' + marker + ']')] };
+        }),
       };
       bindingCache.set(doc, bindings);
     }
-    for (const node of bindings.text) {
-      node.textContent = msg(node.dataset.i18n);
+    // English HTML and repeated events often already match. Check the live
+    // value on that path only, so changing languages doesn't add a DOM read per label.
+    const text = bindings.text;
+    for (let i = 0; i < text.length; i++) {
+      const node = text[i];
+      const value = msg(node.dataset.i18n);
+      if (!sameLanguage || node.textContent !== value) node.textContent = value;
     }
-    for (const [attr, nodes] of bindings.attrs) {
-      for (const node of nodes) {
-        node.setAttribute(attr, msg(node.getAttribute('data-i18n-' + attr)));
+    // Marker names are static, but controls can change the bound key at runtime.
+    for (const { attr, marker, nodes } of bindings.attrs) {
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        const value = msg(node.getAttribute(marker));
+        if (!sameLanguage || node.getAttribute(attr) !== value) node.setAttribute(attr, value);
       }
     }
   }

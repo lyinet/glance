@@ -9,7 +9,9 @@ const locales = ['en', 'zh-CN', 'zh-TW'];
 
 function load(source) {
   const context = { GlanceMessages: messages };
-  vm.runInNewContext(source, context);
+  // Keep each module's state separate, but run in the same realm as its inputs.
+  // Crossing a VM context for built-ins can dominate short interpolations.
+  vm.compileFunction(source, ['globalThis', 'module'])(context);
   return context.GlanceI18n;
 }
 const versions = [load(fs.readFileSync(0, 'utf8')), load(read('lib/i18n.js'))];
@@ -34,7 +36,7 @@ function measure(name, count, run, verify, prepare = () => {}) {
   for (let i = -20; i < 101; i++) {
     const column = (i + 20) % locales.length;
     for (const v of [i & 1, 1 - (i & 1)]) {
-      prepare(versions[v], column);
+      prepare(versions[v], column, v);
       const begin = process.hrtime.bigint();
       run(versions[v], column, v);
       const ns = Number(process.hrtime.bigint() - begin);
@@ -82,11 +84,14 @@ async function main() {
       for (let k = 0; k < results.length; k++) assert.equal(results[k], items[k].expected[column]);
     }, (api, column) => api.apply(locales[column]));
   }
-  measure('apply (3 pages)', 1, (api, column, v) => {
+  const apply = (api, column, v) => {
     for (const doc of pages[v].docs) api.apply(locales[column], doc);
-  }, (column, v) => {
+  };
+  const verify = (column, v) => {
     for (const doc of pages[v].docs) assert.equal(doc.documentElement.lang, locales[column]);
     for (const { node, attr, row } of pages[v].bindings) assert.equal(node[attr], row[column]);
-  });
+  };
+  measure('apply (3 pages)', 1, apply, verify);
+  measure('reapply (3 pages)', 1, apply, verify, apply);
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

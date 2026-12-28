@@ -350,7 +350,7 @@ function clearTranslation() {
   el.tr.classList.remove('streaming', 'fade');
   setResultActions();
   el.explain.disabled = true;
-  el.copy.classList.remove('done');
+  clearCopyFeedback();
 }
 
 function resetResult({ keepHits = false, restored = false, retry = false } = {}) {
@@ -677,19 +677,35 @@ el.back.onclick = () => {
   if (backState) restoreResult(backState, () => '');
 };
 
-function copyText(text, btn) {
+// Keep the live binding in sync so a language change preserves the notice.
+let copyFeedback = null;
+function setCopyLabel(key) {
+  const { label } = copyFeedback;
+  if (label) {
+    label.dataset.i18n = key;
+    label.textContent = msg(key);
+  }
+  el.copy.classList.toggle('done', key === 'copied');
+}
+function clearCopyFeedback() {
+  if (!copyFeedback) return;
+  setCopyLabel('copyTranslation');
+  copyFeedback = null;
+}
+
+async function copyText(text, btn) {
   if (!text) return;
-  const label = btn?.querySelector('span');
-  const restoreLabel = () => { if (label) label.textContent = msg(label.dataset.i18n); };
-  invoke('copy', { text }).then(() => {
-    if (!btn) return;
-    btn.classList.add('done');
-    if (label) label.textContent = msg('copied');
-    setTimeout(() => { btn.classList.remove('done'); restoreLabel(); }, 1200);
-  }).catch(() => {
-    if (label) label.textContent = msg('copyFailed');
-    setTimeout(() => { restoreLabel(); }, 1200);
-  });
+  if (!btn) return invoke('copy', { text }).catch(() => {});
+  clearCopyFeedback();
+  const attempt = { label: btn.querySelector('span') };
+  copyFeedback = attempt;
+  let key = 'copied';
+  try { await invoke('copy', { text }); }
+  catch { key = 'copyFailed'; }
+  // A later copy or a new result supersedes both the reply and its timer.
+  if (copyFeedback !== attempt) return;
+  setCopyLabel(key);
+  setTimeout(() => { if (copyFeedback === attempt) clearCopyFeedback(); }, 1200);
 }
 
 function setEditing(on) {

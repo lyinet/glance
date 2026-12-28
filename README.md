@@ -355,7 +355,7 @@ Rust 回放 13 组样本，覆盖短包、Unicode 转义、逐字节、4 KiB 字
 
 运行 `node --single-threaded --test --test-isolation=none --test-concurrency=1 tests/i18n.test.js tests/settings.test.js` 审计主窗口、字幕镜和框选页的三语文案、占位符、无障碍标签及切换语言后的状态提示。首次启动默认英文，已保存的选择优先。
 
-用 `./scripts/bench-i18n.sh --compare` 离线对照本地版本 `3217ed43aa9a` 的普通文案查找、带参数文案替换和三页切换。省略参数可对照早期版本 `5da9674e106f`。需要 Bash、Git 和 Node.js。模拟 DOM 不含原生绘制。
+运行 `./scripts/bench-i18n.sh --audit4`，离线对照本地版本 `f45f1fc63e5a`，分别测量普通查找、带参数替换、三页切换语言和重复应用同一语言。`--compare` 对照 `3217ed43aa9a`，无参数对照 `5da9674e106f`。需要 Bash、Git 和 Node.js。两版在同一 JavaScript 环境中独立运行。模拟 DOM 不含原生绘制。
 
 使用 `./scripts/bench-navigation.sh`（Bash、Git、Node.js）离线对照 `7386dd3f478f`，测量 40 和 400 条模拟历史记录中上下键的单次耗时分位数与整表查询次数。需保留该提交。计时仅覆盖按键处理和模拟 DOM，不含布局、绘制及读屏。
 运行 `./scripts/bench-navigation.sh --compare` 与本地提交 `289f712a6752` 对照，分别测量 Enter 进入多选和 Esc 退出的 p50、p95 及替换的行按钮数。每次计时后核对焦点、选中状态和可用操作。

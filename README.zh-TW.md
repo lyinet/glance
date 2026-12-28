@@ -164,7 +164,7 @@ Rust 重播 13 組樣本，涵蓋短封包、Unicode 跳脫、逐位元組、4 K
 
 執行 `node --single-threaded --test --test-isolation=none --test-concurrency=1 tests/i18n.test.js tests/settings.test.js` 檢查主視窗、字幕鏡與框選頁的三語文案、預留位置、無障礙標籤及切換語言後的狀態提示。首次啟動預設為英文，已儲存的選擇優先。
 
-使用 `./scripts/bench-i18n.sh --compare` 離線比較本機版本 `3217ed43aa9a` 的一般文案查詢、參數替換與三頁切換。省略參數可與早期版本 `5da9674e106f` 比較。需要 Bash、Git 和 Node.js。模擬 DOM 不含原生繪製。
+執行 `./scripts/bench-i18n.sh --audit4`，離線比較本機版本 `f45f1fc63e5a`，分別測量一般查詢、參數替換、三頁切換語言和重複套用同一語言。`--compare` 比較 `3217ed43aa9a`，無參數時比較 `5da9674e106f`。需要 Bash、Git 和 Node.js。兩個版本在同一個 JavaScript 環境中獨立執行。模擬 DOM 不含原生繪製。
 
 執行 `./scripts/bench-navigation.sh`（Bash、Git、Node.js）離線比對 `7386dd3f478f`，測量 40 和 400 筆模擬歷史紀錄中上下鍵的單次耗時百分位數與整表查詢次數。需保留該提交。計時僅涵蓋按鍵處理與模擬 DOM，不含排版、繪製及螢幕閱讀器。
 執行 `./scripts/bench-navigation.sh --compare` 與本機提交 `289f712a6752` 比對，分別測量 Enter 進入多選和 Esc 退出的 p50、p95 及替換的記錄按鈕數。每次計時後檢查焦點、選取狀態和可用操作。
