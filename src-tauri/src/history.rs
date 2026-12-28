@@ -1,6 +1,7 @@
 //! 最近的翻译记录（本机保存，默认最多 200 条，可在 50..=1000 间调）
+use crate::cache::TagIndex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 /// 历史上限可调范围（与 config.rs 口径一致；默认 200 在 config.rs 里）
@@ -27,8 +28,8 @@ pub struct Record {
 
 pub struct History {
     items: VecDeque<Record>,
-    // Logical offset of the newest row per tag. Never persisted or sent over IPC.
-    by_tag: HashMap<u64, usize>,
+    // Logical VecDeque offsets only. Never persisted or sent over IPC.
+    by_tag: TagIndex,
     path: PathBuf,
     limit: usize,
     /// 下一个待发的 id（只增不减，重启后也不与存量冲突）
@@ -159,7 +160,7 @@ impl History {
             limit: limit.clamp(LIMIT_MIN, LIMIT_MAX),
             next_id,
             revision: 0,
-            by_tag: HashMap::new(),
+            by_tag: TagIndex::default(),
         };
         // 补发过 id 或完成 v0→v1 迁移就顺手落盘；未来版本文件绝不主动回写
         if upgraded && disk_version.is_none_or(|v| v <= crate::storage::CURRENT_SCHEMA_VERSION) {
@@ -187,10 +188,16 @@ impl History {
     }
 
     fn index_translations(&mut self) {
-        self.by_tag.clear();
-        for (pos, row) in self.items.iter().enumerate() {
+        if !self.items.iter().any(|row| row.cache_tag.is_some()) {
+            self.by_tag.reset(0);
+            return;
+        }
+        self.by_tag.reset(self.items.len());
+        // Prepend older rows first so a blank or unrelated newer row can
+        // never hide the newest eligible translation in the same bucket.
+        for (pos, row) in self.items.iter().enumerate().rev() {
             if let Some(tag) = row.cache_tag {
-                self.by_tag.entry(tag).or_insert(pos);
+                self.by_tag.insert(tag, pos);
             }
         }
     }
@@ -248,18 +255,14 @@ impl History {
 
     /// Search the already loaded records, without sorting, writing or re-pinning.
     pub fn cached(&self, source: &str, mode: &str, tag: u64) -> Option<String> {
-        // Start at the first possible match. A pinned duplicate, a blank result
-        // or a tag collision must not mask an older eligible translation.
-        let start = *self.by_tag.get(&tag)?;
-        self.items
-            .range(start..)
-            .find(|r| {
-                r.cache_tag == Some(tag)
-                    && r.source == source
-                    && r.mode == mode
-                    && !r.result.trim().is_empty()
-            })
-            .map(|r| r.result.clone())
+        self.by_tag.candidates(tag).find_map(|pos| {
+            let row = &self.items[pos];
+            (row.cache_tag == Some(tag)
+                && row.source == source
+                && row.mode == mode
+                && !row.result.trim().is_empty())
+            .then(|| row.result.clone())
+        })
     }
 
     // Stable pinned-first order without sorting or copying cache metadata.
@@ -481,7 +484,7 @@ mod tests {
             limit: 200,
             next_id: 1,
             revision: 0,
-            by_tag: HashMap::new(),
+            by_tag: TagIndex::default(),
         }
     }
 
@@ -713,7 +716,7 @@ mod tests {
         assert_eq!(h.cached("a", "dict", 7).as_deref(), Some("old"));
         let same_size = h.items.iter().cloned().collect();
         h.import_records(same_size, false);
-        assert!(h.by_tag.is_empty());
+        assert_eq!(h.by_tag.candidates(7).next(), None);
         assert_eq!(h.cached("a", "dict", 7), None);
         let _ = std::fs::remove_file(h.path);
     }
@@ -728,7 +731,6 @@ mod tests {
         }
         h.set_limit(LIMIT_MIN);
         assert_eq!(h.cached("0", "translate", 0), None);
-        assert_eq!(h.by_tag.len(), LIMIT_MIN);
         for n in 1..=LIMIT_MIN {
             assert_eq!(
                 h.cached(&n.to_string(), "translate", n as u64),

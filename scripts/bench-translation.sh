@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Offline synthetic benchmarks for translation lookup and streaming. No app data or network.
+# Offline synthetic benchmarks for translation lookup, history writes and streaming.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} == --offline && $# -eq 1 ]]; then
@@ -52,8 +52,49 @@ TOML
   git show "$base:ui/main.js" | node --single-threaded scripts/bench-stream.js
   exit
 fi
+if [[ ${1:-} == --write && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
+  export GIT_NO_LAZY_FETCH=1
+  base=$(git rev-parse --verify --end-of-options "${2:-9930b74d8774}^{commit}")
+  mkdir -p src-tauri/target
+  tmp=$(mktemp -d "$PWD/src-tauri/target/translation-write.XXXXXXXX")
+  trap 'rm -rf -- "${tmp:?}"' EXIT
+  export TMPDIR="$tmp"
+  cp src-tauri/src/{cache,storage,translation_request}.rs "$tmp/"
+  sed -n '/^mod config {/,/^}/p' scripts/bench-translation.rs > "$tmp/config_stub.rs"
+  # Only widen visibility for the harness. Both sides use the same atomic writer.
+  stage_history() {
+    sed -e 's/^    fn load_at(/    pub(crate) fn load_at(/' \
+        -e 's/^    fn index_translations(/    pub(crate) fn index_translations(/'
+  }
+  git show "$base:src-tauri/src/history.rs" | stage_history > "$tmp/baseline.rs"
+  stage_history < src-tauri/src/history.rs > "$tmp/history.rs"
+  cp scripts/bench-translation-write.rs "$tmp/main.rs"
+  cat > "$tmp/Cargo.toml" <<'TOML'
+[workspace]
+[package]
+name = "glance-translation-write"
+version = "0.0.0"
+edition = "2021"
+publish = false
+[[bin]]
+name = "bench-translation-write"
+path = "main.rs"
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+[profile.release]
+opt-level = "s"
+codegen-units = 1
+panic = "abort"
+TOML
+  args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-translation-write --manifest-path "$tmp/Cargo.toml")
+  cargo test "${args[@]}" -- --test-threads=1
+  cargo run "${args[@]}" -- "$tmp" "${base:0:12}"
+  exit
+fi
 if [[ $# -gt 1 || ($# -eq 1 && ( -z "$1" || "$1" == -* )) ]]; then
-  echo "Usage / 用法 / 用法  $0 [REV | --stream [REV] | --offline]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --write [REV] | --stream [REV] | --offline]" >&2
   exit 2
 fi
 flags=(--edition=2021 -D warnings)
@@ -83,6 +124,17 @@ stage_lookup() {
   source_file "$rev" cache > "$dir/cache.rs"
   source_file "$rev" translation_request > "$dir/translation_request.rs"
   {
+    # Only the record queue and the revision's index are used in this harness.
+    echo '#[derive(Default)] struct History { items: VecDeque<Record>,'
+    source_file "$rev" history | sed -n '
+      /^pub struct History {/,/^}/ {
+        /^    by_tag:/ {
+          s/HashMap</std::collections::HashMap</
+          s/TagIndex/cache::TagIndex/
+          p
+        }
+      }'
+    echo '}'
     echo 'impl AppState {'
     source_file "$rev" main | sed -n '
       /^    fn cached_translation(/,/^    }/p

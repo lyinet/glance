@@ -9,7 +9,7 @@ fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/history-batch.XXXXXXXX")
 trap 'rm -rf -- "${tmp:?}"' EXIT
-cp src-tauri/src/storage.rs "$tmp/"
+cp src-tauri/src/{cache,storage}.rs "$tmp/"
 cp scripts/bench-history-batch.rs "$tmp/main.rs"
 # Isolated crate, synthetic directory only. One test requires the full translation stack.
 sed -e 's/^    fn load_at(/    pub(crate) fn load_at(/' \

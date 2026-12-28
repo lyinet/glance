@@ -1,51 +1,70 @@
 //! 翻译结果缓存。同一条译文被反复读取时，直接检查最近使用的槽位。
 
-use std::collections::{hash_map::Entry, HashMap};
-
 pub struct Cache {
     cap: usize,
-    index: HashMap<u64, Bucket>,
+    index: TagIndex,
     // 槽位只追加或原地复用，扩容不会改变下标。非空时按使用顺序连成双向环。
     slots: Vec<Slot>,
     newest: usize,
 }
 
-// A tag normally identifies one source. Allocate an extra list only if
-// different sources share a tag, and always check the exact source on lookup.
-enum Bucket {
-    One(usize),
-    Many(Vec<usize>),
+/// Request tags are already hashes. A bucket points to the last inserted
+/// position, with one link per slot or history row. Callers still compare the
+/// full tag and source since different requests can land in the same bucket.
+#[derive(Default)]
+pub(crate) struct TagIndex {
+    heads: Vec<usize>,
+    links: Vec<usize>,
 }
 
-impl Bucket {
-    fn indices(&self) -> &[usize] {
-        match self {
-            Self::One(i) => std::slice::from_ref(i),
-            Self::Many(indices) => indices,
+impl TagIndex {
+    const END: usize = usize::MAX;
+
+    pub(crate) fn reset(&mut self, len: usize) {
+        self.heads.clear();
+        if len != 0 {
+            self.heads.resize(len.next_power_of_two(), Self::END);
+        }
+        // Old links are unreachable until insert overwrites them.
+        self.links.resize(len, Self::END);
+    }
+
+    fn bucket(&self, tag: u64) -> usize {
+        tag as usize & (self.heads.len() - 1)
+    }
+
+    pub(crate) fn insert(&mut self, tag: u64, i: usize) {
+        let bucket = self.bucket(tag);
+        self.links[i] = std::mem::replace(&mut self.heads[bucket], i);
+    }
+
+    fn remove(&mut self, tag: u64, i: usize) {
+        let bucket = self.bucket(tag);
+        let next = self.links[i];
+        let mut previous = Self::END;
+        let mut current = self.heads[bucket];
+        while current != i {
+            previous = current;
+            current = self.links[current];
+        }
+        if previous == Self::END {
+            self.heads[bucket] = next;
+        } else {
+            self.links[previous] = next;
         }
     }
 
-    fn add(&mut self, i: usize) {
-        match self {
-            Self::One(first) => *self = Self::Many(vec![*first, i]),
-            Self::Many(indices) => indices.push(i),
-        }
-    }
-
-    fn evict(index: &mut HashMap<u64, Self>, tag: u64, i: usize) {
-        if let Entry::Occupied(mut entry) = index.entry(tag) {
-            match entry.get_mut() {
-                Self::One(_) => {
-                    entry.remove();
-                }
-                Self::Many(indices) => {
-                    indices.retain(|&slot| slot != i);
-                    if let &[remaining] = indices.as_slice() {
-                        entry.insert(Self::One(remaining));
-                    }
-                }
-            }
-        }
+    pub(crate) fn candidates(&self, tag: u64) -> impl Iterator<Item = usize> + '_ {
+        let mut pos = if self.heads.is_empty() {
+            Self::END
+        } else {
+            self.heads[self.bucket(tag)]
+        };
+        std::iter::from_fn(move || {
+            let current = pos;
+            pos = *self.links.get(current)?;
+            Some(current)
+        })
     }
 }
 
@@ -61,19 +80,17 @@ impl Cache {
     pub fn new(cap: usize) -> Self {
         Self {
             cap,
-            index: HashMap::new(),
+            index: TagIndex::default(),
             slots: Vec::new(),
             newest: 0,
         }
     }
 
     fn find(&self, tag: u64, source: &str) -> Option<usize> {
-        self.index
-            .get(&tag)?
-            .indices()
-            .iter()
-            .copied()
-            .find(|&i| self.slots[i].source == source)
+        self.index.candidates(tag).find(|&i| {
+            let slot = &self.slots[i];
+            slot.tag == tag && slot.source == source
+        })
     }
 
     pub fn get(&mut self, tag: u64, source: &str) -> Option<String> {
@@ -100,12 +117,15 @@ impl Cache {
             // 最新项的下一项就是最旧项，覆盖它再移动游标，环的顺序无需调整。
             let oldest = self.slots[self.newest].next;
             let slot = &mut self.slots[oldest];
-            Bucket::evict(&mut self.index, slot.tag, oldest);
+            self.index.remove(slot.tag, oldest);
             slot.tag = tag;
             slot.source = source;
             slot.value = value;
             self.newest = oldest;
         } else {
+            if i == 0 {
+                self.index.reset(self.cap);
+            }
             // 首个槽位自成一环，后续新项插在最新项与最旧项之间。
             let next = self.slots.get(self.newest).map_or(0, |s| s.next);
             self.slots.push(Slot {
@@ -119,10 +139,7 @@ impl Cache {
             self.slots[next].prev = i;
             self.newest = i;
         }
-        self.index
-            .entry(tag)
-            .and_modify(|bucket| bucket.add(self.newest))
-            .or_insert(Bucket::One(self.newest));
+        self.index.insert(tag, self.newest);
     }
 
     pub fn len(&self) -> usize {
@@ -255,10 +272,28 @@ mod tests {
     }
 
     #[test]
+    fn different_tags_in_one_bucket_keep_independent_lru_positions() {
+        let mut c = Cache::new(3);
+        for tag in [0, 4, 8] {
+            c.put(tag, "same".into(), tag.to_string());
+        }
+        assert_eq!(c.get(12, "same"), None);
+        assert_eq!(c.get(0, "same").as_deref(), Some("0"));
+        c.put(12, "same".into(), "12".into()); // unlink the middle of the chain
+        assert_eq!(c.get(4, "same"), None);
+        c.put(8, "same".into(), "updated".into());
+        assert_eq!(c.get(0, "same").as_deref(), Some("0"));
+        c.put(1, "other".into(), "1".into()); // unlink the head into another bucket
+        assert_eq!(c.get(12, "same"), None);
+        assert_eq!(c.get(8, "same").as_deref(), Some("updated"));
+        assert_eq!(c.get(0, "same").as_deref(), Some("0"));
+    }
+
+    #[test]
     fn mixed_access_matches_a_simple_lru() {
         // Force frequent collisions and eviction from multi-slot buckets.
         let tag = |key: &str| key.bytes().map(u64::from).sum::<u64>() % 13;
-        for cap in [0, 1, 2, 32, 512] {
+        for cap in [0, 1, 2, 7, 32, 512] {
             let mut cache = Cache::new(cap);
             // 用独立的顺序表作为参照，最旧的项排在最前。
             let mut model: Vec<(String, String)> = Vec::new();
@@ -295,20 +330,21 @@ mod tests {
                 assert_eq!(cache.len(), model.len(), "cap={cap} step={step}");
                 if step % 97 == 0 || step == 19_999 {
                     // 检查整个环的正反链接、键值以及索引，包括尚未再次读取的项。
-                    assert_eq!(
-                        cache
-                            .index
-                            .values()
-                            .map(|b| b.indices().len())
-                            .sum::<usize>(),
-                        model.len()
-                    );
+                    let mut seen = vec![false; cache.len()];
+                    for bucket in 0..cache.index.heads.len() {
+                        for i in cache.index.candidates(bucket as u64) {
+                            assert!(!seen[i]);
+                            seen[i] = true;
+                            assert_eq!(cache.index.bucket(cache.slots[i].tag), bucket);
+                        }
+                    }
+                    assert!(seen.into_iter().all(|v| v));
                     let mut i = cache.newest;
                     for (key, value) in model.iter().rev() {
                         let slot = &cache.slots[i];
                         assert_eq!((&slot.source, &slot.value), (key, value));
                         assert_eq!(slot.tag, tag(key));
-                        assert!(cache.index[&slot.tag].indices().contains(&i));
+                        assert_eq!(cache.find(slot.tag, key), Some(i));
                         assert_eq!(cache.slots[slot.prev].next, i);
                         i = slot.prev;
                     }

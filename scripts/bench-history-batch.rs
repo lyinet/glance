@@ -1,6 +1,7 @@
 //! Real history writes on synthetic rows only. Startup and verification are untimed.
 #![allow(dead_code)]
 mod baseline;
+mod cache;
 mod history;
 mod storage;
 mod logging {

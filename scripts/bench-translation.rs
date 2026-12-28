@@ -5,7 +5,7 @@ mod cache;
 mod translation_request;
 use cache::Cache;
 use config::Config;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::hint::black_box;
 use std::time::Instant;
 use translation_request::Mode;
@@ -29,11 +29,6 @@ struct Record {
     mode: String,
     result: String,
     cache_tag: Option<u64>,
-}
-
-struct History {
-    items: VecDeque<Record>,
-    by_tag: HashMap<u64, usize>,
 }
 
 struct Store<T>(std::sync::Mutex<T>);
@@ -76,7 +71,7 @@ fn fixture() -> (Config, AppState, Vec<String>) {
         .collect();
     let mut history = History {
         items,
-        by_tag: HashMap::new(),
+        ..History::default()
     };
     history.index_translations();
     let state = AppState {
@@ -173,12 +168,6 @@ mod baseline {
     use cache::Cache;
     use translation_request::Mode;
 
-    struct History {
-        items: VecDeque<Record>,
-        #[cfg(tagged_baseline)]
-        by_tag: std::collections::HashMap<u64, usize>,
-    }
-
     pub(super) struct AppState {
         cache: Store<Cache>,
         history: Store<History>,
@@ -195,7 +184,7 @@ mod baseline {
             let history = {
                 let mut h = History {
                     items,
-                    by_tag: Default::default(),
+                    ..History::default()
                 };
                 h.index_translations();
                 h
