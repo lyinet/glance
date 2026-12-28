@@ -66,13 +66,14 @@ function auditPage(html, page, used = new Set()) {
       }
       // These attributes expose copy but apply() cannot translate them. Leave
       // form data and identifier references such as aria-labelledby alone.
-      const unsupported = ['aria-description', 'aria-valuetext', 'aria-roledescription', 'aria-placeholder'];
-      if (tag === 'input' && /^(button|submit|reset)$/i.test(a.type)) unsupported.push('value');
-      if (tag === 'option' || tag === 'optgroup') unsupported.push('label');
+      const unsupported = ['aria-description', 'aria-valuetext', 'aria-roledescription', 'aria-placeholder',
+        'aria-braillelabel', 'aria-brailleroledescription'];
+      if (tag === 'input' && /^(button|submit|reset)$/i.test(decode(a.type || ''))) unsupported.push('value');
+      if (['option', 'optgroup', 'track'].includes(tag)) unsupported.push('label');
       for (const attr of unsupported) {
         if (attr in a) assert.doesNotMatch(decode(a[attr]), /\p{L}/u, where + ' untranslated ' + attr);
       }
-      if (token.endsWith('/>') || /^(meta|link|input|img|br|hr|source|wbr)$/.test(tag)) {
+      if (token.endsWith('/>') || /^(area|base|br|col|embed|hr|img|input|link|meta|source|track|wbr)$/.test(tag)) {
         assert.equal(a['data-i18n'], undefined, where);
       } else {
         stack.push({ tag, a, where, key: a['data-i18n'], text: '' });
@@ -131,6 +132,25 @@ test('reusing templates never reuses values, interpolates inherited fields or ex
   assert.equal(i18n.msg('switched', dynamic), messages.switched[0].replace('{name}', '4'));
 });
 
+test('warm catalog lookups keep each language, missing fields and literal templates independent', (t) => {
+  t.after(() => i18n.apply('en'));
+  const args = Object.create({ count: 99 });
+  for (const i of [2, 0, 1, 2, 1, 0]) {
+    i18n.apply(i === 0 ? 'unknown' : i18n.locales[i]);
+    args.total = '未替换 $& {count} ' + i;
+    const partial = messages.histCount[i].replace('{total}', () => args.total);
+    assert.equal(i18n.msg('histCount', args), partial);
+    args.count = 0;
+    assert.equal(i18n.msg('histCount', args), messages.histCount[i]
+      .replace('{count}', '0').replace('{total}', () => args.total));
+    delete args.count;
+    assert.equal(i18n.msg('histCount', args), partial);
+    assert.equal(i18n.msg('histCount'), messages.histCount[i]);
+    assert.equal(i18n.msg('{total}: {count}', args), args.total + ': {count}');
+    assert.equal(i18n.msg('show', args), messages.show[i]);
+  }
+});
+
 test('cached page bindings re-read changed text and attribute keys on each document', (t) => {
   t.after(() => i18n.apply('en'));
   function page() {
@@ -180,6 +200,22 @@ test('cached page bindings re-read changed text and attribute keys on each docum
   assert.equal(first.node.title, messages.cancel[0]);
 });
 
+// Check direct literal calls independently of whether another call uses the same key.
+function auditCalls(source, used = new Set()) {
+  for (const [, , key, end] of source.matchAll(/\bmsg\s*\(\s*(['"`])([^'"`\r\n]*)\1\s*([,)])/g)) {
+    assert.ok(Object.hasOwn(messages, key), 'unknown message ' + key);
+    if (end === ')') assert.deepEqual(params(messages[key][0]), [], key + ' missing arguments');
+    used.add(key);
+  }
+}
+
+test('direct message calls require known keys and arguments for parameterized labels', () => {
+  for (const call of ["msg('invalid-key')", 'msg ("histCount")', 'msg(`switched`)', "msg('toString')"]) {
+    assert.throws(() => auditCalls(call), assert.AssertionError);
+  }
+  auditCalls("msg('show'); msg('histCount', { count, total }); msg(selectedKey);");
+});
+
 test('all three pages mark visible copy and use English fallbacks and valid message keys', () => {
   const files = new Set();
   const used = new Set();
@@ -195,7 +231,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   // Indirect choices include status callbacks, native error identifiers and
   // conditional msg() calls. Give each a name so deleting its row also fails.
   const indirect = [
-    'permissionStillDenied', 'checkFailed', 'permOpened',
+    'permissionStillDenied', 'checkFailed', 'permOpened', 'resume', 'resumeLens',
     'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable', 'duplicateShortcut', 'shortcutFailed',
     'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed', 'settingsExportFailed',
     'settingsFontSize', 'settingsSource', 'settingsOn', 'settingsOff', 'hide',
@@ -208,7 +244,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'visionFailed', 'providerError', 'captureFailed', 'clipboardFailed',
   ];
   const scripts = [...files].map(read).join('\n');
-  for (const [, , key] of scripts.matchAll(/\bmsg\(\s*(['"`])(\w+)\1/g)) used.add(key);
+  auditCalls(scripts, used);
   for (const key of indirect) {
     assert.ok(!used.has(key), key + ' already has a direct reference');
     assert.match(scripts, new RegExp('\\b' + key + '\\b'), key);
@@ -235,10 +271,14 @@ test('the page audit rejects missing copy, invalid bindings and stale English', 
     '<div aria-placeholder="Search"></div>', '<input type="SUBMIT" value="Save">',
     '<input type=reset value="清除">', '<INPUT TYPE=button VALUE="&#83;how">',
     '<optgroup label="Actions"></optgroup>', '<option label="Show"></option>',
+    '<button aria-braillelabel="Copy"></button>', '<div aria-brailleroledescription="Slide"></div>',
+    '<track label="English"/>', '<area alt="Close"/>',
+    '<input type="&#98;utton" value="Click">',
   ]) assert.throws(() => auditPage(html, 'fixture'), assert.AssertionError);
   auditPage('<span data-i18n="show">&#83;how</span>', 'fixture');
   auditPage('<input title=Show data-i18n-title=show>', 'fixture');
   auditPage('<input type="hidden" value="internal"><option value="en" lang="en">English</option>', 'fixture');
+  auditPage('<area alt="Show" data-i18n-alt="show"><track srclang="en">', 'fixture');
 });
 
 test('native error labels follow the interface and leave external details literal', (t) => {
@@ -594,6 +634,65 @@ test('an active Lens error is translated again without interpolating the service
   for (const [i, code] of i18n.locales.entries()) {
     await lens.emit('ui-language', code);
     assert.equal(lens.id('tr').textContent, '⚠︎ ' + messages.providerError[i].replace('{error}', () => detail));
+  }
+});
+
+test('a new subtitle drops obsolete notices before the first delta but keeps a real translation', async () => {
+  const lens = await start('lens', {});
+  const tr = lens.id('tr');
+  let id = 0;
+  const send = (kind, value) => lens.emit('lens', { kind, id, text: value, message: value });
+  for (const [kind, text, key] of [
+    ['listening', '', 'waiting'], ['hint', '还没看到字幕', 'noSubtitles'],
+    ['error', 'translationUnavailable', 'translationUnavailable'],
+  ]) {
+    send(kind, text);
+    lens.emit('ui-language', 'zh-TW');
+    assert.ok(tr.textContent.includes(messages[key][2]));
+    id++;
+    send('source', 'New source');
+    assert.equal(tr.textContent, '', kind);
+    lens.emit('ui-language', 'en');
+    assert.equal(tr.textContent, '');
+    assert.equal(tr.classList.contains('hint'), false);
+    send('delta', 'Literal {app} $&');
+    send('done');
+    id++;
+    send('source', 'Next source');
+    lens.emit('ui-language', 'zh-CN');
+    assert.equal(tr.textContent, 'Literal {app} $&');
+    assert.ok(tr.classList.contains('stale'));
+    send('delta', 'Next');
+    send('done');
+    assert.equal(tr.textContent, 'Next');
+  }
+});
+
+test('Lens never announces the idle label while paused or listening to an app', async () => {
+  const lens = await start('lens', {});
+  const live = lens.id('live-text'), button = lens.id('b-pause');
+  const app = 'Reader $& {app}';
+  lens.emit('lens', { kind: 'listening', app });
+  const writes = [];
+  const access = Object.getOwnPropertyDescriptor(live, 'textContent');
+  Object.defineProperty(live, 'textContent', {
+    ...access, set(value) { writes.push(value); access.set.call(this, value); },
+  });
+  for (const [step, paused] of [false, true, false].entries()) {
+    if (step) button.onclick();
+    assert.equal(button.getAttribute('data-i18n-title'), paused ? 'resume' : 'pause');
+    assert.equal(button.getAttribute('data-i18n-aria-label'), paused ? 'resumeLens' : 'pauseLens');
+    for (const i of [1, 2, 0]) {
+      writes.length = 0;
+      lens.emit('ui-language', i18n.locales[i]);
+      const label = paused ? messages.paused[i] : messages.listeningApp[i].replace('{app}', () => app);
+      assert.deepEqual(writes, [label]);
+      assert.equal(button.title, messages[paused ? 'resume' : 'pause'][i]);
+      assert.equal(button['aria-label'], messages[paused ? 'resumeLens' : 'pauseLens'][i]);
+      writes.length = 0;
+      lens.emit('ui-language', i18n.locales[i]);
+      assert.deepEqual(writes, []);
+    }
   }
 });
 

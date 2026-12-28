@@ -8,17 +8,19 @@ const tr = $('#tr'), src = $('#src'), live = $('#live'), liveText = $('#live-tex
 let current = 0, paused = false, known = new Set();
 let sourceApp = '', hint = null;
 
+// The HTML fallback is only for startup. Give the live region one writer so
+// a locale change cannot announce the idle state before the actual status.
+liveText.removeAttribute('data-i18n');
 function renderLensLabels() {
-  liveText.textContent = paused ? msg('paused')
+  const status = paused ? msg('paused')
     : sourceApp ? msg('listeningApp', { app: sourceApp }) : msg('listening');
-  const button = $('#b-pause');
-  button.title = paused ? msg('resume') : msg('pause');
-  button.setAttribute('aria-label', paused ? msg('resumeLens') : msg('pauseLens'));
+  if (liveText.textContent !== status) liveText.textContent = status;
   // Do not overwrite translated subtitles when the interface language changes.
   if (hint) {
-    tr.textContent = hint.kind === 'listening' ? msg('waiting')
+    const text = hint.kind === 'listening' ? msg('waiting')
       : hint.kind === 'startFailed' ? msg('lensStartFailed')
       : (hint.kind === 'error' ? '⚠︎ ' : '') + errorText(hint.message);
+    if (tr.textContent !== text) tr.textContent = text;
   }
 }
 followLanguage(renderLensLabels);
@@ -158,6 +160,8 @@ listen('lens', ({ payload: e }) => {
     case 'source':
       if (e.id <= current) return;
       pending = '';
+      // Only a previous translation may stay visible until the next delta.
+      if (hint) tr.textContent = '';
       hint = null;
       current = e.id;
       renderSource(e.text);
@@ -206,10 +210,17 @@ listen('lens', ({ payload: e }) => {
 
 $('#b-close').onclick = () => invoke('lens_stop');
 $('#b-resel').onclick = () => invoke('lens_reselect');
-$('#b-pause').onclick = () => {
+const pauseButton = $('#b-pause');
+pauseButton.onclick = () => {
   paused = !paused;
   invoke('lens_pause', { paused });
-  $('#b-pause').textContent = paused ? '▶' : '❚❚';
+  pauseButton.textContent = paused ? '▶' : '❚❚';
+  const title = paused ? 'resume' : 'pause';
+  const label = paused ? 'resumeLens' : 'pauseLens';
+  pauseButton.setAttribute('data-i18n-title', title);
+  pauseButton.setAttribute('data-i18n-aria-label', label);
+  pauseButton.title = msg(title);
+  pauseButton.setAttribute('aria-label', msg(label));
   live.classList.toggle('paused', paused);
   renderLensLabels();
 };

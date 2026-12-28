@@ -20,12 +20,15 @@ const catalog = Object.entries(messages).map(([key, row]) => ({
 }));
 
 // Alternate numbers with literal user text. A cached first result must fail validation.
-function examples(rows) {
+function examples(rows, partial) {
   const items = [];
   for (let j = 0; j < 8; j++) {
     for (const { key, row, names } of rows) {
-      const args = Object.fromEntries(names.map((name, i) => [name, j % 2 ? name + ' $& {count} ' + j : j + i]));
-      items.push({ key, args, expected: row.map(text => text.replace(/\{(\w+)\}/g, (_, name) => args[name])) });
+      const provided = partial ? names.filter(name => name !== names[j % names.length]) : names;
+      const args = Object.fromEntries(provided.map((name, i) => [name, j % 2 ? name + ' $& {count} ' + j : j + i]));
+      const expected = row.map(text => text.replace(/\{(\w+)\}/g,
+        (match, name) => Object.hasOwn(args, name) ? args[name] : match));
+      items.push({ key, args, expected });
     }
   }
   return items;
@@ -71,11 +74,17 @@ async function main() {
   assert.ok(size > 0);
   assert.equal(size, pages[1].bindings.length);
   console.log(process.argv[2] || 'stdin', '-> workspace |', catalog.length, 'keys |', size, 'bindings | 20 + 101 pairs');
-  for (const formatted of [false, true]) {
-    const rows = catalog.filter(item => Boolean(item.names.length) === formatted);
-    const items = examples(rows);
+  const cases = ['plain', 'formatted'];
+  if (process.argv[3] === '--audit5') cases.push('partial');
+  for (const name of cases) {
+    const formatted = name !== 'plain';
+    const partial = name === 'partial';
+    const rows = catalog.filter(({ names }) =>
+      partial ? new Set(names).size > 1 : Boolean(names.length) === formatted);
+    assert.ok(rows.length > 0);
+    const items = examples(rows, partial);
     const results = new Array(items.length);
-    measure((formatted ? 'formatted' : 'plain') + ' (' + rows.length + ')', results.length, api => {
+    measure(name + ' (' + rows.length + ')', results.length, api => {
       let index = 0;
       for (const item of items) {
         results[index++] = formatted ? api.msg(item.key, item.args) : api.msg(item.key);

@@ -8,13 +8,22 @@
   let column = 0;
   const bindingCache = new WeakMap();
 
-  // Cache only catalog text, never caller-supplied keys, values or rendered strings.
-  const formats = new Map();
-  function interpolate(template, values, known) {
-    let parts = formats.get(template);
+  function lookup(key) {
+    const row = messages[key];
+    return row?.[column] ?? row?.[0] ?? key;
+  }
+
+  // A warm lookup only needs the active language and key. Cache catalog
+  // fragments, never caller-supplied templates, arguments or rendered text.
+  const formats = locales.map(() => new Map());
+  function msg(key, values) {
+    if (!values) return lookup(key);
+    const cache = formats[column];
+    let parts = cache.get(key);
     if (!parts) {
-      parts = template.split(/\{(\w+)\}/g);
-      if (known && parts.length > 1) formats.set(template, parts);
+      parts = lookup(key).split(/\{(\w+)\}/g);
+      if (parts.length === 1) return parts[0];
+      if (typeof key === 'string' && Object.hasOwn(messages, key)) cache.set(key, parts);
     }
     // Even slots are literals. Read each argument once per occurrence in display order.
     let output = parts[0];
@@ -23,13 +32,6 @@
       output += (Object.hasOwn(values, name) ? String(values[name]) : '{' + name + '}') + parts[i + 1];
     }
     return output;
-  }
-
-  function msg(key, values) {
-    const row = messages[key];
-    const template = row?.[column] ?? row?.[0] ?? key;
-    if (!values) return template;
-    return interpolate(template, values, row !== undefined);
   }
 
   function apply(code, doc = root.document) {
