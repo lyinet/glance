@@ -1,5 +1,6 @@
 // Runs before style.css, independently of Tauri and the settings form.
-(function () {
+// Keep the page references for later events. Storage itself may need to be reacquired.
+(function (window, document) {
   'use strict';
   const storageKey = 'glance-theme';
   const normalize = value => value === 'light' || value === 'dark' ? value : 'system';
@@ -69,4 +70,4 @@
       }
     };
   }, { once: true });
-})();
+})(window, document);

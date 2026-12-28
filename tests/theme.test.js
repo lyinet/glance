@@ -56,6 +56,35 @@ test('pre-paint only writes dark and later changes never request a DOMStringMap'
   }
 });
 
+test('theme captures both browser globals once but retries storage on the same window', () => {
+  const script = new vm.Script(read('lib/theme.js'));
+  for (const stored of [null, 'light', 'dark']) {
+    const page = themeStartup({ stored, dark: true });
+    const group = {}, warning = { hidden: true };
+    const nodes = { 'ui-theme': group, 'theme-warning': warning, 'theme-hint': {},
+      ['theme-' + (stored ?? 'system')]: { checked: false } };
+    page.document.getElementById = id => nodes[id];
+    let windows = 0, documents = 0;
+    script.runInNewContext({
+      get window() { windows++; return page.window; },
+      get document() { documents++; return page.document; },
+    });
+    assert.deepEqual([windows, documents], [1, 1]);
+    page.ready();
+    const select = value => group.onchange({ target: { value } });
+    page.window.localStorage.blocked = true;
+    select(stored === 'dark' ? 'light' : 'dark');
+    assert.equal(warning.hidden, false);
+    let saved;
+    page.window.localStorage = { setItem(key, value) { saved = [key, value]; } };
+    select('system');
+    assert.deepEqual(saved, ['glance-theme', 'system']);
+    assert.equal(page.theme(), 'dark');
+    assert.equal(warning.hidden, true);
+    assert.deepEqual([windows, documents], [1, 1]);
+  }
+});
+
 test('system follows live changes; explicit modes ignore them and restart independently', async () => {
   for (const legacy of [false, true]) {
     const app = await openTheme({ legacy, stored: 'unknown' });

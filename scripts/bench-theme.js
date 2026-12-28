@@ -1,24 +1,27 @@
 // Offline. Real theme handlers, synthetic events, in-memory storage and DOM.
 const assert = require('node:assert/strict');
 const { readFileSync, writeFileSync } = require('node:fs');
-const { compileFunction } = require('node:vm');
+const { compileFunction, createContext } = require('node:vm');
 const { openTheme, themeControls, initialTheme, themeStartup } = require('../tests/theme-harness.js');
 
 const [base, output, oldRoot] = process.argv.slice(2);
 const controls = output === '--controls';
-const startup = output === '--startup';
+const windowBench = output === '--window';
+const startup = output === '--startup' || windowBench;
 const warmup = controls || startup ? 80 : 20, samples = 101, batch = 128;
+// Four colors across two versions. Keep at most 128 page contexts for --window.
+const startupBatch = windowBench ? 16 : batch;
 const before = base && readFileSync(0, 'utf8');
 if (base) assert.ok(before.length);
 
-function timer(steps) {
+function timer(steps, size = batch) {
   const times = [];
   return {
     measure(i) {
       const start = process.hrtime.bigint();
-      for (let j = 0; j < batch; j++) steps[j % steps.length]();
+      for (let j = 0; j < size; j++) steps[j % steps.length]();
       const elapsed = Number(process.hrtime.bigint() - start);
-      if (i >= warmup) times.push(elapsed / batch);
+      if (i >= warmup) times.push(elapsed / size);
     },
     percentiles() {
       times.sort((a, b) => a - b);
@@ -43,7 +46,8 @@ async function prepare(scenario, stored, actions, changes, writes, baseline) {
   const snapshotsPerEvent = scenario === 'same_color' ? .5 : Number(scenario === 'follow' && baseline);
   return {
     measure: clock.measure,
-    check(events) {
+    check(batches) {
+      const events = batches * batch;
       assert.equal(app.theme(), 'light');
       assert.equal(app.storage.value, stored);
       assert.deepEqual(app.stats, { changes: changes * events, writes: writes * events, reads: 1, listeners: +listens });
@@ -71,7 +75,7 @@ function compare(runs) {
   const reversed = [...runs].reverse();
   for (let i = 0; i < warmup + samples; i++) {
     for (const run of i % 2 ? reversed : runs) run.measure(i);
-    for (const run of runs) run.check((i + 1) * batch);
+    for (const run of runs) run.check(i + 1);
   }
   for (const run of runs) run.report();
 }
@@ -88,19 +92,25 @@ async function measure(...args) {
 function startupScript(baseline) {
   const html = baseline ? oldRoot : readFileSync('ui/index.html', 'utf8');
   const script = baseline ? before : readFileSync('ui/lib/theme.js', 'utf8');
-  return { html, baseline, boot: compileFunction(script, ['window', 'document']) };
+  if (windowBench) {
+    // Resolve browser globals in the page's own context, without timing VM setup.
+    const step = ({ window, document }) =>
+      compileFunction(script, [], { parsingContext: createContext({ window, document }) });
+    return { html, baseline, step };
+  }
+  const boot = compileFunction(script, ['window', 'document']);
+  return { html, baseline, step: ({ window, document }) => () => boot(window, document) };
 }
 
-function startupRun(stored, dark, { html, baseline, boot }) {
+function startupRun(stored, dark, { html, baseline, step }) {
   const follows = stored === null;
   const color = follows ? (dark ? 'dark' : 'light') : stored;
   const writes = Number(initialTheme(html) !== color);
-  const pages = Array.from({ length: batch }, () => themeStartup({ stored, dark, html }));
-  const clock = timer(pages.map(({ window, document }) => () => boot(window, document)));
+  const pages = Array.from({ length: startupBatch }, () => themeStartup({ stored, dark, html }));
+  const clock = timer(pages.map(step), pages.length);
   return {
     measure: clock.measure,
-    check(events) {
-      const n = events / batch;
+    check(n) {
       for (const page of pages) {
         const stats = page.stats;
         assert.equal(page.theme(), color);
@@ -110,7 +120,7 @@ function startupRun(stored, dark, { html, baseline, boot }) {
         assert.equal(stats.writes, 0);
         assert.equal(stats.queries, n * follows);
         assert.equal(stats.snapshots, n * follows);
-        assert.equal(stats.datasets, baseline ? n : 0);
+        assert.equal(stats.datasets, baseline && !windowBench ? n : 0);
         assert.equal(stats.changes, n * writes);
         page.reset();
       }
@@ -150,7 +160,8 @@ function controlsRun(scenario, baseline) {
   const clock = timer(steps);
   return {
     measure: clock.measure,
-    check(events) {
+    check(batches) {
+      const events = batches * batch;
       assert.equal(typeof group.onchange, 'function');
       assert.equal(app.selected(), stored);
       assert.equal(app.theme(), stored === 'dark' ? 'dark' : 'light');
@@ -240,7 +251,7 @@ async function browser(styles, base) {
 
 async function run() {
   if (startup || controls) {
-    console.log({ warmup, samples, batch });
+    console.log(windowBench ? { warmup, samples, startupBatch, batch } : { warmup, samples, batch });
     if (startup) {
       const versions = [startupScript(true), startupScript(false)];
       console.log('version\tscenario\tp50_ns\tp95_ns\tdataset_accesses/start\troot_writes/start\tmedia_reads/start');
