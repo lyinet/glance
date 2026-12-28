@@ -603,16 +603,80 @@ fn compact_string(encoded: &str) -> Option<SseText<'_>> {
     Some(SseText(std::borrow::Cow::Borrowed(text)))
 }
 
-// Extra fields, multiple choices or an error after the delta must fall
-// through to full frame parsing before the first callback.
+// Only discard complete scalar fields. Restrict names to plain ASCII so an
+// escaped "error" or "choices" cannot bypass the full decoder.
+fn compact_metadata(pair: &str) -> Option<()> {
+    let (key, value) = pair.split_once(':')?;
+    let [b'"', name @ .., b'"'] = key.as_bytes() else {
+        return None;
+    };
+    if matches!(name, b"error" | b"choices")
+        || !name.iter().all(|b| b.is_ascii_lowercase() || *b == b'_')
+    {
+        return None;
+    }
+    match value.as_bytes() {
+        b"null" | b"0" => {}
+        // Up to 19 decimal digits always fit u64. Reject leading zeroes.
+        [b'1'..=b'9', digits @ ..]
+            if digits.len() < 19 && digits.iter().all(u8::is_ascii_digit) => {}
+        [b'"', ..] => {
+            compact_string(value)?;
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+// Peel scalar metadata from either side of one unfinished choice. A comma
+// inside a string cannot end a valid pair. Fall back on any mismatch.
+fn compact_fields(frame: &str) -> Option<&str> {
+    let mut fields = frame.strip_prefix('{')?.strip_suffix('}')?;
+    let mut rest = loop {
+        if let Some(rest) = fields.strip_prefix(r#""choices":[{"#) {
+            break rest;
+        }
+        let (pair, next) = fields.split_once(',')?;
+        compact_metadata(pair)?;
+        fields = next;
+    };
+    let choice = loop {
+        if let Some(choice) = rest.strip_suffix("}]") {
+            break choice;
+        }
+        let comma = memchr::memrchr(b',', rest.as_bytes())?;
+        compact_metadata(&rest[comma + 1..])?;
+        rest = &rest[..comma];
+    };
+    let choice = choice.strip_prefix(r#""index":0,"#).unwrap_or(choice);
+    let choice = choice
+        .strip_suffix(r#","finish_reason":null"#)
+        .unwrap_or(choice);
+    let choice = choice.strip_suffix(r#","logprobs":null"#).unwrap_or(choice);
+    choice.strip_prefix(r#""delta":{"#)?.strip_suffix('}')
+}
+
+#[inline]
 fn compact_delta(data: &str) -> Option<CompactDelta<'_>> {
     let field = data
-        .strip_prefix(r#"{"choices":[{"delta":{"#)?
-        .strip_suffix("}}]}")?;
+        .strip_prefix(r#"{"choices":[{"delta":{"#)
+        .and_then(|s| s.strip_suffix("}}]}"))
+        .or_else(|| match data.as_bytes() {
+            [b'{', b'"', ..] => compact_fields(data),
+            _ => None,
+        })?;
     if let Some(encoded) = field.strip_prefix(r#""content":"#) {
         return compact_string(encoded).map(CompactDelta::Content);
     }
-    compact_string(field.strip_prefix(r#""role":"#)?)?;
+    let role = field.strip_prefix(r#""role":"#)?;
+    if let Some(tail) = role.strip_prefix(r#""assistant""#) {
+        if tail.is_empty() {
+            return Some(CompactDelta::Role);
+        }
+        let content = tail.strip_prefix(r#","content":"#)?;
+        return compact_string(content).map(CompactDelta::Content);
+    }
+    compact_string(role)?;
     Some(CompactDelta::Role)
 }
 
@@ -969,6 +1033,107 @@ mod tests {
             .finish(&mut |_| panic!("unexpected delta"))
             .unwrap_err();
         assert!(err.to_string().contains("busy"));
+    }
+
+    #[test]
+    fn compact_metadata_borrows_combined_text_and_waits_for_the_whole_line() {
+        let frame = concat!(
+            r#"{"model":"m\u0031","created":9999999999999999999,"id":"a","#,
+            r#""choices":[{"index":0,"delta":{"role":"assistant","content":"译🌿"},"#,
+            r#""logprobs":null,"finish_reason":null}],"system_fingerprint":"demo","usage":null}"#,
+        );
+        assert!(matches!(
+            compact_delta(frame),
+            Some(CompactDelta::Content(SseText(std::borrow::Cow::Borrowed(
+                "译🌿"
+            ))))
+        ));
+        let line = format!("data: {frame}\r");
+        for split in 0..=line.len() {
+            let mut parser = SseParser::new();
+            let (a, b) = line.as_bytes().split_at(split);
+            for part in [a, b] {
+                parser.feed(part, &mut |_| panic!("early text")).unwrap();
+            }
+            let mut seen = String::new();
+            let flow = parser
+                .feed(b"\n\ndata: [DONE]\n", &mut |text| {
+                    seen.push_str(text);
+                    false
+                })
+                .unwrap();
+            assert_eq!(flow, Flow::Stop);
+            assert_eq!(seen, "译🌿");
+            assert_eq!(parser.end(), StreamEnd::Unconfirmed);
+        }
+    }
+
+    #[test]
+    fn compact_metadata_rejects_invalid_fields_on_either_side() {
+        let choice = r#""choices":[{"delta":{"role":"assistant","content":"bad"}}]"#;
+        for pair in [
+            r#""created":01"#,
+            r#""created":1e9999"#,
+            r#""created":0x1"#,
+            r#""id":"\ud800""#,
+            r#""id":"bad\q""#,
+            r#""model":"a" "b""#,
+            r#""usage":null,"#,
+            r#""na\qme":null"#,
+            "\"model\":\"bad\ttext\"",
+        ] {
+            for frame in [
+                format!("{{{pair},{choice}}}"),
+                format!("{{{choice},{pair}}}"),
+            ] {
+                assert!(compact_delta(&frame).is_none());
+                assert_damaged_frame(frame.as_bytes());
+            }
+        }
+    }
+
+    #[test]
+    fn compact_metadata_never_swallows_errors_or_duplicate_choices() {
+        let choice = r#""choices":[{"index":0,"delta":{"content":"old"},"finish_reason":null}]"#;
+        for key in ["error", r#"\u0065rror"#] {
+            let error = format!(r#""{key}":"busy""#);
+            for frame in [
+                format!("{{{error},{choice}}}"),
+                format!("{{{choice},{error}}}"),
+            ] {
+                assert!(compact_delta(&frame).is_none());
+                let line = format!("data: {frame}\n");
+                let err = SseParser::new()
+                    .feed(line.as_bytes(), &mut |_| panic!("premature text"))
+                    .unwrap_err();
+                assert!(err.to_string().contains("busy"));
+            }
+        }
+        for key in ["choices", r#"\u0063hoices"#] {
+            let frame = format!(r#"{{{choice},"{key}":[{{"delta":{{"content":"new"}}}}]}}"#);
+            assert!(compact_delta(&frame).is_none());
+            assert_eq!(run(&[format!("data: {frame}").as_bytes()]).unwrap(), "new");
+        }
+    }
+
+    #[test]
+    fn compact_metadata_preserves_decoding_and_terminal_fallbacks() {
+        let stream = concat!(
+            r#"data: {"created":0,"choices":[{"index":0,"delta":{"role":"assistant"}}]}"#,
+            "\n",
+            r#"data: {"id":"a,b","choices":[{"delta":{"content":" "}}]}"#,
+            "\n",
+            r#"data: {"choices":[{"delta":{"role":"assistant","content":"\u8bd1"}}],"n":1}"#,
+            "\n",
+            r#"data: {"choices":[{"delta":{"content":"文"},"finish_reason":"stop"}],"x":"a,b"}"#,
+        );
+        for size in [1, 16, 32, stream.len()] {
+            let chunks = stream.as_bytes().chunks(size).collect::<Vec<_>>();
+            assert_eq!(
+                parse(&chunks).unwrap(),
+                (" 译文".into(), StreamEnd::Complete)
+            );
+        }
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// ./scripts/bench-translation.sh --stream [REV]
+// ./scripts/bench-translation.sh --stream [REV | --self]
 // Replay in-memory bytes through both versions of translate.rs, without Tauri or HTTP.
 use std::time::{Duration, Instant};
 
@@ -111,6 +111,16 @@ fn main() {
     let metadata = with_metadata(r#"{"content":"译"}"#);
     let with_role = with_metadata(r#"{"role":"assistant","content":"译"}"#);
     let combined = r#"{"choices":[{"delta":{"role":"assistant","content":"译"}}]}"#;
+    let reordered = concat!(
+        r#"{"model":"demo","choices":[{"index":0,"delta":{"role":"assistant","#,
+        r#""content":"\u8bd1"},"finish_reason":null}],"created":1700000000,"#,
+        r#""system_fingerprint":"demo","usage":null}"#,
+    );
+    // Valid, less common metadata must still reach the full decoder.
+    let nested = concat!(
+        r#"{"id":"sample,part","choices":[{"delta":{"content":"译"}}],"#,
+        r#""usage":{"count":1},"extra":[true,null]}"#,
+    );
     let spaced = r#"{ "choices": [ { "delta": { "content": "译" } } ] }"#;
     let padded = serde_json::json!({
         "choices": [{"delta": {"content": "译"}}], "meta": "x".repeat(4096)
@@ -140,6 +150,8 @@ fn main() {
         fixture("split meta", 32, "", &with_role, 1),
         fixture("role + text", 512, "", combined, 1),
         fixture("spaced JSON", 512, "", spaced, 1),
+        fixture("reordered meta", 512, "", reordered, 1),
+        fixture("nested meta", 512, "", nested, 1),
     ] {
         let mut old = Vec::with_capacity(SAMPLES);
         let mut new = Vec::with_capacity(SAMPLES);

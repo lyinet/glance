@@ -16,9 +16,19 @@ if [[ ${1:-} == --offline && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* )
   } | node --single-threaded scripts/bench-offline.js "${base:0:12}"
   exit
 fi
-if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
+if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]]; then
   export GIT_NO_LAZY_FETCH=1
-  base=$(git rev-parse --verify --end-of-options "${2:-2387af6f8710}^{commit}")
+  base=self
+  if [[ ${2:-} != --self ]]; then
+    base=$(git rev-parse --verify --end-of-options "${2:-939bd51c27ac}^{commit}")
+  fi
+  stream_source() {
+    if [[ $base == self ]]; then
+      cat "$1"
+    else
+      git show "$base:$1"
+    fi
+  }
   # Both parsers run in the same process with the app's serde features.
   mkdir -p src-tauri/target
   tmp=$(mktemp -d ./src-tauri/target/stream.XXXXXXXX)
@@ -33,7 +43,7 @@ if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) 
       }
     '
   }
-  git show "$base:src-tauri/src/translate.rs" | extract_parser > "$tmp/before.rs"
+  stream_source src-tauri/src/translate.rs | extract_parser > "$tmp/before.rs"
   extract_parser < src-tauri/src/translate.rs > "$tmp/after.rs"
   cp scripts/bench-stream.rs "$tmp/main.rs"
   cat > "$tmp/Cargo.toml" <<'TOML'
@@ -57,7 +67,7 @@ panic = "abort"
 TOML
   cargo run --offline --release --quiet -j 1 --target-dir src-tauri/target/bench-stream \
     --manifest-path "$tmp/Cargo.toml" -- "${base:0:12}"
-  git show "$base:ui/main.js" | node --single-threaded scripts/bench-stream.js
+  stream_source ui/main.js | node --single-threaded scripts/bench-stream.js
   exit
 fi
 if [[ ${1:-} == --write && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
@@ -104,7 +114,7 @@ TOML
   exit
 fi
 if [[ $# -gt 1 || ($# -eq 1 && ( -z "$1" || "$1" == -* )) ]]; then
-  echo "Usage / 用法 / 用法  $0 [REV | --write [REV] | --stream [REV] | --offline [REV | --self]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --write [REV] | --stream [REV | --self] | --offline [REV | --self]]" >&2
   exit 2
 fi
 flags=(--edition=2021 -D warnings)
