@@ -203,6 +203,22 @@ fn main() {
     let mut block = fixture(1, 0);
     block[0].text = "字幕に含まれる長い行 with mixed scripts\n".repeat(32);
     block[0].text.push_str("\nlast");
+    // Vary newline density independently of the number of Vision observations.
+    let subtitles = [
+        ("lens/ascii", "Single subtitle".into()),
+        ("lens/late", "繁體字幕 with text ".repeat(80) + "\nend"),
+        ("lens/sparse", ("x".repeat(256) + "\n").repeat(8) + "end"),
+        ("lens/dense", "a\n\n文\n\n".repeat(64) + "end"),
+        ("lens/crlf", "字幕\r\n".repeat(128) + "end"),
+    ]
+    .map(|(name, raw)| {
+        let lines = column(&[&raw]);
+        assert_eq!(
+            current::merge_subtitle(lines.clone()),
+            raw.replace("\n\n", "\n")
+        );
+        (name, lines)
+    });
     for seed in 0..32 {
         for n in 0..64 {
             check(&fixture(n, seed));
@@ -225,5 +241,8 @@ fn main() {
         measure(round, "lens/short", short.clone(), true);
         measure(round, "lens/pairs", pairs.clone(), true);
         measure(round, "lens/block", block.clone(), true);
+        for (name, lines) in &subtitles {
+            measure(round, name, lines.clone(), true);
+        }
     }
 }

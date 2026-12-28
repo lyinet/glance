@@ -23,11 +23,6 @@ fn is_cjk_char(c: char) -> bool {
 
 /// 前一行结尾、下一行开头都是中/日文字符时，断行直接相接不补空格
 fn joins_without_space(prev: &str, next: &str) -> bool {
-    if prev.as_bytes().last().is_some_and(u8::is_ascii)
-        || next.as_bytes().first().is_some_and(u8::is_ascii)
-    {
-        return false;
-    }
     prev.chars().next_back().is_some_and(is_cjk_char)
         && next.chars().next().is_some_and(is_cjk_char)
 }
@@ -38,10 +33,12 @@ fn joins_without_space(prev: &str, next: &str) -> bool {
 /// - 其余（拉丁、谚文等）→ 中间补一个空格
 fn append_wrapped(p: &mut String, n: &str) {
     // 只移除 ASCII 连字符。先查末字节，命中后再按 Unicode 判断下一行的首字母。
-    if p.as_bytes().last() == Some(&b'-') && n.chars().next().is_some_and(char::is_lowercase) {
-        p.pop();
-    } else if !p.is_empty() && !n.is_empty() && !joins_without_space(p, n) {
-        p.push(' ');
+    if let (Some(&last), Some(&first)) = (p.as_bytes().last(), n.as_bytes().first()) {
+        if last == b'-' && n.chars().next().is_some_and(char::is_lowercase) {
+            p.pop();
+        } else if last.is_ascii() || first.is_ascii() || !joins_without_space(p, n) {
+            p.push(' ');
+        }
     }
     p.push_str(n);
 }
@@ -114,9 +111,13 @@ pub fn resolve_target_lang(source_text: &str, configured_target: &str) -> &'stat
     }
 }
 
-// 两端都是可见 ASCII 时无需解码；其余输入保留标准 Unicode 空白规则。
+// Unicode 空白最大为 U+3000。首字节 >= E4 的字符至少为 U+4000。
+// 末尾倒数第三个字节是 E4..EF 时，它必然是最后一个三字节字符的起点。
+#[inline]
 fn has_clean_edges(text: &str) -> bool {
-    matches!(text.as_bytes(), [b'!'..=b'~', .., b'!'..=b'~'])
+    let bytes = text.as_bytes();
+    matches!(bytes, [b'!'..=b'~', .., b'!'..=b'~'])
+        || (matches!(bytes, [0xe4..=0xf4, ..]) && matches!(bytes, [.., 0xe4..=0xef, _, _]))
 }
 
 /// 消费 Vision 结果。单行选区直接复用识别字符串，包含全空白行。
@@ -145,25 +146,58 @@ pub fn merge_subtitle(lines: Vec<Line>) -> String {
     } else {
         merge_recognized(lines)
     };
-    if text.as_bytes().contains(&b'\n') {
-        collapse_subtitle_breaks(text)
-    } else {
-        text
-    }
+    collapse_subtitle_breaks(text)
 }
 
-// 按字节位置寻找每对中要删的第二个换行。配对后清空状态，
-// 这样连续三个换行会保留两个，与 replace("\n\n", "\n") 一致。
-fn collapse_subtitle_breaks(mut text: String) -> String {
-    let mut adjacent = None;
-    let mut removals = text.match_indices('\n').filter_map(|(i, _)| {
-        if adjacent == Some(i) {
-            adjacent = None;
-            Some(i)
-        } else {
-            adjacent = Some(i + 1);
-            None
+// 找第一对相邻 LF。按小端读入，低位对应较早的字节。每块前进 15 字节，
+// 留下末字节与下一块配对。只在 LF 处切分字符串，不要求块边界对齐 UTF-8。
+fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
+    const LF: u128 = u128::from_le_bytes([b'\n'; 16]);
+    const ONES: u128 = u128::from_le_bytes([1; 16]);
+    const HIGH: u128 = u128::from_le_bytes([0x80; 16]) >> 8;
+    let len = bytes.len();
+    while let Some(chunk) = bytes.first_chunk::<16>() {
+        let diff = u128::from_le_bytes(*chunk) ^ LF;
+        // 相邻两字节都是 LF 时，对应字节为零。最高字节没有搭档，排除它。
+        let pairs = diff | (diff >> 8);
+        // 减一借位可能多标记后续字节，因此只取第一个零字节。
+        let hits = pairs.wrapping_sub(ONES) & !pairs & HIGH;
+        if hits != 0 {
+            return Some(len - bytes.len() + hits.trailing_zeros() as usize / 8);
         }
+        bytes = &bytes[15..];
+    }
+    bytes
+        .windows(2)
+        .position(|pair| pair == b"\n\n")
+        .map(|i| len - bytes.len() + i)
+}
+
+fn collapse_subtitle_breaks(mut text: String) -> String {
+    let mut breaks = text.match_indices('\n');
+    let Some((mut start, _)) = breaks.next() else {
+        return text;
+    };
+    let Some((last, _)) = breaks.next_back() else {
+        return text;
+    };
+    // 稀疏换行用标准库跳过长间隔。相距 128 字节以内再分块查找，
+    // 范围始终包含最后一个 LF，即使它已由 next_back 取出。
+    const SPARSE_GAP: usize = 128;
+    while last - start >= SPARSE_GAP {
+        let Some((next, _)) = breaks.next() else {
+            return text;
+        };
+        if next - start <= SPARSE_GAP {
+            break;
+        }
+        start = next;
+    }
+    // 每次越过整对，只删除第二个 LF，保留与 replace("\n\n", "\n") 相同的非重叠语义。
+    let end = last + 1;
+    let mut removals = std::iter::from_fn(|| {
+        start += find_break_pair(&text.as_bytes()[start..end])? + 2;
+        Some(start - 1)
     });
     let Some(first) = removals.next() else {
         return text;
@@ -649,6 +683,20 @@ mod tests {
     }
 
     #[test]
+    fn visible_edges_never_bypass_unicode_whitespace() {
+        for text in ["文", "繁體中文", "🙂字幕", "한글", "\u{4000}\u{ffff}"] {
+            assert!(has_clean_edges(text));
+            assert_eq!(merge_recognized(vec![l(text, 0.9, 0.8)]), text);
+        }
+        for ch in ('\0'..=char::MAX).filter(|c| c.is_whitespace()) {
+            for raw in [format!("{ch}文"), format!("文{ch}"), format!("{ch}a{ch}")] {
+                assert!(!has_clean_edges(&raw));
+                assert_eq!(merge_recognized(vec![l(&raw, 0.9, 0.8)]), raw.trim());
+            }
+        }
+    }
+
+    #[test]
     fn recognized_preserves_upper_median_and_reading_order() {
         // Heights 0.02, 0.02, 0.10, 0.12 give a 0.09 gap threshold.
         let mut lines = vec![
@@ -739,6 +787,49 @@ mod tests {
         lines.insert(1, l("\t\u{a0}", 0.84, 0.3));
         assert_eq!(merge_recognized(lines.clone()), "Title.” next");
         assert_eq!(merge_subtitle(lines), "Title.” next");
+    }
+
+    #[test]
+    fn subtitle_pair_search_matches_byte_windows() {
+        // 枚举块内 LF 的全部位置组合。0x0b 与 LF 异或为 1，覆盖借位情形。
+        for mask in 0..=u16::MAX {
+            let mut bytes = [0x0b; 16];
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                if mask & (1 << i) != 0 {
+                    *byte = b'\n';
+                }
+            }
+            assert_eq!(
+                find_break_pair(&bytes),
+                bytes.windows(2).position(|pair| pair == b"\n\n")
+            );
+        }
+        for i in 0..=62 {
+            let mut bytes = [0x8a; 64];
+            bytes[i] = b'\n';
+            assert_eq!(find_break_pair(&bytes), None);
+            bytes[i + 1] = b'\n';
+            assert_eq!(find_break_pair(&bytes), Some(i));
+        }
+    }
+
+    #[test]
+    fn subtitle_pairs_across_sparse_gaps_blocks_and_utf8() {
+        for gap in [0, 1, 13, 14, 15, 16, 29, 30, 126, 127, 128, 129, 512] {
+            for run in 1..=6 {
+                let middle = "x".repeat(gap);
+                let breaks = "\n".repeat(run);
+                for raw in [
+                    format!("字\n{middle}{breaks}🙂"),
+                    format!("a\n{middle}\n{middle}{breaks}かな\r\n\n尾"),
+                    format!("é{breaks}{middle}\n{middle}\n한글"),
+                    format!("文\n中{middle}{breaks}\u{b}字\n\n\n末"),
+                ] {
+                    let expected = raw.replace("\n\n", "\n");
+                    assert_eq!(merge_subtitle(vec![l(&raw, 0.9, 0.8)]), expected);
+                }
+            }
+        }
     }
 
     #[test]
