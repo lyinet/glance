@@ -1,12 +1,29 @@
 // Offline. Real theme handlers, synthetic events, in-memory storage and DOM.
 const assert = require('node:assert/strict');
 const { readFileSync, writeFileSync } = require('node:fs');
-const { openTheme } = require('../tests/theme-harness.js');
+const { openTheme, themeControls } = require('../tests/theme-harness.js');
 
-const warmup = 20, samples = 101, batch = 128;
 const [base, output] = process.argv.slice(2);
+const controls = output === '--controls';
+const warmup = controls ? 80 : 20, samples = 101, batch = 128;
 const before = base && readFileSync(0, 'utf8');
 if (base) assert.ok(before.length);
+
+function timer(steps) {
+  const times = [];
+  return {
+    measure(i) {
+      const start = process.hrtime.bigint();
+      for (let j = 0; j < batch; j++) steps[j % 2]();
+      const elapsed = Number(process.hrtime.bigint() - start);
+      if (i >= warmup) times.push(elapsed / batch);
+    },
+    percentiles() {
+      times.sort((a, b) => a - b);
+      return [.50, .95].map(p => times[Math.ceil(times.length * p) - 1].toFixed(2));
+    },
+  };
+}
 
 async function prepare(scenario, stored, actions, changes, writes, baseline) {
   const scripts = baseline ? { 'lib/theme.js': before } : undefined;
@@ -17,18 +34,13 @@ async function prepare(scenario, stored, actions, changes, writes, baseline) {
     const event = { target: app.id('theme-' + action) };
     return () => change(event);
   });
-  const times = [];
+  const clock = timer(steps);
   const listens = baseline || stored === 'system';
   const systemEvent = typeof actions[0] === 'boolean';
   const initialSnapshot = Number(stored === 'system');
   const snapshotsPerEvent = scenario === 'same_color' ? .5 : Number(scenario === 'follow' && baseline);
   return {
-    measure(i) {
-      const start = process.hrtime.bigint();
-      for (let j = 0; j < batch; j++) steps[j % 2]();
-      const elapsed = Number(process.hrtime.bigint() - start);
-      if (i >= warmup) times.push(elapsed / batch);
-    },
+    measure: clock.measure,
     check(events) {
       assert.equal(app.theme(), 'light');
       assert.equal(app.storage.value, stored);
@@ -41,9 +53,7 @@ async function prepare(scenario, stored, actions, changes, writes, baseline) {
       });
     },
     report() {
-      times.sort((a, b) => a - b);
-      const percentile = p => times[Math.ceil(times.length * p) - 1].toFixed(2);
-      const row = [scenario, percentile(.50), percentile(.95), changes, writes];
+      const row = [scenario, ...clock.percentiles(), changes, writes];
       if (base) {
         const events = (warmup + samples) * batch;
         row.unshift(baseline ? base : 'worktree');
@@ -55,16 +65,67 @@ async function prepare(scenario, stored, actions, changes, writes, baseline) {
   };
 }
 
-async function measure(...args) {
-  const runs = [];
-  if (base) runs.push(await prepare(...args, true));
-  runs.push(await prepare(...args, false));
+function compare(runs) {
   const reversed = [...runs].reverse();
   for (let i = 0; i < warmup + samples; i++) {
     for (const run of i % 2 ? reversed : runs) run.measure(i);
     for (const run of runs) run.check((i + 1) * batch);
   }
   for (const run of runs) run.report();
+}
+
+async function measure(...args) {
+  const runs = [];
+  if (base) runs.push(await prepare(...args, true));
+  runs.push(await prepare(...args, false));
+  compare(runs);
+}
+
+function controlsRun(scenario, baseline) {
+  const manual = scenario === 'manual';
+  const stored = manual ? 'light' : scenario;
+  const app = themeControls({ stored, script: baseline ? before : undefined });
+  const { group, counts, storage, stats, nodes } = app;
+  let steps = [app.bind, app.bind];
+  if (manual) {
+    app.bind();
+    steps = ['dark', 'light'].map(mode => {
+      const event = { target: nodes['theme-' + mode] };
+      const change = () => group.onchange(event);
+      // Even batches end in light mode. Verify the intermediate dark state too.
+      change();
+      assert.equal(app.theme(), mode);
+      assert.equal(storage.value, mode);
+      return change;
+    });
+    counts.lookups = 0;
+    counts.checkedWrites = 0;
+    counts.statusReads = 0;
+    stats.writes = 0;
+  }
+  const clock = timer(steps);
+  return {
+    measure: clock.measure,
+    check(events) {
+      assert.equal(typeof group.onchange, 'function');
+      assert.equal(app.selected(), stored);
+      assert.equal(app.theme(), stored === 'dark' ? 'dark' : 'light');
+      assert.equal(storage.value, stored);
+      assert.equal(stats.reads, 1);
+      assert.equal(stats.writes, manual ? events : 0);
+      assert.equal(app.warningHidden(), true);
+      assert.equal(counts.statusWrites, 0);
+      assert.equal(counts.statusReads, manual && baseline ? events : 0);
+      assert.equal(counts.lookups, manual ? 0 : events * (baseline ? 4 : 2));
+      assert.equal(counts.checkedWrites, manual ? 0 : events * (baseline ? 3 : Number(stored !== 'system')));
+    },
+    report() {
+      const events = (warmup + samples) * batch;
+      console.log([baseline ? base : 'worktree', manual ? scenario : 'bind_' + scenario, ...clock.percentiles(),
+        counts.lookups / events, counts.checkedWrites / events, counts.statusReads / events,
+        stats.writes / events].join('\t'));
+    },
+  };
 }
 
 // Standalone CSS comparison. Only the two stylesheets and synthetic content are embedded.
@@ -134,6 +195,14 @@ async function browser(styles, base) {
 }
 
 async function run() {
+  if (controls) {
+    console.log({ warmup, samples, batch });
+    console.log('version\tscenario\tp50_ns\tp95_ns\tlookups/event\tchecked_writes/event\tstatus_reads/event\tstorage_writes/event');
+    for (const scenario of ['system', 'light', 'dark', 'manual']) {
+      compare([controlsRun(scenario, true), controlsRun(scenario, false)]);
+    }
+    return;
+  }
   if (output) {
     const styles = [before, readFileSync('ui/style.css', 'utf8')];
     const input = JSON.stringify([styles, base]).replaceAll('<', '\\u003c');

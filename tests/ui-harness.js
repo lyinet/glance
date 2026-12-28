@@ -120,9 +120,20 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 async function start(page, state, overrides = {}, lensListenerReady, scripts, browser = {}) {
   const html = scripts?.[page + '.html'] ?? read(page + '.html');
+  const selected = new Map();
   const nodes = [...html.matchAll(/<([a-z]\w*)([^>]*)>([^<]*)/g)].map(([, tag, rest, content]) => {
     const node = element(attrs(rest), content.trim().replaceAll('&amp;', '&'));
     node.hidden = /\shidden(?:\s|$)/.test(rest);
+    if (node.type === 'radio') {
+      if (/\schecked(?:\s|$)/.test(rest)) selected.set(node.name, node);
+      Object.defineProperty(node, 'checked', {
+        get: () => selected.get(node.name) === node,
+        set(value) {
+          if (value) selected.set(node.name, node);
+          else if (this.checked) selected.delete(node.name);
+        },
+      });
+    }
     if (node.tabindex != null) node.tabIndex = Number(node.tabindex);
     node.tagName = tag.toUpperCase();
     return node;

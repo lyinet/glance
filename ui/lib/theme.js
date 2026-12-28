@@ -2,7 +2,7 @@
 (function () {
   'use strict';
   const storageKey = 'glance-theme';
-  const root = document.documentElement;
+  const dataset = document.documentElement.dataset;
   const normalize = value => value === 'light' || value === 'dark' ? value : 'system';
   let storage, system, applied;
   let mode = 'system';
@@ -16,7 +16,7 @@
   // Only this script owns data-theme. Avoid reading it back through the DOM.
   function apply(theme) {
     if (theme === applied) return;
-    root.dataset.theme = theme;
+    dataset.theme = theme;
     applied = theme;
   }
   function systemChanged(event) {
@@ -40,28 +40,30 @@
   sync();
 
   document.addEventListener('DOMContentLoaded', () => {
-    const hint = document.getElementById('theme-hint');
-    const warning = document.getElementById('theme-warning');
-    for (const radio of document.getElementsByName('ui_theme')) {
-      radio.checked = radio.value === mode;
-    }
+    // Native radios clear their peers. Also correct a selection restored by the WebView.
+    const selected = document.getElementById(`theme-${mode}`);
+    if (!selected.checked) selected.checked = true;
+    let hint, warning, showingWarning = false;
     document.getElementById('ui-theme').onchange = ({ target }) => {
       const next = normalize(target.value);
       if (mode === next) return;
       const previous = mode;
       mode = next;
       sync(previous);
-      let saved = true;
+      let failed = false;
       try {
         storage ??= window.localStorage;
         storage.setItem(storageKey, mode);
       } catch {
         storage = undefined;
-        saved = false;
+        failed = true;
       }
-      if (warning.hidden !== saved) {
-        hint.hidden = !saved;
-        warning.hidden = saved;
+      if (showingWarning !== failed) {
+        hint ??= document.getElementById('theme-hint');
+        warning ??= document.getElementById('theme-warning');
+        hint.hidden = failed;
+        warning.hidden = !failed;
+        showingWarning = failed;
       }
     };
   }, { once: true });

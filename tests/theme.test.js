@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const { read, attrs } = require('./ui-harness.js');
-const { openTheme } = require('./theme-harness.js');
+const { openTheme, themeControls } = require('./theme-harness.js');
 const messages = require('../ui/lib/messages.js');
 
 test('pre-paint theme runs before CSS and needs neither Tauri nor the settings DOM', () => {
@@ -77,14 +77,61 @@ test('fixed startup defers media queries and every rejoin takes exactly one fres
   }
 });
 
+test('theme binding corrects restored radios with at most one write and leaves storage alone', () => {
+  for (const stored of [null, 'invalid', 'system', 'dark', 'light']) {
+    const mode = stored === 'dark' || stored === 'light' ? stored : 'system';
+    for (const initial of ['system', 'light', 'dark']) {
+      const controls = themeControls({ stored, initial });
+      controls.bind();
+      assert.equal(controls.selected(), mode);
+      assert.equal(controls.storage.value, stored);
+      assert.deepEqual(controls.stats, { reads: 1, writes: 0 });
+      assert.equal(typeof controls.group.onchange, 'function');
+      assert.deepEqual(controls.counts, {
+        lookups: 2, checkedWrites: Number(mode !== initial), statusReads: 0, statusWrites: 0,
+      });
+    }
+  }
+});
+
+test('the save warning is untouched until failure and updates only when the outcome changes', () => {
+  const controls = themeControls({ stored: 'light' });
+  const { group, storage, counts, nodes } = controls;
+  controls.bind();
+  const select = mode => group.onchange({ target: nodes['theme-' + mode] });
+  select('dark');
+  select('system');
+  assert.equal(storage.value, 'system');
+  assert.equal(counts.lookups, 2);
+  assert.equal(counts.statusReads, 0);
+  assert.equal(counts.statusWrites, 0);
+  for (let cycle = 1; cycle <= 2; cycle++) {
+    storage.blocked = true;
+    select('light');
+    select('dark');
+    assert.equal(controls.warningHidden(), false);
+    assert.equal(controls.hint.hidden, true);
+    assert.equal(storage.value, 'system');
+    assert.equal(counts.statusWrites, cycle * 2 - 1);
+    storage.blocked = false;
+    select('light');
+    select('system');
+    assert.equal(controls.warningHidden(), true);
+    assert.equal(controls.hint.hidden, false);
+    assert.equal(storage.value, 'system');
+    assert.equal(counts.statusWrites, cycle * 2);
+    assert.equal(counts.lookups, 4);
+  }
+});
+
 test('a blocked storage getter recovers on a manual choice even without matchMedia', () => {
   let ready, reads = 0, saved;
   const group = {}, hint = {}, warning = { hidden: true };
   const document = {
     documentElement: { dataset: {} },
     addEventListener(type, handler) { if (type === 'DOMContentLoaded') ready = handler; },
-    getElementsByName: () => [],
-    getElementById: id => ({ 'ui-theme': group, 'theme-hint': hint, 'theme-warning': warning })[id],
+    getElementById: id => ({ 'ui-theme': group, 'theme-system': { checked: true },
+      'theme-hint': hint, 'theme-warning': warning })[id],
   };
   const window = {
     get localStorage() {
@@ -122,6 +169,8 @@ test('native radio group and storage errors stay localized and recover on the ne
   const radios = [...html.matchAll(/<label>\s*<input ([^>]+)>/g)].map(m => attrs(m[1]));
   assert.deepEqual(radios.map(r => [r.type, r.name, r.value]), ['system', 'light', 'dark']
     .map(mode => ['radio', 'ui_theme', mode]));
+  assert.deepEqual(radios.map(r => r.id), ['theme-system', 'theme-light', 'theme-dark']);
+  assert.match(html, /id="theme-system"[^>]* checked\s/);
   for (const [i, ui_lang] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const app = await openTheme({ state: { ui_lang } });
     await app.emit('open-settings');
