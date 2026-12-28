@@ -505,7 +505,9 @@ listen('glance', ({ payload: e }) => {
         if (!e.text.trim()) return;
         el.skeleton.hidden = true;
         el.tr.classList.add('streaming');
-        flush();
+        // The skeleton covers a fresh result. Only later frames have a tail to merge.
+        el.tr.append(pending);
+        pending = '';
       } else if (!frameQueued) {
         frameQueued = true;
         requestAnimationFrame(flushFrame);

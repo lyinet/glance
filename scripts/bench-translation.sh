@@ -11,7 +11,7 @@ if [[ ${1:-} == --offline && $# -eq 1 ]]; then
 fi
 if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
   export GIT_NO_LAZY_FETCH=1
-  base=$(git rev-parse --verify --end-of-options "${2:-b1c1da7c8084}^{commit}")
+  base=$(git rev-parse --verify --end-of-options "${2:-49c1550cb470}^{commit}")
   # Both parsers run in the same process with the app's serde features.
   mkdir -p src-tauri/target
   tmp=$(mktemp -d ./src-tauri/target/stream.XXXXXXXX)
@@ -41,7 +41,7 @@ name = "bench-stream"
 path = "main.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 memchr = "2"
 [profile.release]
 opt-level = "s"

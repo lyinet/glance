@@ -124,6 +124,31 @@ test('the first nonblank delta is in the DOM immediately, later deltas share a f
   assert.equal(tr.textContent, ' \n译文。!');
 });
 
+test('the first visible text skips the tail lookup and later frames reuse its node in every locale', async () => {
+  for (const ui_lang of locales) {
+    const main = await start('index', { ui_lang });
+    const tr = main.id('translation');
+    const send = (kind, text) => main.emit('glance', { kind, id: 1, text, mode: 'translate' });
+    send('source', 'A sample.');
+    let tail = tr.lastChild;
+    let reads = 0;
+    Object.defineProperty(tr, 'lastChild', {
+      get() { reads++; return tail; },
+      set(node) { tail = node; },
+    });
+    send('delta', '\u3000');
+    send('delta', '译🌿');
+    assert.equal(reads, 0);
+    assert.equal(tr.textContent, '\u3000译🌿');
+    const first = tail;
+    send('delta', '文');
+    main.renderFrame();
+    assert.equal(reads, 1);
+    assert.equal(tail, first);
+    assert.equal(tr.textContent, '\u3000译🌿文');
+  }
+});
+
 test('old frames and stale deltas cannot reveal or consume a new stream prefix', async () => {
   const { main, emit, tr, skeleton } = await setup();
   emit('delta', 1, 'Old');

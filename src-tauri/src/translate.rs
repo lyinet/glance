@@ -512,6 +512,17 @@ enum Flow {
     Stop,
 }
 
+// Fully validate discarded metadata, but don't copy it through every nested
+// frame. IgnoredAny alone would skip invalid escapes and out-of-range numbers.
+#[derive(Default)]
+struct Checked<T>(std::marker::PhantomData<T>);
+
+impl<'de, T: serde::Deserialize<'de>> serde::Deserialize<'de> for Checked<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        T::deserialize(de).map(|_| Self(std::marker::PhantomData))
+    }
+}
+
 // The common case is a single choice. Flatten keeps these JSON objects map-only
 // (a derived struct can otherwise accept arrays) and validates extra fields
 // before discarding them. Other shapes fall back to the full Value decoder.
@@ -523,16 +534,16 @@ struct SseFrame<'a> {
     #[serde(default, rename = "error")]
     _error: (),
     // Decode common metadata directly so flatten only buffers extensions.
-    #[serde(borrow, rename = "id")]
-    _id: Option<SseText<'a>>,
-    #[serde(borrow, rename = "object")]
-    _object: Option<SseText<'a>>,
-    #[serde(borrow, rename = "model")]
-    _model: Option<SseText<'a>>,
-    #[serde(rename = "created")]
-    _created: Option<u64>,
+    #[serde(default, borrow, rename = "id")]
+    _id: Checked<Option<SseText<'a>>>,
+    #[serde(default, borrow, rename = "object")]
+    _object: Checked<Option<SseText<'a>>>,
+    #[serde(default, borrow, rename = "model")]
+    _model: Checked<Option<SseText<'a>>>,
+    #[serde(default, rename = "created")]
+    _created: Checked<Option<u64>>,
     #[serde(default, rename = "usage")]
-    _usage: serde_json::Value,
+    _usage: Checked<serde_json::Value>,
     #[serde(flatten)]
     _extra: serde::de::IgnoredAny,
 }
@@ -543,10 +554,10 @@ struct SseChoice<'a> {
     delta: Option<SseDelta<'a>>,
     #[serde(default)]
     finish_reason: serde_json::Value,
-    #[serde(rename = "index")]
-    _index: Option<u64>,
+    #[serde(default, rename = "index")]
+    _index: Checked<Option<u64>>,
     #[serde(default, rename = "logprobs")]
-    _logprobs: serde_json::Value,
+    _logprobs: Checked<serde_json::Value>,
     #[serde(flatten)]
     _extra: serde::de::IgnoredAny,
 }
@@ -555,8 +566,8 @@ struct SseChoice<'a> {
 struct SseDelta<'a> {
     #[serde(borrow)]
     content: Option<SseText<'a>>,
-    #[serde(borrow, rename = "role")]
-    _role: Option<SseText<'a>>,
+    #[serde(default, borrow, rename = "role")]
+    _role: Checked<Option<SseText<'a>>>,
     #[serde(flatten)]
     _extra: serde::de::IgnoredAny,
 }
@@ -565,17 +576,44 @@ struct SseDelta<'a> {
 #[derive(serde::Deserialize)]
 struct SseText<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
 
-// A compact content-only delta has a fixed envelope. Decode the entire inner
-// value as one JSON string. Extra keys, multiple choices and late errors must
-// go through normal frame validation before any callback.
-fn content_only(data: &str) -> Option<SseText<'_>> {
-    let encoded = data
-        .strip_prefix(r#"{"choices":[{"delta":{"content":"#)?
-        .strip_suffix("}}]}")?;
-    if !encoded.starts_with('"') || !encoded.ends_with('"') {
+enum CompactDelta<'a> {
+    Role,
+    Content(SseText<'a>),
+}
+
+// UTF-8 was checked on the reassembled line. A short, plain JSON string
+// needs both quotes and no control, quote or escape bytes in between.
+// Let serde_json handle escapes and scan long strings without a second pass.
+fn compact_string(encoded: &str) -> Option<SseText<'_>> {
+    let [b'"', bytes @ .., b'"'] = encoded.as_bytes() else {
         return None;
+    };
+    if bytes.len() > 64 {
+        return serde_json::from_str(encoded).ok();
     }
-    serde_json::from_str(encoded).ok()
+    for &byte in bytes {
+        match byte {
+            b'\\' => return serde_json::from_str(encoded).ok(),
+            b'"' | 0..=0x1f => return None,
+            _ => {}
+        }
+    }
+    // Both delimiters are ASCII, so these are UTF-8 boundaries.
+    let text = &encoded[1..encoded.len() - 1];
+    Some(SseText(std::borrow::Cow::Borrowed(text)))
+}
+
+// Extra fields, multiple choices or an error after the delta must fall
+// through to full frame parsing before the first callback.
+fn compact_delta(data: &str) -> Option<CompactDelta<'_>> {
+    let field = data
+        .strip_prefix(r#"{"choices":[{"delta":{"#)?
+        .strip_suffix("}}]}")?;
+    if let Some(encoded) = field.strip_prefix(r#""content":"#) {
+        return compact_string(encoded).map(CompactDelta::Content);
+    }
+    compact_string(field.strip_prefix(r#""role":"#)?)?;
+    Some(CompactDelta::Role)
 }
 
 /// SSE 解析状态机：跨块累积字节，按行切出 data: 事件提取增量文本。
@@ -601,27 +639,39 @@ impl SseParser {
     }
 
     /// 喂入一个数据块，解析其中所有完整的行
+    #[inline]
     fn feed(
         &mut self,
         mut chunk: &[u8],
         on_delta: &mut impl FnMut(&str) -> bool,
     ) -> anyhow::Result<Flow> {
-        // Scan only new bytes. Borrow complete lines and keep just the split line
-        // across chunks, so the first delta never has to move the rest of a burst.
-        if let [byte] = chunk {
-            if *byte != b'\n' {
-                self.buf.push(*byte);
-                return self.check_fragment();
-            }
-        }
+        // Only scan new bytes. Exclude LF so completing a split line never
+        // needs to grow the buffer for the delimiter alone.
         while !chunk.is_empty() {
-            let Some(end) = memchr::memchr(b'\n', chunk) else {
-                self.buf.extend_from_slice(chunk);
+            let end = match chunk {
+                [b'\n', ..] => Some(0),
+                [_] => None,
+                _ => memchr::memchr(b'\n', chunk),
+            };
+            let Some(end) = end else {
+                // Allocate only for a split line. Leave room for a small delta
+                // even if the first fragment was just a byte.
+                if self.buf.capacity() == 0 {
+                    self.buf.reserve(chunk.len().max(128));
+                }
+                if let [byte] = chunk {
+                    self.buf.push(*byte);
+                } else {
+                    self.buf.extend_from_slice(chunk);
+                }
                 return self.check_fragment();
             };
-            let (part, rest) = chunk.split_at(end + 1);
-            chunk = rest;
+            let (part, rest) = chunk.split_at(end);
+            chunk = &rest[1..];
             let flow = if self.buf.is_empty() {
+                if part.is_empty() {
+                    continue;
+                }
                 self.line(part, on_delta)?
             } else {
                 let mut line = std::mem::take(&mut self.buf);
@@ -638,6 +688,7 @@ impl SseParser {
         Ok(Flow::Next)
     }
 
+    #[inline]
     fn check_fragment(&self) -> anyhow::Result<Flow> {
         // 迟迟不换行的残余行有上限：一行超过 256 KiB 说明上游异常/恶意
         if self.buf.len() > MAX_SSE_LINE_BYTES {
@@ -667,7 +718,8 @@ impl SseParser {
     ) -> anyhow::Result<Flow> {
         use serde_json::Value;
 
-        if raw == b"\n" || raw == b"\r\n" {
+        let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+        if raw.is_empty() {
             return Ok(Flow::Next);
         }
         // Validate only after reassembling the line. Lossy decoding could turn
@@ -676,10 +728,17 @@ impl SseParser {
             self.damaged = true;
             return Ok(Flow::Next);
         };
-        let Some(data) = line.trim_start().strip_prefix("data:") else {
-            return Ok(Flow::Next);
+        // Skip Unicode trimming for the common case. Keep support for
+        // indented lines, optional spacing and whitespace around [DONE].
+        let data = match line.strip_prefix("data: ") {
+            Some(json) if matches!(json.as_bytes(), [b'{', .., b'}']) => json,
+            _ => {
+                let Some(value) = line.trim_start().strip_prefix("data:") else {
+                    return Ok(Flow::Next);
+                };
+                value.trim()
+            }
         };
-        let data = data.trim();
         if data == "[DONE]" {
             self.terminal = true;
             return Ok(Flow::Stop);
@@ -687,14 +746,29 @@ impl SseParser {
         if data.is_empty() {
             return Ok(Flow::Next);
         }
-        if let Some(text) = content_only(data) {
-            return Ok(self.emit(&Value::Null, Some(&text.0), on_delta));
+        match compact_delta(data) {
+            Some(CompactDelta::Role) => return Ok(Flow::Next),
+            Some(CompactDelta::Content(text)) => {
+                return Ok(self.emit(&Value::Null, Some(&text.0), on_delta));
+            }
+            None => {}
         }
         if let Ok(frame) = serde_json::from_str::<SseFrame>(data) {
             let [choice] = frame.choices;
             let text = choice.delta.and_then(|d| d.content).map(|s| s.0);
             return Ok(self.emit(&choice.finish_reason, text.as_deref(), on_delta));
         }
+        self.other_frame(data, on_delta)
+    }
+
+    #[cold]
+    fn other_frame(
+        &mut self,
+        data: &str,
+        on_delta: &mut impl FnMut(&str) -> bool,
+    ) -> anyhow::Result<Flow> {
+        use serde_json::Value;
+
         // Preserve provider errors, usage frames, duplicate keys and multi-choice
         // responses. Every path must validate the entire line before emitting text.
         let Ok(v) = serde_json::from_str::<Value>(data) else {
@@ -855,8 +929,10 @@ mod tests {
         let text = "  \"}}]}\t\\\n🌿";
         let simple = delta("译");
         assert!(matches!(
-            content_only(&simple).unwrap().0,
-            std::borrow::Cow::Borrowed("译")
+            compact_delta(&simple),
+            Some(CompactDelta::Content(SseText(std::borrow::Cow::Borrowed(
+                "译"
+            ))))
         ));
         let stream = concat!(
             r#"data: {"choices":[{"delta":{"content":"  \"}}]}\t\\\n\ud83c\udf3f"}}]}"#,
@@ -942,6 +1018,86 @@ mod tests {
         ] {
             assert_damaged_frame(frame.as_bytes());
         }
+    }
+
+    #[test]
+    fn compact_strings_match_json_at_the_scan_boundary() {
+        for len in [0, 1, 63, 64, 65, 4096] {
+            for tail in ["", "译🌿", "\\", "\"", "\t", "\0", "}}]}"] {
+                let text = "x".repeat(len) + tail;
+                let encoded = serde_json::to_string(&text).unwrap();
+                assert_eq!(compact_string(&encoded).unwrap().0, text);
+            }
+        }
+        for byte in (0..=0x1f).chain(*b"\"\\") {
+            for len in [0, 62, 63, 64] {
+                let encoded = format!("\"{}{}!\"", "x".repeat(len), char::from(byte));
+                assert!(compact_string(&encoded).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn compact_role_validates_the_entire_frame() {
+        let role = r#"{"choices":[{"delta":{"role":"ass\u0069stant"}}]}"#;
+        assert!(matches!(compact_delta(role), Some(CompactDelta::Role)));
+        for bad in [
+            r#"{"choices":[{"delta":{"role":"bad\q"}}]}"#,
+            r#"{"choices":[{"delta":{"role":"bad\ud800"}}]}"#,
+            r#"{"choices":[{"delta":{"role":"bad" "extra"}}]}"#,
+            r#"{"choices":[{"delta":{"role":"ok","content":"bad\udfff"}}]}"#,
+            r#"{"choices":[{"delta":{"content":"bad"},"logprobs":{"v":1e9999}}]}"#,
+            r#"{"id":"\ud800","choices":[{"delta":{"content":"bad"}}]}"#,
+        ] {
+            assert!(compact_delta(bad).is_none());
+            assert_damaged_frame(bad.as_bytes());
+        }
+        let error = r#"data: {"choices":[{"delta":{"role":"ok"}}],"error":"busy","choices":[{"delta":{"role":"ok"}}]}"#;
+        assert!(run(&[error.as_bytes()]).unwrap_err().contains("busy"));
+    }
+
+    #[test]
+    fn mixed_deltas_preserve_spacing_and_stop_at_the_first_visible_callback() {
+        let stream = concat!(
+                "\n\r\n  data:\t{\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n",
+                "data:{\"choices\":[{\"delta\":{\"content\":\" \"}}]}\n",
+                "\u{3000}data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"译\"}}]}\u{a0}\r\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n",
+                "data: [DONE]\r\n",
+            );
+        for split in 0..=stream.len() {
+            let mut parser = SseParser::new();
+            let mut seen = Vec::new();
+            let (a, b) = stream.as_bytes().split_at(split);
+            let mut flow = Flow::Next;
+            for chunk in [a, b] {
+                flow = parser
+                    .feed(chunk, &mut |text| {
+                        seen.push(text.to_owned());
+                        text.trim().is_empty()
+                    })
+                    .unwrap();
+                if flow == Flow::Stop {
+                    break;
+                }
+            }
+            assert_eq!(flow, Flow::Stop);
+            assert_eq!(seen, [" ", "译"]);
+            assert_eq!(parser.end(), StreamEnd::Unconfirmed);
+        }
+    }
+
+    #[test]
+    fn a_delimiter_alone_does_not_grow_a_full_fragment_buffer() {
+        let mut parser = SseParser::new();
+        parser.feed(b":", &mut |_| true).unwrap();
+        let capacity = parser.buf.capacity();
+        parser
+            .feed(&vec![b'x'; capacity - 1], &mut |_| true)
+            .unwrap();
+        parser.feed(b"\n\n", &mut |_| true).unwrap();
+        assert!(parser.buf.is_empty());
+        assert_eq!(parser.buf.capacity(), capacity);
     }
 
     #[test]

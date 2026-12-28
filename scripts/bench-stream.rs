@@ -109,6 +109,9 @@ fn main() {
         .concat()
     };
     let metadata = with_metadata(r#"{"content":"译"}"#);
+    let with_role = with_metadata(r#"{"role":"assistant","content":"译"}"#);
+    let combined = r#"{"choices":[{"delta":{"role":"assistant","content":"译"}}]}"#;
+    let spaced = r#"{ "choices": [ { "delta": { "content": "译" } } ] }"#;
     let padded = serde_json::json!({
         "choices": [{"delta": {"content": "译"}}], "meta": "x".repeat(4096)
     })
@@ -133,6 +136,10 @@ fn main() {
         fixture("direct", 512, "", short, 1),
         fixture("all metadata", 1024, &repeated, &metadata, 1),
         fixture("4 KiB whole", 8192, PRELUDE, &padded, 1),
+        fixture("direct meta", 512, "", &metadata, 1),
+        fixture("split meta", 32, "", &with_role, 1),
+        fixture("role + text", 512, "", combined, 1),
+        fixture("spaced JSON", 512, "", spaced, 1),
     ] {
         let mut old = Vec::with_capacity(SAMPLES);
         let mut new = Vec::with_capacity(SAMPLES);
