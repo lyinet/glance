@@ -2,7 +2,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (s) => document.querySelector(s);
 const {
-  WORD_RE, isKnownWord, sentenceAt, wordRangeIn, cloze: clozeOf,
+  WORD_RE, lemmas, sentenceAt, wordRangeIn, cloze: clozeOf,
   ago, todayStr, joinStatus, parseTemperature, escapeHtml, validateSettings,
   isValidOcrLanguage, normalizeOcrLanguages, normalizeTargetLang,
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
@@ -143,7 +143,16 @@ async function refreshWindow() {
 }
 
 const DEFER_WORDS_AT = 512;
-const isKnown = word => known.size > 0 && (known.has(word.toLowerCase()) || isKnownWord(word, known));
+// 词形只依赖小写拼写，命中结果则必须按最新词表判断。候选随卡片一起释放。
+const matchesKnown = group => {
+  if (!known.size) return false;
+  const word = group.word;
+  if (known.has(word)) return true;
+  const forms = group.forms ??= lemmas(word);
+  // 首项是刚检查过的原词。
+  for (let i = 1; i < forms.length; i++) if (known.has(forms[i])) return true;
+  return false;
+};
 let pendingWords = null;
 // 查词期间整句留在原容器内。嵌套查词复用第二个容器，只保留一个返回目标。
 const sentenceView = el.srcView, lookupView = $('#lookup-view');
@@ -152,8 +161,8 @@ function refreshHighlights() {
   if (backState?.words && backState.words !== sourceWords) backState.words.dirty = true;
   if (!sourceWords) return;
   sourceWords.dirty = false;
-  for (const [word, group] of sourceWords.groups) {
-    const match = isKnown(word);
+  for (const group of sourceWords.groups) {
+    const match = matchesKnown(group);
     if (match === group.match) continue;
     group.match = match;
     for (const span of group.spans) span.classList.toggle('known', match);
@@ -229,23 +238,28 @@ function wordKey(e, word) {
 
 function renderWords() {
   // 沿用 wordTokens 的词形规则，直接生成节点和间隔文本，避免再分配逐段对象。
+  const text = sourceText;
   const pattern = new RegExp(WORD_RE);
   const nodes = [];
-  const groups = new Map();
+  const groups = [];
+  // 拼写索引只在建卡时使用。大小写变体共享高亮，按钮仍保留原文。
+  const spellings = new Map();
   const makeSpan = document.createElement.bind(document, 'span');
   // 每张卡片只解析一次共享事件处理函数，避免在逐词循环中反复查找全局名称。
   const onFocus = focusWord, onClick = onSourceWord;
   let stop = null, last = 0, match;
-  while ((match = pattern.exec(sourceText))) {
-    if (match.index > last) nodes.push(sourceText.slice(last, match.index));
-    last = pattern.lastIndex;
+  while ((match = pattern.exec(text))) {
     const word = match[0];
-    let group = groups.get(word);
-    if (!group) {
-      group = { match: isKnown(word), spans: [] };
-      groups.set(word, group);
-    }
+    const lower = word.toLowerCase();
     const span = makeSpan();
+    let group = spellings.get(lower);
+    if (group) group.spans.push(span);
+    else {
+      group = { word: lower, match: false, forms: null, spans: [span] };
+      group.match = matchesKnown(group);
+      groups.push(group);
+      spellings.set(lower, group);
+    }
     span.className = group.match ? 'w known' : 'w';
     span.textContent = word;
     span.wordStart = match.index;
@@ -254,10 +268,11 @@ function renderWords() {
     stop ??= span;
     span.onfocus = onFocus;
     span.onclick = onClick;
-    group.spans.push(span);
-    nodes.push(span);
+    if (match.index > last) nodes.push(text.slice(last, match.index), span);
+    else nodes.push(span);
+    last = pattern.lastIndex;
   }
-  if (last < sourceText.length) nodes.push(sourceText.slice(last));
+  if (last < text.length) nodes.push(text.slice(last));
   sourceWords = { groups, stop, dirty: false };
   el.srcView.tabIndex = -1;
   // 常见长度只跨一次 DOM 边界。超长粘贴分批放入片段，避免超出参数数量限制。
@@ -281,12 +296,17 @@ function renderSourceLanguage() {
 function setSource(text, app, { capture = false, language = null, words = null } = {}) {
   speech.stop();
   pendingWords = null;
-  sourceText = text; sourceApp = app ?? sourceApp;
-  sourceLanguage = language;
-  renderSourceLanguage();
+  sourceText = text;
+  if (sourceLanguage !== language) {
+    sourceLanguage = language;
+    renderSourceLanguage();
+  }
   el.src.value = text;
-  el.srcApp.textContent = sourceApp || '';
-  el.srcApp.hidden = !sourceApp;
+  if (app != null && app !== sourceApp) {
+    sourceApp = app;
+    el.srcApp.textContent = app || '';
+    el.srcApp.hidden = !app;
+  }
   // 讲解时原文仍可见。如果在讲解里改写原文，也要保留返回目标。
   const previous = el.srcView;
   el.srcView = backState?.words ? lookupView : sentenceView;
@@ -603,10 +623,10 @@ function snapshot() {
 
 // 点单词：带语境查词典，可一键返回整句
 function lookupWord(word, context) {
+  if (!word) return;
   if (!backState && mode !== 'dict') backState = snapshot();
   el.back.hidden = !backState;
   setSource(word);
-  setMode('dict');
   request(word, 'dict', context);
   (backState ? el.back : el.tr).focus({ preventScroll: true });
 }

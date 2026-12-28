@@ -1,16 +1,119 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { start, flush } = require('./ui-harness.js');
+const { start, flush, read } = require('./ui-harness.js');
 const { wordTokens } = require('../ui/lib/helpers.js');
 
-async function setup(overrides = {}, ui_lang = 'en') {
-  const main = await start('index', { ui_lang }, { retranslate: () => 2, ...overrides });
+async function setup(overrides = {}, ui_lang = 'en', scripts) {
+  const main = await start('index', { ui_lang }, { retranslate: () => 2, ...overrides }, undefined, scripts);
   const emit = (kind, text, id = 1, extra) =>
     main.emit('glance', { kind, text, id, mode: 'translate', ...extra });
   const result = main.id('result'), source = main.id('source-view');
   const position = () => [result.scrollTop, (source.hidden ? main.id('lookup-view') : source).scrollTop];
   return { ...main, emit, result, source, position, tr: main.id('translation') };
 }
+
+test('word groups derive candidates once per card, only after an exact miss in a nonempty list', async () => {
+  let words = [];
+  const { emit, window, source } = await setup({
+    window_focus_snapshot: () => ({ revision: 1, words, due: 0 }),
+  }, 'en', { 'lib/helpers.js': read('lib/helpers.js') + `
+    window.derived = [];
+    for (const key of ['lemmas', 'isKnownWord']) {
+      const original = GlanceHelpers[key];
+      GlanceHelpers[key] = (word, ...args) => {
+        window.derived.push(word);
+        return original(word, ...args);
+      };
+    }` });
+  const text = 'Running RUNNING running. Studies baked.';
+  emit('source', text);
+  const derived = () => Array.from(window.derived);
+  const focus = async list => {
+    words = list;
+    window.dispatchEvent({ type: 'focus' });
+    await flush();
+  };
+  assert.deepEqual(derived(), []);
+  await focus(['run', 'studies', 'bake']);
+  assert.deepEqual(derived(), ['running', 'baked']);
+  assert.ok(source.children.every(span => span.className === 'w known'));
+  await focus([]);
+  assert.ok(source.children.every(span => span.className === 'w'));
+  await focus(['study']);
+  emit('collected', '', 1, { word: 'run', encounters: 1 });
+  assert.deepEqual(derived(), ['running', 'baked', 'studies']);
+  assert.deepEqual(source.children.map(span => span.className), ['w known', 'w known', 'w known', 'w known', 'w']);
+  emit('source', text, 2);
+  assert.deepEqual(derived().slice(3), ['running', 'studies', 'baked']);
+});
+
+test('case variants keep their own text, offsets and focus through hidden list replacements', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    let words = ['run', 'studies'];
+    let lookup;
+    const { emit, window, id, source, document, position, result } = await setup({
+      retranslate: args => { lookup = args; return 2; },
+      window_focus_snapshot: () => ({ revision: 1, words, due: 0 }),
+    }, locale);
+    const text = 'Running. 🌱 RUNNING studies! running baked.';
+    emit('source', text);
+    const original = [...source.children];
+    const classes = () => original.map(span => span.className);
+    const initial = ['w known', 'w known', 'w known', 'w known', 'w'];
+    assert.deepEqual(classes(), initial);
+    original[1].focus();
+    result.scrollTop = 97;
+    source.scrollTop = 45;
+    original[1].click();
+    assert.equal(lookup.text, 'RUNNING');
+    assert.equal(lookup.context, '🌱 RUNNING studies!');
+    for (const next of [[], ['run'], ['study', 'bake']]) {
+      words = next;
+      window.dispatchEvent({ type: 'focus' });
+      await flush();
+      assert.deepEqual(classes(), initial);
+    }
+    id('btn-back').click();
+    assert.deepEqual(classes(), ['w', 'w', 'w known', 'w', 'w known']);
+    assert.ok(original.every((span, i) => span === source.children[i]));
+    assert.equal(source.textContent, text);
+    assert.equal(document.activeElement, original[1]);
+    assert.deepEqual(position(), [97, 45]);
+  }
+});
+
+test('lookup renders dictionary mode once and restores capture labels before the next input', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    const { emit, source, id } = await setup({}, locale);
+    const app = id('src-app'), language = id('src-language'), chip = id('chip');
+    emit('source', 'Short source.');
+    assert.ok(app.hidden && language.hidden);
+    emit('source', 'Another river.', 2, { app: 'Reader', ocrMs: 10, detectedLanguage: 'en-US' });
+    const label = language.textContent;
+    assert.ok(label && !language.hidden);
+    assert.equal(app.textContent, 'Reader');
+    assert.equal(app.hidden, false);
+    const toggle = chip.classList.toggle.bind(chip.classList);
+    const modes = [];
+    chip.classList.toggle = (name, value) => {
+      if (name === 'dict') modes.push(value);
+      return toggle(name, value);
+    };
+    source.firstElementChild.click();
+    assert.deepEqual(modes, [true]);
+    assert.ok(language.hidden);
+    assert.equal(app.textContent, 'Reader');
+    id('btn-back').click();
+    assert.deepEqual(modes, [true, false]);
+    assert.equal(language.textContent, label);
+    assert.equal(language.hidden, false);
+    assert.equal(app.textContent, 'Reader');
+    emit('recognizing', '', 3);
+    assert.ok(app.hidden && language.hidden);
+    assert.equal(app.textContent, '');
+    assert.equal(language.textContent, '');
+  }
+});
 
 test('focus and collection update only changed word groups and preserve selection nodes', async () => {
   let known = ['river'];

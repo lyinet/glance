@@ -43,13 +43,26 @@
   }
 
   // 遇见本词形匹配（与后端一致）：给单词加一串可能的原形
+  const suffixes = {
+    s: ['s', 'es', 'ies'], d: ['ed', 'd', 'ied'], g: ['ing'], y: ['ly'], r: ['er'], t: ['est'],
+  };
   function lemmas(t) {
-    const v = [t];
-    const s = (x) => (t.endsWith(x) && t.length - x.length >= 3 ? t.slice(0, -x.length) : null);
-    for (const x of ['s', 'es', 'ed', 'd', 'ing', 'ly', 'er', 'est']) { const r = s(x); if (r) v.push(r); }
-    for (const x of ['ies', 'ied']) { const r = s(x); if (r) v.push(r + 'y'); }
-    for (const x of ['ing', 'ed']) { const r = s(x); if (r) { v.push(r + 'e'); if (r.at(-1) === r.at(-2)) v.push(r.slice(0, -1)); } }
-    return v;
+    const forms = [t];
+    const endings = suffixes[t[t.length - 1]];
+    if (!endings || t.length < 4) return forms;
+    // 只检查末字母相符的后缀。保留重叠候选的顺序，最后再补 e 和双写还原。
+    let verb;
+    for (const suffix of endings) {
+      if (t.length - suffix.length < 3 || !t.endsWith(suffix)) continue;
+      const stem = t.slice(0, -suffix.length);
+      forms.push(suffix === 'ies' || suffix === 'ied' ? stem + 'y' : stem);
+      if (suffix === 'ing' || suffix === 'ed') verb = stem;
+    }
+    if (verb) {
+      forms.push(verb + 'e');
+      if (verb.at(-1) === verb.at(-2)) forms.push(verb.slice(0, -1));
+    }
+    return forms;
   }
 
   // known 是遇见本词表（Set）

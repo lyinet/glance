@@ -1,12 +1,12 @@
 // The same event trace runs against a minimal DOM or two local, isolated browser pages.
 const { readFileSync, writeFileSync } = require('node:fs');
 const { start, read } = require('../tests/ui-harness.js');
-const [js, css] = readFileSync(0, 'utf8').split('\0');
-if (!js || !css) throw new Error('./scripts/bench-result.sh');
-const old = file => file === 'main.js' ? js : css;
+const [js, css, helpers] = readFileSync(0, 'utf8').split('\0');
 const [base, scenario, outputFile] = process.argv.slice(2);
+if (!js || !css || (scenario === 'highlights' && !helpers)) throw new Error('./scripts/bench-result.sh');
+const baseline = { 'main.js': js, 'lib/helpers.js': helpers };
+const old = file => file === 'style.css' ? css : baseline[file] ?? read(file);
 const compare = scenario === 'initial' ? compareInitial : compareReturns;
-const measureLookup = scenario === 'lookup';
 
 async function compareInitial(before, after, label, warmup, samples) {
   const source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
@@ -75,7 +75,35 @@ async function compareInitial(before, after, label, warmup, samples) {
 }
 
 async function compareReturns(before, after, label, warmup, samples) {
-  const source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
+  const varied = scenario === 'highlights';
+  const measureLookup = varied || scenario === 'lookup';
+  let source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
+  // The first word is known in list 1 only. A varied card starts with list 1,
+  // switches to 0 while visible, then switches back to 1 during lookup.
+  const lists = [[], []];
+  if (varied) {
+    const lines = [];
+    const words = ['rivers', 'running', 'studies', 'baked', 'quickly', 'fastest', 'foxes', 'green'];
+    for (let i = 0; i < 30; i++) {
+      const prefix = String.fromCharCode(65 + Math.floor(i / 26), 97 + i % 26);
+      const stem = prefix.toLowerCase();
+      lines.push(words.map(word => prefix + word).join(' ') + '. 简体與繁體。\n');
+      lists[1].push(stem + 'river', stem + 'run', stem + 'green');
+      lists[0].push(stem + 'study', stem + 'bake');
+    }
+    source = lines.join('').repeat(2);
+  } else lists[1].push('river');
+  function expected(i, known) {
+    if (!varied) return known && i % 6 === 0 ? 'w known' : 'w';
+    const slot = i % 8;
+    const hit = known ? slot < 2 || slot === 7 : slot === 2 || slot === 3;
+    return hit ? 'w known' : 'w';
+  }
+  async function refresh(app, known) {
+    app.words = lists[Number(known)];
+    app.focus();
+    for (let i = 0; i < 3; i++) await Promise.resolve();
+  }
   const translation = 'One line. 一行译文。這是譯文。\n'.repeat(60);
   const steps = measureLookup ? ['lookup', 'changed'] : ['lookup', 'changed', 'explain', 'edit'];
   const check = (ok, step) => { if (!ok) throw new Error('Mismatch / 校验失败 / 驗證失敗 · ' + step); };
@@ -95,13 +123,28 @@ async function compareReturns(before, after, label, warmup, samples) {
     }
     row.build = time(() => emit({ kind: 'source', mode: 'translate', text: source, id }));
     check(view.textContent === source && view.children.length === 480, 'build');
+    let known = varied || round % 2 === 0;
+    if (varied) {
+      const original = Array.from(view.children);
+      check(original.every((word, i) => word.className === expected(i, known)), 'initial highlights');
+      view.scrollTop = 48;
+      layout();
+      known = false;
+      const start = performance.now();
+      await refresh(app, known);
+      layout();
+      row.refresh = performance.now() - start;
+      check(view.children.length === original.length && Array.from(view.children).every((word, i) =>
+        word === original[i] && word.className === expected(i, known)), 'refresh');
+      check(Math.abs(view.scrollTop - 48) <= 1, 'refresh scroll');
+    }
     emit({ kind: 'delta', id, text: translation });
     emit({ kind: 'done', id, ms: 1 });
-    let known = round % 2 === 0;
     for (const step of steps) {
       const original = Array.from(view.children);
       const button = step === 'edit' ? edit : step === 'explain' ? explain : original[11];
-      check(!button.disabled && original[0].className === (known ? 'w known' : 'w'), step);
+      const lookupText = varied ? original[11].textContent : 'bridge';
+      check(!button.disabled && original[0].className === expected(0, known), step);
       button.focus({ preventScroll: true });
       view.scrollTop = 48;
       result.scrollTop = 96;
@@ -112,19 +155,18 @@ async function compareReturns(before, after, label, warmup, samples) {
       if (step !== 'edit') {
         emit({ kind: 'retranslating', id: ++id });
         const visible = view.hidden ? lookup : view;
-        check(!back.hidden && !visible.hidden && visible.textContent === (step === 'explain' ? source : 'bridge'), step);
+        check(!back.hidden && !visible.hidden && visible.textContent === (step === 'explain' ? source : lookupText), step);
         if (measureLookup) {
           const kept = Array.from(view.children);
           row.detached = original.filter((word, i) => kept[i] !== word).length;
-          check(row.detached === (current ? 0 : 480) && view.hidden === current, 'mounted');
+          const retained = current || varied;
+          check(row.detached === (retained ? 0 : 480) && view.hidden === retained, 'mounted');
           check(visible.scrollTop === 0 && result.scrollTop === 0, 'lookup scroll');
         }
       }
       if (step === 'changed') {
         known = !known;
-        app.words = known ? ['river'] : [];
-        app.focus();
-        for (let i = 0; i < 3; i++) await Promise.resolve();
+        await refresh(app, known);
       }
       // Resolve the outgoing card's layout before timing only the return.
       layout();
@@ -139,7 +181,7 @@ async function compareReturns(before, after, label, warmup, samples) {
       const restored = Array.from(view.children);
       for (let i = 0; i < restored.length; i++) {
         if (restored[i] !== original[i]) replaced++;
-        check(restored[i].className === (known && i % 6 === 0 ? 'w known' : 'w'), 'highlight');
+        check(restored[i].className === expected(i, known), 'highlight');
       }
       check(replaced === (current || measureLookup ? 0 : 480), 'nodes');
       if (measureLookup) check(lookup.hidden && !lookup.textContent, 'lookup cleared');
@@ -149,6 +191,10 @@ async function compareReturns(before, after, label, warmup, samples) {
     return row;
   }
   const rows = [[], []];
+  if (varied) {
+    await refresh(before, true);
+    await refresh(after, true);
+  }
   for (let round = 1; round <= warmup + samples; round++) {
     for (const side of round % 2 ? [0, 1] : [1, 0]) {
       const row = await sample(side ? after : before, round, side === 1);
@@ -162,6 +208,7 @@ async function compareReturns(before, after, label, warmup, samples) {
   const build = 'Build / 首建 / 首次建立';
   if (measureLookup) return report(label, warmup, samples, rows, {
     build,
+    ...(varied && { refresh: 'Refresh / 刷新 / 重新整理' }),
     open: 'Open lookup / 进入查词 / 進入查詞',
     ...common,
     trip: 'Open + back / 查词往返 / 查詞往返',
@@ -259,7 +306,7 @@ function page(version) {
   return read('index.html')
     .replace('<link rel="stylesheet" href="style.css" />', () => '<style>' + version('style.css') + '</style>')
     .replace(/<script src="([^"]+)"><\/script>/g, (_, file) => file === 'main.js'
-      ? script('(' + installMock + ')()') + script(version(file)) : script(read(file)));
+      ? script('(' + installMock + ')()') + script(version(file)) : script(version(file)));
 }
 
 async function run() {
@@ -267,12 +314,12 @@ async function run() {
     const pages = JSON.stringify([page(old), page(read)]).replace(/</g, '\\u003c');
     const html = '<!doctype html><meta charset="utf-8"><title>Glance</title><pre id="stats"></pre>' +
       '<script>const output = document.getElementById("stats");const base = ' + JSON.stringify(base) +
-      ';const measureLookup = ' + measureLookup + ';const compare = ' + compare + ';\n' + report + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
+      ';const scenario = ' + JSON.stringify(scenario) + ';const compare = ' + compare + ';\n' + report + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
       'error => output.textContent = String(error))</script>';
     writeFileSync(outputFile, html, { flag: 'wx' });
     return;
   }
-  const before = await mock(old('main.js'));
+  const before = await mock(baseline);
   const after = await mock(read('main.js'));
   console.log(await compare(before, after, base + ' · JS · mock DOM / 模拟 / 模擬', 20, 101));
 }

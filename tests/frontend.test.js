@@ -82,6 +82,15 @@ test('lemmas 词形还原', () => {
   assert.ok(!H.lemmas('ab').includes('a'));         // 太短不削
 });
 
+test('lemmas preserve overlapping suffixes, candidate order and minimum stem length', () => {
+  for (const [word, ...derived] of [
+    ['bus'], ['cats', 'cat'], ['boxes', 'boxe', 'box'], ['studies', 'studie', 'studi', 'study'],
+    ['tied', 'tie'], ['studied', 'studi', 'studie', 'study', 'studie'],
+    ['stopped', 'stopp', 'stoppe', 'stoppe', 'stop'], ['running', 'runn', 'runne', 'run'],
+    ['bring'], ['quickly', 'quick'], ['faster', 'fast'], ['fastest', 'fast'], ['slow'], [''],
+  ]) assert.deepEqual(H.lemmas(word), [word, ...derived]);
+});
+
 test('isKnownWord 查遇见本', () => {
   const known = new Set(['run', 'cat']);
   assert.ok(H.isKnownWord('Running', known));
