@@ -799,6 +799,7 @@ impl SseParser {
         Ok(self.emit(&choice["finish_reason"], content.as_str(), on_delta))
     }
 
+    #[inline]
     fn emit(
         &mut self,
         finish_reason: &serde_json::Value,

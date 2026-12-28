@@ -15,7 +15,7 @@ if [[ ${1:-} == --offline && $# -eq 1 ]]; then
 fi
 if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
   export GIT_NO_LAZY_FETCH=1
-  base=$(git rev-parse --verify --end-of-options "${2:-49c1550cb470}^{commit}")
+  base=$(git rev-parse --verify --end-of-options "${2:-2387af6f8710}^{commit}")
   # Both parsers run in the same process with the app's serde features.
   mkdir -p src-tauri/target
   tmp=$(mktemp -d ./src-tauri/target/stream.XXXXXXXX)
