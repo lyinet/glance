@@ -2787,6 +2787,9 @@ function applyLanguage(code) {
   $('#ui-lang').value = next;
   if (i18n.locale === next) return;
   i18n.apply(next);
+  // Imports can change language without closing Settings. Retire transient
+  // notices from the old locale, but keep any active shortcut warning.
+  resetSettingsMessage();
   if (settingsSearch.value) filterSettings();
   renderHotkeys();
   checkHotkeys();
@@ -2974,8 +2977,7 @@ async function openSettings({ errorId, onboarding = false } = {}) {
   syncSetup(cfg);
   applyConfigToForm(cfg);
   updateKeyHint();
-  if (hotkeyNotice) say(msg(hotkeyNotice), 'err');
-  else say('');
+  resetSettingsMessage();
   showView('settings');
   el.settings.scrollTop = 0;
   $('#ui-lang').focus();
@@ -3316,7 +3318,16 @@ function readForm(hotkeys = hotkeyRows.map(row => row.input.value.trim())) {
   };
 }
 
-function say(text, cls = '') { el.msg.textContent = text; el.msg.className = 'msg ' + cls; }
+let settingsMessageRevision = 0;
+function resetSettingsMessage() {
+  if (hotkeyNotice) say(msg(hotkeyNotice), 'err');
+  else say('');
+}
+function say(text, cls = '') {
+  el.msg.textContent = text;
+  el.msg.className = 'msg ' + cls;
+  return ++settingsMessageRevision;
+}
 
 el.form.onsubmit = async (e) => {
   e.preventDefault();
@@ -3327,13 +3338,16 @@ el.form.onsubmit = async (e) => {
 };
 
 $('#btn-test').onclick = async () => {
-  say(msg('testing'));
+  // The native success string is localized when the request starts.
+  const request = say(msg('testing'));
   try {
     const config = readForm();
     config.ui_lang = i18n.locale;
-    say(await invoke('test_connection', { config }), 'ok');
+    const result = await invoke('test_connection', { config });
+    if (request === settingsMessageRevision) say(result, 'ok');
+  } catch (err) {
+    if (request === settingsMessageRevision) say(errorText(err), 'err');
   }
-  catch (err) { say(errorText(err), 'err'); }
 };
 $('#btn-cancel').onclick = () => showView('main');
 $('#toggle-key').onclick = () => {

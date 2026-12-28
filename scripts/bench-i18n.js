@@ -13,10 +13,21 @@ function load(source) {
   return context.GlanceI18n;
 }
 const versions = [load(fs.readFileSync(0, 'utf8')), load(read('lib/i18n.js'))];
-const catalog = Object.entries(messages).map(([key, row]) => {
-  const args = Object.fromEntries([...row[0].matchAll(/\{(\w+)\}/g)].map(([, name]) => [name, name + ' $&']));
-  return { key, args, expected: row.map(text => text.replace(/\{(\w+)\}/g, (_, name) => args[name])) };
-});
+const catalog = Object.entries(messages).map(([key, row]) => ({
+  key, row, names: [...row[0].matchAll(/\{(\w+)\}/g)].map(m => m[1]),
+}));
+
+// Alternate numbers with literal user text. A cached first result must fail validation.
+function examples(rows) {
+  const items = [];
+  for (let j = 0; j < 8; j++) {
+    for (const { key, row, names } of rows) {
+      const args = Object.fromEntries(names.map((name, i) => [name, j % 2 ? name + ' $& {count} ' + j : j + i]));
+      items.push({ key, args, expected: row.map(text => text.replace(/\{(\w+)\}/g, (_, name) => args[name])) });
+    }
+  }
+  return items;
+}
 
 function measure(name, count, run, verify, prepare = () => {}) {
   const samples = [[], []];
@@ -57,19 +68,18 @@ async function main() {
   const size = pages[0].bindings.length;
   assert.ok(size > 0);
   assert.equal(size, pages[1].bindings.length);
-  console.log('5da9674e106f -> workspace |', catalog.length, 'keys |', size, 'bindings | 20 + 101 pairs');
+  console.log(process.argv[2] || 'stdin', '-> workspace |', catalog.length, 'keys |', size, 'bindings | 20 + 101 pairs');
   for (const formatted of [false, true]) {
-    const rows = catalog.filter(item => Boolean(Object.keys(item.args).length) === formatted);
-    const results = new Array(rows.length * 8);
+    const rows = catalog.filter(item => Boolean(item.names.length) === formatted);
+    const items = examples(rows);
+    const results = new Array(items.length);
     measure((formatted ? 'formatted' : 'plain') + ' (' + rows.length + ')', results.length, api => {
       let index = 0;
-      for (let j = 0; j < 8; j++) {
-        for (const item of rows) {
-          results[index++] = formatted ? api.msg(item.key, item.args) : api.msg(item.key);
-        }
+      for (const item of items) {
+        results[index++] = formatted ? api.msg(item.key, item.args) : api.msg(item.key);
       }
     }, column => {
-      for (let k = 0; k < results.length; k++) assert.equal(results[k], rows[k % rows.length].expected[column]);
+      for (let k = 0; k < results.length; k++) assert.equal(results[k], items[k].expected[column]);
     }, (api, column) => api.apply(locales[column]));
   }
   measure('apply (3 pages)', 1, (api, column, v) => {

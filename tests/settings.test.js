@@ -39,6 +39,59 @@ async function open(current, handlers = {}) {
   };
 }
 
+test('importing another language relabels an active shortcut warning', async () => {
+  const main = await open(prefs(), {
+    window_startup_status: () => ({ pinned: false, hotkey_errors: ['shortcutFailed:1'] }),
+  });
+  const message = main.id('settings-msg');
+  assert.equal(message.textContent, messages.hotkeyUnavailable[0]);
+  await main.choose();
+  await main.id('settings-apply').click();
+  assert.equal(main.locale(), incoming.ui_lang);
+  assert.equal(message.textContent, messages.hotkeyUnavailable[locales.indexOf(incoming.ui_lang)]);
+  assert.equal(message.className, 'msg err');
+});
+
+test('current connection results preserve the native response and translate failures', async () => {
+  for (const [i, locale] of locales.entries()) {
+    let fail = false;
+    const main = await open(prefs(locale), {
+      test_connection: ({ config }) => {
+        assert.equal(config.ui_lang, locale);
+        if (fail) throw 'requestFailed';
+        return 'Example · 1 ms · {count} $&';
+      },
+    });
+    await main.id('btn-test').click();
+    assert.equal(main.id('settings-msg').textContent, 'Example · 1 ms · {count} $&');
+    fail = true;
+    await main.id('btn-test').click();
+    assert.equal(main.id('settings-msg').textContent, messages.requestFailed[i]);
+  }
+});
+
+test('late connection results cannot restore a previous language after importing preferences', async () => {
+  for (const fail of [false, true]) {
+    let finish;
+    const main = await open(prefs(), {
+      test_connection: () => new Promise((resolve, reject) => {
+        finish = () => fail ? reject('requestFailed') : resolve('Connected · 1 ms · Example');
+      }),
+    });
+    const message = main.id('settings-msg');
+    const pending = main.id('btn-test').click();
+    assert.equal(message.textContent, messages.testing[0]);
+    await main.choose();
+    await main.id('settings-apply').click();
+    assert.equal(main.locale(), incoming.ui_lang);
+    assert.equal(message.textContent, '');
+    await main.id('btn-copy-diag').click();
+    finish();
+    await pending;
+    assert.equal(message.textContent, messages.diagCopied[locales.indexOf(incoming.ui_lang)]);
+  }
+});
+
 test('preview all portable fields, explicitly apply, re-localize and preserve service drafts and OCR order', async () => {
   for (const [i, locale] of locales.entries()) {
     const current = prefs(locale);
@@ -71,9 +124,12 @@ test('preview all portable fields, explicitly apply, re-localize and preserve se
     id('settings-discard').click();
     await id('settings-apply').click();
     assert.equal(applied, 0);
+    await id('btn-open-logs').click();
+    assert.equal(id('settings-msg').textContent, messages.logsOpened[i]);
     await main.choose();
     await id('settings-apply').click();
     assert.equal(applied, 1);
+    assert.equal(id('settings-msg').textContent, '', 'dismiss the old locale’s status after import');
     assert.equal(main.locale(), next.ui_lang);
     assert.equal(main.status(), messages.settingsApplied[(i + 1) % 3]);
     assert.equal(id('settings-preview').hidden, true);

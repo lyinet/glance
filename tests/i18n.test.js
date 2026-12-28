@@ -23,12 +23,16 @@ function invariant(tag, a, text) {
 // first child. A textContent marker on a parent would erase its child controls.
 function auditPage(html, page, used = new Set()) {
   const stack = [];
-  const decode = s => s.replaceAll('&amp;', '&').replaceAll('&quot;', '"')
-    .replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&#39;', "'");
-  const check = (key, text, where) => {
+  const entities = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' };
+  const decode = s => s.replace(/&(amp|quot|apos|lt|gt|#\d+|#[xX][\da-fA-F]+);/g,
+    (_, code) => code[0] === '#' ? String.fromCodePoint(Number(code.slice(1).replace(/^x/i, '0x'))) : entities[code]);
+  const staticKey = (key, where) => {
     assert.ok(Object.hasOwn(messages, key), where + ' unknown message ' + key);
-    used.add(key);
     assert.equal(params(messages[key][0]).length, 0, where + ' needs interpolation');
+  };
+  const check = (key, text, where) => {
+    staticKey(key, where);
+    used.add(key);
     assert.ok(text != null && decode(text) === messages[key][0], where + ' English fallback ' + key);
   };
   const source = html.replace(/<!--[\s\S]*?-->|<(style|script)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
@@ -40,16 +44,25 @@ function auditPage(html, page, used = new Set()) {
       if (parent.key != null) check(parent.key, parent.text.trim(), parent.where);
     } else if (token.startsWith('<')) {
       const tag = token.match(/^<([\w-]+)/)[1];
-      const a = Object.fromEntries([...token.matchAll(/\s([\w-]+)\s*=\s*(["'])(.*?)\2/gs)]
-        .map(([, name, , value]) => [name, value]));
+      const a = Object.create(null);
+      const attrs = /\s+([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+      for (const [, raw, double, single, bare] of token.matchAll(attrs)) {
+        const name = raw.toLowerCase();
+        assert.ok(!Object.hasOwn(a, name), page + ' duplicate attribute ' + name);
+        a[name] = double ?? single ?? bare ?? '';
+      }
       const where = page + ' ' + (a.id || tag);
       assert.equal(stack.at(-1)?.key, undefined, where + ' inside translated text');
+      // Search keywords must work without parameters and must not hide unused UI rows.
+      if ('data-setting' in a) {
+        for (const key of a['data-setting'].split(/\s+/)) staticKey(key, where + ' data-setting');
+      }
       for (const name of Object.keys(a).filter(k => k.startsWith('data-i18n'))) {
         assert.ok(name === 'data-i18n' || markers.some(attr => name === 'data-i18n-' + attr), where + ' invalid marker');
       }
       for (const attr of markers) {
         const key = a['data-i18n-' + attr];
-        if (key != null || /\p{L}/u.test(a[attr] || '')) check(key, a[attr], where + ' ' + attr);
+        if (key != null || /\p{L}/u.test(decode(a[attr] || ''))) check(key, a[attr], where + ' ' + attr);
       }
       if (token.endsWith('/>') || /^(meta|link|input|img|br|hr|source|wbr)$/.test(tag)) {
         assert.equal(a['data-i18n'], undefined, where);
@@ -89,6 +102,27 @@ test('three complete locales, matching parameters and literal substitution for e
   }
 });
 
+test('reusing templates never reuses values, interpolates inherited fields or expands user text', (t) => {
+  t.after(() => i18n.apply('en'));
+  const args = Object.create({ total: 'inherited' });
+  for (const i of [0, 1, 2, 0]) {
+    i18n.apply(i18n.locales[i]);
+    const template = messages.histCount[i];
+    for (const value of [0, false, null, undefined, '', '$& {total} <b>示例</b>', Symbol('n')]) {
+      args.count = value;
+      assert.equal(i18n.msg('histCount', args), template.replace('{count}', () => String(value)));
+      assert.equal(i18n.msg('histCount'), template);
+    }
+    const other = Object.assign(Object.create(null), { count: 4, total: 9 });
+    assert.equal(i18n.msg('histCount', other), template.replace('{count}', '4').replace('{total}', '9'));
+  }
+  let calls = 0;
+  const dynamic = { get name() { return ++calls; } };
+  assert.equal(i18n.msg('{name}/{name} {unknown}', dynamic), '1/2 {unknown}');
+  assert.equal(i18n.msg('switched', dynamic), messages.switched[0].replace('{name}', '3'));
+  assert.equal(i18n.msg('switched', dynamic), messages.switched[0].replace('{name}', '4'));
+});
+
 test('all three pages mark visible copy and use English fallbacks and valid message keys', () => {
   const files = new Set();
   const used = new Set();
@@ -109,7 +143,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'settingsFontSize', 'settingsSource', 'settingsOn', 'settingsOff', 'hide',
     'dict', 'translating', 'lookingUp', 'explaining', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed',
     'reviewLoading', 'reviewLoadFailed', 'reviewChanged', 'reviewSaveFailed', 'reviewGoalFailed',
-    'practiceNext', 'practiceFinish',
+    'practiceFinish',
     'imageSaved', 'imageNotCopied', 'merged', 'replaced',
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',
     'badRequest', 'authError', 'notFound', 'rateLimit', 'serviceError', 'canceled',
@@ -118,6 +152,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   const scripts = [...files].map(read).join('\n');
   for (const [, , key] of scripts.matchAll(/\bmsg\(\s*(['"`])(\w+)\1/g)) used.add(key);
   for (const key of indirect) {
+    assert.ok(!used.has(key), key + ' already has a direct reference');
     assert.match(scripts, new RegExp('\\b' + key + '\\b'), key);
     used.add(key);
   }
@@ -134,7 +169,13 @@ test('the page audit rejects missing copy, invalid bindings and stale English', 
     '<img alt="Save" data-i18n-alt="missing">', '<p data-i18n="show">Hide</p>',
     '<span data-i18n="encounter">Seen ×{count}</span>', '<span data-i18n-typo="show"></span>',
     '<button data-i18n="show">Show<kbd>Esc</kbd></button>',
+    '<input placeholder=Missing>', '<button ARIA-LABEL="Missing"></button>',
+    '<span data-i18n>…</span>', '<span data-i18n="hide" data-i18n="show">Show</span>',
+    '<span>&#x4E2D;&#25991;</span>', '<div data-setting="unknownSetting"></div>',
+    '<div data-setting="encounter"></div>',
   ]) assert.throws(() => auditPage(html, 'fixture'), assert.AssertionError);
+  auditPage('<span data-i18n="show">&#83;how</span>', 'fixture');
+  auditPage('<input title=Show data-i18n-title=show>', 'fixture');
 });
 
 test('native error labels follow the interface and leave external details literal', (t) => {
@@ -351,6 +392,38 @@ function config() {
     hotkey_capture: 'CommandOrControl+Shift+1', history_limit: 200,
   };
 }
+
+test('live language round trips update every page binding including state-dependent labels', async () => {
+  for (const page of pages) {
+    const view = await start(page, { ...config(), hotkey_lens: '' });
+    for (const i of [1, 2, 0]) {
+      const code = i18n.locales[i];
+      if (page === 'index') {
+        await view.id('btn-settings').click();
+        view.id('ui-lang').value = code;
+        await view.save();
+      } else {
+        view.emit('ui-language', code);
+      }
+      assert.equal(view.locale(), code);
+      // The fixture has two reviews, a local service, no Lens shortcut and a reselect overlay.
+      const overrides = {
+        'lex-review.textContent': messages.echo[i] + ' 2',
+        'key-hint.textContent': messages.localHint[i],
+        'btn-lens.title': messages.lens[i],
+        'hint-title.textContent': messages.selectAgain[i],
+      };
+      for (const attr of ['textContent', ...markers]) {
+        const marker = attr === 'textContent' ? 'data-i18n' : 'data-i18n-' + attr;
+        for (const node of view.document.querySelectorAll('[' + marker + ']')) {
+          const key = node.getAttribute(marker);
+          const expected = overrides[node.id + '.' + attr] ?? messages[key][i];
+          assert.equal(node[attr], expected, [page, code, key, attr].join(' '));
+        }
+      }
+    }
+  }
+});
 
 test('a first launch and a legacy config use English, Save persists, Cancel and errors do not', async () => {
   const state = config();

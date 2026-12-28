@@ -7,13 +7,28 @@
   const normalize = (code) => locales.includes(code) ? code : 'en';
   let column = 0;
 
-  // Substitute once. Values may be arbitrary text from a document or a profile.
+  // Cache only catalog text, never caller-supplied keys, values or rendered strings.
+  const formats = new Map();
+  function interpolate(template, values, known) {
+    let parts = formats.get(template);
+    if (!parts) {
+      parts = template.split(/\{(\w+)\}/g);
+      if (known && parts.length > 1) formats.set(template, parts);
+    }
+    // Even slots are literals. Read each argument once per occurrence in display order.
+    let output = parts[0];
+    for (let i = 1; i < parts.length; i += 2) {
+      const name = parts[i];
+      output += (Object.hasOwn(values, name) ? String(values[name]) : '{' + name + '}') + parts[i + 1];
+    }
+    return output;
+  }
+
   function msg(key, values) {
     const row = messages[key];
     const template = row?.[column] ?? row?.[0] ?? key;
     if (!values) return template;
-    return template.replace(/\{(\w+)\}/g, (match, name) =>
-      Object.hasOwn(values, name) ? String(values[name]) : match);
+    return interpolate(template, values, row !== undefined);
   }
 
   function apply(code, doc = root.document) {
