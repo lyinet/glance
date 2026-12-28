@@ -71,6 +71,14 @@
   // 某个字符偏移落在哪一句里
   function sentenceAt(text, offset) {
     const re = /[^.!?\n]+[.!?]*/g;
+    // 长文点词时从附近的完整分句边界开始。句末也算上一句，不能从紧挨
+    // offset 的标点串中间起步。附近没有安全边界时仍从头匹配。
+    const lookback = 128;
+    if (Number.isInteger(offset) && offset >= lookback && offset <= text.length) {
+      const start = offset - lookback;
+      const boundary = text.slice(start, offset).search(/\n|[.!?][^.!?]/);
+      if (boundary >= 0) re.lastIndex = start + boundary + 1;
+    }
     let m;
     while ((m = re.exec(text))) if (offset >= m.index && offset <= m.index + m[0].length) return m[0].trim();
     return text.trim();

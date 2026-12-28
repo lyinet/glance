@@ -265,6 +265,49 @@ test('large mixed sources preserve word offsets across insertion batches', async
   assert.equal(lookup.context, 'Final river’s bend.');
 });
 
+test('tail lookup uses the clicked occurrence and restores the card in every locale', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    const requests = [];
+    const { emit, source, result, document, position, id } = await setup({
+      retranslate: ({ mode, text, context }) => requests.push([mode, text, context]),
+    }, locale);
+    const prefix = 'First river. A different sentence!\n'.repeat(80);
+    const last = '🌿 繁體。Cross the river’s bend?!';
+    const text = prefix + last;
+    emit('source', text);
+    const buttons = [...source.children];
+    const river = buttons.at(-2);
+    assert.equal(river.wordStart, text.lastIndexOf('river'));
+    river.focus();
+    source.scrollTop = 150;
+    result.scrollTop = 92;
+    river.click();
+    assert.deepEqual(requests, [['dict', 'river', last]]);
+    id('btn-back').click();
+    assert.equal(source.textContent, text);
+    assert.ok(buttons.every((button, i) => source.children[i] === button));
+    assert.equal(document.activeElement, river);
+    assert.deepEqual(position(), [92, 150]);
+    buttons[1].click();
+    assert.deepEqual(requests[1], ['dict', 'river', 'First river.']);
+    assert.equal(requests.length, 2);
+  }
+});
+
+test('encounter chips use the first match or fall back to the full source on a miss', async () => {
+  const requests = [];
+  const { emit, id } = await setup({
+    retranslate: ({ text, context }) => requests.push([text, context]),
+  });
+  const text = '  Earlier sentence. '.repeat(30) + '🌊 River here! Another river.  ';
+  emit('source', text);
+  emit('hits', '', 1, { hits: ['river', 'missing'].map(word => ({ word, gloss: '词', encounters: 1 })) });
+  id('hits').querySelector('.hit').click();
+  id('btn-back').click();
+  id('hits').querySelectorAll('.hit')[1].click();
+  assert.deepEqual(requests, [['river', '🌊 River here!'], ['missing', text.trim()]]);
+});
+
 test('rendered word boundaries and offsets match the shared tokenizer before and after lookup', async () => {
   const { emit, source, id } = await setup();
   for (const [i, text] of [

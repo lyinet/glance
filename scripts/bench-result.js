@@ -3,10 +3,18 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { start, read } = require('../tests/ui-harness.js');
 const [js, css, helpers] = readFileSync(0, 'utf8').split('\0');
 const [base, scenario, outputFile] = process.argv.slice(2);
-if (!js || !css || (scenario === 'highlights' && !helpers)) throw new Error('./scripts/bench-result.sh');
+if (!js || !css || (['highlights', 'tail'].includes(scenario) && !helpers)) throw new Error('./scripts/bench-result.sh');
 const baseline = { 'main.js': js, 'lib/helpers.js': helpers };
 const old = file => file === 'style.css' ? css : baseline[file] ?? read(file);
 const compare = scenario === 'initial' ? compareInitial : compareReturns;
+
+async function measure(before, after, label, warmup, samples, mirror) {
+  if (scenario !== 'tail') return compare(before, after, label, warmup, samples);
+  const run = (name, varied) => compare(before, after, label + ' · ' + name, warmup, samples, varied, mirror);
+  const repeated = await run('6 spellings / 6 种拼写 / 6 種拼寫', false);
+  const varied = await run('240 spellings / 240 种拼写 / 240 種拼寫', true);
+  return repeated + '\n' + varied;
+}
 
 async function compareInitial(before, after, label, warmup, samples) {
   const source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
@@ -74,9 +82,11 @@ async function compareInitial(before, after, label, warmup, samples) {
   });
 }
 
-async function compareReturns(before, after, label, warmup, samples) {
-  const varied = scenario === 'highlights';
-  const measureLookup = varied || scenario === 'lookup';
+async function compareReturns(before, after, label, warmup, samples, varied = scenario === 'highlights', mirror) {
+  const tail = scenario === 'tail';
+  const measureLookup = tail || varied || scenario === 'lookup';
+  const index = tail ? 479 : 11;
+  let context = 'We cross the bridge?!';
   let source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
   // The first word is known in list 1 only. A varied card starts with list 1,
   // switches to 0 while visible, then switches back to 1 during lookup.
@@ -92,7 +102,13 @@ async function compareReturns(before, after, label, warmup, samples) {
       lists[0].push(stem + 'study', stem + 'bake');
     }
     source = lines.join('').repeat(2);
+    context = lines.at(-1).split('.')[0] + '?!';
   } else lists[1].push('river');
+  if (tail) {
+    // A lookup of the first occurrence must not pass as a lookup of the last.
+    const end = source.lastIndexOf('.');
+    source = source.slice(0, end) + '?!' + source.slice(end + 1);
+  }
   function expected(i, known) {
     if (!varied) return known && i % 6 === 0 ? 'w known' : 'w';
     const slot = i % 8;
@@ -114,7 +130,8 @@ async function compareReturns(before, after, label, warmup, samples) {
     const explain = document.getElementById('btn-explain');
     const edit = document.getElementById('btn-edit');
     const row = {};
-    let id = 4 * round;
+    // The two tail samples reuse pages that reject older stream IDs.
+    let id = 4 * (round + (tail && varied ? warmup + samples : 0));
     function time(action) {
       const start = performance.now();
       action();
@@ -142,8 +159,9 @@ async function compareReturns(before, after, label, warmup, samples) {
     emit({ kind: 'done', id, ms: 1 });
     for (const step of steps) {
       const original = Array.from(view.children);
-      const button = step === 'edit' ? edit : step === 'explain' ? explain : original[11];
-      const lookupText = varied ? original[11].textContent : 'bridge';
+      const button = step === 'edit' ? edit : step === 'explain' ? explain : original[index];
+      const lookupText = varied ? original[index].textContent : 'bridge';
+      const requests = app.requests;
       check(!button.disabled && original[0].className === expected(0, known), step);
       button.focus({ preventScroll: true });
       view.scrollTop = 48;
@@ -152,6 +170,11 @@ async function compareReturns(before, after, label, warmup, samples) {
         layout();
         row.open = time(() => button.click());
       } else button.click();
+      if (tail) {
+        check(button.wordStart === source.lastIndexOf(lookupText) &&
+          app.requests === requests + 1 && app.lastRequest.mode === 'dict' &&
+          app.lastRequest.text === lookupText && app.lastRequest.context === context, 'lookup context');
+      }
       if (step !== 'edit') {
         emit({ kind: 'retranslating', id: ++id });
         const visible = view.hidden ? lookup : view;
@@ -159,7 +182,7 @@ async function compareReturns(before, after, label, warmup, samples) {
         if (measureLookup) {
           const kept = Array.from(view.children);
           row.detached = original.filter((word, i) => kept[i] !== word).length;
-          const retained = current || varied;
+          const retained = current || varied || tail;
           check(row.detached === (retained ? 0 : 480) && view.hidden === retained, 'mounted');
           check(visible.scrollTop === 0 && result.scrollTop === 0, 'lookup scroll');
         }
@@ -175,7 +198,7 @@ async function compareReturns(before, after, label, warmup, samples) {
         tr.textContent === translation && back.hidden && !view.hidden, step);
       if (step !== 'edit') {
         check(Math.abs(view.scrollTop - 48) <= 1 && Math.abs(result.scrollTop - 96) <= 1, 'scroll');
-        check(document.activeElement === (step === 'explain' ? explain : view.children[11]), 'focus');
+        check(document.activeElement === (step === 'explain' ? explain : view.children[index]), 'focus');
       }
       let replaced = 0;
       const restored = Array.from(view.children);
@@ -191,14 +214,20 @@ async function compareReturns(before, after, label, warmup, samples) {
     return row;
   }
   const rows = [[], []];
+  const pairs = [[before, after]];
+  if (mirror) pairs.push(mirror);
   if (varied) {
-    await refresh(before, true);
-    await refresh(after, true);
+    for (const pair of pairs) for (const app of pair) await refresh(app, true);
   }
   for (let round = 1; round <= warmup + samples; round++) {
-    for (const side of round % 2 ? [0, 1] : [1, 0]) {
-      const row = await sample(side ? after : before, round, side === 1);
-      if (round > warmup) rows[side].push(row);
+    // In the repeated sample the word list alternates. Balance both states across orders.
+    const first = tail && !varied ? (round >> 1) % 2 : round % 2;
+    for (const pair of pairs) {
+      for (const side of first ? [0, 1] : [1, 0]) {
+        const version = pair === mirror ? 1 - side : side;
+        const row = await sample(pair[side], round, version === 1);
+        if (round > warmup) rows[version].push(row);
+      }
     }
   }
   const common = {
@@ -225,15 +254,19 @@ function report(label, warmup, samples, rows, timings, counts) {
     const data = list.map(r => r[key]).sort((a, b) => a - b);
     return [0.5, 0.95].map(p => (1000 * data[Math.ceil(p * data.length) - 1]).toFixed(2)).join('/');
   };
-  return [label + ' · ' + warmup + ' + ' + samples + ' · µs p50/p95 · baseline → current / 基线 → 当前 / 基線 → 目前',
+  const plan = warmup + ' + ' + samples;
+  const pairs = rows[0].length / samples;
+  const rounds = pairs === 1 ? plan : pairs + ' × (' + plan + ')';
+  return [label + ' · ' + rounds + ' · µs p50/p95 · baseline → current / 基线 → 当前 / 基線 → 目前',
     ...Object.keys(timings).map(k => timings[k] + '  ' + rows.map(r => stats(r, k)).join(' → ')),
     ...Object.keys(counts).map(k => counts[k] + '  ' + rows.map(r => r[0][k]).join(' → ')),
   ].join('\n');
 }
 
 async function mock(script) {
-  const app = { words: [] };
+  const app = { words: [], requests: 0 };
   const main = await start('index', {}, {
+    retranslate: args => { app.requests++; app.lastRequest = args; },
     lexicon_words: () => app.words,
     window_focus_snapshot: () => ({ revision: app.words.length, words: app.words, due: 0 }),
   }, undefined, script);
@@ -265,11 +298,12 @@ async function mock(script) {
 // Optional standalone HTML. No service, user configuration or browser automation required.
 function installMock() {
   const handlers = {}, frames = [];
-  const app = window.bench = { words: [] };
+  const app = window.bench = { words: [], requests: 0 };
   window.requestAnimationFrame = cb => frames.push(cb);
   window.__TAURI__ = {
     event: { listen: async (name, cb) => { handlers[name] = cb; } },
-    core: { invoke: async name => {
+    core: { invoke: async (name, args) => {
+      if (name === 'retranslate') { app.requests++; app.lastRequest = args; }
       if (name === 'window_startup_status') return { pinned: false, hotkey_errors: [] };
       if (name === 'window_focus_snapshot') return { revision: app.words.length, words: app.words, due: 0 };
       return name === 'lexicon_words' ? app.words : name === 'get_config' ? {} : 0;
@@ -298,7 +332,7 @@ async function browser(pages) {
     await loaded;
     apps.push(frame.contentWindow.bench);
   }
-  return compare(apps[0], apps[1], base + ' · DOM + layout / 布局 / 佈局', 5, 31);
+  return measure(apps[0], apps[1], base + ' · DOM + layout / 布局 / 佈局', 5, 31);
 }
 
 function page(version) {
@@ -314,14 +348,17 @@ async function run() {
     const pages = JSON.stringify([page(old), page(read)]).replace(/</g, '\\u003c');
     const html = '<!doctype html><meta charset="utf-8"><title>Glance</title><pre id="stats"></pre>' +
       '<script>const output = document.getElementById("stats");const base = ' + JSON.stringify(base) +
-      ';const scenario = ' + JSON.stringify(scenario) + ';const compare = ' + compare + ';\n' + report + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
+      ';const scenario = ' + JSON.stringify(scenario) + ';const compare = ' + compare + ';\n' + measure + '\n' +
+      report + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
       'error => output.textContent = String(error))</script>';
     writeFileSync(outputFile, html, { flag: 'wx' });
     return;
   }
   const before = await mock(baseline);
   const after = await mock(read('main.js'));
-  console.log(await compare(before, after, base + ' · JS · mock DOM / 模拟 / 模擬', 20, 101));
+  // Reverse both creation and timing order on independent pages for each tail sample.
+  const mirror = scenario === 'tail' ? [await mock(read('main.js')), await mock(baseline)] : null;
+  console.log(await measure(before, after, base + ' · JS · mock DOM / 模拟 / 模擬', 20, 101, mirror));
 }
 
 run().catch(error => { console.error(error.message); process.exitCode = 1; });

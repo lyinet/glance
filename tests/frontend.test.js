@@ -106,6 +106,37 @@ test('sentenceAt 定位所在句', () => {
   assert.equal(H.sentenceAt('only one', 0), 'only one');
 });
 
+test('sentenceAt 保留紧邻词首的整串句末标点和换行边界', () => {
+  const prefix = 'Earlier. '.repeat(30);
+  const text = prefix + 'Wait?!...Next word.\n🌱 尾句。Last?!';
+  const next = text.indexOf('Next');
+  // 原匹配包含右端点。紧贴句末的下一个词首仍命中前一句。
+  assert.equal(H.sentenceAt(text, next), 'Wait?!...');
+  assert.equal(H.sentenceAt(text, next + 1), 'Next word.');
+  assert.equal(H.sentenceAt(text, text.indexOf('\n')), 'Next word.');
+  assert.equal(H.sentenceAt(text, text.indexOf('Last')), '🌱 尾句。Last?!');
+  assert.equal(H.sentenceAt(text, text.length), '🌱 尾句。Last?!');
+  const long = '🌱 ' + '字'.repeat(180) + ' river?!';
+  assert.equal(H.sentenceAt(prefix + long, prefix.length + long.indexOf('river')), long);
+});
+
+test('sentenceAt 与从头匹配在回看窗口两端、连续标点及无匹配时一致', () => {
+  for (const text of [
+    'x'.repeat(125) + '?!...Next.\n\n End',
+    '🌱 One! '.repeat(20) + '中。文\r\n\n...?!  Last?\n',
+    '  First' + '!?'.repeat(90) + 'Word. ' + '尾'.repeat(130),
+    '\n?!'.repeat(55) + '\n',
+  ]) {
+    const matches = [...text.matchAll(/[^.!?\n]+[.!?]*/g)];
+    const check = offset => {
+      const hit = matches.find(m => offset >= m.index && offset <= m.index + m[0].length);
+      assert.equal(H.sentenceAt(text, offset), (hit ? hit[0] : text).trim(), 'offset ' + offset);
+    };
+    for (let offset = -1; offset <= text.length + 1; offset++) check(offset);
+    for (const offset of [128.5, NaN, Infinity, undefined]) check(offset);
+  }
+});
+
 test('wordRangeIn / cloze 挖空不破坏标点', () => {
   assert.deepEqual(H.cloze('I believe, truly, in you.', 'believe'),
     ['I ', 'believe', ', truly, in you.']);
