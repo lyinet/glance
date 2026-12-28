@@ -1,60 +1,67 @@
 //! Paired preview + confirmation. Check results and reload files outside the timer.
-use super::{black_box, Batch, Instant, Lexicon, SAMPLES, WARM, WORDS};
-use crate::lexicon::{prior, wordbook::Pending};
+use super::{black_box, Instant, Lexicon, SAMPLES, WARM, WORDS};
+use crate::lexicon::{prior, wordbook};
 use std::path::Path;
 
 type Times = [f64; 3];
+const LARGE: usize = 10_000;
 
-fn sample(input: &str, prior: bool, local: &str, existing: usize, path: Option<&Path>) -> Times {
-    let mut book = path
-        .map(|p| Lexicon::load_at(p.to_owned()))
-        .unwrap_or_default();
-    if existing > 0 {
-        let local = Batch::decode(local).unwrap().apply(&mut book).unwrap();
-        assert_eq!(local.added, existing);
-    }
-    let mut pending = Pending::default();
-    let start = Instant::now();
-    let (middle, end, preview, saved) = if prior {
-        let p = prior::Batch::decode(black_box(input))
-            .unwrap()
-            .preview(&book);
-        let middle = Instant::now();
-        let r = prior::Batch::decode(black_box(input))
-            .unwrap()
-            .apply(&mut book)
-            .unwrap();
-        (
-            middle,
-            Instant::now(),
-            (p.added, p.skipped),
-            (r.added, r.skipped),
-        )
-    } else {
+// Both versions retain the decoded batch. Keep the timed protocol identical.
+macro_rules! measure_import {
+    ($module:ident, $input:expr, $book:ident) => {{
+        let mut pending = $module::Pending::default();
+        let start = Instant::now();
         let id = pending.begin();
-        let batch = Batch::decode(black_box(input)).unwrap();
-        let report = batch.preview(&book);
+        let batch = $module::Batch::decode(black_box($input)).unwrap();
+        let report = batch.preview(&$book);
         let p = pending.finish(id, batch, report).unwrap();
         let middle = Instant::now();
         let batch = pending.take(black_box(p.id.unwrap())).unwrap();
-        let r = batch.apply(&mut book).unwrap();
+        let r = batch.apply(&mut $book).unwrap();
+        let end = Instant::now();
         (
-            middle,
-            Instant::now(),
+            [middle - start, end - middle, end - start],
             (p.report.added, p.report.skipped),
             (r.added, r.skipped),
         )
+    }};
+}
+
+fn sample(input: &str, baseline: bool, local: &str, overlap: usize, path: Option<&Path>) -> Times {
+    let mut book = path
+        .map(|p| Lexicon::load_at(p.to_owned()))
+        .unwrap_or_default();
+    let existing = if local.is_empty() {
+        0
+    } else {
+        // Seed both sides with round two, outside the timed interval.
+        let report = prior::Batch::decode(local)
+            .unwrap()
+            .apply(&mut book)
+            .unwrap();
+        assert_eq!(report.added, if overlap > 0 { overlap } else { LARGE });
+        report.added
     };
-    assert_eq!(preview, (WORDS - existing, existing));
+    let (times, preview, saved) = if baseline {
+        measure_import!(prior, input, book)
+    } else {
+        measure_import!(wordbook, input, book)
+    };
+    assert_eq!(preview, (WORDS - overlap, overlap));
     assert_eq!(saved, preview);
+    book.check_import_index();
     let entries = book.list();
-    assert_eq!(entries.len(), WORDS);
+    assert_eq!(entries.len(), existing + WORDS - overlap);
     assert_eq!(
         entries.iter().filter(|e| e.gloss == "local").count(),
         existing
     );
     let n = WORDS - 1;
-    let key = format!("word {n}");
+    let key = if existing == LARGE {
+        format!("term{n}")
+    } else {
+        format!("word {n}")
+    };
     let last = entries.iter().find(|e| e.word == key).unwrap();
     let expected = if input.starts_with("word,meaning\n") {
         format!("词{n}")
@@ -67,7 +74,7 @@ fn sample(input: &str, prior: bool, local: &str, existing: usize, path: Option<&
         assert_eq!(reload.wordbook_json().unwrap(), input.as_bytes());
         std::fs::remove_file(path).unwrap();
     }
-    [middle - start, end - middle, end - start].map(|d| d.as_secs_f64() * 1000.0)
+    times.map(|d| d.as_secs_f64() * 1000.0)
 }
 
 fn percentiles(samples: &[Times], phase: usize) -> (f64, f64) {
@@ -79,25 +86,37 @@ fn percentiles(samples: &[Times], phase: usize) -> (f64, f64) {
 pub fn run(json: &str, csv: &str, disk: &Path) {
     let mut simple = String::from("word,meaning\n");
     let mut local = simple.clone();
+    let mut mixed = simple.clone();
     let existing = WORDS * 9 / 10;
     for n in 0..WORDS {
         simple.push_str(&format!("Word {n},词{n}\n"));
+        // Half single words, half new phrases under existing first words.
+        if n % 2 == 0 {
+            mixed.push_str(&format!("group{n} fresh,词{n}\n"));
+        } else {
+            mixed.push_str(&format!("term{n},词{n}\n"));
+        }
         if n < existing {
             local.push_str(&format!("word {n},local\n"));
         }
     }
+    let mut large = String::from("word,meaning\n");
+    for n in 0..LARGE {
+        large.push_str(&format!("group{} item{n},local\n", n % WORDS));
+    }
     println!("p50 / p95 · baseline → current · p50 ratio / 中位数比值 / 中位數比值");
-    for (label, input, count, path) in [
-        ("JSON", json, 0, None),
-        ("CSV-6", csv, 0, None),
-        ("CSV-2", &simple, 0, None),
-        ("JSON-90% local", json, existing, None),
-        ("JSON + disk", json, 0, Some(disk)),
+    for (label, input, seed, overlap, path) in [
+        ("JSON", json, "", 0, None),
+        ("CSV-6", csv, "", 0, None),
+        ("CSV-2", &simple, "", 0, None),
+        ("JSON-90% local", json, local.as_str(), existing, None),
+        ("CSV-2 + 10k", &mixed, &large, 0, None),
+        ("JSON + disk", json, "", 0, Some(disk)),
     ] {
         let mut baseline = Vec::with_capacity(SAMPLES);
         let mut current = Vec::with_capacity(SAMPLES);
         for i in 0..WARM + SAMPLES {
-            let measure = |old| sample(input, old, &local, count, path);
+            let measure = |old| sample(input, old, seed, overlap, path);
             let (old, new) = if i % 2 == 0 {
                 (measure(true), measure(false))
             } else {

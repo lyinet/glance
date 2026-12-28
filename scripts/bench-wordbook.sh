@@ -47,12 +47,25 @@ export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-wordbook --manifest-path "$tmp/Cargo.toml")
 if (( $# )); then
   export GIT_NO_LAZY_FETCH=1
-  base=cf7a82889723
+  base=5beb823d2ec8
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
   # Share the Lexicon and storage implementation. Remove only the conflicting
   # JSON export methods from the original wordbook module.
   git show "$base:src-tauri/src/wordbook.rs" | sed '/^impl Lexicon {/,/^}/d' > "$tmp/prior.rs"
-  printf '\n#[allow(unused_imports)]\n#[path = "prior.rs"]\npub mod prior;\n' >> "$tmp/lexicon.rs"
+  cat >> "$tmp/lexicon.rs" <<'RS'
+
+#[allow(unused_imports)]
+#[path = "prior.rs"]
+pub mod prior;
+
+impl Lexicon {
+    pub(crate) fn check_import_index(&mut self) {
+        let actual = std::mem::take(&mut self.phrase_index);
+        self.rebuild_index();
+        assert_eq!(actual, self.phrase_index);
+    }
+}
+RS
   cp scripts/bench-wordbook-compare.rs "$tmp/compare.rs"
   cargo run "${args[@]}" --features compare -- "$tmp"
   exit

@@ -698,12 +698,20 @@ impl Lexicon {
         k.find(' ').map(|i| &k[..i])
     }
 
-    /// 由词条表重建短语索引：多词词条按首词分桶，桶内长词在前（贪心先长后短）
-    fn rebuild_index(&mut self) {
+    fn invalidate_word_caches(&mut self) {
         // Includes replacement with the same number of words and wordbook imports.
         self.word_revision += 1;
         self.due_cache = None;
         self.review_cache = ReviewCache::Cold;
+    }
+
+    fn sort_phrases(bucket: &mut [String]) {
+        bucket.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    }
+
+    /// 由词条表重建短语索引：多词词条按首词分桶，桶内长词在前（贪心先长后短）
+    fn rebuild_index(&mut self) {
+        self.invalidate_word_caches();
         let mut idx: HashMap<String, Vec<String>> = HashMap::new();
         for k in self.entries.keys() {
             if let Some(first) = Self::phrase_first_word(k) {
@@ -711,9 +719,40 @@ impl Lexicon {
             }
         }
         for bucket in idx.values_mut() {
-            bucket.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+            Self::sort_phrases(bucket);
         }
         self.phrase_index = idx;
+    }
+
+    /// Only for a committed batch of distinct, normalized, new words. Sort each
+    /// affected bucket once, leaving unrelated phrases and their allocations alone.
+    fn index_import(&mut self, additions: &[Entry]) {
+        self.invalidate_word_caches();
+        let fresh = self.phrase_index.is_empty();
+        let mut touched = HashSet::new();
+        for e in additions {
+            if let Some(first) = Self::phrase_first_word(&e.word) {
+                let bucket = match self.phrase_index.get_mut(first) {
+                    Some(bucket) => bucket,
+                    None => self.phrase_index.entry(first.to_owned()).or_default(),
+                };
+                bucket.push(e.word.clone());
+                if !fresh && bucket.len() > 1 {
+                    touched.insert(first);
+                }
+            }
+        }
+        if fresh {
+            for bucket in self.phrase_index.values_mut() {
+                Self::sort_phrases(bucket);
+            }
+        } else {
+            for first in touched {
+                if let Some(bucket) = self.phrase_index.get_mut(first) {
+                    Self::sort_phrases(bucket);
+                }
+            }
+        }
     }
 
     /// 增量索引：词条新增时同步（单词不占索引）
@@ -723,7 +762,7 @@ impl Lexicon {
             let bucket = self.phrase_index.entry(first.to_string()).or_default();
             if !bucket.iter().any(|p| p == k) {
                 bucket.push(k.to_string());
-                bucket.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+                Self::sort_phrases(bucket);
             }
         }
     }

@@ -247,9 +247,9 @@ impl Batch {
                 }
             }
             book.save_with(&self.entries).map_err(|_| Error::Save)?;
+            book.index_import(&self.entries);
             book.entries
                 .extend(self.entries.into_iter().map(|e| (e.word.clone(), e)));
-            book.rebuild_index();
             book.dirty = false;
             book.last_flushed = Some(Instant::now());
         }
@@ -323,15 +323,20 @@ fn row(input: &mut &str, cells: &mut [String; 6]) -> Result<usize, Error> {
             cell.push_str(&input[..n]);
             *input = &input[n..];
         }
-        if let Some(rest) = input.strip_prefix(',') {
-            *input = rest;
-            continue;
-        }
-        if !input.is_empty() {
-            *input = input
-                .strip_prefix("\r\n")
-                .or_else(|| input.strip_prefix(['\r', '\n']))
-                .ok_or(Error::Invalid)?;
+        // Only a delimiter may follow a closing quote. A quote in an
+        // unquoted field also stops the scan above and fails here.
+        match input.as_bytes().first() {
+            Some(b',') => {
+                *input = &input[1..];
+                continue;
+            }
+            Some(b'\r') => {
+                *input = &input[1..];
+                *input = input.strip_prefix('\n').unwrap_or(input);
+            }
+            Some(b'\n') => *input = &input[1..],
+            None => {}
+            _ => return Err(Error::Invalid),
         }
         return Ok(index + 1);
     }
@@ -384,11 +389,11 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
         if full {
             e.encounters = fields[2].parse().map_err(|_| Error::Invalid)?;
             if !fields[3].is_empty() {
-                e.sightings.push(Sighting {
+                e.sightings = vec![Sighting {
                     sentence: std::mem::take(&mut fields[3]),
                     app: std::mem::take(&mut fields[4]),
                     ts: 0, // assigned on confirmation
-                });
+                }];
             }
             e.definition = std::mem::take(&mut fields[5]);
         } else {
@@ -603,6 +608,89 @@ mod tests {
         );
         assert!(book.dirty);
         assert_eq!(before, book.wordbook_json().unwrap());
+    }
+
+    #[test]
+    fn imported_phrase_buckets_match_rebuild_after_local_edits() {
+        let mut book = Lexicon::default();
+        let seed = "word,meaning\ntake off,old\nstay put,old\ntake two,old";
+        Batch::decode(seed).unwrap().apply(&mut book).unwrap();
+        assert_eq!(book.phrase_index["take"], ["take off", "take two"]);
+        let batch = Batch::decode(concat!(
+            "word,meaning\nTake off again,long\ntake one,one\n",
+            "New phrase,first\n TAKE  ONE ,duplicate\ntake two,readded\n",
+            "New phrase here,second\nTake off,skipped\nlook up,skipped\n单词,word"
+        ))
+        .unwrap();
+        assert_eq!(batch.preview(&book).added, 6);
+        book.remove("take two");
+        book.add_manual("Look up", "local", "", "").unwrap();
+        let revision = book.word_revision;
+        assert_eq!(
+            batch.apply(&mut book).unwrap(),
+            Report {
+                added: 6,
+                skipped: 3
+            }
+        );
+        assert_eq!(book.word_revision, revision + 1);
+        assert_eq!(book.entries["look up"].gloss, "local");
+        assert_eq!(book.entries["take one"].gloss, "one");
+        assert_eq!(book.entries["take two"].gloss, "readded");
+        assert_eq!(
+            book.phrase_index["take"],
+            ["take off again", "take off", "take one", "take two"]
+        );
+        assert_eq!(book.phrase_index["new"], ["new phrase here", "new phrase"]);
+        let incremental = book.phrase_index.clone();
+        book.rebuild_index();
+        assert_eq!(book.phrase_index, incremental);
+    }
+
+    #[test]
+    fn single_word_import_invalidates_caches_only_on_addition() {
+        use super::super::{ReviewCache, ReviewRows};
+        let mut book = Lexicon::default();
+        book.add_manual("stay put", "local", "", "").unwrap();
+        let json = package(r#"{"word":"one","due":1},{"word":"two","due":2}"#);
+        let before = book.focus_snapshot(None);
+        book.review_cache = ReviewRows::build(&book.entries, usize::MAX).unwrap();
+        assert!(matches!(book.review_cache, ReviewCache::Ready(_)));
+        Batch::decode(&json).unwrap().apply(&mut book).unwrap();
+        assert!(matches!(book.review_cache, ReviewCache::Cold));
+        assert!(book.due_cache.is_none());
+        let after = book.focus_snapshot(Some(before.revision));
+        assert_eq!(after.due, before.due + 2);
+        assert_eq!(after.words.unwrap().len(), 3);
+        assert_eq!(book.phrase_index.len(), 1);
+
+        book.review_cache = ReviewRows::build(&book.entries, usize::MAX).unwrap();
+        let report = Batch::decode(&json).unwrap().apply(&mut book).unwrap();
+        assert_eq!(report.added, 0);
+        assert!(matches!(book.review_cache, ReviewCache::Ready(_)));
+        assert!(book.due_cache.is_some());
+        assert!(book.focus_snapshot(Some(after.revision)).words.is_none());
+    }
+
+    #[test]
+    fn csv_delimiters_after_quoted_and_unquoted_fields() {
+        for sep in ["\r", "\n", "\r\n"] {
+            let csv = format!(
+                "word,meaning{sep}\"一\",\"a\"\"b{sep}c\"{sep}二,2{sep}三,{sep}\"四\",\"\""
+            );
+            let batch = Batch::decode(&csv).unwrap();
+            assert_eq!(batch.total, 4);
+            assert_eq!(batch.entries[0].gloss, format!("a\"b{sep}c"));
+            assert_eq!(batch.entries[1].gloss, "2");
+            assert!(batch.entries[2].gloss.is_empty());
+            assert!(batch.entries[3].gloss.is_empty());
+            for tail in ["字", " ", "\"", ","] {
+                assert!(matches!(
+                    Batch::decode(&format!("{csv}{tail}")),
+                    Err(Error::Invalid)
+                ));
+            }
+        }
     }
 
     #[test]
