@@ -6,15 +6,17 @@ export GIT_NO_LAZY_FETCH=1
 base=78c3b07c20fe
 mode=round
 if (( $# )); then
-  if (( $# <= 2 )) && [[ $1 == --grade && ${2-HEAD} != -* && -n ${2-HEAD} ]]; then
+  if (( $# <= 2 )) && [[ $1 == --grade && -n ${2-HEAD} && ( ${2-HEAD} != -* || ${2-} == --self ) ]]; then
     mode=grade
-    base=${2-23eea371a961}
+    base=${2-630d8528337a}
   else
-    echo 'Usage / 用法 / 用法  ./scripts/bench-review.sh [--grade [REV]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-review.sh [--grade [REV | --self]]' >&2
     exit 2
   fi
 fi
-if ! base=$(git rev-parse --verify --quiet --short=12 --end-of-options "${base}^{commit}"); then
+if [[ $base == --self ]]; then
+  base=workspace
+elif ! base=$(git rev-parse --verify --quiet --short=12 --end-of-options "${base}^{commit}"); then
   echo 'Unknown local revision / 本地版本不存在 / 本機版本不存在' >&2
   exit 2
 fi
@@ -36,7 +38,11 @@ prepare() {
 '
 }
 prepare < src-tauri/src/lexicon.rs > "$tmp/lexicon.rs"
-git show "$base:src-tauri/src/lexicon.rs" | prepare | sed \
+if [[ $base == workspace ]]; then
+  prepare < src-tauri/src/lexicon.rs
+else
+  git show "$base:src-tauri/src/lexicon.rs" | prepare
+fi | sed \
   -e '/^#\[path = "wordbook.rs"\]/d' -e '/^pub mod wordbook;/d' \
   -e '/^mod tests {/,$d' > "$tmp/baseline.rs"
 echo 'mod tests {}' >> "$tmp/baseline.rs"

@@ -465,13 +465,66 @@ pub struct FocusSnapshot {
     pub due: usize,
 }
 
+#[derive(Clone, Copy)]
 struct DueCount {
     observed: u64,
     next: u64,
     count: usize,
 }
 
-// Reuse only JSON produced by the Entry serializer, never raw input from disk.
+impl DueCount {
+    fn valid_at(&self, t: u64) -> bool {
+        self.observed <= t && t < self.next
+    }
+}
+
+// Only the word distribution travels with the encoded rows. Daily progress
+// and streaks must always be evaluated at the time we return the response.
+#[derive(Clone, Copy)]
+struct ReviewCounts {
+    due: DueCount,
+    mastered: usize,
+    learning: usize,
+    new: usize,
+}
+
+impl ReviewCounts {
+    fn empty(t: u64) -> Self {
+        Self {
+            due: DueCount {
+                observed: t,
+                next: u64::MAX,
+                count: 0,
+            },
+            mastered: 0,
+            learning: 0,
+            new: 0,
+        }
+    }
+
+    fn tally(&mut self, e: &Entry, adjust: impl Fn(&mut usize)) {
+        if e.archived {
+            return;
+        }
+        if e.mastered() {
+            adjust(&mut self.mastered);
+            return;
+        }
+        if e.due <= self.due.observed {
+            adjust(&mut self.due.count);
+        } else {
+            // Removing the earliest future card may expire us early, never late.
+            self.due.next = self.due.next.min(e.due);
+        }
+        if e.reviews == 0 && e.echoes == 0 {
+            adjust(&mut self.new);
+        } else {
+            adjust(&mut self.learning);
+        }
+    }
+}
+
+// Only encode in-memory entries. Never reuse raw input from disk.
 // Over-budget books use ordinary saves until an edit invalidates this decision.
 const REVIEW_CACHE_MAX_WORDS: usize = 32_768;
 const REVIEW_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -494,9 +547,49 @@ struct ReviewRows {
     spans: Vec<std::ops::Range<usize>>,
     scratch: Vec<u8>,
     bytes: usize,
+    counts: ReviewCounts,
 }
 
 impl ReviewRows {
+    // Only field names and punctuation are fixed. serde_json still writes
+    // every value, including escaped strings, floats and nested sightings.
+    fn write_entry(out: &mut Vec<u8>, entry: &Entry) -> serde_json::Result<()> {
+        macro_rules! fields {
+            ($first:ident, $($field:ident),+ $(,)?) => {
+                // Exhaustive so adding a field cannot silently omit it here.
+                let Entry { $first, $($field),+ } = entry;
+                out.extend_from_slice(concat!("{\"", stringify!($first), "\":").as_bytes());
+                serde_json::to_writer(&mut *out, $first)?;
+                $(
+                    out.extend_from_slice(concat!(",\"", stringify!($field), "\":").as_bytes());
+                    serde_json::to_writer(&mut *out, $field)?;
+                )+
+                out.push(b'}');
+            };
+        }
+        fields!(
+            word,
+            gloss,
+            definition,
+            encounters,
+            added,
+            last_seen,
+            sightings,
+            stage,
+            due,
+            reviews,
+            echoes,
+            note,
+            tags,
+            starred,
+            archived,
+            ease,
+            interval_days,
+            lapses,
+        );
+        Ok(())
+    }
+
     fn build(
         entries: &HashMap<String, Entry>,
         prefix: &[u8],
@@ -514,6 +607,7 @@ impl ReviewRows {
         let mut json = block(entries.len());
         json.extend_from_slice(prefix);
         let mut bytes = 0;
+        let mut counts = ReviewCounts::empty(now());
         for (i, (k, e)) in entries.iter().enumerate() {
             if i != 0 {
                 if i % REVIEW_BLOCK_ROWS == 0 {
@@ -523,14 +617,20 @@ impl ReviewRows {
                 json.push(b',');
             }
             let start = json.len();
-            serde_json::to_writer(&mut json, e)?;
+            Self::write_entry(&mut json, e)?;
             let span = start..json.len();
             bytes += k.len() + span.len();
             if bytes > budget {
                 return Ok(ReviewCache::Oversized);
             }
+            // A field rename or a change in serde's field order must fall
+            // back to the ordinary snapshot, even on the first rating.
+            if i == 0 && json[span.clone()] != serde_json::to_vec(e)? {
+                return Ok(ReviewCache::Cold);
+            }
             positions.insert(k.clone(), i);
             spans.push(span);
+            counts.tally(e, |n| *n += 1);
         }
         blocks.push(json);
         let mut rows = Self {
@@ -539,6 +639,7 @@ impl ReviewRows {
             spans,
             scratch: Vec::new(),
             bytes,
+            counts,
         };
         rows.trim_spare(budget);
         Ok(ReviewCache::Ready(rows))
@@ -566,7 +667,7 @@ impl ReviewRows {
             return Ok(false);
         };
         self.scratch.clear();
-        serde_json::to_writer(&mut self.scratch, entry)?;
+        Self::write_entry(&mut self.scratch, entry)?;
         let span = self.spans[i].clone();
         let (old, new) = (span.len(), self.scratch.len());
         let bytes = self.bytes - old + new;
@@ -1206,7 +1307,7 @@ impl Lexicon {
     fn due_count_at(&mut self, t: u64) -> usize {
         if let Some(cached) = &self.due_cache {
             // A clock adjustment can make a previously due card ineligible.
-            if cached.observed <= t && t < cached.next {
+            if cached.valid_at(t) {
                 return cached.count;
             }
         }
@@ -1246,6 +1347,11 @@ impl Lexicon {
         let counts = self.daily_counts.clone();
         let best = self.best_streak;
         let (ease, iv) = next_schedule(e, grade);
+        // Both contributions use the same observation time. On failure the
+        // speculative counts are dropped together with the encoded rows.
+        if let ReviewCache::Ready(rows) = &mut self.review_cache {
+            rows.counts.tally(e, |n| *n -= 1);
+        }
         e.reviews = e.reviews.saturating_add(1);
         e.ease = ease;
         e.interval_days = iv;
@@ -1253,6 +1359,9 @@ impl Lexicon {
         e.stage = stage_from_interval(iv);
         if grade == ReviewGrade::Again {
             e.lapses = e.lapses.saturating_add(1);
+        }
+        if let ReviewCache::Ready(rows) = &mut self.review_cache {
+            rows.counts.tally(e, |n| *n += 1);
         }
         self.record_review_at(t);
         if self.save_review(Some(&k)).is_err() {
@@ -1263,8 +1372,7 @@ impl Lexicon {
             self.best_streak = best;
             return Err(GradeError::Save);
         }
-        self.due_cache = None;
-        Ok(self.echo_stats())
+        Ok(self.saved_stats_at(now()))
     }
 
     // Only split our own empty snapshot, never user content or a file. If the
@@ -1363,7 +1471,7 @@ impl Lexicon {
             self.daily_goal = previous;
             return Err(err);
         }
-        Ok(self.echo_stats())
+        Ok(self.saved_stats_at(now()))
     }
 
     /// 词条四档评分的下次间隔预览；词不在遇见本返回 None
@@ -1380,36 +1488,49 @@ impl Lexicon {
         }
     }
 
+    fn counts_at(&self, t: u64) -> ReviewCounts {
+        if let ReviewCache::Ready(rows) = &self.review_cache {
+            if rows.counts.due.valid_at(t) {
+                return rows.counts;
+            }
+        }
+        let mut counts = ReviewCounts::empty(t);
+        for e in self.entries.values() {
+            counts.tally(e, |n| *n += 1);
+        }
+        counts
+    }
+
+    // Check the clock after sync and rename, including writes spanning a due
+    // time. Publish the refreshed counts only after a successful save.
+    fn saved_stats_at(&mut self, t: u64) -> EchoStats {
+        let counts = self.counts_at(t);
+        if let ReviewCache::Ready(rows) = &mut self.review_cache {
+            rows.counts = counts;
+        }
+        self.due_cache = Some(counts.due);
+        self.stats_at(t, counts)
+    }
+
     /// 回响复习的完整学习统计
     pub fn echo_stats(&self) -> EchoStats {
         let t = now();
+        self.stats_at(t, self.counts_at(t))
+    }
+
+    fn stats_at(&self, t: u64, counts: ReviewCounts) -> EchoStats {
         let progress = self.progress_at(t);
-        let mut s = EchoStats {
+        EchoStats {
+            due_count: counts.due.count,
             today_reviewed: progress.today_reviewed,
             daily_goal: progress.daily_goal,
             current_streak: progress.current_streak,
             best_streak: self.best_streak,
-            ..Default::default()
-        };
-        for e in self.entries.values() {
-            if e.archived {
-                continue;
-            }
-            s.total_active += 1;
-            if e.mastered() {
-                s.mastered_count += 1;
-                continue;
-            }
-            if e.due <= t {
-                s.due_count += 1;
-            }
-            if e.reviews == 0 && e.echoes == 0 {
-                s.new_count += 1;
-            } else {
-                s.learning_count += 1;
-            }
+            mastered_count: counts.mastered,
+            learning_count: counts.learning,
+            new_count: counts.new,
+            total_active: counts.mastered + counts.learning + counts.new,
         }
-        s
     }
 
     /// 遇见周报数据：本周遇见/重逢、连续天数、掌握分布、来源应用与高频词
@@ -2078,6 +2199,145 @@ mod tests {
     }
 
     #[test]
+    fn review_row_matches_derived_json_for_all_fields() {
+        let mut entry = Entry {
+            word: "引號 \"word\"".into(),
+            gloss: "line\n\r\t\\\u{0}".into(),
+            definition: "],\"daily_goal\":41, 🦀".repeat(64),
+            encounters: u32::MAX,
+            added: u64::MAX,
+            last_seen: 13,
+            sightings: vec![Sighting {
+                sentence: "a \"quoted\" sentence".into(),
+                app: "Reader".into(),
+                ts: 42,
+            }],
+            stage: u8::MAX,
+            due: u64::MAX,
+            reviews: 37,
+            echoes: 14,
+            note: "\u{8}\u{c} / \u{1f}".into(),
+            tags: vec!["字".into(), "two words".into()],
+            starred: true,
+            archived: true,
+            ease: 2.5,
+            interval_days: 0.125,
+            lapses: 3,
+        };
+        let mut bytes = vec![b'['];
+        for value in [
+            2.5,
+            -0.0,
+            f32::MIN_POSITIVE,
+            f32::MAX,
+            f32::NAN,
+            f32::INFINITY,
+        ] {
+            entry.ease = value;
+            let start = bytes.len();
+            ReviewRows::write_entry(&mut bytes, &entry).unwrap();
+            assert!(bytes[start..] == serde_json::to_vec(&entry).unwrap());
+        }
+    }
+
+    #[test]
+    fn saved_counts_expire_on_ties_and_clock_rollback_and_refresh_daily_progress() {
+        let mut book = lex();
+        let midnight = 7 * DAY;
+        book.daily_counts.insert(day_key(midnight - 1), 3);
+        book.daily_counts.insert(day_key(midnight), 1);
+        for (word, due, archived, stage) in [
+            ("one", midnight, false, 0),
+            ("two", midnight, false, 0),
+            ("later", midnight + 2, false, 0),
+            ("archived", midnight - 1, true, 0),
+            ("done", midnight - 1, false, 8),
+        ] {
+            book.entries.insert(
+                word.into(),
+                Entry {
+                    word: word.into(),
+                    due,
+                    archived,
+                    stage,
+                    ..Entry::default()
+                },
+            );
+        }
+        book.review_cache = ReviewRows::build(&book.entries, b"[", REVIEW_CACHE_MAX_BYTES).unwrap();
+        for (t, due, today, streak) in [
+            (midnight - 2, 0, 3, 1),
+            (midnight, 2, 1, 2),
+            (midnight + 1, 2, 1, 2),
+            (midnight + 2, 3, 1, 2),
+            (midnight + DAY, 3, 0, 2),
+            (midnight - 1, 0, 3, 1),
+        ] {
+            let s = book.saved_stats_at(t);
+            assert_eq!(
+                (s.due_count, s.today_reviewed, s.current_streak),
+                (due, today, streak)
+            );
+            assert_eq!((s.mastered_count, s.new_count, s.total_active), (1, 3, 4));
+            assert_eq!(book.due_count_at(t), due);
+            let ReviewCache::Ready(rows) = &book.review_cache else {
+                panic!("expected cached counts");
+            };
+            assert!(rows.counts.due.valid_at(t));
+        }
+    }
+
+    #[test]
+    fn cached_counts_follow_grades_including_legacy_regrades_and_archived_words() {
+        let (mut book, path) = persisted_lex("review-counts");
+        for (word, reviews, echoes, archived) in [
+            ("first", 0, 0, false),
+            ("new", 0, 0, false),
+            ("seen", 0, 2, false),
+            ("close", 4, 0, false),
+            ("hidden", 0, 0, true),
+        ] {
+            book.entries.insert(
+                word.into(),
+                Entry {
+                    word: word.into(),
+                    reviews,
+                    echoes,
+                    archived,
+                    interval_days: 60.0,
+                    ease: 2.5,
+                    ..Entry::default()
+                },
+            );
+        }
+        assert_eq!(book.due_count(), 4);
+        for (word, grade, expected) in [
+            ("first", ReviewGrade::Good, (3, 1, 3, 0)),
+            ("new", ReviewGrade::Again, (2, 0, 4, 0)),
+            ("seen", ReviewGrade::Hard, (1, 0, 4, 0)),
+            ("close", ReviewGrade::Easy, (0, 0, 3, 1)),
+            ("close", ReviewGrade::Again, (0, 0, 4, 0)),
+            ("hidden", ReviewGrade::Good, (0, 0, 4, 0)),
+            ("first", ReviewGrade::Hard, (0, 0, 4, 0)),
+        ] {
+            let s = book.review_grade(word, grade).unwrap();
+            assert_eq!(
+                (s.due_count, s.new_count, s.learning_count, s.mastered_count),
+                expected
+            );
+            assert_eq!(s.total_active, 4);
+            assert_eq!(book.due_count(), s.due_count);
+            assert_full_save(&book);
+        }
+        let stats = book.set_goal(25).unwrap();
+        assert_eq!(
+            (stats.daily_goal, stats.learning_count, stats.due_count),
+            (25, 4, 0)
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
     fn cached_row_offsets_survive_growth_shrinkage_and_equal_lengths() {
         let mut entries = HashMap::new();
         for word in ["one", "two", "三", "four", "five"] {
@@ -2267,15 +2527,22 @@ mod tests {
         }
         l.grade_due("alpha", ReviewGrade::Hard).unwrap();
         let before = std::fs::read(&path).unwrap();
+        let stats = l.echo_stats();
         l.path = path.join("impossible.json");
         assert_eq!(l.grade_due("beta", ReviewGrade::Easy).unwrap_err(), GradeError::Save);
         assert!(matches!(l.review_cache, ReviewCache::Cold));
         assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(l.due_count(), stats.due_count);
+        assert_eq!(l.echo_stats().new_count, stats.new_count);
         l.path = path.clone();
         l.grade_due("gamma", ReviewGrade::Again).unwrap();
         assert_full_save(&l);
         assert_eq!(Lexicon::load_at(path.clone()).entries["beta"].reviews, 0);
-        l.grade_due("beta", ReviewGrade::Good).unwrap();
+        let retried = l.grade_due("beta", ReviewGrade::Good).unwrap();
+        assert_eq!(
+            (retried.due_count, retried.new_count, retried.learning_count),
+            (0, 0, 3)
+        );
         assert_full_save(&l);
         assert_eq!(l.daily_counts.values().sum::<u32>(), 3);
         let _ = std::fs::remove_file(path);
