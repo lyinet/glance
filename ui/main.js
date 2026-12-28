@@ -138,7 +138,8 @@ async function refreshWindow() {
 const DEFER_WORDS_AT = 512;
 const isKnown = word => known.size > 0 && (known.has(word.toLowerCase()) || isKnownWord(word, known));
 let pendingWords = null;
-// 当前原文和唯一的返回目标可共享同一组节点。查词时，离屏原文只标记待刷新。
+// 查词期间整句留在原容器内。嵌套查词复用第二个容器，只保留一个返回目标。
+const sentenceView = el.srcView, lookupView = $('#lookup-view');
 let sourceWords = null;
 function refreshHighlights() {
   if (backState?.words && backState.words !== sourceWords) backState.words.dirty = true;
@@ -225,7 +226,9 @@ function renderWords() {
   const nodes = [];
   const groups = new Map();
   const makeSpan = document.createElement.bind(document, 'span');
-  let stop = null, index = 0, last = 0, match;
+  // 每张卡片只解析一次共享事件处理函数，避免在逐词循环中反复查找全局名称。
+  const onFocus = focusWord, onClick = onSourceWord;
+  let stop = null, last = 0, match;
   while ((match = pattern.exec(sourceText))) {
     if (match.index > last) nodes.push(sourceText.slice(last, match.index));
     last = pattern.lastIndex;
@@ -239,25 +242,17 @@ function renderWords() {
     span.className = group.match ? 'w known' : 'w';
     span.textContent = word;
     span.wordStart = match.index;
-    span.wordIndex = index++;
     span.setAttribute('role', 'button');
     span.tabIndex = stop ? -1 : 0;
     stop ??= span;
-    span.onfocus = focusWord;
-    span.onclick = onSourceWord;
+    span.onfocus = onFocus;
+    span.onclick = onClick;
     group.spans.push(span);
     nodes.push(span);
   }
   if (last < sourceText.length) nodes.push(sourceText.slice(last));
-  mountWords({ nodes, groups, stop, dirty: false });
-}
-
-function mountWords(words) {
-  if (sourceWords === words) return;
-  sourceWords = words;
-  if (words.dirty) refreshHighlights();
+  sourceWords = { groups, stop, dirty: false };
   el.srcView.tabIndex = -1;
-  const { nodes } = words;
   // 常见长度只跨一次 DOM 边界。超长粘贴分批放入片段，避免超出参数数量限制。
   const batch = 4096;
   if (nodes.length <= batch) {
@@ -285,8 +280,21 @@ function setSource(text, app, { capture = false, language = null, words = null }
   el.src.value = text;
   el.srcApp.textContent = sourceApp || '';
   el.srcApp.hidden = !sourceApp;
-  if (words) mountWords(words);
-  else renderSource(capture);
+  // 讲解时原文仍可见。如果在讲解里改写原文，也要保留返回目标。
+  const previous = el.srcView;
+  el.srcView = backState?.words ? lookupView : sentenceView;
+  if (words) {
+    sourceWords = words;
+    if (words.dirty) refreshHighlights();
+  } else renderSource(capture);
+
+  // 先准备内容再显示，避免新输入归顶时对旧长句触发布局。
+  if (previous !== el.srcView) {
+    previous.hidden = true;
+    if (previous === lookupView) previous.textContent = '';
+    el.srcView.hidden = !el.src.hidden;
+    if (previous === lookupView && !words) sentenceView.scrollTop = 0;
+  }
 }
 
 function setMode(m) {
@@ -555,7 +563,7 @@ function retryRequest() {
 function snapshot() {
   const active = document.activeElement;
   return {
-    wordIndex: active?.wordIndex, hitIndex: active?.hitIndex,
+    wordButton: active === sourceWords?.stop ? active : null, hitIndex: active?.hitIndex,
     fromExplain: active === el.explain,
     text: sourceText, app: sourceApp, language: sourceLanguage, words: sourceWords, mode,
     failure: el.err.hidden ? null : { message: lastError, request: activeRequest },
@@ -592,7 +600,7 @@ function restoreResult(b, status) {
     showError(b.failure.message);
   } else setStatus(status);
   let target = el.tr;
-  if (b.wordIndex != null) target = el.srcView.children[b.wordIndex] ?? el.tr;
+  if (b.wordButton) target = b.wordButton;
   else if (b.hitIndex != null) target = el.hits.firstElementChild?.children[b.hitIndex] ?? el.tr;
   else if (b.fromExplain && !el.explain.disabled) target = el.explain;
   target.focus({ preventScroll: true });

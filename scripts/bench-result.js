@@ -5,7 +5,8 @@ const [js, css] = readFileSync(0, 'utf8').split('\0');
 if (!js || !css) throw new Error('./scripts/bench-result.sh');
 const old = file => file === 'main.js' ? js : css;
 const [base, scenario, outputFile] = process.argv.slice(2);
-const compare = scenario === 'returns' ? compareReturns : compareInitial;
+const compare = scenario === 'initial' ? compareInitial : compareReturns;
+const measureLookup = scenario === 'lookup';
 
 async function compareInitial(before, after, label, warmup, samples) {
   const source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
@@ -76,10 +77,12 @@ async function compareInitial(before, after, label, warmup, samples) {
 async function compareReturns(before, after, label, warmup, samples) {
   const source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
   const translation = 'One line. 一行译文。這是譯文。\n'.repeat(60);
+  const steps = measureLookup ? ['lookup', 'changed'] : ['lookup', 'changed', 'explain', 'edit'];
   const check = (ok, step) => { if (!ok) throw new Error('Mismatch / 校验失败 / 驗證失敗 · ' + step); };
   async function sample(app, round, current) {
     const { view, result, tr, emit, layout, document } = app;
     const back = document.getElementById('btn-back');
+    const lookup = document.getElementById('lookup-view');
     const explain = document.getElementById('btn-explain');
     const edit = document.getElementById('btn-edit');
     const row = {};
@@ -95,17 +98,27 @@ async function compareReturns(before, after, label, warmup, samples) {
     emit({ kind: 'delta', id, text: translation });
     emit({ kind: 'done', id, ms: 1 });
     let known = round % 2 === 0;
-    for (const step of ['lookup', 'changed', 'explain', 'edit']) {
+    for (const step of steps) {
       const original = Array.from(view.children);
       const button = step === 'edit' ? edit : step === 'explain' ? explain : original[11];
       check(!button.disabled && original[0].className === (known ? 'w known' : 'w'), step);
       button.focus({ preventScroll: true });
       view.scrollTop = 48;
       result.scrollTop = 96;
-      button.click();
+      if (measureLookup && step === 'lookup') {
+        layout();
+        row.open = time(() => button.click());
+      } else button.click();
       if (step !== 'edit') {
         emit({ kind: 'retranslating', id: ++id });
-        check(!back.hidden && view.textContent === (step === 'explain' ? source : 'bridge'), step);
+        const visible = view.hidden ? lookup : view;
+        check(!back.hidden && !visible.hidden && visible.textContent === (step === 'explain' ? source : 'bridge'), step);
+        if (measureLookup) {
+          const kept = Array.from(view.children);
+          row.detached = original.filter((word, i) => kept[i] !== word).length;
+          check(row.detached === (current ? 0 : 480) && view.hidden === current, 'mounted');
+          check(visible.scrollTop === 0 && result.scrollTop === 0, 'lookup scroll');
+        }
       }
       if (step === 'changed') {
         known = !known;
@@ -128,22 +141,33 @@ async function compareReturns(before, after, label, warmup, samples) {
         if (restored[i] !== original[i]) replaced++;
         check(restored[i].className === (known && i % 6 === 0 ? 'w known' : 'w'), 'highlight');
       }
-      check(replaced === (current ? 0 : 480), 'nodes');
+      check(replaced === (current || measureLookup ? 0 : 480), 'nodes');
+      if (measureLookup) check(lookup.hidden && !lookup.textContent, 'lookup cleared');
       row.replaced = replaced;
     }
+    if (measureLookup) row.trip = row.open + row.lookup;
     return row;
   }
   const rows = [[], []];
   for (let round = 1; round <= warmup + samples; round++) {
     for (const side of round % 2 ? [0, 1] : [1, 0]) {
-      const row = await sample(side ? after : before, round, side);
+      const row = await sample(side ? after : before, round, side === 1);
       if (round > warmup) rows[side].push(row);
     }
   }
-  return report(label, warmup, samples, rows, {
-    build: 'Build / 首建 / 首次建立',
+  const common = {
     lookup: 'Back from lookup / 查词返回 / 查詞返回',
     changed: 'Back after word list change / 词表变化后返回 / 詞表變更後返回',
+  };
+  const build = 'Build / 首建 / 首次建立';
+  if (measureLookup) return report(label, warmup, samples, rows, {
+    build,
+    open: 'Open lookup / 进入查词 / 進入查詞',
+    ...common,
+    trip: 'Open + back / 查词往返 / 查詞往返',
+  }, { detached: 'Detached words / 移出原文词节点 / 移出原文詞節點' });
+  return report(label, warmup, samples, rows, {
+    build, ...common,
     explain: 'Back from explanation / 讲解返回 / 講解返回',
     edit: 'Close unchanged editor / 未改退出编辑 / 未修改結束編輯',
   }, { replaced: 'Replaced words per return / 每次返回替换词节点 / 每次返回替換詞節點' });
@@ -243,7 +267,7 @@ async function run() {
     const pages = JSON.stringify([page(old), page(read)]).replace(/</g, '\\u003c');
     const html = '<!doctype html><meta charset="utf-8"><title>Glance</title><pre id="stats"></pre>' +
       '<script>const output = document.getElementById("stats");const base = ' + JSON.stringify(base) +
-      ';const compare = ' + compare + ';\n' + report + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
+      ';const measureLookup = ' + measureLookup + ';const compare = ' + compare + ';\n' + report + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
       'error => output.textContent = String(error))</script>';
     writeFileSync(outputFile, html, { flag: 'wx' });
     return;

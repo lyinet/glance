@@ -8,7 +8,7 @@ async function setup(overrides = {}, ui_lang = 'en') {
   const emit = (kind, text, id = 1, extra) =>
     main.emit('glance', { kind, text, id, mode: 'translate', ...extra });
   const result = main.id('result'), source = main.id('source-view');
-  const position = () => [result.scrollTop, source.scrollTop];
+  const position = () => [result.scrollTop, (source.hidden ? main.id('lookup-view') : source).scrollTop];
   return { ...main, emit, result, source, position, tr: main.id('translation') };
 }
 
@@ -131,7 +131,7 @@ test('opening history starts a separate card and drops pending lookup events', a
   emit('retranslating', '', 2);
   emit('delta', 'pending', 2);
   result.scrollTop = 94;
-  source.scrollTop = 36;
+  id('lookup-view').scrollTop = 36;
   await id('btn-book').click();
   await document.querySelectorAll('.seg button')[1].click();
   id('lex-list').firstElementChild.ondblclick();
@@ -140,6 +140,9 @@ test('opening history starts a separate card and drops pending lookup events', a
   assert.deepEqual(position(), [0, 0]);
   assert.equal(tr.textContent, '存档');
   assert.equal(source.textContent, 'Saved');
+  assert.equal(source.hidden, false);
+  assert.equal(id('lookup-view').textContent, '');
+  assert.equal(id('lookup-view').hidden, true);
   assert.equal(id('btn-back').hidden, true);
   assert.equal(id('skeleton').hidden, true);
   assert.equal(id('chip').textContent, 'Translate');
@@ -192,7 +195,7 @@ test('return reuses word buttons and reconciles local and remote changes made du
     keydown('Enter');
     emit('retranslating', '', 2);
     emit('collected', '', 2, { word: 'flow', encounters: 1 });
-    assert.equal(source.firstElementChild.className, 'w known');
+    assert.equal(id('lookup-view').firstElementChild.className, 'w known');
     id('btn-back').click();
     assert.ok(original.every((node, i) => source.children[i] === node));
     assert.deepEqual(classes(), ['w known', 'w known', 'w', 'w known', 'w known']);
@@ -246,7 +249,7 @@ test('back restores batched words across nested lookups and closes the lookup ed
   const last = source.lastElementChild;
   last.focus();
   last.click();
-  source.firstElementChild.click();
+  id('lookup-view').firstElementChild.click();
   id('btn-edit').click();
   id('source').value = 'Discard me';
   id('btn-back').click();
@@ -292,4 +295,111 @@ test('leaving an unchanged capture editor preserves deferred markup and the lang
   renderFrame();
   assert.equal(source.children.length, 160);
   assert.equal(source.firstElementChild.tabIndex, 0);
+});
+
+test('lookup keeps the entire sentence mounted without rewriting it in any locale', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    const { emit, source, id, document, keydown } = await setup({}, locale);
+    const lookup = id('lookup-view');
+    const text = 'We cross the bridge. 繁體和简体。\n'.repeat(120);
+    emit('source', text);
+    const original = [...source.children];
+    let writes = 0;
+    const replace = source.replaceChildren.bind(source);
+    source.replaceChildren = (...args) => { writes++; replace(...args); };
+    for (const index of [479, 0, 203]) {
+      original[index].focus();
+      keydown('Enter');
+      assert.equal(source.hidden, true);
+      assert.equal(source.textContent, text);
+      assert.ok(original.every((word, i) => source.children[i] === word));
+      assert.equal(lookup.hidden, false);
+      assert.equal(lookup.textContent, original[index].textContent);
+      assert.equal(lookup.title, source.title);
+      assert.equal(lookup['aria-label'], source['aria-label']);
+      assert.equal(lookup['aria-describedby'], 'source-hint');
+      assert.equal(lookup.firstElementChild.tabIndex, 0);
+      keydown('Escape');
+      assert.equal(source.hidden, false);
+      assert.equal(lookup.hidden, true);
+      assert.equal(lookup.textContent, '');
+      assert.ok(document.activeElement === original[index]);
+      assert.equal(writes, 0);
+    }
+  }
+});
+
+test('editing an explanation and drilling down preserve the original source and focus', async () => {
+  const { emit, id, source, document, keydown } = await setup();
+  const text = 'Keep the original sentence.';
+  emit('source', text);
+  emit('delta', '原文');
+  emit('done');
+  const original = source.firstElementChild;
+  const explain = id('btn-explain'), lookup = id('lookup-view');
+  explain.focus();
+  explain.click();
+  emit('retranslating', '', 2);
+  id('btn-edit').click();
+  id('source').value = 'Another phrase';
+  id('btn-edit').click();
+  assert.equal(source.hidden, true);
+  assert.equal(lookup.textContent, 'Another phrase');
+  lookup.firstElementChild.focus();
+  keydown('End');
+  assert.ok(document.activeElement === lookup.lastElementChild);
+  keydown('Enter');
+  assert.equal(lookup.textContent, 'phrase');
+  id('btn-back').click();
+  assert.equal(source.textContent, text);
+  assert.ok(source.firstElementChild === original);
+  assert.ok(document.activeElement === explain);
+  assert.equal(lookup.textContent, '');
+});
+
+test('fresh input or recognition clears both the lookup and its return target', async () => {
+  for (const kind of ['source', 'recognizing', 'error']) {
+    const { emit, id, source } = await setup();
+    const lookup = id('lookup-view');
+    emit('source', 'A long sentence. '.repeat(150));
+    source.scrollTop = 56;
+    source.lastElementChild.click();
+    id('btn-edit').click();
+    emit(kind, 'New source', 3, { message: 'translationUnavailable' });
+    assert.equal(source.hidden, false);
+    assert.equal(source.scrollTop, 0);
+    assert.equal(source.textContent, kind === 'source' ? 'New source' : '');
+    assert.equal(lookup.hidden, true);
+    assert.equal(lookup.textContent, '');
+    assert.equal(id('btn-back').hidden, true);
+    assert.equal(id('source').hidden, true);
+  }
+});
+
+test('collection reads selections only from the visible lookup and refreshes the retained sentence', async () => {
+  const saved = [];
+  const { emit, id, source, window } = await setup({
+    lexicon_add_manual: args => { saved.push(args.word); return { word: args.word }; },
+  });
+  emit('source', 'We love the river and the bridge.');
+  const river = source.children[3];
+  river.click();
+  emit('retranslating', '', 2);
+  const select = (node, text) => {
+    window.getSelection = () => ({
+      isCollapsed: false, rangeCount: 1, toString: () => text,
+      getRangeAt: () => ({ commonAncestorContainer: node }),
+    });
+  };
+  select(source.lastElementChild, 'bridge');
+  await id('btn-collect').click();
+  const lookup = id('lookup-view');
+  select(lookup.firstElementChild, 'riv');
+  await id('btn-collect').click();
+  assert.deepEqual(saved, ['river', 'riv']);
+  assert.equal(river.className, 'w');
+  assert.equal(lookup.firstElementChild.className, 'w known');
+  id('btn-back').click();
+  assert.equal(river.className, 'w known');
+  assert.equal(source.lastElementChild.className, 'w');
 });

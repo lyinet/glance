@@ -7,9 +7,13 @@ if [[ ${1-} == --compare ]]; then
   base=403e8ab3f8a3
   scenario=returns
   shift
+elif [[ ${1-} == --lookup ]]; then
+  base=bbb8d8ab84a3
+  scenario=lookup
+  shift
 fi
 if [[ $# != 0 && ( $# != 2 || $1 != --html || -z $2 || $2 == -* ) ]]; then
-  echo 'Usage / 用法 / 用法   ./scripts/bench-result.sh [--compare] [--html FILE]' >&2
+  echo 'Usage / 用法 / 用法   ./scripts/bench-result.sh [--compare | --lookup] [--html FILE]' >&2
   exit 2
 fi
 export GIT_NO_LAZY_FETCH=1
