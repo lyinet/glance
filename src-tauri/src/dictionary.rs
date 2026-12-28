@@ -1,7 +1,8 @@
 //! A local, target-specific TSV dictionary. No application state or network I/O.
-use std::borrow::Cow;
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fs::{self, File};
+use std::hash::{Hash, Hasher};
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
@@ -10,7 +11,6 @@ const MAX_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ROWS: usize = 200_000;
 const MAX_TERM: usize = 128;
 const MAX_DEFINITION: usize = 8192;
-const TARGETS: [&str; 5] = ["zh-CN", "zh-TW", "en", "ja", "ko"];
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum LoadError {
@@ -25,46 +25,115 @@ pub type Loaded = Result<Pack, LoadError>;
 
 #[derive(Debug)]
 pub struct Pack {
-    entries: [HashMap<String, Range<usize>>; TARGETS.len()],
-    // One contiguous buffer instead of a second heap allocation per headword.
+    entries: HashMap<Headword, Range<u32>>,
+    // All display ranges fit in u32: the buffer is smaller than the 16 MiB TSV.
     definitions: String,
-    count: usize,
 }
 
-fn target_slot(target: &str) -> Option<usize> {
-    TARGETS.iter().position(|&lang| lang == target)
+fn target_id(target: &str) -> Option<u8> {
+    match target {
+        "en" => Some(0),
+        "zh-CN" => Some(1),
+        "zh-TW" => Some(2),
+        "ja" => Some(3),
+        "ko" => Some(4),
+        _ => None,
+    }
 }
 
-// Input is already trimmed. Keep non-English scripts and punctuation intact.
-// Canonical terms borrow the caller's bytes, including ordinary CJK text.
-fn normalize(term: &str) -> Cow<'_, str> {
-    let mut uppercase = false;
-    let mut space = false;
-    for c in term.chars() {
-        if c == '’' || (c.is_whitespace() && (c != ' ' || space)) {
-            let mut out = String::with_capacity(term.len());
-            for word in term.split_whitespace() {
-                if !out.is_empty() {
-                    out.push(' ');
-                }
-                for ch in word.chars() {
-                    out.push(if ch == '’' {
-                        '\''
-                    } else {
-                        ch.to_ascii_lowercase()
-                    });
-                }
-            }
-            return Cow::Owned(out);
+// Keep short keys in the hash table. Lookup borrows bytes from either variant.
+const INLINE: usize = 16; // one language byte and up to 15 UTF-8 bytes
+
+#[derive(Debug, Eq, PartialEq)]
+enum Headword {
+    Short { len: u8, bytes: [u8; INLINE] },
+    Long(Box<[u8]>),
+}
+
+impl From<&[u8]> for Headword {
+    fn from(key: &[u8]) -> Self {
+        if key.len() > INLINE {
+            return Self::Long(key.into());
         }
-        uppercase |= c.is_ascii_uppercase();
-        space = c == ' ';
+        let mut bytes = [0; INLINE];
+        bytes[..key.len()].copy_from_slice(key);
+        Self::Short {
+            len: key.len() as u8,
+            bytes,
+        }
     }
-    if uppercase {
-        Cow::Owned(term.to_ascii_lowercase())
-    } else {
-        Cow::Borrowed(term)
+}
+
+impl Borrow<[u8]> for Headword {
+    fn borrow(&self) -> &[u8] {
+        match self {
+            Self::Short { len, bytes } => &bytes[..*len as usize],
+            Self::Long(bytes) => bytes,
+        }
     }
+}
+
+impl Hash for Headword {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Hash by the same slice that lookup borrows.
+        let bytes: &[u8] = self.borrow();
+        bytes.hash(state);
+    }
+}
+
+// Prefix the normalized term with a language ID so all targets share one index.
+// Callers trim and bound the input. None of these substitutions expand UTF-8.
+fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8; MAX_TERM + 1]) -> &'a [u8] {
+    scratch[0] = target;
+    let mut len = 1;
+    let mut space = false;
+    for ch in term.chars() {
+        let ch = if ch.is_whitespace() {
+            if space {
+                continue;
+            }
+            ' '
+        } else if ch == '’' {
+            '\''
+        } else {
+            ch.to_ascii_lowercase()
+        };
+        space = ch == ' ';
+        if ch.is_ascii() {
+            scratch[len] = ch as u8;
+            len += 1;
+        } else {
+            len += ch.encode_utf8(&mut scratch[len..]).len();
+        }
+    }
+    &scratch[..len]
+}
+
+// Locate exactly two delimiters and check for controls in a single pass.
+// UTF-8 encodes C1 controls as C2 80..9F. Tabs are ASCII boundaries.
+fn fields(line: &str) -> Option<(&str, &str, &str)> {
+    let mut tabs = [0; 2];
+    let mut count = 0;
+    for (i, b) in line.bytes().enumerate() {
+        match b {
+            b'\t' => {
+                *tabs.get_mut(count)? = i;
+                count += 1;
+            }
+            0..=31 | 127 => return None,
+            0xc2 if matches!(line.as_bytes().get(i + 1), Some(0x80..=0x9f)) => return None,
+            _ => {}
+        }
+    }
+    if count != 2 {
+        return None;
+    }
+    let [first, second] = tabs;
+    Some((
+        line[..first].trim(),
+        line[first + 1..second].trim(),
+        line[second + 1..].trim(),
+    ))
 }
 
 impl Pack {
@@ -92,29 +161,26 @@ impl Pack {
     }
 
     fn parse(text: &str) -> Loaded {
-        let mut entries = std::array::from_fn(|_| HashMap::new());
+        // A rough row-size hint avoids a counting pass. It never limits insertion.
+        let mut entries = HashMap::with_capacity((text.len() / 32).min(MAX_ROWS));
         let mut definitions = String::with_capacity(text.len());
-        let mut count = 0;
+        let mut scratch = [0; MAX_TERM + 1];
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         for (i, line) in text.lines().enumerate() {
-            if line.trim().is_empty() || line.trim_start().starts_with('#') {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            if count == MAX_ROWS {
+            if entries.len() == MAX_ROWS {
                 return Err(LoadError::TooLarge);
             }
             let invalid = LoadError::Invalid(i + 1);
-            let mut fields = line.split('\t').map(str::trim);
-            let lang = fields.next().ok_or(invalid)?;
-            let target = target_slot(lang).ok_or(invalid)?;
-            let term = fields.next().ok_or(invalid)?;
-            let definition = fields.next().ok_or(invalid)?;
-            if fields.next().is_some()
-                || term.is_empty()
+            let (lang, term, definition) = fields(line).ok_or(invalid)?;
+            let target = target_id(lang).ok_or(invalid)?;
+            if term.is_empty()
                 || term.len() > MAX_TERM
                 || definition.is_empty()
                 || definition.len() > MAX_DEFINITION
-                || line.contains(|c: char| c.is_control() && c != '\t')
             {
                 return Err(invalid);
             }
@@ -123,37 +189,38 @@ impl Pack {
             definitions.push_str(term);
             definitions.push('\n');
             definitions.push_str(definition);
-            let key = normalize(term).into_owned();
-            if entries[target]
-                .insert(key, start..definitions.len())
+            let key = Headword::from(normalize(target, term, &mut scratch));
+            if entries
+                .insert(key, start as u32..definitions.len() as u32)
                 .is_some()
             {
                 return Err(invalid);
             }
-            count += 1;
         }
-        if count == 0 {
+        if entries.is_empty() {
             return Err(LoadError::Empty);
         }
         Ok(Self {
             entries,
             definitions,
-            count,
         })
     }
 
     pub fn count(&self) -> usize {
-        self.count
+        self.entries.len()
     }
 
     pub fn lookup(&self, target: &str, term: &str) -> Option<&str> {
-        let map = &self.entries[target_slot(target)?];
+        let target = target_id(target)?;
         let term = term.trim();
         if term.is_empty() || term.len() > MAX_TERM {
             return None;
         }
-        let range = map.get(normalize(term).as_ref())?;
-        self.definitions.get(range.clone())
+        let range = self
+            .entries
+            .get(normalize(target, term, &mut [0; MAX_TERM + 1]))?;
+        self.definitions
+            .get(range.start as usize..range.end as usize)
     }
 }
 
@@ -210,6 +277,69 @@ mod tests {
             ("ja", "cat!"),
         ] {
             assert_eq!(pack.lookup(lang, term), None);
+        }
+    }
+
+    #[test]
+    fn normalized_keys_cross_inline_boundary_without_changing_display_or_target() {
+        // 15 and 16 UTF-8 bytes after normalization. A non-ASCII space in
+        // the file pushes even the shorter spelling beyond the inline limit.
+        for suffix in ["", "z"] {
+            let term = format!("查\u{3000}ABCDEFGHIJK{suffix}");
+            let query = format!("查\u{b}\t  abcdefghijk{suffix}");
+            let text = format!("zh-CN\t{term}\t简\nzh-TW\t{term}\t繁");
+            let pack = Pack::parse(&text).unwrap();
+            assert_eq!(pack.count(), 2);
+            for (target, gloss) in [("zh-CN", "简"), ("zh-TW", "繁")] {
+                let expected = format!("{term}\n{gloss}");
+                assert_eq!(pack.lookup(target, &query), Some(expected.as_str()));
+            }
+            assert_eq!(pack.lookup("en", &query), None);
+            assert_eq!(pack.lookup("zh-CN", &format!("{query}\0")), None);
+            let duplicate = format!("{text}\nzh-CN\t查 abcdefghijk{suffix}\tx");
+            assert_eq!(Pack::parse(&duplicate).unwrap_err(), LoadError::Invalid(3));
+        }
+    }
+
+    #[test]
+    fn delimiters_controls_and_unicode_whitespace_keep_tsv_semantics() {
+        for code in 0..=0xffu8 {
+            let ch = char::from(code);
+            if ch.is_control() && ch != '\t' {
+                assert!(fields(&format!("en\ta{ch}b\tx")).is_none(), "{code}");
+            }
+        }
+        for malformed in ["", "en", "en\ta", "en\ta\tb\t", "en\ta\tb\tc"] {
+            assert!(fields(malformed).is_none());
+        }
+        let text = "\u{feff}  # sample\r\n\u{3000}en\t A\u{a0}B \t\u{a1}sí!\u{3000}\r\n";
+        let pack = Pack::parse(text).unwrap();
+        assert_eq!(pack.lookup("en", "a\u{85}B"), Some("A\u{a0}B\n¡sí!"));
+    }
+
+    #[test]
+    fn normalize_matches_reference_for_mixed_scripts_and_maximum_lengths() {
+        let mut scratch = [0; MAX_TERM + 1];
+        for unit in [
+            "A",
+            "Z ’",
+            "’\u{a0}B",
+            "Ä\u{3000}\t I",
+            "日🦀文",
+            "a\u{b}\r\nB",
+        ] {
+            for repeats in 1..=MAX_TERM / unit.len() {
+                let input = unit.repeat(repeats);
+                let expected = input
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .replace('’', "'")
+                    .to_ascii_lowercase();
+                let key = normalize(4, input.trim(), &mut scratch);
+                assert_eq!(key[0], 4);
+                assert_eq!(&key[1..], expected.as_bytes());
+            }
         }
     }
 

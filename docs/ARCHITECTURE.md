@@ -14,6 +14,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | `storage.rs` | 通用落盘原语：`atomic_write`（临时文件 + rename，崩溃不留半截）、`stray_tmps` 启动清理、`detect_schema_version`、各文件 `parse_*` 的多形态识别、`backup_before_migration`（`.v0.pre-migrate.bak` 逐字节留档）、未来版本快照（`.future-v<n>.bak`）后尽力读、损坏文件 `.corrupt.<ts>` 改名留档 |
 | `translation_request.rs` | 主窗和字幕共用 `Mode`、实际温度和带版本的请求标记。更改内置提示词时更新标记版本。内存键保留原文，本机历史只增存可选的 `cache_tag` 并复核原文与模式。标记用于查找，工具链改变哈希实现后允许未命中。 |
 | `updates.rs` | 限制 GitHub 响应大小，解析正式发布标签，用 SemVer 比较本机与发布版本，向界面返回版本号和枚举状态。 |
+| `dictionary.rs` | `Pack::load` 校验本地 TSV 并建立只读索引。目标语言占键首字节，归一化词条不超过 15 字节时随键存储，较长时单独分配。查询在栈上构造相同的键，按字节查表，再用两个 `u32` 偏移量从连续缓冲中借用原词与释义。 |
 | `cache.rs` | 翻译结果 LRU，容量 512。`HashMap` 将键映射到 `Vec` 槽位，下标组成双向环。重复访问最新项直接返回译文副本，满时复用最旧槽位。主窗和字幕在发送事件前释放缓存锁 |
 | `capture.rs` | `/usr/sbin/screencapture -i -x -o` 框选与 `-l` 窗口模式；`TempFileGuard`（PID+原子计数命名，Drop 必删）；`CaptureOutcome` 四分类（Captured/Cancelled/PermissionDenied/Failed）；剪贴板文本/PNG |
 | `ocr.rs`、`ocr/language.rs`、`ocr/apple.rs` | 截图和字幕镜共用 Vision Accurate。自动模式缓存支持语言交集，按 revision 和 selector 启用自动检测，显式语言优先。仅自动截图取合行后前 512 个字符，明显假名或谚文直接判断，其余使用本机 Natural Language 候选（阈值 0.70）。可选 `detectedLanguage` 仅用于原文提示，不写历史、不改变翻译目标。字幕镜切换识别语言后丢弃旧帧缓存及去重上下文。 |

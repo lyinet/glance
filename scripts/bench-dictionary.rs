@@ -1,8 +1,11 @@
 //! Short serial benchmark of the production loader and resolver.
-#[path = "../src-tauri/src/dictionary.rs"]
+#[cfg(compare)]
+#[rustfmt::skip]
+mod baseline;
+#[cfg_attr(not(compare), path = "../src-tauri/src/dictionary.rs")]
+#[rustfmt::skip]
 mod dictionary;
 
-use dictionary::{resolve, Loaded, Pack};
 use std::fmt::Write;
 use std::hint::black_box;
 use std::path::Path;
@@ -35,28 +38,52 @@ fn fixture(path: &Path, size: usize) {
     std::fs::write(path, text).unwrap();
 }
 
-fn percentiles(mut samples: Vec<f64>) -> (f64, f64) {
-    samples.sort_unstable_by(f64::total_cmp);
-    let rank = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
-    (rank(50), rank(95))
+const VERSIONS: usize = if cfg!(compare) { 2 } else { 1 };
+type Samples = [Vec<f64>; VERSIONS];
+
+// Alternate the first run on each identical input. Validation is outside timing.
+fn record(samples: &mut Samples, i: usize, warmup: usize, run: impl Fn(usize) -> f64) {
+    for step in 0..VERSIONS {
+        let version = if cfg!(compare) { (i + step) % 2 } else { step };
+        let elapsed = run(version);
+        if i >= warmup {
+            samples[version].push(elapsed);
+        }
+    }
 }
 
-fn loads(path: &Path, size: usize) -> (f64, f64) {
-    let mut samples = Vec::with_capacity(LOADS);
+fn percentiles(samples: &mut [f64]) -> String {
+    samples.sort_unstable_by(f64::total_cmp);
+    let rank = |p: usize| samples[(samples.len() * p).div_ceil(100) - 1];
+    format!("{:.2}/{:.2}", rank(50), rank(95))
+}
+
+fn loads(path: &Path, size: usize) -> Samples {
+    let mut samples = Samples::default();
     for i in 0..=LOADS {
-        let start = Instant::now();
-        let pack = black_box(Pack::load(black_box(path))).unwrap();
-        let us = start.elapsed().as_secs_f64() * 1e6;
-        assert_eq!(pack.count(), size);
         let n = i * (size - 1) / LOADS;
         let word = term(n);
         let expected = format!("{word}\n{}", definition(n));
-        assert_eq!(pack.lookup(LANGS[n % 3], &word), Some(expected.as_str()));
-        if i != 0 {
-            samples.push(us);
-        }
+        record(&mut samples, i, 1, |_version| {
+            // Both modules have the same API but different concrete Pack types.
+            macro_rules! load {
+                ($module:ident) => {{
+                    let start = Instant::now();
+                    let pack = black_box($module::Pack::load(black_box(path))).unwrap();
+                    let us = start.elapsed().as_secs_f64() * 1e6;
+                    assert_eq!(pack.count(), size);
+                    assert_eq!(pack.lookup(LANGS[n % 3], &word), Some(expected.as_str()));
+                    us
+                }};
+            }
+            #[cfg(compare)]
+            if _version == 0 {
+                return load!(baseline);
+            }
+            load!(dictionary)
+        });
     }
-    percentiles(samples)
+    samples
 }
 
 #[derive(Clone, Copy)]
@@ -66,9 +93,30 @@ enum Case {
     Miss,
 }
 
-fn queries(loaded: &Loaded, size: usize, case: Case) -> (f64, f64) {
-    let mut samples = Vec::with_capacity(BATCHES);
+type Query = (&'static str, String, Option<String>);
+
+fn time_batch<'a>(inputs: &[Query], resolve: impl Fn(&str, &str) -> Option<&'a str>) -> f64 {
     let mut actual = [None; BATCH];
+    let start = Instant::now();
+    for ((target, word, _), out) in inputs.iter().zip(&mut actual) {
+        *out = resolve(black_box(target), black_box(word));
+    }
+    black_box(&actual);
+    let ns = start.elapsed().as_secs_f64() * 1e9 / BATCH as f64;
+    for ((_, _, expected), got) in inputs.iter().zip(actual) {
+        assert_eq!(got, expected.as_deref());
+    }
+    ns
+}
+
+struct Packs {
+    current: dictionary::Loaded,
+    #[cfg(compare)]
+    reference: baseline::Loaded,
+}
+
+fn queries(packs: &Packs, size: usize, case: Case) -> Samples {
+    let mut samples = Samples::default();
     for batch in 0..BATCHES + 5 {
         let inputs: Vec<_> = (0..BATCH)
             .map(|i| {
@@ -87,20 +135,19 @@ fn queries(loaded: &Loaded, size: usize, case: Case) -> (f64, f64) {
                 }
             })
             .collect();
-        let start = Instant::now();
-        for ((target, word, _), out) in inputs.iter().zip(&mut actual) {
-            *out = resolve(black_box(loaded), black_box(target), black_box(word), false).unwrap();
-        }
-        black_box(&actual);
-        let ns = start.elapsed().as_secs_f64() * 1e9 / BATCH as f64;
-        for ((_, _, expected), got) in inputs.iter().zip(actual) {
-            assert_eq!(got, expected.as_deref());
-        }
-        if batch >= 5 {
-            samples.push(ns);
-        }
+        record(&mut samples, batch, 5, |_version| {
+            #[cfg(compare)]
+            if _version == 0 {
+                return time_batch(&inputs, |lang, term| {
+                    baseline::resolve(black_box(&packs.reference), lang, term, false).unwrap()
+                });
+            }
+            time_batch(&inputs, |lang, term| {
+                dictionary::resolve(black_box(&packs.current), lang, term, false).unwrap()
+            })
+        });
     }
-    percentiles(samples)
+    samples
 }
 
 fn main() {
@@ -111,14 +158,28 @@ fn main() {
     for size in [1_000, 20_000, 100_000] {
         fixture(path, size);
         let load = loads(path, size);
-        let loaded = Pack::load(path);
-        let pair = |(p50, p95): (f64, f64)| format!("{p50:.2}/{p95:.2}");
-        println!(
-            "{size} | {} | {} | {} | {}",
-            pair(load),
-            pair(queries(&loaded, size, Case::Exact)),
-            pair(queries(&loaded, size, Case::Normalized)),
-            pair(queries(&loaded, size, Case::Miss))
-        );
+        let packs = Packs {
+            current: dictionary::Pack::load(path),
+            #[cfg(compare)]
+            reference: baseline::Pack::load(path),
+        };
+        let mut measurements = [
+            load,
+            queries(&packs, size, Case::Exact),
+            queries(&packs, size, Case::Normalized),
+            queries(&packs, size, Case::Miss),
+        ];
+        for version in 0..VERSIONS {
+            let label = if cfg!(compare) {
+                ["A ", "B "][version]
+            } else {
+                ""
+            };
+            print!("{label}{size}");
+            for samples in &mut measurements {
+                print!(" | {}", percentiles(&mut samples[version]));
+            }
+            println!();
+        }
     }
 }
