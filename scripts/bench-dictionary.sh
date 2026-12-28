@@ -3,27 +3,38 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 flags=(--edition=2021 -C opt-level=s -C codegen-units=1 -C panic=abort)
-if [[ ${1:-} == --long ]]; then
-  flags+=(--cfg long_terms)
-  shift
-fi
-if [[ $# -gt 1 || ($# -eq 1 && ( -z "$1" || "$1" == -* )) ]]; then
-  echo "Usage / 用法: $0 [--long] [REV]" >&2
+case ${1:-} in
+  --long) flags+=(--cfg long_terms); shift ;;
+  --skew) flags+=(--cfg skewed_header); shift ;;
+esac
+rev=${1-}
+if (( $# > 1 )) || [[ $# == 1 && -z $rev ]] || [[ $rev == -* && $rev != --self ]]; then
+  echo "Usage / 用法 / 用法  $0 [--long | --skew] [REV | --self]" >&2
   exit 2
+fi
+if [[ -n $rev && $rev != --self ]]; then
+  export GIT_NO_LAZY_FETCH=1
+  if ! base=$(git rev-parse --verify --quiet --end-of-options "${rev}^{commit}"); then
+    echo 'Unknown local revision / 本地版本不存在 / 本機版本不存在' >&2
+    exit 2
+  fi
 fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d ./src-tauri/target/dictionary.XXXXXXXX)
 trap 'rm -f "$tmp"/{bench,bench.rs,baseline.rs,dictionary.rs,synthetic.tsv}; rmdir "$tmp"' EXIT
 src=scripts/bench-dictionary.rs
-if [[ $# -eq 1 ]]; then
-  export GIT_NO_LAZY_FETCH=1
-  base=$(git rev-parse --verify --end-of-options "${1}^{commit}")
-  git show "$base:src-tauri/src/dictionary.rs" > "$tmp/baseline.rs"
+if [[ -n $rev ]]; then
   cp src-tauri/src/dictionary.rs "$tmp/dictionary.rs"
+  if [[ $rev == --self ]]; then
+    cp "$tmp/dictionary.rs" "$tmp/baseline.rs"
+    printf 'A = B = working tree / 工作区 / 工作區\n'
+  else
+    git show "$base:src-tauri/src/dictionary.rs" > "$tmp/baseline.rs"
+    printf 'A = %.12s | B = working tree / 工作区 / 工作區\n' "$base"
+  fi
   cp "$src" "$tmp/bench.rs"
   src="$tmp/bench.rs"
   flags+=(--cfg compare)
-  printf 'A = %.12s | B = working tree / 工作区 / 工作區\n' "$base"
 fi
 rustc "${flags[@]}" "$src" -o "$tmp/bench"
 "$tmp/bench" "$tmp/synthetic.tsv"

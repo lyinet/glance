@@ -127,7 +127,7 @@ impl Hash for Entry {
 
 // Fold ASCII and copy unchanged UTF-8 bytes directly. Non-ASCII whitespace
 // and U+2019 can only start with C2 or E1..E3. Mark those leading bytes
-// with a value that cannot occur in UTF-8, then decode from that boundary.
+// with a value that cannot occur in UTF-8. Only decode those characters.
 const DECODE: u8 = 0xff;
 const FOLD: [u8; 256] = {
     let mut table = [0; 256];
@@ -148,43 +148,27 @@ const FOLD: [u8; 256] = {
 fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8]) -> &'a [u8] {
     scratch[0] = target;
     let mut len = 1;
-    let mut space = false;
-    for (i, b) in term.bytes().enumerate() {
-        let folded = FOLD[b as usize];
+    let mut i = 0;
+    while i < term.len() {
+        let b = term.as_bytes()[i];
+        let mut folded = FOLD[b as usize];
         if folded == DECODE {
-            return finish_unicode(&term[i..], scratch, len);
+            // Decode just this candidate. Unchanged UTF-8 (including its
+            // continuation bytes) still goes through the byte copy loop.
+            folded = b;
+            if let Some(ch) = term[i..].chars().next() {
+                if ch.is_whitespace() || ch == '’' {
+                    folded = if ch == '’' { b'\'' } else { b' ' };
+                    i += ch.len_utf8() - 1;
+                }
+            }
         }
-        if folded != b' ' || !space {
+        // The initial language ID (0..=4) cannot be a space.
+        if folded != b' ' || scratch[len - 1] != b' ' {
             scratch[len] = folded;
             len += 1;
         }
-        space = folded == b' ';
-    }
-    &scratch[..len]
-}
-
-// Whitespace can straddle the byte loop and the decoded suffix.
-#[inline(never)]
-fn finish_unicode<'a>(term: &str, scratch: &'a mut [u8], mut len: usize) -> &'a [u8] {
-    let mut space = scratch[len - 1] == b' ';
-    for ch in term.chars() {
-        let ch = if ch.is_whitespace() {
-            if space {
-                continue;
-            }
-            ' '
-        } else if ch == '’' {
-            '\''
-        } else {
-            ch.to_ascii_lowercase()
-        };
-        space = ch == ' ';
-        if ch.is_ascii() {
-            scratch[len] = ch as u8;
-            len += 1;
-        } else {
-            len += ch.encode_utf8(&mut scratch[len..]).len();
-        }
+        i += 1;
     }
     &scratch[..len]
 }
@@ -211,9 +195,12 @@ const TSV_SPECIAL: [bool; 256] = {
     table
 };
 
-// Locate exactly two delimiters and check for controls in a single pass.
-// UTF-8 encodes C1 controls as C2 80..9F. Tabs are ASCII boundaries.
-fn fields(line: &str) -> Option<(&str, &str, &str)> {
+// Read one data row. Find its end and both tabs during the control scan.
+// LF and CRLF terminate a row, but a lone CR (even at EOF) is invalid.
+// All slice boundaries are ASCII delimiters or the end of the input.
+fn fields<'a>(remaining: &mut &'a str) -> Option<(&'a str, &'a str, &'a str)> {
+    let line = std::mem::take(remaining);
+    let mut end = line.len();
     let mut tabs = [0; 2];
     let mut count = 0;
     for (i, b) in line.bytes().enumerate() {
@@ -225,6 +212,17 @@ fn fields(line: &str) -> Option<(&str, &str, &str)> {
                 *tabs.get_mut(count)? = i;
                 count += 1;
             }
+            b'\n' => {
+                end = i;
+                *remaining = &line[i + 1..];
+                break;
+            }
+            b'\r' if line.as_bytes().get(i + 1) == Some(&b'\n') => {
+                end = i;
+                *remaining = &line[i + 2..];
+                break;
+            }
+            // UTF-8 encodes C1 controls as C2 80..9F.
             0xc2 if !matches!(line.as_bytes().get(i + 1), Some(0x80..=0x9f)) => {}
             _ => return None,
         }
@@ -236,8 +234,38 @@ fn fields(line: &str) -> Option<(&str, &str, &str)> {
     Some((
         trimmed(&line[..first]),
         trimmed(&line[first + 1..second]),
-        trimmed(&line[second + 1..]),
+        trimmed(&line[second + 1..end]),
     ))
+}
+
+// Sample at most 4 KiB across the pack so a long header or a run of
+// unusually short rows doesn't determine the whole allocation. A window
+// can cut a code point: only count LF bytes, never slice the str here.
+fn row_hint(text: &str) -> usize {
+    const WINDOW: usize = 256;
+    const WINDOWS: usize = 16;
+    let stride = text.len().div_ceil(WINDOWS).max(WINDOW);
+    let mut lines = 0;
+    let mut sampled = 0;
+    for (i, block) in text.as_bytes().chunks(stride).enumerate() {
+        let len = block.len().min(WINDOW);
+        // Offset successive windows so fixed-width records do not always
+        // meet the same window boundary when the stride spans whole rows.
+        let center = (block.len() - len) / 2;
+        let start = center.saturating_sub(i * WINDOW / WINDOWS);
+        lines += block[start..start + len]
+            .iter()
+            .filter(|&&b| b == b'\n')
+            .count();
+        sampled += len;
+    }
+    if sampled == text.len() {
+        return lines + usize::from(!text.is_empty() && !text.ends_with('\n'));
+    }
+    // Bound the effects of blank lines and sparse samples. This is only
+    // a reservation hint; the actual number of entries enforces MAX_ROWS.
+    let bytes_per_line = (sampled / lines.max(1)).clamp(8, 512);
+    (text.len() / bytes_per_line).min(MAX_ROWS)
 }
 
 impl Pack {
@@ -265,30 +293,29 @@ impl Pack {
     }
 
     fn parse(text: &str) -> Loaded {
-        // Sample at most 4 KiB instead of counting the full file. Bound the
-        // estimate around the old 32-byte hint for comment-heavy headers and
-        // unusually long first rows. The set can grow independently of it.
-        let sample = &text.as_bytes()[..text.len().min(4096)];
-        let lines = sample.iter().filter(|&&b| b == b'\n').count() + 1;
-        let bytes_per_line = (sample.len() / lines).clamp(24, 64);
-        let mut entries = HashSet::with_capacity((text.len() / bytes_per_line).min(MAX_ROWS));
+        let mut entries = HashSet::with_capacity(row_hint(text));
         let mut targets = 0;
         let mut definitions = String::with_capacity(text.len());
         let mut scratch = [0; MAX_TERM + 1];
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-        for (i, line) in text.lines().enumerate() {
-            // Unpadded language codes cannot start a comment or blank line.
-            if !matches!(line.as_bytes().first(), Some(b'a'..=b'z')) {
+        let mut remaining = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let mut line_no = 0;
+        while !remaining.is_empty() {
+            line_no += 1;
+            // Skip comments and blank lines before checking controls or
+            // the row limit. Unpadded language codes need no pre-scan.
+            if !matches!(remaining.as_bytes().first(), Some(b'a'..=b'z')) {
+                let (line, rest) = remaining.split_once('\n').unwrap_or((remaining, ""));
                 let trimmed = line.trim_start();
                 if trimmed.is_empty() || trimmed.starts_with('#') {
+                    remaining = rest;
                     continue;
                 }
             }
             if entries.len() == MAX_ROWS {
                 return Err(LoadError::TooLarge);
             }
-            let invalid = LoadError::Invalid(i + 1);
-            let (lang, term, definition) = fields(line).ok_or(invalid)?;
+            let invalid = LoadError::Invalid(line_no);
+            let (lang, term, definition) = fields(&mut remaining).ok_or(invalid)?;
             let target = target_id(lang).ok_or(invalid)?;
             if term.is_empty()
                 || term.len() > MAX_TERM
@@ -322,6 +349,8 @@ impl Pack {
         self.entries.len()
     }
 
+    // Let the resolver reject absent languages without a separate call.
+    #[inline(always)]
     pub fn lookup(&self, target: &str, term: &str) -> Option<&str> {
         let target = target_id(target)?;
         if self.targets & (1 << target) == 0 {
@@ -455,7 +484,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sparse_header_does_not_cap_growth_or_hide_normalized_duplicates() {
+    fn a_sparse_header_does_not_hide_normalized_duplicates() {
         use std::fmt::Write;
         let mut text = format!("#{}\n", "x".repeat(4096));
         for n in 0..5000 {
@@ -467,6 +496,101 @@ mod tests {
         assert_eq!(pack.lookup("en", "4999"), Some("4999\nx"));
         writeln!(text, "en\t{}\tsecond", word.to_ascii_lowercase()).unwrap();
         assert_eq!(Pack::parse(&text).unwrap_err(), LoadError::Invalid(5003));
+    }
+
+    #[test]
+    fn underestimated_capacity_preserves_entries_and_duplicate_line_numbers() {
+        use std::fmt::Write;
+        // Each sampling window falls inside a comment between groups of rows.
+        let mut text = String::new();
+        let comment = "x".repeat(4096);
+        for group in 0..16 {
+            for n in 0..100 {
+                writeln!(text, "en\tKey{group:02}{n:02}\tx").unwrap();
+            }
+            writeln!(text, "#{comment}").unwrap();
+        }
+        let initial = HashSet::<Entry>::with_capacity(row_hint(&text)).capacity();
+        let pack = Pack::parse(&text).unwrap();
+        assert!(initial < pack.count());
+        assert_eq!(pack.count(), 1600);
+        assert_eq!(pack.lookup("en", "key0000"), Some("Key0000\nx"));
+        assert_eq!(pack.lookup("en", "key1599"), Some("Key1599\nx"));
+        text.push_str("en\tKEY0000\tduplicate");
+        assert_eq!(Pack::parse(&text).unwrap_err(), LoadError::Invalid(1617));
+    }
+
+    #[test]
+    fn row_estimate_samples_past_both_sparse_and_dense_headers() {
+        assert_eq!(row_hint(""), 0);
+        assert_eq!(row_hint("a\nb"), 2);
+        assert_eq!(row_hint("a\nb\n"), 2);
+        // Windows may start or end inside a multibyte character.
+        for header in [format!("#{}\n", "x".repeat(8192)), "\n".repeat(4096)] {
+            let body = "zh-CN\tword\t多語言詞條解釋測試文字與符號。🌊\n".repeat(20_000);
+            let hint = row_hint(&(header + &body));
+            assert!((18_000..=23_000).contains(&hint), "{hint}");
+        }
+        assert_eq!(row_hint(&"\n".repeat(2_000_000)), MAX_ROWS);
+    }
+
+    #[test]
+    fn row_estimate_avoids_repeated_boundaries_on_fixed_width_rows() {
+        // 20,000 / 16 is an integer. Identically centred 256-byte windows
+        // could all see either one or three lines instead of about two.
+        for width in [96, 100, 120, 128, 136, 144] {
+            let row = format!("{}\n", "a".repeat(width - 1));
+            let hint = row_hint(&row.repeat(20_000));
+            assert!(
+                (18_000..=22_000).contains(&hint),
+                "width={width}, hint={hint}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_pass_rows_preserve_line_numbers_crlf_and_comment_exceptions() {
+        let prefix = "\u{feff}  # note\t\t\t\0\r\n\u{3000}\n en \tA\t first \r\n\t\n";
+        let valid = "zh-TW\t術語\t釋義";
+        for suffix in ["", "\n", "\r\n", "\n\n\t\r\n# tail\0"] {
+            let pack = Pack::parse(&format!("{prefix}{valid}{suffix}")).unwrap();
+            assert_eq!(pack.count(), 2);
+            assert_eq!(pack.lookup("en", "a"), Some("A\nfirst"));
+            assert_eq!(pack.lookup("zh-TW", "術語"), Some("術語\n釋義"));
+        }
+        for bad in [
+            "en\ta",
+            "en\tA\tx",
+            "ja\tB\t",
+            "ja\tB\tC\r",
+            "ja\tB\tC\r\r\n",
+            "ja\tB\rC\tx",
+            "ja\tB\tC\tD",
+            "ja\tB\tC\u{85}",
+        ] {
+            let text = format!("{prefix}{bad}");
+            assert_eq!(
+                Pack::parse(&text).unwrap_err(),
+                LoadError::Invalid(5),
+                "{bad:?}"
+            );
+        }
+        // A missing delimiter must not be borrowed from the next row.
+        let text = format!("{prefix}ko\tB\r\n{valid}");
+        assert_eq!(Pack::parse(&text).unwrap_err(), LoadError::Invalid(5));
+    }
+
+    #[test]
+    fn unicode_candidates_can_repeat_before_later_substitutions() {
+        let term = "¡가のᚠ—カ\u{3000}\u{2002}  A’s\u{a0}Ｂ’Z";
+        let pack = Pack::parse(&format!("ja\t{term}\t見出し")).unwrap();
+        let expected = format!("{term}\n見出し");
+        assert_eq!(
+            pack.lookup("ja", "¡가のᚠ—カ a's Ｂ'z"),
+            Some(expected.as_str())
+        );
+        let duplicate = format!("ja\t{term}\tx\nja\t¡가のᚠ—カ a's Ｂ'z\ty");
+        assert_eq!(Pack::parse(&duplicate).unwrap_err(), LoadError::Invalid(2));
     }
 
     #[test]
@@ -512,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn whitespace_runs_cross_the_ascii_prefix_without_changing_the_display() {
+    fn whitespace_runs_cross_ascii_and_unicode_without_changing_the_display() {
         let loaded = Pack::parse(" \u{3000}en\t  A  \u{2003}B’s\u{a0}\t  example \u{3000}");
         for space in [
             ' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{3000}',
@@ -532,11 +656,17 @@ mod tests {
         for code in 0..=0xffu8 {
             let ch = char::from(code);
             if ch.is_control() && ch != '\t' {
-                assert!(fields(&format!("en\ta{ch}b\tx")).is_none(), "{code}");
+                let text = format!("en\ta{ch}b\tx");
+                assert_eq!(
+                    Pack::parse(&text).unwrap_err(),
+                    LoadError::Invalid(1),
+                    "{code}"
+                );
             }
         }
-        for malformed in ["", "en", "en\ta", "en\ta\tb\t", "en\ta\tb\tc"] {
-            assert!(fields(malformed).is_none());
+        assert_eq!(Pack::parse("").unwrap_err(), LoadError::Empty);
+        for malformed in ["en", "en\ta", "en\ta\tb\t", "en\ta\tb\tc"] {
+            assert_eq!(Pack::parse(malformed).unwrap_err(), LoadError::Invalid(1));
         }
         let text = "\u{feff}  # sample\r\n\u{3000}en\t A\u{a0}B \t\u{a1}sí!\u{3000}\r\n";
         let pack = Pack::parse(text).unwrap();
@@ -615,8 +745,15 @@ mod tests {
             writeln!(text, "en\tword{n}\tvalue").unwrap();
         }
         assert_eq!(Pack::parse(&text).unwrap().count(), MAX_ROWS);
-        text.push_str("en\textra\tvalue");
-        assert_eq!(Pack::parse(&text).unwrap_err(), LoadError::TooLarge);
+        text.push_str("\t\r\n # ignored\0\n");
+        assert_eq!(Pack::parse(&text).unwrap().count(), MAX_ROWS);
+        // The row limit precedes validation of a non-comment data row.
+        let end = text.len();
+        for row in ["en\textra\tvalue", "bad"] {
+            text.truncate(end);
+            text.push_str(row);
+            assert_eq!(Pack::parse(&text).unwrap_err(), LoadError::TooLarge);
+        }
     }
 
     #[test]

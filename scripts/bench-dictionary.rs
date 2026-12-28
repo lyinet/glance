@@ -50,6 +50,9 @@ fn definition(n: usize) -> String {
 
 fn fixture(path: &Path, size: usize) {
     let mut text = String::with_capacity(32 * size);
+    // Change only the header, retaining the original short rows and queries.
+    #[cfg(skewed_header)]
+    writeln!(text, "#{}", "x".repeat(8190)).unwrap();
     for n in 0..size {
         writeln!(text, "{}\t{}\t{}", target(n), term(n), definition(n)).unwrap();
     }
@@ -197,6 +200,8 @@ fn main() {
     let path = Path::new(&file);
     #[cfg(long_terms)]
     println!("Long terms / 长词 / 長詞");
+    #[cfg(skewed_header)]
+    println!("Comment header / 注释头 / 註解標頭 (8 KiB)");
     println!("p50/p95 | warm load/热加载/熱載入 µs × {LOADS} | lookup/查询/查詢 ns × {VERSIONS} × {BATCHES} × {BATCH}");
     print!("entries/条目/條目 | load/加载/載入 | exact/精确/精確 | normalized/归一化/正規化 | miss/未命中");
     #[cfg(not(long_terms))]
