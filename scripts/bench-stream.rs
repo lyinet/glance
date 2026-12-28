@@ -23,16 +23,12 @@ struct Case {
     expected: String,
 }
 
-fn fixture(name: &'static str, chunk_size: usize, padding: usize, tail: usize) -> Case {
+fn fixture(name: &'static str, chunk_size: usize, first: &str, tail: usize) -> Case {
     let prelude = concat!(
         ": heartbeat\r\n\r\n",
         "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
         "data: {\"choices\":[{\"delta\":{\"content\":\" \"}}]}\n\n",
     );
-    let mut first = serde_json::json!({"choices": [{"delta": {"content": "译"}}]});
-    if padding > 0 {
-        first["meta"] = "x".repeat(padding).into();
-    }
     let rest = "data: {\"choices\":[{\"delta\":{\"content\":\"文\"}}]}\n\n".repeat(tail);
     let mut bytes = format!("{prelude}data: {first}\n\n{rest}data: [DONE]").into_bytes();
     if chunk_size != 1 {
@@ -96,15 +92,28 @@ fn stats(samples: &mut [Duration]) -> String {
 
 fn main() {
     const SAMPLES: usize = 501;
+    let short = r#"{"choices":[{"delta":{"content":"译"}}]}"#;
+    let escaped = r#"{"choices":[{"delta":{"content":"\u8bd1"}}]}"#;
+    let metadata = concat!(
+        r#"{"id":"sample","object":"chat.completion.chunk","created":1700000000,"#,
+        r#""model":"demo","choices":[{"index":0,"delta":{"content":"译"},"#,
+        r#""logprobs":null,"finish_reason":null}],"usage":null}"#
+    );
+    let padded = serde_json::json!({
+        "choices": [{"delta": {"content": "译"}}], "meta": "x".repeat(4096)
+    })
+    .to_string();
     println!(
         "{} -> worktree | sse_first_nonblank_ns | n={SAMPLES} | p50/p95",
         std::env::args().nth(1).unwrap()
     );
     for case in [
-        fixture("short", 512, 0, 1),
-        fixture("byte split", 1, 0, 1),
-        fixture("4 KiB / 16 B", 16, 4096, 1),
-        fixture("burst", 65536, 0, 512),
+        fixture("short", 512, short, 1),
+        fixture("metadata", 512, metadata, 1),
+        fixture("escaped", 512, escaped, 1),
+        fixture("byte split", 1, short, 1),
+        fixture("4 KiB / 16 B", 16, &padded, 1),
+        fixture("burst", 65536, short, 512),
     ] {
         let mut old = Vec::with_capacity(SAMPLES);
         let mut new = Vec::with_capacity(SAMPLES);

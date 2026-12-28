@@ -512,6 +512,42 @@ enum Flow {
     Stop,
 }
 
+// The common case is a single choice. Flatten keeps these JSON objects map-only
+// (a derived struct can otherwise accept arrays) and validates extra fields
+// before discarding them. Other shapes fall back to the full Value decoder.
+#[derive(serde::Deserialize)]
+struct SseFrame<'a> {
+    #[serde(borrow)]
+    choices: [SseChoice<'a>; 1],
+    // Only absent/null errors can take this path, even after a valid delta.
+    #[serde(default, rename = "error")]
+    _error: (),
+    #[serde(flatten)]
+    _extra: serde::de::IgnoredAny,
+}
+
+#[derive(serde::Deserialize)]
+struct SseChoice<'a> {
+    #[serde(borrow)]
+    delta: Option<SseDelta<'a>>,
+    #[serde(default)]
+    finish_reason: serde_json::Value,
+    #[serde(flatten)]
+    _extra: serde::de::IgnoredAny,
+}
+
+#[derive(serde::Deserialize)]
+struct SseDelta<'a> {
+    #[serde(borrow)]
+    content: Option<DeltaText<'a>>,
+    #[serde(flatten)]
+    _extra: serde::de::IgnoredAny,
+}
+
+// Borrow unescaped text directly from the line. JSON escapes need owned storage.
+#[derive(serde::Deserialize)]
+struct DeltaText<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
 /// SSE 解析状态机：跨块累积字节，按行切出 data: 事件提取增量文本。
 /// 只在换行处切分，所以多字节 UTF-8 字符被网络拆半也不会碎。
 #[derive(Default)]
@@ -537,16 +573,18 @@ impl SseParser {
     /// 喂入一个数据块，解析其中所有完整的行
     fn feed(
         &mut self,
-        chunk: &[u8],
+        mut chunk: &[u8],
         on_delta: &mut impl FnMut(&str) -> bool,
     ) -> anyhow::Result<Flow> {
         // Scan only new bytes. Borrow complete lines and keep just the split line
         // across chunks, so the first delta never has to move the rest of a burst.
-        for part in chunk.split_inclusive(|&b| b == b'\n') {
-            if part.last() != Some(&b'\n') {
-                self.buf.extend_from_slice(part);
-                break;
-            }
+        // For a continued line, contains() can check a whole fragment at once.
+        if !self.buf.is_empty() && !chunk.contains(&b'\n') {
+            return self.buffer_fragment(chunk);
+        }
+        while let Some(end) = chunk.iter().position(|&b| b == b'\n') {
+            let (part, rest) = chunk.split_at(end + 1);
+            chunk = rest;
             let flow = if self.buf.is_empty() {
                 self.line(part, on_delta)?
             } else {
@@ -560,6 +598,15 @@ impl SseParser {
             if flow == Flow::Stop {
                 return Ok(Flow::Stop);
             }
+        }
+        self.buffer_fragment(chunk)
+    }
+
+    fn buffer_fragment(&mut self, chunk: &[u8]) -> anyhow::Result<Flow> {
+        match chunk {
+            [] => {}
+            [byte] => self.buf.push(*byte),
+            _ => self.buf.extend_from_slice(chunk),
         }
         // 迟迟不换行的残余行有上限：一行超过 256 KiB 说明上游异常/恶意
         if self.buf.len() > MAX_SSE_LINE_BYTES {
@@ -606,6 +653,13 @@ impl SseParser {
         if data.is_empty() {
             return Ok(Flow::Next);
         }
+        if let Ok(frame) = serde_json::from_str::<SseFrame>(data) {
+            let [choice] = frame.choices;
+            let text = choice.delta.and_then(|d| d.content).map(|s| s.0);
+            return Ok(self.emit(&choice.finish_reason, text.as_deref(), on_delta));
+        }
+        // Preserve provider errors, usage frames, duplicate keys and multi-choice
+        // responses. Neither decoder may emit text until the entire line is valid.
         let Ok(v) = serde_json::from_str::<Value>(data) else {
             self.damaged = true;
             return Ok(Flow::Next);
@@ -627,22 +681,32 @@ impl SseParser {
             self.damaged = true;
             return Ok(Flow::Next);
         }
-        match &choice["finish_reason"] {
+        let content = &delta["content"];
+        if !content.is_null() && !content.is_string() {
+            self.damaged = true;
+        }
+        Ok(self.emit(&choice["finish_reason"], content.as_str(), on_delta))
+    }
+
+    fn emit(
+        &mut self,
+        finish_reason: &serde_json::Value,
+        text: Option<&str>,
+        on_delta: &mut impl FnMut(&str) -> bool,
+    ) -> Flow {
+        use serde_json::Value;
+        match finish_reason {
             Value::Null => {}
             Value::String(reason) if reason == "stop" => self.terminal = true,
             _ => self.damaged = true,
         }
-        match &delta["content"] {
-            Value::Null => {} // Role-only frame or explicit null.
-            Value::String(text) => {
-                if !text.is_empty() && !on_delta(text) {
-                    self.damaged = true;
-                    return Ok(Flow::Stop);
-                }
+        if let Some(text) = text {
+            if !text.is_empty() && !on_delta(text) {
+                self.damaged = true;
+                return Flow::Stop;
             }
-            _ => self.damaged = true,
         }
-        Ok(Flow::Next)
+        Flow::Next
     }
 }
 
@@ -732,6 +796,58 @@ mod tests {
     #[test]
     fn sse_invalid_utf8_cannot_be_repaired_by_a_terminal_frame() {
         assert_damaged_frame(b"{\"choices\":[{\"delta\":{\"content\":\"\xff\"}}]}");
+    }
+
+    #[test]
+    fn sse_borrows_plain_text_and_decodes_escapes() {
+        let plain = r#"{"choices":[{"index":0,"delta":{"content":"译🌿"}}],"error":null}"#;
+        let escaped = r#"{"choices":[{"delta":{"content":"\u8bd1\n\""},"finish_reason":"stop"}]}"#;
+        let [choice] = serde_json::from_str::<SseFrame>(plain).unwrap().choices;
+        let text = choice.delta.unwrap().content.unwrap().0;
+        assert!(matches!(text, std::borrow::Cow::Borrowed("译🌿")));
+        let stream = format!("data: {plain}\r\n\ndata: {escaped}");
+        let chunks = stream.as_bytes().chunks(1).collect::<Vec<_>>();
+        assert_eq!(
+            parse(&chunks).unwrap(),
+            ("译🌿译\n\"".into(), StreamEnd::Complete)
+        );
+    }
+
+    #[test]
+    fn sse_rejects_positional_arrays_and_invalid_metadata_before_emitting() {
+        for frame in [
+            r#"[[{"delta":{"content":"bad"}}]]"#,
+            r#"{"choices":[[{"content":"bad"}]]}"#,
+            r#"{"choices":[{"delta":["bad"]}]}"#,
+            r#"{"choices":[{"delta":{"content":"bad"}}],"extra":"\ud800"}"#,
+            r#"{"choices":[{"delta":{"content":"bad","extra":1e9999}}]}"#,
+            r#"{"choices":[{"delta":{"content":"bad"}}]} {}"#,
+        ] {
+            assert_damaged_frame(frame.as_bytes());
+        }
+    }
+
+    #[test]
+    fn sse_late_error_preempts_valid_content() {
+        let stream =
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"bad\"}}],\"error\":\"busy\"}\n";
+        let err = SseParser::new()
+            .feed(stream, &mut |_| panic!("emitted before checking error"))
+            .unwrap_err();
+        assert!(err.to_string().contains("busy"));
+    }
+
+    #[test]
+    fn sse_fallback_keeps_last_duplicate_and_first_choice() {
+        let stream = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"old\",\"content\":\"new\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"!\"}},{\"delta\":{\"content\":\"no\"}}]}\n",
+            "data: {\"choices\":[],\"usage\":{}}\ndata: [DONE]",
+        );
+        assert_eq!(
+            parse(&[stream.as_bytes()]).unwrap(),
+            ("new!".into(), StreamEnd::Complete)
+        );
     }
 
     #[test]

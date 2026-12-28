@@ -2,9 +2,10 @@
 # Offline synthetic benchmarks for translation lookup and streaming. No app data or network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ ${1:-} == --stream && $# -le 2 ]]; then
-  base=$(git rev-parse --verify --end-of-options "${2:-db71ff43b693}^{commit}")
-  # Both parsers run in the same process. Only serde_json needs a local Cargo cache.
+if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
+  export GIT_NO_LAZY_FETCH=1
+  base=$(git rev-parse --verify --end-of-options "${2:-9ddc9a107772}^{commit}")
+  # Both parsers run in the same process with the app's serde features.
   mkdir -p src-tauri/target
   tmp=$(mktemp -d ./src-tauri/target/stream.XXXXXXXX)
   trap 'rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,before.rs,after.rs}; rmdir "$tmp"' EXIT
@@ -32,6 +33,7 @@ publish = false
 name = "bench-stream"
 path = "main.rs"
 [dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 [profile.release]
 opt-level = "s"
