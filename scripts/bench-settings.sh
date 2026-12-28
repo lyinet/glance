@@ -2,8 +2,17 @@
 # Run the actual settings codec, merge and atomic writer on synthetic data only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $# == 1 && $1 == --compare ]]; then
+  base=8bdbc1a6e515
+  {
+    git show "$base:ui/main.js"
+    printf '\0'
+    git show "$base:ui/lens.js"
+  } | node --single-threaded scripts/bench-settings-sync.js "$base"
+  exit
+fi
 if [[ $# != 0 ]]; then
-  echo 'Usage / 用法 / 用法: ./scripts/bench-settings.sh' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare]' >&2
   exit 2
 fi
 mkdir -p src-tauri/target

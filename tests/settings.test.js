@@ -90,6 +90,56 @@ test('preview all portable fields, explicitly apply, re-localize and preserve se
   }
 });
 
+test('same-language transfers update only changed controls and keep the full OCR sequence', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const current = { ...prefs(locale), ocr_languages: ['fr-FR', 'en-US', 'ja-JP'] };
+    const next = { ...current, ocr_languages: ['fr-FR', 'ja-JP', 'en-US'], auto_copy: true };
+    const main = await open(current, {
+      preview_settings: () => ({ current, incoming: next }),
+      import_settings: ({ preview }) => Object.assign(main.state, preview.incoming),
+    });
+    const { id, form } = main;
+    const list = id('profile-select').firstElementChild;
+    const quick = id('profile-quick').firstElementChild;
+    assert.ok(list && quick);
+    const field = form.elements.target_lang;
+    let writes = 0;
+    Object.defineProperty(field, 'value', { get: () => current.target_lang, set: () => writes++ });
+    form.elements.model.value = 'draft';
+    await main.choose();
+    assert.equal(id('settings-changes').children.length, 2);
+    await id('settings-apply').click();
+    assert.equal(main.status(), messages.settingsApplied[i]);
+    assert.equal(form.elements.auto_copy.checked, true);
+    assert.equal(form.elements.model.value, 'draft');
+    assert.equal(writes, 0);
+    assert.ok(id('profile-select').firstElementChild === list);
+    assert.ok(id('profile-quick').firstElementChild === quick);
+    await main.save();
+    assert.equal(main.state.model, 'draft');
+    assert.deepEqual(main.state.ocr_languages, next.ocr_languages);
+  }
+});
+
+test('a language change refreshes both profile labels, including on reset', async () => {
+  const current = prefs();
+  const next = prefs('zh-TW');
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    preview_settings_reset: () => ({ current: next, incoming: current }),
+    import_settings: ({ preview }) => Object.assign(main.state, preview.incoming),
+  });
+  for (const code of ['zh-TW', 'en']) {
+    if (code === 'en') await main.id('settings-reset').click();
+    else await main.choose();
+    await main.id('settings-apply').click();
+    assert.equal(main.locale(), code);
+    for (const name of ['profile-select', 'profile-quick']) {
+      assert.equal(main.id(name).firstElementChild.textContent, messages.defaultProfile[locales.indexOf(code)]);
+    }
+  }
+});
+
 test('export uses saved settings only, returns the actual unique path, and hides internal errors', async () => {
   for (const [i, code] of locales.entries()) {
     let count = 0;
@@ -518,4 +568,90 @@ test('Lens startup merges only the field edited before the first snapshot arrive
   });
   assert.equal(lens.id('b-op').textContent, '60%');
   assert.ok(lens.id('src').classList.contains('hidden'));
+});
+
+test('Lens sends no save for a reverted edit or a clamped font size', async () => {
+  let saves = 0;
+  const lens = await start('lens', {}, {
+    lens_get_prefs: () => initial,
+    lens_save_prefs: ({ prefs }) => { saves++; return prefs; },
+  });
+  const tick = timers(lens);
+  lens.id('b-bigger').click();
+  lens.id('b-smaller').click();
+  lens.id('b-src').click();
+  lens.id('b-src').click();
+  await tick();
+  lens.emit('lens-prefs', { ...initial, font_size: 36 });
+  lens.id('b-bigger').click();
+  await tick();
+  assert.equal(saves, 0);
+});
+
+test('Lens compares reversals against the completed write and works without a startup cache', async () => {
+  for (const fail of [false, true]) {
+    let finish;
+    const writes = [];
+    const unavailable = () => { throw Error('unavailable'); };
+    const lens = await start('lens', {}, {
+      lens_get_prefs: () => initial,
+      lens_save_prefs: ({ expected, prefs }) => {
+        writes.push([expected.show_src, prefs.show_src]);
+        if (writes.length > 1) return prefs;
+        return new Promise((resolve, reject) => {
+          finish = () => fail ? reject(Error('write')) : resolve(prefs);
+        });
+      },
+    }, undefined, undefined, { localStorage: { getItem: unavailable, setItem: unavailable } });
+    const tick = timers(lens);
+    lens.id('b-src').click();
+    const first = tick();
+    lens.id('b-src').click();
+    await tick();
+    finish();
+    await first;
+    await flush();
+    assert.deepEqual(writes, fail ? [[true, false]] : [[true, false], [false, true]]);
+    assert.ok(!lens.id('src').classList.contains('hidden'));
+  }
+});
+
+test('Lens applies only changed appearance fields and caches confirmed values during pending edits', async () => {
+  let release;
+  const writes = [], styles = [];
+  const cached = { 'lens-size': '22', 'lens-src': '1', 'lens-op': '0.9' };
+  const lens = await start('lens', {}, {
+    lens_get_prefs: () => initial,
+    lens_save_prefs: ({ prefs }) => new Promise(resolve => { release = (actual = prefs) => resolve(actual); }),
+  }, undefined, undefined, { localStorage: {
+    getItem: key => cached[key],
+    setItem: (key, value) => writes.push([key, value]),
+  } });
+  const tick = timers(lens);
+  assert.deepEqual(writes, []);
+  lens.document.documentElement.style.setProperty = (key, value) => styles.push([key, value]);
+  lens.id('b-bigger').click();
+  const saving = tick();
+  lens.id('b-src').click();
+  release();
+  await saving;
+  assert.deepEqual(writes, [['lens-size', '24']]);
+  assert.deepEqual(styles, [['--size', '24px']]);
+  assert.ok(lens.id('src').classList.contains('hidden'));
+  const second = tick();
+  release();
+  await second;
+  lens.emit('lens-prefs', { ...initial, font_size: 24, show_src: false, opacity: 0.6 });
+  lens.emit('lens-prefs', { ...initial, font_size: 24, show_src: false, opacity: 0.6, interval_ms: 1500 });
+  assert.deepEqual(writes, [['lens-size', '24'], ['lens-src', '0'], ['lens-op', '0.6']]);
+  assert.deepEqual(styles, [['--size', '24px'], ['--op', '0.6']]);
+  assert.equal(lens.id('b-op').textContent, '60%');
+  // A concurrent import can win the backend snapshot check before its event arrives.
+  lens.id('b-bigger').click();
+  const conflict = tick();
+  release(initial);
+  await conflict;
+  assert.equal(lens.id('b-op').textContent, '90%');
+  assert.deepEqual(styles.slice(-2), [['--size', '22px'], ['--op', '0.9']]);
+  assert.ok(!lens.id('src').classList.contains('hidden'));
 });

@@ -841,7 +841,7 @@ document.addEventListener('keydown', (e) => {
       $('#word-cancel').click();
       return;
     }
-    if (curView === 'settings' && !$('#settings-preview').hidden) {
+    if (curView === 'settings' && !transferUI.preview.hidden) {
       $('#settings-discard').click();
       return;
     }
@@ -2526,15 +2526,19 @@ $('#hotkey-defaults').onclick = () => {
   checkHotkeys();
 };
 
+function setFormField(key, value) {
+  const input = el.form.elements[key];
+  if (!input) return;
+  if (input.type === 'checkbox') input.checked = !!value;
+  else input.value = Array.isArray(value) ? (value[0] ?? '') : value;
+}
+
 function applyConfigToForm(cfg) {
   stopRecording();
   savedOcrLanguages = normalizeOcrLanguages(cfg.ocr_languages);
   $('#ui-lang').value = i18n.normalize(cfg.ui_lang);
   for (const [k, v] of Object.entries(cfg)) {
-    const input = el.form.elements[k];
-    if (!input || k === 'ui_lang') continue;
-    if (input.type === 'checkbox') input.checked = !!v;
-    else input.value = Array.isArray(v) ? (v[0] ?? '') : v;
+    if (k !== 'ui_lang') setFormField(k, v);
   }
   if ('hotkey_capture' in cfg) showStartupFailures();
   checkHotkeys();
@@ -2806,21 +2810,30 @@ const transferLabels = {
   auto_copy: 'autoCopy', hide_on_blur: 'autoHide', lens_interval_ms: 'lensInterval',
   lens_font_size: 'settingsFontSize', lens_show_src: 'settingsSource', lens_opacity: 'opacity',
 };
+const transferFields = Object.keys(transferLabels);
+const transferUI = {
+  status: $('#settings-transfer-msg'), preview: $('#settings-preview'), changes: $('#settings-changes'),
+  review: $('#settings-review'), apply: $('#settings-apply'), reset: $('#settings-reset'),
+  import: $('#settings-import'), file: $('#settings-file'), searchBar: $('#settings-search-bar'),
+};
 let transferRequest = 0;
 let pendingSettings = null;
 let applyingSettings = false;
 
 function transferStatus(text, error = false) {
-  const status = $('#settings-transfer-msg');
+  const { status } = transferUI;
   status.textContent = text;
   status.className = error ? 'msg err' : 'msg ok';
 }
 
 function resetTransfer() {
-  pendingSettings = null;
-  $('#settings-changes').textContent = '';
-  $('#settings-preview').hidden = true;
-  transferStatus('');
+  if (pendingSettings) {
+    pendingSettings = null;
+    transferUI.preview.hidden = true;
+    transferUI.changes.textContent = '';
+  }
+  if (transferUI.status.textContent) transferStatus('');
+  // Invalidate late replies even when no preview has been displayed yet.
   return ++transferRequest;
 }
 
@@ -2836,7 +2849,7 @@ function preferenceText(key, value) {
 
 // Preserve unrelated edits (including service settings) without reading them.
 function hasPreferenceDraft(current) {
-  return Object.keys(transferLabels).some(key => {
+  return transferFields.some(key => {
     const field = el.form.elements[key];
     if (!field) return false;
     if (field.type === 'checkbox') return field.checked !== current[key];
@@ -2848,22 +2861,27 @@ function hasPreferenceDraft(current) {
 function previewSettings(preview, reset = false) {
   const { current, incoming } = preview;
   if (hasPreferenceDraft(current)) return transferStatus(msg('settingsDraft'), true);
-  const list = $('#settings-changes');
-  for (const [key, label] of Object.entries(transferLabels)) {
-    if (JSON.stringify(current[key]) === JSON.stringify(incoming[key])) continue;
+  // OCR is the only list. Its order matters even when the first option stays put.
+  const changes = transferFields.filter(key => {
+    const a = current[key], b = incoming[key];
+    return key === 'ocr_languages'
+      ? a.length !== b.length || a.some((code, i) => code !== b[i])
+      : a !== b;
+  });
+  if (!changes.length) return transferStatus(reset ? msg('settingsResetSame') : msg('settingsSame'));
+  for (const key of changes) {
     const item = document.createElement('li');
     const values = document.createElement('span');
-    item.textContent = msg(label);
+    item.textContent = msg(transferLabels[key]);
     values.textContent = preferenceText(key, current[key]) + ' → ' + preferenceText(key, incoming[key]);
     item.append(values);
-    list.append(item);
+    transferUI.changes.append(item);
   }
-  if (!list.children.length) return transferStatus(reset ? msg('settingsResetSame') : msg('settingsSame'));
-  pendingSettings = { preview, reset };
-  $('#settings-review').textContent = reset ? msg('settingsResetReview') : msg('settingsReview');
-  $('#settings-apply').textContent = reset ? msg('settingsResetConfirm') : msg('settingsApply');
-  $('#settings-preview').hidden = false;
-  $('#settings-preview').focus();
+  pendingSettings = { preview, reset, changes };
+  transferUI.review.textContent = reset ? msg('settingsResetReview') : msg('settingsReview');
+  transferUI.apply.textContent = reset ? msg('settingsResetConfirm') : msg('settingsApply');
+  transferUI.preview.hidden = false;
+  transferUI.preview.focus();
 }
 
 $('#settings-export').onclick = async () => {
@@ -2876,11 +2894,11 @@ $('#settings-export').onclick = async () => {
   }
 };
 $('#settings-discard').onclick = () => {
-  const trigger = pendingSettings?.reset ? $('#settings-reset') : $('#settings-import');
+  const trigger = pendingSettings?.reset ? transferUI.reset : transferUI.import;
   resetTransfer();
   trigger.focus();
 };
-$('#settings-reset').onclick = async () => {
+transferUI.reset.onclick = async () => {
   if (applyingSettings) return;
   const request = resetTransfer();
   try {
@@ -2890,11 +2908,11 @@ $('#settings-reset').onclick = async () => {
     if (request === transferRequest) transferStatus(msg('settingsResetFailed'), true);
   }
 };
-$('#settings-import').onclick = () => {
+transferUI.import.onclick = () => {
   resetTransfer();
-  $('#settings-file').click();
+  transferUI.file.click();
 };
-$('#settings-file').onchange = async ({ target }) => {
+transferUI.file.onchange = async ({ target }) => {
   const file = target.files?.[0];
   target.value = '';
   const request = resetTransfer();
@@ -2911,23 +2929,31 @@ $('#settings-file').onchange = async ({ target }) => {
     transferStatus(msg(key), true);
   }
 };
-$('#settings-apply').onclick = async () => {
+transferUI.apply.onclick = async () => {
   if (!pendingSettings || applyingSettings) return;
-  const { preview, reset } = pendingSettings;
-  const trigger = reset ? $('#settings-reset') : $('#settings-import');
+  const { preview, reset, changes } = pendingSettings;
+  const trigger = reset ? transferUI.reset : transferUI.import;
   const request = resetTransfer();
   trigger.focus();
   if (hasPreferenceDraft(preview.current)) return transferStatus(msg('settingsDraft'), true);
   applyingSettings = true;
   el.form.inert = true;
-  $('#settings-search-bar').inert = true;
+  transferUI.searchBar.inert = true;
   try {
     await invoke('import_settings', { preview });
-    applyLanguage(preview.incoming.ui_lang);
-    applyConfigToForm(preview.incoming);
-    rebuildProfileSelect();
-    renderProfileQuick();
-    renderEmpty();
+    // The backend checked the complete snapshot. Only the reviewed fields
+    // changed, and profile labels depend on the language alone.
+    stopRecording();
+    const { incoming } = preview;
+    if (changes.includes('ui_lang') || incoming.ui_lang !== i18n.locale) {
+      applyLanguage(incoming.ui_lang);
+      rebuildProfileSelect();
+      renderProfileQuick();
+    }
+    for (const key of changes) {
+      if (key === 'ocr_languages') savedOcrLanguages = normalizeOcrLanguages(incoming[key]);
+      if (key !== 'ui_lang') setFormField(key, incoming[key]);
+    }
     if (request === transferRequest) transferStatus(reset ? msg('settingsResetDone') : msg('settingsApplied'));
   } catch (err) {
     const key = ['settingsInvalid', 'settingsConflict'].includes(err) ? err : 'settingsSaveFailed';
@@ -2935,7 +2961,7 @@ $('#settings-apply').onclick = async () => {
   } finally {
     applyingSettings = false;
     el.form.inert = false;
-    $('#settings-search-bar').inert = false;
+    transferUI.searchBar.inert = false;
     if (curView === 'settings' && request === transferRequest) trigger.focus();
   }
 };

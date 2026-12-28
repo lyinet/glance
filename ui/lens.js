@@ -22,32 +22,63 @@ function renderLensLabels() {
   }
 }
 followLanguage(renderLensLabels);
-// 持久化偏好：先吃 localStorage 避免启动闪动，再用后端 config 覆盖（跨窗体/重装也一致）
-let size = normalizeLensFontSize(localStorage.getItem('lens-size'));
-let showSrc = localStorage.getItem('lens-src') !== '0';
-let opacity = normalizeLensOpacity(localStorage.getItem('lens-op'));
-
-function applyPrefs() {
-  document.documentElement.style.setProperty('--size', size + 'px');
-  document.documentElement.style.setProperty('--op', String(opacity));
-  src.classList.toggle('hidden', !showSrc);
-  $('#b-src').classList.toggle('off', !showSrc);
-  $('#b-op').textContent = Math.round(opacity * 100) + '%';
+// The startup cache is optional. Only confirmed preferences belong in it.
+const lensCache = {};
+try {
+  for (const key of ['lens-size', 'lens-src', 'lens-op']) lensCache[key] = localStorage.getItem(key);
+} catch {}
+function cachePreference(key, value) {
+  if (lensCache[key] === value) return;
+  try {
+    localStorage.setItem(key, value);
+    lensCache[key] = value;
+  } catch {}
 }
-applyPrefs();
+
+let size, showSrc, opacity;
+function applyPrefs({ font_size = size, show_src = showSrc, opacity: level = opacity }) {
+  if (size !== font_size) {
+    size = font_size;
+    document.documentElement.style.setProperty('--size', size + 'px');
+  }
+  if (showSrc !== show_src) {
+    showSrc = show_src;
+    src.classList.toggle('hidden', !showSrc);
+    $('#b-src').classList.toggle('off', !showSrc);
+  }
+  if (opacity !== level) {
+    opacity = level;
+    document.documentElement.style.setProperty('--op', String(opacity));
+    $('#b-op').textContent = Math.round(opacity * 100) + '%';
+  }
+}
+applyPrefs({
+  font_size: normalizeLensFontSize(lensCache['lens-size']),
+  show_src: lensCache['lens-src'] !== '0',
+  opacity: normalizeLensOpacity(lensCache['lens-op']),
+});
 
 // Keep edits made during startup or an in-flight write, but discard edits
 // from before an explicit import. The Rust command checks the same snapshot.
 let savedPrefs = null, edits = {}, saveT = 0, writing = false;
-function displayPrefs() {
-  const p = { ...savedPrefs, ...edits };
-  size = normalizeLensFontSize(p.font_size);
-  showSrc = p.show_src !== false;
-  opacity = normalizeLensOpacity(p.opacity);
-  applyPrefs();
-  localStorage.setItem('lens-size', String(size));
-  localStorage.setItem('lens-src', showSrc ? '1' : '0');
-  localStorage.setItem('lens-op', String(opacity));
+function sameAppearance(a, b) {
+  return a.font_size === b.font_size && a.show_src === b.show_src && a.opacity === b.opacity;
+}
+
+function acceptPrefs(p, submitted) {
+  // Keep the exact server snapshot for the next conditional save.
+  savedPrefs = p;
+  // A matching acknowledgement is already on screen, along with any newer edits.
+  let { font_size: font, show_src: source, opacity: level } = p;
+  if (!submitted || !sameAppearance(p, submitted)) {
+    font = normalizeLensFontSize(font);
+    source = source !== false;
+    level = normalizeLensOpacity(level);
+    applyPrefs({ font_size: font, show_src: source, opacity: level, ...edits });
+  }
+  cachePreference('lens-size', String(font));
+  cachePreference('lens-src', source ? '1' : '0');
+  cachePreference('lens-op', String(level));
 }
 
 async function savePrefs() {
@@ -56,22 +87,22 @@ async function savePrefs() {
   const expected = savedPrefs;
   const prefs = { ...expected, ...edits };
   edits = {};
+  if (sameAppearance(prefs, expected)) return;
   writing = true;
   try {
     const actual = await invoke('lens_save_prefs', { expected, prefs });
-    if (savedPrefs === expected) savedPrefs = actual;
+    if (savedPrefs === expected) acceptPrefs(actual, prefs);
   } catch {
-    // Roll the UI back to the last saved values on a failed write.
+    if (savedPrefs === expected) acceptPrefs(expected);
   } finally {
     writing = false;
-    displayPrefs();
     if (!saveT && Object.keys(edits).length) savePrefs();
   }
 }
 
 function editPrefs(change) {
   Object.assign(edits, change);
-  applyPrefs();
+  applyPrefs(change);
   clearTimeout(saveT);
   saveT = setTimeout(savePrefs, 350);
 }
@@ -81,13 +112,11 @@ async function followPrefs() {
     clearTimeout(saveT);
     saveT = 0;
     edits = {};
-    savedPrefs = payload;
-    displayPrefs();
+    acceptPrefs(payload);
   }).catch(() => {});
   const initial = await invoke('lens_get_prefs');
   if (initial && !savedPrefs) {
-    savedPrefs = initial;
-    displayPrefs();
+    acceptPrefs(initial);
     if (!saveT) savePrefs();
   }
 }
@@ -184,9 +213,12 @@ $('#b-pause').onclick = () => {
   live.classList.toggle('paused', paused);
   renderLensLabels();
 };
-$('#b-src').onclick = () => { showSrc = !showSrc; editPrefs({ show_src: showSrc }); };
-$('#b-op').onclick = () => { opacity = nextLensOpacity(opacity); editPrefs({ opacity }); };
-const setSize = (d) => { size = clamp(size + d, 14, 36); editPrefs({ font_size: size }); };
+$('#b-src').onclick = () => editPrefs({ show_src: !showSrc });
+$('#b-op').onclick = () => editPrefs({ opacity: nextLensOpacity(opacity) });
+const setSize = (d) => {
+  const next = clamp(size + d, 14, 36);
+  if (next !== size) editPrefs({ font_size: next });
+};
 $('#b-bigger').onclick = () => setSize(2);
 $('#b-smaller').onclick = () => setSize(-2);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') invoke('lens_stop'); });
