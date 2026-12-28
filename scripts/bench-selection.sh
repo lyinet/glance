@@ -2,8 +2,17 @@
 # Only synthetic screen coordinates. No desktop, capture process or user data.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if [[ $# == 1 && $1 == --compare ]]; then
+  base=a6f75efd862d
+  {
+    git show "$base:ui/lib/selection.js"
+    printf '\0'
+    git show "$base:ui/selector.js"
+  } | node --single-threaded scripts/bench-selection.js "$base"
+  exit
+fi
 if (( $# != 0 )); then
-  echo 'Usage / 用法 / 用法: ./scripts/bench-selection.sh' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare]' >&2
   exit 2
 fi
 base=d68354f434c0

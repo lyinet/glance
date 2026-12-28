@@ -26,10 +26,11 @@ async function selector(overrides = {}) {
 }
 
 test('Retina drag in reverse direction shares one snapped rectangle with preview and IPC', async () => {
-  const { fire, sent, id, emit, locale } = await selector();
+  const { fire, sent, id, emit, locale, renderFrame } = await selector();
   assert.equal(locale(), 'en');
   fire('pointerdown', 110.5, 51.25);
   fire('pointermove', 10.25, 20.75);
+  renderFrame();
   const style = id('box').style;
   assert.deepEqual([style.left, style.top, style.width, style.height], ['10px', '20px', '101px', '32px']);
   assert.match(read('selector.html'), /#box\s*\{[^}]*box-sizing:\s*border-box/);
@@ -44,7 +45,7 @@ test('Retina drag in reverse direction shares one snapped rectangle with preview
 });
 
 test('CSS viewport scaling and fractional backing scale are independent', async () => {
-  const { fire, sent, window, id } = await selector({
+  const { fire, sent, window, id, renderFrame } = await selector({
     lens_selector_meta: () => ({ ...display, scale: 1.5, monitor_count: 1 }),
   });
   window.innerWidth = 960;
@@ -53,6 +54,7 @@ test('CSS viewport scaling and fractional backing scale are independent', async 
   window.devicePixelRatio = 2.25;
   fire('pointerdown', 800, 550);
   fire('pointermove', 1260, 725);
+  renderFrame();
   assert.equal(id('size').textContent, '240 × 75 pt · 360 × 113 px');
   assert.equal(id('box').style.width, '160px');
   fire('pointerup', 1260, 725);
@@ -83,6 +85,7 @@ test('Tab during drag invalidates old pointer and waits for destination viewport
     },
   });
   fire('pointerdown', 10, 15);
+  fire('pointermove', 450, 80);
   key('Tab');
   key('Tab');
   fire('pointerup', 450, 80);
@@ -95,11 +98,107 @@ test('Tab during drag invalidates old pointer and waits for destination viewport
   window.innerHeight = 1080;
   renderFrame();
   await flush();
+  assert.equal(id('box').style.display, 'none');
   fire('pointerdown', 1400, 800);
   fire('pointermove', 1820, 840);
+  renderFrame();
   assert.equal(id('size').textContent, '420 × 40 pt · 420 × 40 px');
   fire('pointerup', 1820, 840);
   assert.deepEqual(sent, [{ revision: 5, x: 1400, y: 800, w: 420, h: 40 }]);
+});
+
+function trackSize(node) {
+  const { get, set } = Object.getOwnPropertyDescriptor(node, 'textContent');
+  let writes = 0;
+  Object.defineProperty(node, 'textContent', {
+    get, set(text) { writes++; set.call(this, text); },
+  });
+  return () => writes;
+}
+
+test('one preview per frame uses the last matching pointer, release is synchronous', async () => {
+  const { fire, sent, id, renderFrame } = await selector();
+  const writes = trackSize(id('size'));
+  fire('pointerdown', 60, 30);
+  for (let x = 61; x <= 120; x++) fire('pointermove', x, 60);
+  fire('pointermove', 900, 700, { pointerId: 8 });
+  assert.equal(writes(), 1);
+  renderFrame();
+  assert.equal(writes(), 2);
+  assert.equal(id('size').textContent, '60 × 30 pt · 120 × 60 px');
+  fire('pointermove', 400, 200);
+  fire('pointerup', 30.5, 13.25);
+  assert.deepEqual(sent, [{ revision: 4, x: 30, y: 13, w: 30, h: 17 }]);
+  renderFrame();
+  assert.equal(writes(), 3);
+  assert.equal(id('size').textContent, '30 × 17 pt · 60 × 34 px');
+});
+
+test('unchanged snapped bounds skip writes but release still checks the raw minimum', async () => {
+  const { fire, sent, id, renderFrame, emit } = await selector();
+  const writes = trackSize(id('size'));
+  let styles = 0;
+  id('box').style = new Proxy(id('box').style, {
+    set(target, key, value) { styles++; return Reflect.set(target, key, value); },
+  });
+  fire('pointerdown', 100, 30);
+  fire('pointermove', 124, 42);
+  renderFrame();
+  const before = styles;
+  for (const x of [123.2, 123.5, 123.9]) {
+    fire('pointermove', x, 42);
+    renderFrame();
+  }
+  assert.equal(styles, before);
+  assert.equal(writes(), 2);
+  emit('ui-language', 'zh-TW');
+  assert.equal(id('size').textContent, '24 × 12 點 · 48 × 24 像素');
+  fire('pointerup', 123.99, 42);
+  assert.equal(id('box').style.display, 'none');
+  assert.deepEqual(sent, []);
+});
+
+test('reversing with equal dimensions moves the box and label without rebuilding text', async () => {
+  const { fire, id, renderFrame, emit } = await selector();
+  const writes = trackSize(id('size'));
+  fire('pointerdown', 200, 30);
+  fire('pointermove', 300, 50);
+  renderFrame();
+  assert.equal(id('size').style.right, '0');
+  assert.equal(id('size').style.top, '-24px');
+  fire('pointermove', 100, 10);
+  renderFrame();
+  assert.equal(id('box').style.left, '100px');
+  assert.equal(id('box').style.top, '10px');
+  assert.equal(id('size').style.left, '0');
+  assert.equal(id('size').style.top, '2px');
+  assert.equal(writes(), 2);
+  fire('pointermove', 60, 5);
+  emit('ui-language', 'zh-CN');
+  renderFrame();
+  assert.equal(id('size').textContent, '140 × 25 点 · 280 × 50 像素');
+});
+
+test('canceled frames cannot paint over a new drag with a reused pointer ID', async () => {
+  const { fire, id, sent, renderFrame, key, canceled } = await selector();
+  for (const reason of ['blur', 'resize', 'pointercancel', 'lostpointercapture', 'pointermove']) {
+    fire('pointerdown', 0, 0);
+    fire('pointermove', 700, 500);
+    fire(reason, NaN, Infinity);
+    fire('pointerup', 700, 500);
+    fire('pointerdown', 30, 20);
+    renderFrame();
+    assert.equal(id('box').style.left, '30px');
+    assert.equal(id('box').style.width, '0px');
+    fire('pointercancel');
+  }
+  fire('pointerdown', 0, 0);
+  fire('pointermove', 100, 80);
+  key('Escape');
+  renderFrame();
+  assert.equal(canceled(), 1);
+  assert.equal(id('box').style.display, 'none');
+  assert.deepEqual(sent, []);
 });
 
 test('blur, viewport resize, pointer loss, alternate buttons and Escape do not submit', async () => {
@@ -134,6 +233,58 @@ test('rejected layout refreshes metadata before the next selection', async () =>
     await flush();
   }
   assert.deepEqual(attempts, [1, 2]);
+});
+
+test('rejection after unplug waits for the new viewport and forgets the old scale', async () => {
+  const attempts = [];
+  const replacement = { ...display, revision: 5, monitor_count: 1, width: 1920, height: 1080, scale: 1 };
+  const { fire, id, window, renderFrame } = await selector({
+    lens_selector_meta: () => attempts.length ? replacement : display,
+    lens_region_selected: r => { attempts.push({ ...r }); return r.revision === 5; },
+  });
+  fire('pointerdown', 20, 20);
+  fire('pointermove', 400, 200);
+  fire('pointerup', 100, 60);
+  await flush();
+  fire('pointerdown', 0, 0);
+  fire('pointerup', 100, 60);
+  assert.equal(attempts.length, 1);
+  window.innerWidth = 1280;
+  window.innerHeight = 720;
+  renderFrame();
+  await flush();
+  assert.doesNotMatch(id('hint-sub').textContent, /Tab/);
+  assert.equal(id('box').style.display, 'none');
+  fire('pointerdown', 1200, 700);
+  fire('pointermove', 1300, 800);
+  renderFrame();
+  assert.equal(id('size').textContent, '120 × 30 pt · 120 × 30 px');
+  fire('pointerup', 1300, 800);
+  assert.deepEqual(attempts, [
+    { revision: 4, x: 20, y: 20, w: 80, h: 40 },
+    { revision: 5, x: 1800, y: 1050, w: 120, h: 30 },
+  ]);
+});
+
+test('prepared coordinates use one snapshot and reject non-finite input', () => {
+  const view = { width: 960, height: 600 };
+  const screen = { ...display };
+  const anchor = point(10, 20);
+  const select = selection.begin(anchor, view, screen);
+  for (const bad of [NaN, Infinity, -Infinity]) {
+    assert.equal(selection.begin(point(bad, 0), view, screen), null);
+    assert.equal(selection.begin(anchor, { ...view, height: bad }, screen), null);
+    assert.equal(selection.begin(anchor, view, { ...screen, width: bad }), null);
+    assert.equal(select(point(100, bad)), null);
+  }
+  anchor.clientX = 500;
+  view.width = 1200;
+  screen.height = 1080;
+  screen.min_width = 40;
+  const result = select(point(26, 28));
+  assert.deepEqual(result.region, { x: 15, y: 30, w: 24, h: 12 });
+  assert.deepEqual(result.box, { left: 10, top: 20, width: 16, height: 8 });
+  assert.equal(result.valid, true);
 });
 
 test('four drag directions agree at all edges across scales and viewport zoom', () => {
