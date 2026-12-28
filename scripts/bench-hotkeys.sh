@@ -2,26 +2,42 @@
 # Offline only. No config, WebView, global key registration or network access.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# > 2 )) || [[ $# != 0 && $1 != --compare && $1 != --hints && $1 != --plan ]] || [[ $# == 2 && ($2 == -* || -z $2) ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-hotkeys.sh [--compare [REV] | --hints [REV] | --plan [REV]]' >&2
+usage() {
+  echo 'Usage / 用法 / 用法  ./scripts/bench-hotkeys.sh [--compare [REV] | --hints [REV] | --plan [REV] | --apply [REV | --self]]' >&2
   exit 2
+}
+(( $# <= 2 )) || usage
+case ${1-} in
+  --compare) base=2cd8d49f1173 ;;
+  --hints)   base=eeb794571caa ;;
+  --plan)    base=49c1550cb470 ;;
+  --apply)   base=df7825e35a29 ;;
+  *) (( $# == 0 )) || usage ;;
+esac
+if [[ $# == 2 && ($2 == -* || -z $2) ]]; then
+  [[ $1 == --apply && $2 == --self ]] || usage
 fi
 mkdir -p src-tauri/target
 work=$(mktemp -d "$PWD/src-tauri/target/shortcut-bench.XXXXXXXX")
-trap 'rm -f "$work/bench" "$work/helpers.js" "$work/main.js" "$work/plan.rs" "$work/prior.rs" "$work/current.rs"; rmdir "$work"' EXIT
+trap 'rm -f "$work/bench" "$work/helpers.js" "$work/main.js" "$work/bench.rs" "$work/prior.rs" "$work/current.rs"; rmdir "$work"' EXIT
 if (( $# )); then
   export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=''
-  base=2cd8d49f1173
-  if [[ $1 == --hints ]]; then base=eeb794571caa; fi
-  if [[ $1 == --plan ]]; then base=49c1550cb470; fi
-  rev=$(git rev-parse --verify --end-of-options "${2-$base}^{commit}")
-  if [[ $1 == --plan ]]; then
-    git show "$rev:src-tauri/src/hotkeys.rs" > "$work/prior.rs"
+  if [[ ${2-} == --self ]]; then
+    rev=--self
+  else
+    rev=$(git rev-parse --verify --end-of-options "${2-$base}^{commit}")
+  fi
+  if [[ $1 == --plan || $1 == --apply ]]; then
     cp src-tauri/src/hotkeys.rs "$work/current.rs"
-    cp scripts/bench-hotkey-plan.rs "$work/plan.rs"
+    if [[ $rev == --self ]]; then
+      cp "$work/current.rs" "$work/prior.rs"
+    else
+      git show "$rev:src-tauri/src/hotkeys.rs" > "$work/prior.rs"
+    fi
+    cp "scripts/bench-hotkey-${1#--}.rs" "$work/bench.rs"
     flags=(--edition=2021 -C codegen-units=1 -O -D warnings)
-    if grep -q '^pub fn prepare_update<' "$work/prior.rs"; then flags+=(--cfg prior_update); fi
-    rustc "${flags[@]}" "$work/plan.rs" -o "$work/bench"
+    if [[ $1 == --plan ]] && grep -q '^pub fn prepare_update<' "$work/prior.rs"; then flags+=(--cfg prior_update); fi
+    rustc "${flags[@]}" "$work/bench.rs" -o "$work/bench"
     "$work/bench" "${rev:0:12}"
     exit
   fi

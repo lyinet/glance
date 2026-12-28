@@ -194,34 +194,58 @@ pub fn apply<K: Clone + PartialEq, T>(
     mut change: impl FnMut(&Binding<K>, bool) -> bool,
     persist: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
-    if *active == next {
-        return persist();
+    // Each parsed key is unique in both lists. Matching leading entries
+    // cannot participate in later moves, even when their spellings differ.
+    let prefix = active
+        .iter()
+        .zip(&next)
+        .take_while(|(a, b)| a.slot == b.slot && a.key == b.key)
+        .count();
+    let live = &active[prefix..];
+    let requested = &next[prefix..];
+    if live.is_empty() && requested.is_empty() {
+        // Text-only edits still need to reach disk before becoming active.
+        let result = persist()?;
+        *active = next;
+        return Ok(result);
     }
-    let mut steps = Vec::with_capacity(active.len() + next.len());
-    for item in &next {
-        if !active.iter().any(|old| old.key == item.key) {
-            steps.push((item, true));
+
+    // Reserve three claims, up to six releases after a failed rollback, and
+    // three rebinds. Repeated undo failures may leave still more live keys.
+    let len = live.len() + 2 * requested.len();
+    let releasing = requested.len()..requested.len() + live.len();
+    let mut local = [None; 3 + 6 + 3];
+    let mut overflow;
+    let steps = if len <= local.len() {
+        &mut local[..len]
+    } else {
+        overflow = vec![None; len];
+        &mut overflow[..]
+    };
+    let (claim, rest) = steps.split_at_mut(requested.len());
+    let (release, rebind) = rest.split_at_mut(live.len());
+    for (step, old) in release.iter_mut().zip(live.iter()) {
+        *step = Some(old);
+    }
+    // Match each requested key once. A retained key cancels its release.
+    // A moved one needs both a release and a later bind, even during a swap.
+    for (i, item) in requested.iter().enumerate() {
+        match live.iter().position(|old| old.key == item.key) {
+            None => claim[i] = Some(item),
+            Some(j) if live[j].slot == item.slot => release[j] = None,
+            Some(_) => rebind[i] = Some(item),
         }
     }
-    for old in active.iter() {
-        if !next
+
+    let operations = |end: usize| {
+        steps[..end]
             .iter()
-            .any(|item| item.key == old.key && item.slot == old.slot)
-        {
-            steps.push((old, false));
-        }
-    }
-    for item in &next {
-        if active
-            .iter()
-            .any(|old| old.key == item.key && old.slot != item.slot)
-        {
-            steps.push((item, true));
-        }
-    }
-    let mut done = 0;
+            .enumerate()
+            .filter_map(|(i, step)| step.map(|item| (i, item, !releasing.contains(&i))))
+    };
+    let mut applied_end = 0;
     let result = (|| {
-        for &(item, bind) in &steps {
+        for (i, item, bind) in operations(len) {
             if !change(item, bind) {
                 let cause = if bind {
                     "shortcutFailed"
@@ -230,7 +254,7 @@ pub fn apply<K: Clone + PartialEq, T>(
                 };
                 return Err(format!("{cause}:{}", item.slot));
             }
-            done += 1;
+            applied_end = i + 1;
         }
         persist()
     })();
@@ -240,7 +264,7 @@ pub fn apply<K: Clone + PartialEq, T>(
         // Reverse only completed calls. If macOS refuses an undo, keep the actual
         // successful bindings so a retry can repair them instead of skipping work.
         let mut recovered = None;
-        for &(item, bind) in steps[..done].iter().rev() {
+        for (_, item, bind) in operations(applied_end).rev() {
             if !change(item, !bind) {
                 let actual = recovered.get_or_insert_with(|| active.clone());
                 if bind {
@@ -492,6 +516,65 @@ mod tests {
             );
             assert_eq!(active, new);
         }
+    }
+
+    #[test]
+    fn failed_alias_save_keeps_the_previous_spelling() {
+        let mut active = keys(["Alt+A", "", "Alt+C"]);
+        let old = active.clone();
+        let error = apply(
+            &mut active,
+            keys(["alt+a", "", "ALT+C"]),
+            |_, _| panic!("no registration changes"),
+            || Err::<(), _>("disk".into()),
+        );
+        assert_eq!(error.unwrap_err(), "disk");
+        assert_eq!(active, old);
+    }
+
+    #[test]
+    fn retry_after_repeated_undo_failures_handles_more_than_six_live_keys() {
+        let mut active = keys(["Alt+A", "Alt+B", "Alt+C"]);
+        let mut registry = active.clone();
+        let mut change = |item: &Binding<String>, bind: bool| {
+            if bind {
+                assert!(!registry.iter().any(|b| b.key == item.key));
+                registry.push(item.clone());
+            } else {
+                let i = registry.iter().position(|b| b == item).unwrap();
+                registry.remove(i);
+            }
+            true
+        };
+        for draft in [["Alt+D", "Alt+E", "Alt+F"], ["Alt+G", "Alt+H", "Alt+I"]] {
+            // Each save fails on disk. The OS then refuses to release all
+            // three new keys during undo, while the previous ones are restored.
+            let next = keys(draft);
+            let error = apply(
+                &mut active,
+                next.clone(),
+                |b, on| (on || !next.contains(b)) && change(b, on),
+                || Err::<(), _>("disk".into()),
+            );
+            assert_eq!(error.unwrap_err(), "hotkeyRestoreFailed");
+        }
+        assert_eq!(active.len(), 9);
+        // Move I, keep E in place and add J. Fail partway through the releases,
+        // then retry the same draft against the fully restored registry.
+        let old = active.clone();
+        let next = keys(["Alt+I", "Alt+E", "Alt+J"]);
+        let error = apply(
+            &mut active,
+            next.clone(),
+            |b, on| (on || b.text != "Alt+C") && change(b, on),
+            || -> Result<(), String> { panic!("release failed before persistence") },
+        );
+        assert_eq!(error.unwrap_err(), "shortcutReleaseFailed:2");
+        assert_eq!(active, old);
+        apply(&mut active, next.clone(), &mut change, || Ok(())).unwrap();
+        registry.sort_by_key(|b| b.slot);
+        assert_eq!(active, next);
+        assert_eq!(registry, next);
     }
 
     #[test]
