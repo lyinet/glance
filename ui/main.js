@@ -1284,13 +1284,17 @@ function selectEntry(item) {
 }
 
 function appendEntry(item, key, actions) {
-  item.setAttribute('role', 'listitem');
-  item.entryKey = key;
+  if (!item.stops) {
+    item.setAttribute('role', 'listitem');
+    item.entryKey = key;
+    item.stops = [item.firstElementChild, ...actions];
+    const focus = () => selectEntry(item);
+    for (const control of item.stops) control.onfocus = focus;
+  }
   item.entryIndex = el.lexList.children.length;
-  item.stops = [item.firstElementChild, ...actions];
+  const tabIndex = currentEntry ? -1 : 0;
   for (const control of item.stops) {
-    control.tabIndex = currentEntry ? -1 : 0;
-    control.onfocus = () => selectEntry(item);
+    if (control.tabIndex !== tabIndex) control.tabIndex = tabIndex;
   }
   currentEntry ??= item;
   el.lexList.append(item);
@@ -1690,6 +1694,19 @@ function historyActions(h, onfocus) {
 
 function setHistoryRowMode(item, h) {
   const toggle = item.firstElementChild;
+  // Reused rows already have the right controls unless the mode changed
+  // while they were hidden. Still cancel expansion and refresh selection.
+  if (item.historyPicking === histPicking) {
+    if (histPicking) {
+      const pressed = String(isHistSelected(h));
+      if (toggle.getAttribute('aria-pressed') !== pressed) toggle.setAttribute('aria-pressed', pressed);
+    } else if (item.classList.contains('open')) {
+      item.classList.remove('open');
+      toggle.setAttribute('aria-expanded', 'false');
+    }
+    return;
+  }
+  item.historyPicking = histPicking;
   item.classList.toggle('picking', histPicking);
   item.classList.remove('open');
   if (histPicking) {
@@ -1749,6 +1766,7 @@ function renderHistory() {
   const focus = resetEntries(histRows, h => h.id);
   if (!histPicking) showHistoryStats();
   updateHistTools();
+  const now = Date.now() / 1000;
   for (const h of histRows) {
     let item = histSnapshot.items.get(h);
     if (!item) {
@@ -1757,9 +1775,18 @@ function renderHistory() {
     }
     // Hidden rows can return after a mode switch. Refresh age, Tab stops and
     // selection state while keeping the controls and their handlers.
-    const meta = item.lastElementChild.firstElementChild;
-    const label = joinStatus(h.pinned ? msg('pinned') : null, modeLabel(h.mode), h.app, ago(h.ts));
-    if (meta.textContent !== label) meta.textContent = label;
+    // ago() changes at whole minutes of elapsed time, even across hour/day
+    // boundaries. Check the record's local offset for calendar dates too.
+    const minute = Math.floor((now - h.ts) / 60);
+    const offset = minute >= 30 * 1440 ? new Date(h.ts * 1000).getTimezoneOffset() : 0;
+    if (item.ageMinute !== minute || item.ageOffset !== offset || item.ageLocale !== i18n.locale) {
+      const meta = item.lastElementChild.firstElementChild;
+      const label = joinStatus(h.pinned ? msg('pinned') : null, modeLabel(h.mode), h.app, ago(h.ts, now));
+      if (meta.textContent !== label) meta.textContent = label;
+      item.ageMinute = minute;
+      item.ageOffset = offset;
+      item.ageLocale = i18n.locale;
+    }
     appendEntry(item, h.id, []);
     setHistoryRowMode(item, h);
   }

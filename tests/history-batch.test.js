@@ -322,6 +322,57 @@ test('live search reuses matching buttons and restores navigation and actions af
   }
 });
 
+test('history search keeps a single set of focus stops across repeat, clear and mode changes', async () => {
+  const { id, row, search, click, document } = await history();
+  const list = id('lex-list'), input = id('lex-search');
+  const item = list.children[2], stops = item.stops, focus = row(2).onfocus;
+  for (let i = 0; i < 3; i++) {
+    input.focus();
+    search('different');
+    search(' DIFFERENT ');
+    assert.ok(list.children[0] === item && item.stops === stops && row(0).onfocus === focus);
+    assert.equal(stops.length, 4);
+    assert.ok(stops.every(control => control.tabIndex === 0));
+    assert.ok(document.activeElement === input);
+    click('select');
+    assert.equal(stops.length, 1);
+    row(0).click();
+    search('different');
+    assert.equal(row(0)['aria-pressed'], 'false');
+    search('sample');
+    click('done');
+    search('');
+    assert.ok(row(2).onfocus === focus && item.stops === stops);
+    assert.equal(new Set(stops).size, 4);
+    assert.equal(stops.length, 4);
+    assert.ok(stops.every(control => control.tabIndex === -1));
+    stops[2].focus();
+    assert.ok(stops.every(control => control.tabIndex === 0));
+  }
+});
+
+test('reused history labels follow elapsed minutes, clock rollback and locale after being hidden', async () => {
+  const ts = 1700000000;
+  const { id, search, window } = await history({
+    history_list: () => ({ entries: [{ ...entries[0], ts }], revision: 1 }),
+  });
+  let now;
+  window.Date = class extends Date { static now() { return now * 1000; } };
+  const meta = id('lex-list').firstElementChild.lastElementChild.firstElementChild;
+  for (const seconds of [59, 60, 3599, 3600, 86400, 2591999, 2592000, 30]) {
+    search('missing');
+    now = ts + seconds;
+    // Return to English so a time-only change also crosses the cache boundary.
+    for (const i of [0, 1, 2, 0]) {
+      const lang = locales[i];
+      window.GlanceI18n.apply(lang);
+      search('books');
+      assert.ok(meta.textContent.endsWith(window.GlanceHelpers.ago(ts, now)), lang + '/' + seconds);
+      assert.ok(meta.textContent.includes(messages.pinned[i]));
+    }
+  }
+});
+
 test('search restores hidden rows in the active mode and drops selection and confirmation', async () => {
   const { id, click, row, search, filter, calls } = await history();
   const first = row(0), second = row(1);

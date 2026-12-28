@@ -249,7 +249,17 @@
   const HISTORY_FILTERS = ['all', 'pinned', 'dict', 'translate'];
   const isHistoryFilter = (f) => HISTORY_FILTERS.includes(f);
 
-  const lower = value => (typeof value === 'string' ? value : String(value || '')).toLowerCase();
+  // ASCII without capitals, CJK punctuation, kana and common Han characters
+  // already have their lowercase form. Let JS handle every other script.
+  const needsLower = /[^\x00-\x40\x5b-\x7f\u3000-\u30ff\u3400-\u9fff\uff01-\uff20]/;
+  function lower(value) {
+    const text = typeof value === 'string' ? value : String(value || '');
+    // Native lowercase is fast on ASCII. Only try the extra scan when
+    // either end looks non-ASCII, and always verify the *whole* field.
+    if ((text.charCodeAt(0) >= 128 || text.charCodeAt(text.length - 1) >= 128) &&
+        !needsLower.test(text)) return text;
+    return text.toLowerCase();
+  }
 
   // Cache each field separately by position in this immutable snapshot.
   // Joining fields would let a query match across their boundaries.
@@ -257,37 +267,45 @@
     const source = new Array(entries.length);
     const result = new Array(entries.length);
     const app = new Array(entries.length);
-    let previous = '', mode = 'all', matches = null;
+    // Keep a short edit history, never a caller's mutable result array.
+    const recent = [];
     return ({ query, filter } = {}) => {
       const q = String(query || '').trim().toLowerCase();
       const f = isHistoryFilter(filter) ? filter : 'all';
+      if (!q && f === 'all') return entries.slice();
       // Adding a letter can change a Greek final sigma. Test containment
-      // after folding, and restart from all rows when broadening a filter.
-      const narrow = (mode === 'all' || mode === f) && q.includes(previous);
-      const from = narrow ? matches : null;
-      previous = q;
-      mode = f;
-      if (!q && f === 'all') {
-        matches = null;
-        return entries.slice();
+      // after folding. Only search a subset if it covers the new filter.
+      let from = null;
+      for (const hit of recent) {
+        if (hit.filter === f && hit.query === q) return hit.matches.map(i => entries[i]);
+        if ((hit.filter === 'all' || hit.filter === f) && q.includes(hit.query) &&
+            (!from || hit.matches.length < from.length)) from = hit.matches;
       }
+      return scan(q, f, from);
+    };
+
+    function scan(q, f, from) {
       const rows = [];
-      matches = [];
+      const matches = [];
       const count = from ? from.length : entries.length;
       for (let j = 0; j < count; j++) {
         const i = from ? from[j] : j;
         const h = entries[i];
-        if (f === 'pinned' && !h.pinned) continue;
-        if (f === 'dict' && h.mode !== 'dict') continue;
-        if (f === 'translate' && h.mode === 'dict') continue; // Includes subtitles.
+        if (f !== 'all') {
+          if (f === 'pinned' && !h.pinned) continue;
+          if (f === 'dict' && h.mode !== 'dict') continue;
+          if (f === 'translate' && h.mode === 'dict') continue; // Includes subtitles.
+        }
         if (q && !(source[i] ??= lower(h.source)).includes(q) &&
             !(result[i] ??= lower(h.result)).includes(q) &&
             !(app[i] ??= lower(h.app)).includes(q)) continue;
         matches.push(i);
         rows.push(h);
       }
+      if (recent.length === 4) recent.pop();
+      recent.unshift({ query: q, filter: f, matches });
       return rows;
-    };
+    }
   }
 
   // One-shot callers may mutate their records between calls.

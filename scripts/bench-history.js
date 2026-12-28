@@ -36,6 +36,15 @@ function mixed(entries, i) {
   return { options: { query, filter }, expected: hit ? [entries[index]] : [] };
 }
 
+// No repeated terms. Keep the hit near the middle and far enough from
+// the start that its decimal ID cannot be a prefix of another result.
+function fresh(entries, i) {
+  const n = Math.floor(entries.length / 2) + i;
+  return i % 2
+    ? { options: { query: `word-${n}` }, expected: [entries[n]] }
+    : { options: { query: `missing-history-${n}` }, expected: [] };
+}
+
 function scan(search, { options, expected }) {
   const start = performance.now();
   const rows = search(options);
@@ -48,20 +57,24 @@ function scan(search, { options, expected }) {
 function standalone() {
   for (const size of [1000, 5000, 20000]) {
     const entries = makeEntries(size);
-    const search = H.createHistorySearch(entries);
-    const times = [];
-    for (let i = -WARMUP; i < SAMPLES; i++) {
-      const us = scan(search, mixed(entries, i));
-      if (i >= 0) times.push(us);
+    for (const workload of [mixed, fresh]) {
+      const search = H.createHistorySearch(entries);
+      const times = [];
+      for (let i = -WARMUP; i < SAMPLES; i++) {
+        const us = scan(search, workload(entries, i));
+        if (i >= 0) times.push(us);
+      }
+      console.log(`${workload.name}/${size} | p50/p95 ${stats(times)} µs`);
     }
-    console.log(`${String(size).padStart(5)} records | search p50/p95 ${stats(times)} µs`);
   }
 }
 
 function pairs(label, run, warmup = WARMUP, samples = SAMPLES) {
   const times = [[], []];
   for (let i = -warmup; i < samples; i++) {
-    for (const v of i % 2 ? [1, 0] : [0, 1]) {
+    // Balance which version goes first for both odd and even queries.
+    const slot = (i + warmup) % 4;
+    for (const v of slot === 1 || slot === 2 ? [1, 0] : [0, 1]) {
       const us = run[v](i);
       if (i >= 0) times[v].push(us);
     }
@@ -69,7 +82,7 @@ function pairs(label, run, warmup = WARMUP, samples = SAMPLES) {
   console.log([label, ...times.map(stats)].join('\t'));
 }
 
-async function fixture(entries, scripts) {
+async function fixture(entries, scripts, reuse = true) {
   const { start } = require('../tests/ui-harness.js');
   let reads = 0;
   const page = await start('index', {}, {
@@ -96,7 +109,7 @@ async function fixture(entries, scripts) {
         list.children.forEach((item, index) => {
           assert.equal(item.entryKey, expected[index].id);
           assert.equal(item.entryIndex, index);
-          assert.equal(item.firstElementChild === original.get(item.entryKey), !scripts);
+          assert.equal(item.firstElementChild === original.get(item.entryKey), reuse);
           assert.equal(item.firstElementChild.tabIndex, index === 0 ? 0 : -1);
         });
       }
@@ -112,8 +125,9 @@ async function compare() {
   // need the harness's isolated browser contexts.
   const scope = { GlanceI18n: require('../ui/lib/i18n.js') };
   compileFunction(source, ['globalThis', 'module'])(scope, undefined);
+  const old = scope.GlanceHelpers;
   const versions = [
-    entries => opts => scope.GlanceHelpers.filterHistory(entries, opts),
+    old.createHistorySearch || (entries => opts => old.filterHistory(entries, opts)),
     H.createHistorySearch,
   ];
   console.log(`µs p50/p95\t${BASE}\tcurrent`);
@@ -125,27 +139,60 @@ async function compare() {
     }));
   }
   const entries = makeEntries(1000);
+  // A different term on each sample, so repeated-query hits cannot mask
+  // the cost of visiting a full snapshot with warm text fields.
+  pairs('new/1000', versions.map(create => {
+    const search = create(entries);
+    return i => scan(search, fresh(entries, i));
+  }));
   // Include creation of per-snapshot search state in every first query.
   pairs('first/1000', versions.map(create => i => scan(opts => create(entries)(opts), mixed(entries, i))));
-  const options = { query: 'word-50' };
-  const expected = entries.slice(50, 51).concat(entries.slice(500, 510));
-  pairs('refine/1000', versions.map(create => {
-    const search = create(entries);
-    return () => {
-      assert.equal(search({ query: 'word-5' }).length, 111);
-      return scan(search, { options, expected });
-    };
-  }));
+  for (const edit of ['refine', 'backspace']) {
+    pairs(edit + '/1000', versions.map(create => {
+      const search = create(entries);
+      return i => {
+        const prefix = 'word-' + (1 + (i + WARMUP) % 9);
+        const query = edit === 'refine' ? prefix + '0' : prefix;
+        const expected = entries.filter(row => row.source.includes(query));
+        assert.equal(search({ query: prefix }).length, 111);
+        if (edit === 'backspace') assert.equal(search({ query: prefix + '0' }).length, 11);
+        return scan(search, { options: { query }, expected });
+      };
+    }));
+  }
 
-  const visible = makeEntries(200).sort((a, b) => b.pinned - a.pinned);
-  const before = await fixture(visible, { 'lib/helpers.js': source, 'main.js': main });
-  const current = await fixture(visible);
+  const long = makeEntries(200);
+  for (const [i, row] of long.entries()) {
+    row.source = 'text '.repeat(817) + `end-${i}`;
+    row.result = '简体與繁體'.repeat(270) + `譯文-${i}`;
+  }
+  // ASCII and Han searches can have very different costs. Don't mix the
+  // two distributions into a single median.
+  for (const [field, prefix] of [['source', 'end-'], ['result', '譯文-']]) {
+    for (const cold of [true, false]) {
+      pairs((cold ? 'first-' : 'new-') + field + '/200', versions.map(create => {
+        const search = cold ? opts => create(long)(opts) : create(long);
+        return i => {
+          const n = 120 + i;
+          return scan(search, { options: { query: prefix + n }, expected: [long[n]] });
+        };
+      }), 5, 31);
+    }
+  }
+
   // Full input sequence: narrow twice, backspace, then clear. Report the
   // sum of five handlers per sample, excluding the checks between keystrokes.
-  const steps = ['word-1', 'word-12', 'word-123', 'word-12', ''].map(query => ({
-    query, expected: visible.filter(row => row.source.includes(query)),
-  }));
-  pairs('input×5/200', [before, current].map(v => () => v.inputCycle(steps)), 5, 31);
+  for (const recent of [false, true]) {
+    const visible = makeEntries(200).sort((a, b) => b.pinned - a.pinned);
+    const now = Math.floor(Date.now() / 1000);
+    if (recent) visible.forEach((row, i) => { row.ts = now - 60 * i; });
+    const before = await fixture(visible, { 'lib/helpers.js': source, 'main.js': main }, !!old.createHistorySearch);
+    const current = await fixture(visible);
+    const steps = ['word-1', 'word-12', 'word-123', 'word-12', ''].map(query => ({
+      query, expected: visible.filter(row => row.source.includes(query)),
+    }));
+    pairs(recent ? 'recent×5/200' : 'input×5/200', [before, current].map(v => () => v.inputCycle(steps)), 5, 31);
+  }
 }
 
 if (BASE) compare().catch(error => { console.error(error.message); process.exitCode = 1; });

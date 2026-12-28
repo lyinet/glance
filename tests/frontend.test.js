@@ -743,6 +743,56 @@ test('history search skips text on empty queries and rules out rejected rows on 
   assert.equal(reads, 1);
 });
 
+test('history backspace and branching reuse only compatible positions and return independent arrays', () => {
+  const records = [
+    { source: 'alpha', mode: 'dict', pinned: true },
+    { source: 'Alpine', mode: 'subtitle' },
+    { source: 'beta', mode: 'translate' },
+    { result: 'gamma', app: 'Books' },
+  ].map(Object.freeze);
+  const visits = [];
+  const search = H.createHistorySearch(new Proxy(Object.freeze(records), {
+    get(rows, key) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) visits.push(Number(key));
+      return rows[key];
+    },
+  }));
+  function check(query, filter, expected, read) {
+    visits.length = 0;
+    const result = search({ query, filter });
+    assert.deepEqual(visits, read);
+    assert.equal(result.length, expected.length);
+    expected.forEach((n, i) => assert.equal(result[i], records[n]));
+    result.splice(0, result.length, records[3]);
+  }
+  check('Al', 'all', [0, 1], [0, 1, 2, 3]);
+  check('alpha', 'all', [0], [0, 1]);
+  check('alpi', 'all', [1], [0, 1]); // sibling edit
+  check('  AL ', 'all', [0, 1], [0, 1]);
+  check('al', 'dict', [0], [0, 1]);
+  check('al', 'translate', [1], [0, 1]);
+  check('al', 'all', [0, 1], [0, 1, 2, 3]); // oldest scan evicted
+  check('none', 'pinned', [], [0, 1, 2, 3]);
+  check('NONE', 'pinned', [], []);
+  check('none!', 'pinned', [], []);
+  check('none!', 'all', [], [0, 1, 2, 3]);
+});
+
+test('history lowercase shortcut preserves Unicode mappings inside mixed scripts in every field', () => {
+  for (const [text, query] of [
+    ['中文ＡＢＣ。', 'ａｂｃ'], ['漢İ字', 'i\u0307'], ['中文ẞ。', 'ß'], ['あΣい', 'σ'],
+    ['繁體𐐀字', '𐐨'], ['中文ABC！', 'abc'], ['中文abc！', 'ABC'], ['A繁體Z', 'a繁體z'],
+    ['中\u212A文', 'k'], ['字幕テスト', 'テスト'], ['中\0文', '\0文'],
+  ]) {
+    for (const field of ['source', 'result', 'app']) {
+      const rows = [{ [field]: text }, { source: 'unrelated' }];
+      const search = H.createHistorySearch(rows);
+      assert.deepEqual(search({ query }), [rows[0]]);
+      assert.deepEqual(search({ query: text }), [rows[0]]);
+    }
+  }
+});
+
 test('isHistoryFilter 与 HISTORY_FILTERS 一致', () => {
   assert.deepEqual(H.HISTORY_FILTERS, ['all', 'pinned', 'dict', 'translate']);
   for (const f of H.HISTORY_FILTERS) assert.ok(H.isHistoryFilter(f), f);
