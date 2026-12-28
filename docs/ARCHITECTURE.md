@@ -14,7 +14,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | `storage.rs` | 通用落盘原语：`atomic_write`（临时文件 + rename，崩溃不留半截）、`stray_tmps` 启动清理、`detect_schema_version`、各文件 `parse_*` 的多形态识别、`backup_before_migration`（`.v0.pre-migrate.bak` 逐字节留档）、未来版本快照（`.future-v<n>.bak`）后尽力读、损坏文件 `.corrupt.<ts>` 改名留档 |
 | `translation_request.rs` | 主窗和字幕用 `Mode::cache_tag` 计算同一版请求标签，包含实际温度、原文与上下文。更改内置提示词时更新版本。沿用本机历史的可选 `cache_tag`，工具链改变哈希实现后允许未命中。 |
 | `updates.rs` | 限制 GitHub 响应大小，解析正式发布标签，用 SemVer 比较本机与发布版本，向界面返回版本号和枚举状态。 |
-| `dictionary.rs` | `Pack::load` 校验本地 TSV 并建立只读索引。目标语言占键首字节，归一化词条不超过 15 字节时随键存储，较长时单独分配。查询在栈上构造相同的键，按字节查表，再用两个 `u32` 偏移量从连续缓冲中借用原词与释义。 |
+| `dictionary.rs` | `Pack::load` 校验本地 TSV 并建立只读索引。词包用位图记录实际包含的目标语言，缺少该语言时直接返回未命中，仍由 `resolve` 判断能否回退。建索引和查询共用归一化逻辑，逐字节处理 ASCII 前缀，再按字符处理其余部分，跨边界合并空白。键首字节是目标语言，归一化后至多 21 字节的词条随键存储，较长时单独分配。查询按输入长度选择栈缓冲，按字节查表，再用两个 `u32` 偏移量从连续缓冲中借用原词与释义。 |
 | `cache.rs` | 翻译结果 LRU，容量 512。用按标签低位分桶的紧凑索引定位双向环内的槽位，仍复核完整标签和原文。每个槽位只保存一份原文，重复访问最新项直接返回译文副本，满时复用最旧槽位。主窗和字幕在发送事件前释放缓存锁。 |
 | `capture.rs` | `/usr/sbin/screencapture -i -x -o` 框选与 `-l` 窗口模式；`TempFileGuard`（PID+原子计数命名，Drop 必删）；`CaptureOutcome` 四分类（Captured/Cancelled/PermissionDenied/Failed）；剪贴板文本/PNG |
 | `ocr.rs`、`ocr/language.rs`、`ocr/apple.rs` | 截图和字幕镜共用 Vision Accurate。自动模式缓存支持语言交集，按 revision 和 selector 启用自动检测，显式语言优先。仅自动截图取合行后前 512 个字符，明显假名或谚文直接判断，其余使用本机 Natural Language 候选（阈值 0.70）。可选 `detectedLanguage` 仅用于原文提示，不写历史、不改变翻译目标。纯 ASCII 前缀须至少 4 个字母才查询模型，混排按 Unicode 字符计算比例。字幕镜的 `FrameLanguages` 按原始语言列表及顺序刷新，单项直接引用，多项共享只读快照。切换后丢弃旧帧缓存及去重上下文，OCR 返回时再核对原始列表。 |

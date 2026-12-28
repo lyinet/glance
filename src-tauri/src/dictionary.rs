@@ -26,6 +26,7 @@ pub type Loaded = Result<Pack, LoadError>;
 #[derive(Debug)]
 pub struct Pack {
     entries: HashMap<Headword, Range<u32>>,
+    targets: u8, // One bit per target_id present in this snapshot.
     // All display ranges fit in u32: the buffer is smaller than the 16 MiB TSV.
     definitions: String,
 }
@@ -42,7 +43,9 @@ fn target_id(target: &str) -> Option<u8> {
 }
 
 // Keep short keys in the hash table. Lookup borrows bytes from either variant.
-const INLINE: usize = 16; // one language byte and up to 15 UTF-8 bytes
+// On 64-bit builds the tag, length and 22 bytes still fit in 24 bytes.
+// The first byte is the language ID, leaving 21 bytes for the normalized term.
+const INLINE: usize = 22;
 
 #[derive(Debug, Eq, PartialEq)]
 enum Headword {
@@ -83,10 +86,27 @@ impl Hash for Headword {
 
 // Prefix the normalized term with a language ID so all targets share one index.
 // Callers trim and bound the input. None of these substitutions expand UTF-8.
-fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8; MAX_TERM + 1]) -> &'a [u8] {
+fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8]) -> &'a [u8] {
     scratch[0] = target;
     let mut len = 1;
-    let mut space = false;
+    // Decode only from the first non-ASCII byte, always a character boundary.
+    for (i, b) in term.bytes().enumerate() {
+        let folded = match b {
+            b' ' | b'\t'..=b'\r' => b' ',
+            0x80.. => return finish_unicode(&term[i..], scratch, len),
+            _ => b.to_ascii_lowercase(),
+        };
+        if folded != b' ' || scratch[len - 1] != b' ' {
+            scratch[len] = folded;
+            len += 1;
+        }
+    }
+    &scratch[..len]
+}
+
+// Whitespace can straddle the ASCII prefix and the Unicode suffix.
+fn finish_unicode<'a>(term: &str, scratch: &'a mut [u8], mut len: usize) -> &'a [u8] {
+    let mut space = scratch[len - 1] == b' ';
     for ch in term.chars() {
         let ch = if ch.is_whitespace() {
             if space {
@@ -107,6 +127,15 @@ fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8; MAX_TERM + 1]) ->
         }
     }
     &scratch[..len]
+}
+
+// Printable ASCII at both ends rules out even Unicode whitespace there.
+fn trimmed(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    match (bytes.first(), bytes.last()) {
+        (Some(b'!'..=b'~'), Some(b'!'..=b'~')) => s,
+        _ => s.trim(),
+    }
 }
 
 // Locate exactly two delimiters and check for controls in a single pass.
@@ -130,9 +159,9 @@ fn fields(line: &str) -> Option<(&str, &str, &str)> {
     }
     let [first, second] = tabs;
     Some((
-        line[..first].trim(),
-        line[first + 1..second].trim(),
-        line[second + 1..].trim(),
+        trimmed(&line[..first]),
+        trimmed(&line[first + 1..second]),
+        trimmed(&line[second + 1..]),
     ))
 }
 
@@ -163,13 +192,17 @@ impl Pack {
     fn parse(text: &str) -> Loaded {
         // A rough row-size hint avoids a counting pass. It never limits insertion.
         let mut entries = HashMap::with_capacity((text.len() / 32).min(MAX_ROWS));
+        let mut targets = 0;
         let mut definitions = String::with_capacity(text.len());
         let mut scratch = [0; MAX_TERM + 1];
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         for (i, line) in text.lines().enumerate() {
-            let trimmed = line.trim_start();
-            if trimmed.is_empty() || trimmed.starts_with('#') {
-                continue;
+            // Unpadded language codes cannot start a comment or blank line.
+            if !matches!(line.as_bytes().first(), Some(b'a'..=b'z')) {
+                let trimmed = line.trim_start();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
             }
             if entries.len() == MAX_ROWS {
                 return Err(LoadError::TooLarge);
@@ -184,6 +217,7 @@ impl Pack {
             {
                 return Err(invalid);
             }
+            targets |= 1 << target;
             // Match the headword + gloss layout consumed by Lexicon::add.
             let start = definitions.len();
             definitions.push_str(term);
@@ -202,6 +236,7 @@ impl Pack {
         }
         Ok(Self {
             entries,
+            targets,
             definitions,
         })
     }
@@ -212,13 +247,21 @@ impl Pack {
 
     pub fn lookup(&self, target: &str, term: &str) -> Option<&str> {
         let target = target_id(target)?;
-        let term = term.trim();
+        if self.targets & (1 << target) == 0 {
+            return None;
+        }
+        let term = trimmed(term);
         if term.is_empty() || term.len() > MAX_TERM {
             return None;
         }
-        let range = self
-            .entries
-            .get(normalize(target, term, &mut [0; MAX_TERM + 1]))?;
+        // Size scratch by the input. A longer spelling can still normalize
+        // to an inline key, and both variants borrow the same byte slice.
+        let range = if term.len() < INLINE {
+            self.entries.get(normalize(target, term, &mut [0; INLINE]))
+        } else {
+            self.entries
+                .get(normalize(target, term, &mut [0; MAX_TERM + 1]))
+        }?;
         self.definitions
             .get(range.start as usize..range.end as usize)
     }
@@ -282,22 +325,66 @@ mod tests {
 
     #[test]
     fn normalized_keys_cross_inline_boundary_without_changing_display_or_target() {
-        // 15 and 16 UTF-8 bytes after normalization. A non-ASCII space in
-        // the file pushes even the shorter spelling beyond the inline limit.
-        for suffix in ["", "z"] {
-            let term = format!("查\u{3000}ABCDEFGHIJK{suffix}");
-            let query = format!("查\u{b}\t  abcdefghijk{suffix}");
+        // The stored spelling and the query can need differently sized buffers.
+        for len in [15, 16, INLINE - 1, INLINE, MAX_TERM - 2] {
+            let tail = "a".repeat(len - "查 ".len());
+            let term = format!("查\u{3000}{}", tail.to_ascii_uppercase());
+            let query = format!("查 {tail}");
             let text = format!("zh-CN\t{term}\t简\nzh-TW\t{term}\t繁");
             let pack = Pack::parse(&text).unwrap();
             assert_eq!(pack.count(), 2);
+            for key in pack.entries.keys() {
+                assert_eq!(matches!(key, Headword::Short { .. }), len < INLINE);
+            }
             for (target, gloss) in [("zh-CN", "简"), ("zh-TW", "繁")] {
                 let expected = format!("{term}\n{gloss}");
                 assert_eq!(pack.lookup(target, &query), Some(expected.as_str()));
+                assert_eq!(pack.lookup(target, &term), Some(expected.as_str()));
             }
             assert_eq!(pack.lookup("en", &query), None);
             assert_eq!(pack.lookup("zh-CN", &format!("{query}\0")), None);
-            let duplicate = format!("{text}\nzh-CN\t查 abcdefghijk{suffix}\tx");
+            let duplicate = format!("{text}\nzh-CN\t{query}\tx");
             assert_eq!(Pack::parse(&duplicate).unwrap_err(), LoadError::Invalid(3));
+        }
+    }
+
+    #[test]
+    fn each_target_subset_preserves_hits_and_strict_misses() {
+        let langs = ["en", "zh-CN", "zh-TW", "ja", "ko"];
+        for mask in 1..1 << langs.len() {
+            let mut text = String::new();
+            for (i, lang) in langs.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    text.push_str(&format!("{lang}\tTerm\t{lang}\n"));
+                }
+            }
+            let loaded = Pack::parse(&text);
+            for (i, lang) in langs.iter().enumerate() {
+                let display = format!("Term\n{lang}");
+                let expected = (mask & (1 << i) != 0).then_some(display.as_str());
+                assert_eq!(resolve(&loaded, lang, "TERM", false), Ok(expected));
+                assert_eq!(
+                    resolve(&loaded, lang, "TERM", true),
+                    expected.map(Some).ok_or("dictionaryMiss")
+                );
+                assert_eq!(resolve(&loaded, lang, "miss", true), Err("dictionaryMiss"));
+            }
+        }
+    }
+
+    #[test]
+    fn whitespace_runs_cross_the_ascii_prefix_without_changing_the_display() {
+        let loaded = Pack::parse(" \u{3000}en\t  A  \u{2003}B’s\u{a0}\t  example \u{3000}");
+        for space in [
+            ' ', '\t', '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{3000}',
+        ] {
+            for gap in [format!("{space}\u{a0}"), format!("\u{a0}{space}")] {
+                let query = format!("{space}a{gap}b'S{space}");
+                assert_eq!(
+                    resolve(&loaded, "en", &query, true),
+                    Ok(Some("A  \u{2003}B’s\nexample"))
+                );
+            }
         }
     }
 

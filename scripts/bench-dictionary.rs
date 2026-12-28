@@ -14,10 +14,28 @@ use std::time::Instant;
 const LOADS: usize = 21;
 const BATCH: usize = 128;
 const BATCHES: usize = 101;
-const LANGS: [&str; 3] = ["en", "zh-CN", "zh-TW"];
+// (target, term prefix, gloss). Keep the original short corpus reproducible.
+#[cfg(not(long_terms))]
+const ROWS: &[(&str, &str, &str)] = &[
+    ("en", "look ", "sample"),
+    ("zh-CN", "look ", "示例"),
+    ("zh-TW", "look ", "範例"),
+];
+#[cfg(long_terms)]
+const ROWS: &[(&str, &str, &str)] = &[
+    ("en", "多言語の辞書 ", "sample"),
+    ("zh-CN", "international ", "示例"),
+    ("zh-TW", "don't lose sight of ", "範例"),
+    ("ja", "offline dictionary lookup ", "例"),
+    ("ko", "翻訳ツール offline ", "예시"),
+];
+
+fn target(n: usize) -> &'static str {
+    ROWS[n % ROWS.len()].0
+}
 
 fn term(mut n: usize) -> String {
-    let mut s = String::from("look ");
+    let mut s = String::from(ROWS[n % ROWS.len()].1);
     for _ in 0..4 {
         s.push(char::from(b'a' + (n % 26) as u8));
         n /= 26;
@@ -26,14 +44,14 @@ fn term(mut n: usize) -> String {
 }
 
 fn definition(n: usize) -> String {
-    let gloss = ["sample", "示例", "範例"][n % 3];
+    let gloss = ROWS[n % ROWS.len()].2;
     format!("n. {gloss} {n}")
 }
 
 fn fixture(path: &Path, size: usize) {
     let mut text = String::with_capacity(32 * size);
     for n in 0..size {
-        writeln!(text, "{}\t{}\t{}", LANGS[n % 3], term(n), definition(n)).unwrap();
+        writeln!(text, "{}\t{}\t{}", target(n), term(n), definition(n)).unwrap();
     }
     std::fs::write(path, text).unwrap();
 }
@@ -42,11 +60,11 @@ const VERSIONS: usize = if cfg!(compare) { 2 } else { 1 };
 type Samples = [Vec<f64>; VERSIONS];
 
 // Alternate the first run on each identical input. Validation is outside timing.
-fn record(samples: &mut Samples, i: usize, warmup: usize, run: impl Fn(usize) -> f64) {
+fn record(samples: &mut Samples, i: usize, timed: bool, run: impl Fn(usize) -> f64) {
     for step in 0..VERSIONS {
         let version = if cfg!(compare) { (i + step) % 2 } else { step };
         let elapsed = run(version);
-        if i >= warmup {
+        if timed {
             samples[version].push(elapsed);
         }
     }
@@ -64,7 +82,7 @@ fn loads(path: &Path, size: usize) -> Samples {
         let n = i * (size - 1) / LOADS;
         let word = term(n);
         let expected = format!("{word}\n{}", definition(n));
-        record(&mut samples, i, 1, |_version| {
+        record(&mut samples, i, i > 0, |_version| {
             // Both modules have the same API but different concrete Pack types.
             macro_rules! load {
                 ($module:ident) => {{
@@ -72,7 +90,7 @@ fn loads(path: &Path, size: usize) -> Samples {
                     let pack = black_box($module::Pack::load(black_box(path))).unwrap();
                     let us = start.elapsed().as_secs_f64() * 1e6;
                     assert_eq!(pack.count(), size);
-                    assert_eq!(pack.lookup(LANGS[n % 3], &word), Some(expected.as_str()));
+                    assert_eq!(pack.lookup(target(n), &word), Some(expected.as_str()));
                     us
                 }};
             }
@@ -91,6 +109,8 @@ enum Case {
     Exact,
     Normalized,
     Miss,
+    #[cfg(not(long_terms))]
+    AbsentTarget,
 }
 
 type Query = (&'static str, String, Option<String>);
@@ -115,27 +135,50 @@ struct Packs {
     reference: baseline::Loaded,
 }
 
-fn queries(packs: &Packs, size: usize, case: Case) -> Samples {
-    let mut samples = Samples::default();
+impl Packs {
+    // The second pack loaded can have a cache advantage on large fixtures.
+    // Run the same queries with each construction order, dropping both in between.
+    fn load(path: &Path, _pass: usize) -> Self {
+        #[cfg(compare)]
+        if _pass == 0 {
+            let reference = baseline::Pack::load(path);
+            return Self {
+                reference,
+                current: dictionary::Pack::load(path),
+            };
+        }
+        Self {
+            current: dictionary::Pack::load(path),
+            #[cfg(compare)]
+            reference: baseline::Pack::load(path),
+        }
+    }
+}
+
+fn queries(packs: &Packs, size: usize, case: Case, pass: usize, samples: &mut Samples) {
     for batch in 0..BATCHES + 5 {
         let inputs: Vec<_> = (0..BATCH)
             .map(|i| {
                 let n = ((batch * BATCH + i) * 7919) % size;
                 let word = term(n);
-                let target = LANGS[n % 3];
+                let target = target(n);
                 let expected = format!("{word}\n{}", definition(n));
                 match case {
                     Case::Exact => (target, word, Some(expected)),
                     Case::Normalized => (
                         target,
-                        word.to_ascii_uppercase().replace(' ', "  "),
+                        word.to_ascii_uppercase()
+                            .replace(' ', "  ")
+                            .replace('\'', "’"),
                         Some(expected),
                     ),
                     Case::Miss => (target, term(size + n), None),
+                    #[cfg(not(long_terms))]
+                    Case::AbsentTarget => ("ja", word, None),
                 }
             })
             .collect();
-        record(&mut samples, batch, 5, |_version| {
+        record(samples, batch + pass, batch >= 5, |_version| {
             #[cfg(compare)]
             if _version == 0 {
                 return time_batch(&inputs, |lang, term| {
@@ -147,35 +190,42 @@ fn queries(packs: &Packs, size: usize, case: Case) -> Samples {
             })
         });
     }
-    samples
 }
 
 fn main() {
     let file = std::env::args_os().nth(1).unwrap();
     let path = Path::new(&file);
-    println!("p50/p95 | warm load/热加载/熱載入 µs × {LOADS} | lookup/查询/查詢 ns × {BATCHES} × {BATCH}");
-    println!("entries/条目/條目 | load/加载/載入 | exact/精确/精確 | normalized/归一化/正規化 | miss/未命中");
+    #[cfg(long_terms)]
+    println!("Long terms / 长词 / 長詞");
+    println!("p50/p95 | warm load/热加载/熱載入 µs × {LOADS} | lookup/查询/查詢 ns × {VERSIONS} × {BATCHES} × {BATCH}");
+    print!("entries/条目/條目 | load/加载/載入 | exact/精确/精確 | normalized/归一化/正規化 | miss/未命中");
+    #[cfg(not(long_terms))]
+    print!(" | absent target/无该目标语言/無該目標語言");
+    println!();
+    let cases = [
+        Case::Exact,
+        Case::Normalized,
+        Case::Miss,
+        #[cfg(not(long_terms))]
+        Case::AbsentTarget,
+    ];
     for size in [1_000, 20_000, 100_000] {
         fixture(path, size);
-        let load = loads(path, size);
-        let packs = Packs {
-            current: dictionary::Pack::load(path),
-            #[cfg(compare)]
-            reference: baseline::Pack::load(path),
-        };
-        let mut measurements = [
-            load,
-            queries(&packs, size, Case::Exact),
-            queries(&packs, size, Case::Normalized),
-            queries(&packs, size, Case::Miss),
-        ];
+        let mut load = loads(path, size);
+        let mut measurements = cases.map(|_| Samples::default());
+        for pass in 0..VERSIONS {
+            let packs = Packs::load(path, pass);
+            for (case, samples) in cases.iter().zip(&mut measurements) {
+                queries(&packs, size, *case, pass, samples);
+            }
+        }
         for version in 0..VERSIONS {
             let label = if cfg!(compare) {
                 ["A ", "B "][version]
             } else {
                 ""
             };
-            print!("{label}{size}");
+            print!("{label}{size} | {}", percentiles(&mut load[version]));
             for samples in &mut measurements {
                 print!(" | {}", percentiles(&mut samples[version]));
             }
