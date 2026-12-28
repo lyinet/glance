@@ -37,7 +37,7 @@ test('system follows live changes; explicit modes ignore them and restart indepe
     app.system(false);
     app.select('dark');
     assert.equal(app.theme(), 'dark');
-    assert.deepEqual(app.stats, { reads: 1, writes: 1, changes: 1, listeners: 1 });
+    assert.deepEqual(app.stats, { reads: 1, writes: 1, changes: 1, listeners: 0 });
     const restarted = await openTheme({ stored: app.storage.value });
     assert.equal(restarted.id('theme-dark').checked, true);
     assert.equal(restarted.theme(), 'dark');
@@ -50,6 +50,69 @@ test('system follows live changes; explicit modes ignore them and restart indepe
     assert.equal(restarted.theme(), 'light');
     assert.equal(restarted.storage.value, 'system');
     assert.deepEqual(restarted.stats, { reads: 1, writes: 2, changes: 3, listeners: 1 });
+  }
+});
+
+test('fixed startup defers media queries and every rejoin takes exactly one fresh snapshot', async () => {
+  for (const legacy of [false, true]) {
+    const app = await openTheme({ stored: 'dark', legacy });
+    app.select('light');
+    app.system(true);
+    assert.deepEqual(app.activity, { queries: 0, snapshots: 0, notifications: 0, rootReads: 0 });
+    assert.equal(app.stats.listeners, 0);
+    for (let i = 1; i <= 5; i++) {
+      app.select('system');
+      app.select('system');
+      assert.equal(app.theme(), 'dark');
+      assert.equal(app.stats.listeners, 1);
+      app.system(false);
+      app.system(false);
+      assert.equal(app.theme(), 'light');
+      app.select('light');
+      app.system(true);
+      assert.equal(app.theme(), 'light');
+      assert.deepEqual(app.stats, { reads: 1, writes: 1 + 2 * i, changes: 1 + 2 * i, listeners: 0 });
+      assert.deepEqual(app.activity, { queries: 1, snapshots: i, notifications: 2 * i, rootReads: 0 });
+    }
+  }
+});
+
+test('a blocked storage getter recovers on a manual choice even without matchMedia', () => {
+  let ready, reads = 0, saved;
+  const group = {}, hint = {}, warning = { hidden: true };
+  const document = {
+    documentElement: { dataset: {} },
+    addEventListener(type, handler) { if (type === 'DOMContentLoaded') ready = handler; },
+    getElementsByName: () => [],
+    getElementById: id => ({ 'ui-theme': group, 'theme-hint': hint, 'theme-warning': warning })[id],
+  };
+  const window = {
+    get localStorage() {
+      if (++reads <= 2) throw Error('unavailable');
+      return { setItem(key, value) { saved = [key, value]; } };
+    },
+  };
+  vm.runInNewContext(read('lib/theme.js'), { document, window });
+  ready();
+  const select = value => group.onchange({ target: { value } });
+  select('dark');
+  assert.equal(document.documentElement.dataset.theme, 'dark');
+  assert.equal(warning.hidden, false);
+  select('system');
+  assert.equal(document.documentElement.dataset.theme, 'light');
+  assert.equal(warning.hidden, true);
+  select('dark');
+  assert.deepEqual(saved, ['glance-theme', 'dark']);
+  assert.equal(reads, 3);
+});
+
+test('theme colors change together without per-word fades or mismatched control backgrounds', () => {
+  const css = read('style.css');
+  assert.match(css, /prefers-reduced-motion: reduce[^{]*\{[^}]*transition: none !important/);
+  for (const selector of ['.source-view .w', '.pill', 'button.icon', '.fpill', 'textarea, input, select', '.hit', '.rv-grade']) {
+    const rule = css.split(selector + ' {')[1].split('}')[0];
+    assert.doesNotMatch(rule, /transition:[^;]*(?:\ball\b|background|color|box-shadow)/, selector);
+    if (selector === '.pill') assert.match(rule, /transition: transform [^;]*opacity/);
   }
 });
 

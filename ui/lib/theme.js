@@ -2,26 +2,42 @@
 (function () {
   'use strict';
   const storageKey = 'glance-theme';
-  const system = window.matchMedia?.('(prefers-color-scheme: dark)');
   const root = document.documentElement;
   const normalize = value => value === 'light' || value === 'dark' ? value : 'system';
+  let storage, system, applied;
   let mode = 'system';
   try {
-    mode = normalize(window.localStorage.getItem(storageKey));
+    storage = window.localStorage;
+    mode = normalize(storage.getItem(storageKey));
   } catch {
-    // Storage can be unavailable. System appearance still works.
+    storage = undefined; // Retry on the next explicit choice.
   }
 
-  function apply() {
-    const theme = mode === 'system' ? (system?.matches ? 'dark' : 'light') : mode;
-    if (root.dataset.theme !== theme) root.dataset.theme = theme;
+  // Only this script owns data-theme. Avoid reading it back through the DOM.
+  function apply(theme) {
+    if (theme === applied) return;
+    root.dataset.theme = theme;
+    applied = theme;
   }
-  apply();
-  function systemChanged() {
-    if (mode === 'system') apply();
+  function systemChanged(event) {
+    if (mode === 'system') apply(event.matches ? 'dark' : 'light');
   }
-  if (system?.addEventListener) system.addEventListener('change', systemChanged);
-  else system?.addListener?.(systemChanged);
+  function sync(previous) {
+    if (mode === 'system') {
+      system ??= window.matchMedia?.('(prefers-color-scheme: dark)');
+      if (system?.addEventListener) system.addEventListener('change', systemChanged);
+      else system?.addListener?.(systemChanged);
+      // The system may have changed while we were unsubscribed.
+      apply(system?.matches ? 'dark' : 'light');
+    } else {
+      if (previous === 'system') {
+        if (system?.removeEventListener) system.removeEventListener('change', systemChanged);
+        else system?.removeListener?.(systemChanged);
+      }
+      apply(mode);
+    }
+  }
+  sync();
 
   document.addEventListener('DOMContentLoaded', () => {
     const hint = document.getElementById('theme-hint');
@@ -32,12 +48,15 @@
     document.getElementById('ui-theme').onchange = ({ target }) => {
       const next = normalize(target.value);
       if (mode === next) return;
+      const previous = mode;
       mode = next;
-      apply();
+      sync(previous);
       let saved = true;
       try {
-        window.localStorage.setItem(storageKey, mode);
+        storage ??= window.localStorage;
+        storage.setItem(storageKey, mode);
       } catch {
+        storage = undefined;
         saved = false;
       }
       if (warning.hidden !== saved) {
