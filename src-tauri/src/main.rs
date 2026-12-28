@@ -526,7 +526,7 @@ fn start_capture(app: &AppHandle, pressed: Option<Instant>) {
             if worker.state::<AppState>().generation.load(Ordering::SeqCst) != id {
                 return Ok::<_, anyhow::Error>(None);
             }
-            let text = textproc::merge(&lines);
+            let text = textproc::merge_recognized(lines);
             let detected = if languages.automatic() {
                 ocr::detected_language(&text)
             } else {

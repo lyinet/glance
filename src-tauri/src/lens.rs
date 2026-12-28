@@ -668,7 +668,7 @@ async fn run_loop(app: AppHandle, session: u64) {
         }
         // 只有成功识别且仍有效的帧才可复用，失败后同一画面仍会重试。
         last_hash = Some(hash);
-        let text = textproc::merge(&lines).replace("\n\n", "\n");
+        let text = textproc::merge_subtitle(lines);
         let norm = textproc::normalize(&text);
         if norm.len() < 2 {
             tracker.note_idle();

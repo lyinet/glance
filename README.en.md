@@ -340,6 +340,8 @@ Run `./scripts/bench-ocr.sh` with Bash, Git and Rust for a short offline OCR lan
 
 Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle deduplication with `5295cc07c75d` or a local revision passed as the first argument. It checks output equality and reports p50 and p95 of batch averages in ns per call over 3 × 101 alternating batches. Screen capture, Vision, translation and rendering are excluded.
 
+Run `./scripts/bench-recognition.sh --selection [REV]` for a short benchmark of text processing after region OCR (Bash, Git and Rust). It defaults to `6d43fb9006eb`, runs text tests and checks exact screenshot and subtitle output on 2,048 synthetic inputs. Each case runs three times in sequence. Each round alternates the two versions for 2 warm-up pairs and 21 timed pairs, reporting p50 and p95 of batch averages in ns per call. Timing includes merging and dropping inputs and outputs. It excludes fixture setup, screen capture, Vision, language detection, subtitle deduplication, translation and display.
+
 The [macOS CI and signature drafts](docs/ci/README.md) are inactive. The distribution check inspects a signed, stapled app without modifying it.
 
 ### Release checks

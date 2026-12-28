@@ -1,0 +1,166 @@
+//! Offline selection OCR post-processing. Only synthetic Vision observations.
+#![allow(dead_code)]
+mod baseline;
+mod config;
+mod current;
+
+use std::hint::black_box;
+use std::time::Instant;
+
+const SAMPLES: usize = 21;
+const WARMUP: usize = 2;
+
+fn fixture(n: usize, seed: usize) -> Vec<current::Line> {
+    let texts = [
+        "A short line of text",
+        "  inter- ",
+        "national",
+        "简体中文",
+        "繁體中文",
+        "日本語",
+        "の文字",
+        "한글",
+        "단어",
+        "Title. ",
+        "• item",
+        "12) item",
+        "\u{3000}\t ",
+        "a\n\nb",
+        " -",
+        "Up",
+        "e\u{301}",
+        "🙂",
+        "End.”",
+        "1. next",
+    ];
+    let unit = 0.8 / n.max(1) as f64;
+    let mut y = 0.99;
+    (0..n)
+        .map(|i| {
+            let k = seed + i * (1 + seed % 5);
+            let h = if seed == 0 {
+                unit * 0.8
+            } else {
+                unit * (0.5 + (k * 37 % 23) as f64 / 50.0)
+            };
+            y -= h + unit * if k % 13 == 7 { 0.95 } else { 0.08 };
+            current::Line {
+                text: texts[k % texts.len()].into(),
+                x: if k % 17 == 11 { 0.42 } else { 0.05 },
+                y: if k % 29 == 23 { 0.94 } else { y },
+                w: if k % 4 < 2 { 0.8 } else { 0.3 },
+                h,
+            }
+        })
+        .collect()
+}
+
+fn before(lines: &[current::Line]) -> Vec<baseline::Line> {
+    lines
+        .iter()
+        .map(|l| baseline::Line {
+            text: l.text.clone(),
+            x: l.x,
+            y: l.y,
+            w: l.w,
+            h: l.h,
+        })
+        .collect()
+}
+
+fn check(lines: &[current::Line]) {
+    assert_eq!(
+        baseline::merge_recognized(before(lines)),
+        current::merge_recognized(lines.to_vec())
+    );
+    assert_eq!(
+        baseline::merge_subtitle(before(lines)),
+        current::merge_subtitle(lines.to_vec())
+    );
+}
+
+fn batch<T: Clone>(lines: &[T], count: usize, merge: fn(Vec<T>) -> String) -> f64 {
+    // Prepare independent inputs outside the timer. Both sides own and drop each result.
+    let inputs = (0..count).map(|_| lines.to_vec()).collect::<Vec<_>>();
+    let start = Instant::now();
+    for input in inputs {
+        black_box(merge(black_box(input)));
+    }
+    start.elapsed().as_nanos() as f64 / count as f64
+}
+
+fn measure(round: usize, name: &str, lines: Vec<current::Line>, lens: bool) {
+    check(&lines);
+    let old = before(&lines);
+    let count = 1024 / lines.len().max(4);
+    let a = || {
+        batch(
+            &old,
+            count,
+            if lens {
+                baseline::merge_subtitle
+            } else {
+                baseline::merge_recognized
+            },
+        )
+    };
+    let b = || {
+        batch(
+            &lines,
+            count,
+            if lens {
+                current::merge_subtitle
+            } else {
+                current::merge_recognized
+            },
+        )
+    };
+    let mut left = [0.0; SAMPLES];
+    let mut right = [0.0; SAMPLES];
+    for i in 0..WARMUP + SAMPLES {
+        let (x, y) = if (round + i) & 1 == 0 {
+            (a(), b())
+        } else {
+            let y = b();
+            (a(), y)
+        };
+        if i >= WARMUP {
+            left[i - WARMUP] = x;
+            right[i - WARMUP] = y;
+        }
+    }
+    left.sort_by(f64::total_cmp);
+    right.sort_by(f64::total_cmp);
+    let mid = SAMPLES / 2;
+    let tail = (SAMPLES * 95).div_ceil(100) - 1;
+    println!(
+        "{round} {name:<14} {count:>3} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>5.2}x",
+        left[mid],
+        left[tail],
+        right[mid],
+        right[tail],
+        left[mid] / right[mid]
+    );
+}
+
+fn main() {
+    let paragraph = fixture(8, 0);
+    assert!(current::merge_recognized(paragraph.clone()).contains("\n\n"));
+    for seed in 0..32 {
+        for n in 0..64 {
+            check(&fixture(n, seed));
+        }
+    }
+    println!("2048 × 2 OK | 3 × ({WARMUP} + {SAMPLES}) | ns/op | OCR post-processing / 识别后处理 / 辨識後處理");
+    println!("R = round / 轮次 / 輪次 | ops = calls per batch / 每批调用 / 每批呼叫");
+    println!("R case           ops     A p50     A p95     B p50     B p95  A/B50");
+    for round in 1..=3 {
+        measure(round, "capture/1", fixture(1, 0), false);
+        measure(round, "capture/2", fixture(2, 0), false);
+        measure(round, "capture/32", fixture(32, 0), false);
+        measure(round, "varied/256", fixture(256, 7), false);
+        measure(round, "lens/1", fixture(1, 4), true);
+        measure(round, "lens/2", fixture(2, 4), true);
+        measure(round, "lens/paragraph", paragraph.clone(), true);
+    }
+}

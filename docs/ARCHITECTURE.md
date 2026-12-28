@@ -18,7 +18,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | `cache.rs` | 翻译结果 LRU，容量 512。直接按请求标签索引双向环内的槽位，复核完整原文，只有同标签不同原文才额外分配槽位列表。每个槽位只保存一份原文。重复访问最新项直接返回译文副本，满时复用最旧槽位。主窗和字幕在发送事件前释放缓存锁。 |
 | `capture.rs` | `/usr/sbin/screencapture -i -x -o` 框选与 `-l` 窗口模式；`TempFileGuard`（PID+原子计数命名，Drop 必删）；`CaptureOutcome` 四分类（Captured/Cancelled/PermissionDenied/Failed）；剪贴板文本/PNG |
 | `ocr.rs`、`ocr/language.rs`、`ocr/apple.rs` | 截图和字幕镜共用 Vision Accurate。自动模式缓存支持语言交集，按 revision 和 selector 启用自动检测，显式语言优先。仅自动截图取合行后前 512 个字符，明显假名或谚文直接判断，其余使用本机 Natural Language 候选（阈值 0.70）。可选 `detectedLanguage` 仅用于原文提示，不写历史、不改变翻译目标。字幕镜切换识别语言后丢弃旧帧缓存及去重上下文。 |
-| `textproc.rs` | 纯函数层：行合并（行距/连字符/CJK 空格规则）、`looks_like_term` 词典判定、字幕 `normalize`、Levenshtein 编辑距离（短边滚动数组）、脚本检测、`resolve_target_lang` |
+| `textproc.rs` | 截图 `merge_recognized` 和字幕 `merge_subtitle` 接收 Vision 行，单行复用原字符串。多行按原顺序拼接，等高或两行时直接求行高，其余选取上中位数。截图分段用双换行，字幕用单换行并折叠行内成对换行。保留连字符修复、中日文衔接、词典判定、字幕归一化与编辑距离、脚本及目标语言检测。 |
 | `translate.rs` | `stream()` 主流程：共享 `reqwest::Client` 连接池（`OnceLock`，构建失败返回 `Option`）、SSE 增量解析（跨 TCP 帧 UTF-8 安全）、`tokio::select!` 取消竞速、429/5xx 重试 + `Retry-After`、整体 600s/空闲 120s 超时、非流式回退、`probe_connection` 测连、HTTP/传输错误中文分类 |
 | `selection.rs`、`lens/displays.rs` | 字幕选区几何与显示器适配。AppKit 屏幕和光标以主屏顶部为基准转成全局逻辑点。`ui/lib/selection.js` 将拖选端点从 CSS 视口映射到屏内逻辑点。Tab 更新序号，提交时复查屏幕与实际窗口，确认后复用 `-R` 参数。 |
 | `lens.rs` | 字幕镜会话状态机：selector 遮罩（多屏轮换 `selector_next_monitor`、重框 `lens_reselect`）→ 周期截屏（可降频）→ `spawn_blocking` OCR → 编辑距离去重 → 上下文翻译 → 浮条 `lens.html`；遇见本扫描与点词查 |

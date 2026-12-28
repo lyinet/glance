@@ -27,21 +27,25 @@ fn joins_without_space(prev: &str, next: &str) -> bool {
         && next.chars().next().is_some_and(is_cjk_char)
 }
 
-/// 把相邻的两行文字接回一行：
+/// 续行的两侧已去掉边界空白，避免反复修剪整个输出。
 /// - 行尾连字符 + 下一行小写开头 → 去连字符拼回单词
 /// - 中日文断行首尾相接 → 不塞空格
 /// - 其余（拉丁、谚文等）→ 中间补一个空格
-pub fn join_lines(prev: impl Into<String>, next: &str) -> String {
-    // merge 交出已有缓冲区的所有权，续行不会反复复制已拼好的整段。
-    let mut p = prev.into();
-    p.truncate(p.trim_end().len());
-    let n = next.trim_start();
+fn append_wrapped(p: &mut String, n: &str) {
     if p.ends_with('-') && n.chars().next().is_some_and(char::is_lowercase) {
         p.pop();
-    } else if !p.is_empty() && !n.is_empty() && !joins_without_space(&p, n) {
+    } else if !p.is_empty() && !n.is_empty() && !joins_without_space(p, n) {
         p.push(' ');
     }
     p.push_str(n);
+}
+
+/// 单独测试未修剪的行边界；实际 OCR 在合行时统一修剪。
+#[cfg(test)]
+pub fn join_lines(prev: impl Into<String>, next: &str) -> String {
+    let mut p = prev.into();
+    p.truncate(p.trim_end().len());
+    append_wrapped(&mut p, next.trim_start());
     p
 }
 
@@ -104,31 +108,84 @@ pub fn resolve_target_lang(source_text: &str, configured_target: &str) -> &'stat
     }
 }
 
+// 两端都是可见 ASCII 时无需解码；其余输入保留标准 Unicode 空白规则。
+fn has_clean_edges(text: &str) -> bool {
+    matches!(text.as_bytes(), [b'!'..=b'~', .., b'!'..=b'~'])
+}
+
+/// 消费 Vision 结果。单行选区直接复用识别字符串，包含全空白行。
+pub fn merge_recognized(mut lines: Vec<Line>) -> String {
+    if let [only] = lines.as_mut_slice() {
+        let mut text = std::mem::take(&mut only.text);
+        if has_clean_edges(&text) {
+            return text;
+        }
+        text.truncate(text.trim_end().len());
+        let start = text.len() - text.trim_start().len();
+        if start != 0 {
+            text.drain(..start);
+        }
+        return text;
+    }
+    merge(&lines)
+}
+
+/// 字幕段落直接写一个换行。行已修剪，剩余的双换行只可能来自行内。
+pub fn merge_subtitle(lines: Vec<Line>) -> String {
+    let text = if lines.len() > 1 {
+        merge_with_break(&lines, "\n")
+    } else {
+        merge_recognized(lines)
+    };
+    if text.contains("\n\n") {
+        text.replace("\n\n", "\n")
+    } else {
+        text
+    }
+}
+
 /// 把 OCR 的碎行拼回自然段：
 /// - 行距明显变大 → 新段落
 /// - 行尾连字符 + 下一行小写开头 → 拼回单词
 /// - 中日文断行 → 直接相接；拉丁/谚文断行 → 空格
 /// - 短行（标题、列表、字幕）保留换行
 pub fn merge(lines: &[Line]) -> String {
-    match lines {
+    merge_with_break(lines, "\n\n")
+}
+
+fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
+    let first_h = match lines {
         [] => return String::new(),
         [only] => return only.text.trim().to_owned(),
-        _ => {}
-    }
-    let mut heights = Vec::with_capacity(lines.len());
+        [first, ..] => first.h,
+    };
+    let mut same_height = true;
     let mut max_w = 1e-6_f64;
     let mut capacity = 0;
     for line in lines {
-        heights.push(line.h);
+        same_height &= line.h == first_h;
         max_w = max_w.max(line.w);
         capacity += line.text.len() + 2; // 最长分隔符为两个换行
     }
-    heights.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let med_h = heights[heights.len() / 2].max(1e-6);
+    // 等高行无需临时数组。偶数行仍取上中位数，不改变分段阈值。
+    let med_h = if same_height {
+        first_h
+    } else if lines.len() == 2 {
+        first_h.max(lines[1].h)
+    } else {
+        let mut heights: Vec<_> = lines.iter().map(|l| l.h).collect();
+        let (_, median, _) = heights.select_nth_unstable_by(lines.len() / 2, f64::total_cmp);
+        *median
+    };
+    let paragraph_gap = med_h.max(1e-6) * 0.9;
 
     let mut out = String::with_capacity(capacity);
     for (i, line) in lines.iter().enumerate() {
-        let t = line.text.trim();
+        let t = if has_clean_edges(&line.text) {
+            line.text.as_str()
+        } else {
+            line.text.trim()
+        };
         if t.is_empty() {
             continue;
         }
@@ -140,29 +197,29 @@ pub fn merge(lines: &[Line]) -> String {
         // 上一行底部到这一行顶部的距离（左下原点）
         let gap = prev.y - (line.y + line.h);
         let new_column = line.y > prev.y + prev.h; // 往上跳了，多半是另一栏
-        let para_break = new_column || gap > med_h * 0.9 || (line.x - prev.x).abs() > max_w * 0.25;
-        let prev_short = prev.w < max_w * 0.6;
-        let prev_text = prev.text.trim_end();
-        let ends_sentence = prev_text.ends_with(['.', '!', '?', ':', '"', '”']);
+        let para_break =
+            new_column || gap > paragraph_gap || (line.x - prev.x).abs() > max_w * 0.25;
 
         if para_break {
-            out.push_str("\n\n");
+            out.push_str(paragraph);
             out.push_str(t);
-        } else if prev_short
-            && (ends_sentence || (lines.len() > 1 && max_w < 0.9 && is_list_item(t)))
+        } else if prev.w < max_w * 0.6
+            && (prev
+                .text
+                .trim_end()
+                .ends_with(['.', '!', '?', ':', '"', '”'])
+                || (max_w < 0.9 && is_list_item(t)))
         {
             out.push('\n');
             out.push_str(t);
         } else {
-            // 续行拼接：连字符修复、中日文不加空格、其余补空格
-            out = join_lines(out, t);
+            append_wrapped(&mut out, t);
         }
     }
     out
 }
 
 fn is_list_item(t: &str) -> bool {
-    let t = t.trim_start();
     t.starts_with(['•', '-', '*', '·'])
         || t.split_once(['.', ')'])
             .map(|(n, _)| !n.is_empty() && n.len() <= 3 && n.chars().all(|c| c.is_ascii_digit()))
@@ -501,6 +558,98 @@ mod tests {
         assert_eq!(merge(&[]), "");
         let lines = vec![l("   ", 0.9, 0.9), l("hello", 0.84, 0.5)];
         assert_eq!(merge(&lines), "hello");
+    }
+
+    #[test]
+    fn recognized_single_line_reuses_storage_and_trims_unicode() {
+        assert!(merge_recognized(vec![]).is_empty());
+        for raw in [
+            "",
+            " \t\u{3000}",
+            "word",
+            "\u{3000}簡體 / 简体\u{a0}",
+            "한글 \n",
+            "  🙂",
+        ] {
+            let line = l(raw, 0.9, 0.8);
+            let allocation = line.text.as_ptr();
+            let text = merge_recognized(vec![line]);
+            assert_eq!(text, raw.trim());
+            assert_eq!(text.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn recognized_preserves_upper_median_and_reading_order() {
+        // Heights 0.02, 0.02, 0.10, 0.12 give a 0.09 gap threshold.
+        let mut lines = vec![
+            l("  inter- ", 0.95, 0.8),
+            l(" national  ", 0.79, 0.8),
+            l("中", 0.64, 0.8),
+            l("文", 0.59, 0.8),
+        ];
+        for (line, height) in lines.iter_mut().zip([0.02, 0.10, 0.12, 0.02]) {
+            line.h = height;
+        }
+        assert_eq!(merge_recognized(lines[..2].to_vec()), "international");
+        assert_eq!(merge_recognized(lines.clone()), "international 中文");
+        lines[2].y = 0.48;
+        lines[3].y = 0.45;
+        assert_eq!(merge_recognized(lines.clone()), "international\n\n中文");
+        assert_eq!(merge_subtitle(lines), "international\n中文");
+    }
+
+    #[test]
+    fn recognized_preserves_columns_lists_and_blank_line_geometry() {
+        let mut lines = vec![
+            l(" Title. ", 0.90, 0.30),
+            l("1. first", 0.84, 0.30),
+            l(" • next ", 0.78, 0.80),
+            l("  ", 0.50, 0.80),
+            l("한국어", 0.44, 0.80),
+            l("단어", 0.38, 0.80),
+            l("column", 0.85, 0.80),
+            l("indent", 0.79, 0.80),
+        ];
+        lines[7].x += 0.3;
+        assert_eq!(
+            merge_recognized(lines),
+            "Title.\n1. first\n• next 한국어 단어\n\ncolumn\n\nindent"
+        );
+    }
+
+    #[test]
+    fn subtitle_collapses_pairs_even_inside_an_observation() {
+        for raw in [
+            "a\nb",
+            "a\n\nb",
+            "a\n\n\nb",
+            "a\n\n\n\nb",
+            " \n\n ",
+            "x\r\n\ny",
+        ] {
+            let lines = vec![l(raw, 0.9, 0.7)];
+            let expected = merge(&lines).replace("\n\n", "\n");
+            assert_eq!(merge_subtitle(lines), expected);
+        }
+        let line = l("未换行的字幕", 0.9, 0.7);
+        let allocation = line.text.as_ptr();
+        let text = merge_subtitle(vec![line]);
+        assert_eq!(text.as_ptr(), allocation);
+
+        let lines = vec![l("a\n\nb", 0.9, 0.8), l("c\n\n\nd", 0.5, 0.8)];
+        assert_eq!(merge_subtitle(lines), "a\nb\nc\n\nd");
+    }
+
+    #[test]
+    fn recognized_handles_invalid_heights_and_many_fragments() {
+        let mut lines: Vec<_> = (0..5000)
+            .map(|i| l("word", 0.9 - i as f64 * 0.06, 0.8))
+            .collect();
+        lines[0].h = f64::NAN;
+        lines[1].h = f64::INFINITY;
+        lines[2].h = -0.0;
+        assert_eq!(merge_recognized(lines).split_whitespace().count(), 5000);
     }
 
     #[test]
