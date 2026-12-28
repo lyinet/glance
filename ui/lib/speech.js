@@ -5,18 +5,23 @@
   const CHUNK = 220; // UTF-16 units, except for a single longer grapheme
   const CACHE_ENTRIES = 8;
   const CACHE_TEXT_LIMIT = 8192;
-  const sentenceEnd = /[。！？]+[」』”’）]*|[.!?]+["'”’)]*(?=\s|$)|[\r\n]+/u;
+  const sentenceEnd = /[。！？]+[」』”’）]*|[.!?]+["'”’)]*(?=\s|$)|[\r\n]+/gu;
+  // CJK runs have no breaks. Test code units so all surrogates take the full path.
+  const outsideCJK = /[^ぁ-ゖァ-ヺ一-鿿가-힣]/;
   const softBreak = /[\s,;，、；：]/u;
   // Adjacent ordinary letters, syllables and punctuation cannot share a grapheme.
-  const simple = /[\n -~、。ぁ-ゖァ-ヺ一-鿿가-힣！？]/u;
+  const simple = /[\n -~、。「」『』“”‘’（）ぁ-ゖァ-ヺ一-鿿가-힣！？]/u;
+  const tick = Promise.resolve();
   let segmenter;
 
   function nextEnd(text, start) {
     // Look one character ahead so the end of the sample isn't a false full stop.
     const sample = text.slice(start, start + CHUNK + 1);
-    const match = sentenceEnd.exec(sample);
-    if (match && match.index + match[0].length <= CHUNK) {
-      return start + match.index + match[0].length;
+    if (sample.length > CHUNK && !outsideCJK.test(sample)) return start + CHUNK;
+    // Use the match end directly, without allocating a result array per sentence.
+    sentenceEnd.lastIndex = 0;
+    if (sentenceEnd.test(sample) && sentenceEnd.lastIndex <= CHUNK) {
+      return start + sentenceEnd.lastIndex;
     }
     if (sample.length <= CHUNK) return text.length;
     if (softBreak.test(sample)) {
@@ -27,42 +32,49 @@
     return start + CHUNK;
   }
 
-  function* plan(text, saved, guessLanguage) {
-    let graphemes;
-    let start = 0;
-    for (let i = 0; start < text.length; i++) {
-      let part = saved?.[i];
+  // Each job walks the cached prefix, extending it only when speech reaches it.
+  function nextPart(job, guessLanguage) {
+    const { text, saved } = job;
+    while (job.start < text.length) {
+      const start = job.start;
+      let part = saved?.[job.index];
       if (!part) {
         let end = nextEnd(text, start);
         if (end < text.length && !(simple.test(text[end - 1]) && simple.test(text[end]))) {
           if (typeof Intl.Segmenter === 'function') {
             segmenter ??= new Intl.Segmenter('en', { granularity: 'grapheme' });
-            graphemes ??= segmenter.segment(text);
-            const { index, segment } = graphemes.containing(end);
+            job.graphemes ??= segmenter.segment(text);
+            const { index, segment } = job.graphemes.containing(end);
             end = index > start ? index : index + segment.length;
           } else if (/[\uD800-\uDBFF]/.test(text[end - 1]) && /[\uDC00-\uDFFF]/.test(text[end])) {
             end--;
           }
         }
         const chunk = text.slice(start, end).trim();
-        part = { end, text: chunk, lang: chunk && guessLanguage(chunk) };
+        part = { end, text: chunk, lang: chunk && guessLanguage(chunk), neutral: undefined };
         saved?.push(part);
       }
-      start = part.end;
-      if (part.text) yield part;
+      job.index++;
+      job.start = part.end;
+      if (part.text) return part;
     }
   }
 
-  // A Han-only sentence can be Chinese, Japanese or Korean. Resolve ambiguity
-  // at playback time so identical source and result text can share one plan.
-  function speechLanguage(part, targetLang) {
-    if (!targetLang || targetLang === 'en') return part.lang;
-    if (part.lang === 'zh-CN' || (part.lang === 'en-US' && !/\p{L}/u.test(part.text))) {
-      switch (targetLang) {
-        case 'zh-CN': case 'zh-TW': return targetLang;
-        case 'ja': return 'ja-JP';
-        case 'ko': return 'ko-KR';
-      }
+  function targetVoice(targetLang) {
+    switch (targetLang) {
+      case 'zh-CN': case 'zh-TW': return targetLang;
+      case 'ja': return 'ja-JP';
+      case 'ko': return 'ko-KR';
+    }
+  }
+
+  // Cache only script information. The same text may be replayed in another voice.
+  function speechLanguage(part, voice) {
+    if (!voice) return part.lang;
+    if (part.lang === 'zh-CN') return voice;
+    if (part.lang === 'en-US') {
+      part.neutral ??= !/\p{L}/u.test(part.text);
+      if (part.neutral) return voice;
     }
     return part.lang;
   }
@@ -70,16 +82,18 @@
   function createQueue({ guessLanguage, onChange, onError, host = root }) {
     const cache = new Map();
     let active = null;
+    let latest;
 
-    function parts(text) {
-      let saved;
-      if (text.length <= CACHE_TEXT_LIMIT) {
-        saved = cache.get(text) || [];
-        cache.delete(text);
-        cache.set(text, saved);
-        if (cache.size > CACHE_ENTRIES) cache.delete(cache.keys().next().value);
-      }
-      return plan(text, saved, guessLanguage);
+    function cachedParts(text) {
+      if (text.length > CACHE_TEXT_LIMIT) return;
+      const saved = cache.get(text);
+      // Immediate replays are already last in insertion order.
+      if (saved && saved === latest) return saved;
+      if (saved) cache.delete(text);
+      latest = saved || [];
+      cache.set(text, latest);
+      if (cache.size > CACHE_ENTRIES) cache.delete(cache.keys().next().value);
+      return latest;
     }
 
     function stop() {
@@ -90,38 +104,41 @@
         job.current.onend = job.current.onerror = null;
         try { job.synth.cancel(); } catch { /* Keep navigation usable if speech is unavailable. */ }
       }
-      onChange();
+      onChange(job.channel);
+    }
+
+    function finish(job, utterance, failed) {
+      if (active !== job || job.current !== utterance) return;
+      utterance.onend = utterance.onerror = null;
+      job.current = null;
+      if (failed) {
+        active = null;
+        onChange(job.channel);
+        onError();
+      } else {
+        // Leave the native callback before submitting the next utterance.
+        tick.then(job.advance);
+      }
     }
 
     function advance(job) {
       if (active !== job) return;
       try {
-        const { value, done } = job.parts.next();
-        if (done) {
+        const part = nextPart(job, guessLanguage);
+        if (!part) {
           active = null;
-          onChange();
+          onChange(job.channel);
           return;
         }
-        const utterance = new host.SpeechSynthesisUtterance(value.text);
-        utterance.lang = speechLanguage(value, job.targetLang);
+        const utterance = new host.SpeechSynthesisUtterance(part.text);
+        utterance.lang = speechLanguage(part, job.voice);
         job.current = utterance;
-        const finish = failed => {
-          if (active !== job || job.current !== utterance) return;
-          utterance.onend = utterance.onerror = null;
-          job.current = null;
-          if (failed) {
-            active = null;
-            onChange();
-            onError();
-          } else {
-            // Leave the native callback before submitting the next utterance.
-            Promise.resolve().then(() => advance(job));
-          }
-        };
-        utterance.onend = () => finish(false);
-        utterance.onerror = () => finish(true);
+        utterance.onend = () => finish(job, utterance, false);
+        utterance.onerror = () => finish(job, utterance, true);
         job.synth.speak(utterance);
       } catch {
+        // A synchronous error callback may have already ended or replaced this job.
+        if (active !== job) return;
         stop();
         onError();
       }
@@ -132,12 +149,16 @@
       get channel() { return active?.channel; },
       start(text, { channel = 'source', targetLang } = {}) {
         stop();
-        active = { synth: host.speechSynthesis, parts: parts(text), current: null, channel, targetLang };
-        onChange();
-        advance(active);
+        const job = {
+          synth: host.speechSynthesis, current: null, channel, voice: targetVoice(targetLang),
+          text, saved: cachedParts(text), start: 0, index: 0, advance: () => advance(job),
+        };
+        active = job;
+        onChange(channel);
+        advance(job);
       },
       stop,
-      clear() { stop(); cache.clear(); },
+      clear() { stop(); cache.clear(); latest = undefined; },
     };
   }
 

@@ -218,6 +218,35 @@ test('translation controls are localized, accessible and recover after unavailab
   }
 });
 
+test('playback only updates the affected button and preserves the registered shortcut', async () => {
+  for (const [i, lang] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+    const { source, done, button, translation, sent } =
+      await page(lang, { hotkey_capture: 'Shift+Cmd+S' });
+    source('Source.');
+    done('ja', 1, { localText: '東京駅。' });
+    const writes = [];
+    for (const node of [button, translation]) {
+      const set = node.setAttribute;
+      node.setAttribute = (name, value) => {
+        writes.push([node === button ? 'source' : 'translation', name]);
+        set.call(node, name, value);
+      };
+    }
+    button.click();
+    assert.deepEqual(writes.splice(0), [['source', 'aria-label']]);
+    assert.equal(button.title, messages.stopReading[i]);
+    translation.click();
+    assert.deepEqual(writes.splice(0), [['source', 'aria-label'], ['translation', 'aria-label']]);
+    assert.equal(button.title, messages.speakTip[i]);
+    assert.equal(translation.title, messages.stopTranslation[i]);
+    sent[1].onend();
+    await Promise.resolve();
+    assert.deepEqual(writes, [['translation', 'aria-label']]);
+    assert.equal(translation.title, messages.speakTranslationLabel[i]);
+    assert.ok(!translation['aria-keyshortcuts']);
+  }
+});
+
 test('translation shortcut yields to input, composition, other views and existing global assignments', async () => {
   const { source, delta, done, id, keydown, sent, emit } = await page();
   source('A');
@@ -327,6 +356,28 @@ test('long words keep graphemes intact, soft breaks prefer complete words and sk
   assert.equal(words.map(p => p.text).join(' '), 'hello '.repeat(250) + 'end');
 });
 
+test('quoted sentence boundaries survive replay and keep adjacent combining marks intact', async () => {
+  const { read } = reader();
+  const parts = ['「東京駅。」', '“Ready?”', '『はい！』', '（출발！）', '‘Done!’'];
+  const text = parts.join(' ') + '\n\n' + parts.join(' ');
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual((await read(text)).map(u => u.text), [...parts, ...parts]);
+  }
+  for (const quote of ['」', '』', '”', '’', '）']) {
+    const attached = quote + '\u0301尾';
+    assert.deepEqual((await read('駅。' + attached)).map(u => u.text), ['駅。', attached]);
+  }
+});
+
+test('the 220-unit lookahead distinguishes CJK runs, soft breaks and decimal points', async () => {
+  const { read } = reader();
+  const run = '湖あ한'.repeat(147);
+  assert.deepEqual((await read(run)).map(u => u.text), [run.slice(0, 220), run.slice(220, 440), run.slice(440)]);
+  const prefix = 'word ' + '湖'.repeat(213) + '3.';
+  assert.deepEqual((await read(prefix + '1')).map(u => u.text), ['word', prefix.slice(5) + '1']);
+  assert.deepEqual((await read(prefix + ' End.')).map(u => u.text), [prefix, 'End.']);
+});
+
 test('interrupted plans are lazy, resume planning on replay and never reuse utterances', async () => {
   const { queue, guesses, sent, read } = reader();
   queue.start('First. Second.');
@@ -360,6 +411,35 @@ test('eight-entry LRU refreshes hits, bypasses oversized text and releases plans
     await read(input);
     assert.equal(guesses.length - before, size > 8192 ? count : 0);
   }
+});
+
+test('a synchronous error followed by a throw cannot cancel the replacement job', async () => {
+  const { host, sent, synth } = device();
+  let errors = 0;
+  const queue = createQueue({
+    host, guessLanguage: guessSpeechLang, onChange() {},
+    onError() {
+      errors++;
+      if (errors === 1) queue.start('2026! Αθήνα.', { channel: 'translation', targetLang: 'ko' });
+    },
+  });
+  const speak = synth.speak;
+  synth.speak = u => {
+    synth.speak = speak;
+    u.onerror();
+    throw new Error('device unavailable');
+  };
+  queue.start('2026! Αθήνα.', { channel: 'translation', targetLang: 'ja' });
+  assert.equal(errors, 1);
+  assert.equal(queue.channel, 'translation');
+  assert.equal(sent[0].lang, 'ko-KR');
+  sent[0].onend();
+  await Promise.resolve();
+  assert.equal(sent[1].lang, 'en-US');
+  sent[1].onend();
+  await Promise.resolve();
+  assert.equal(queue.speaking, false);
+  assert.equal(synth.cancels, 0);
 });
 
 test('cancel, delayed callbacks and stopping between segments cannot restart or end another read', async () => {

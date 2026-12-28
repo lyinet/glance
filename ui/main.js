@@ -648,19 +648,23 @@ function showNotice(key) {
   statusNotice = key;
   renderStatus();
 }
-function syncSpeakBtn() {
-  const speaking = speech.channel === 'source';
-  el.speak.classList.toggle('on', speaking);
-  el.speak.textContent = speaking ? msg('stop') : msg('speak');
-  el.speak.setAttribute('aria-label', speaking ? msg('stopReading') : msg('speakLabel'));
-  el.speak.title = speaking ? msg('stopReading') : msg('speakTip');
+// Playback only changes one button at a time. Locale and shortcut changes refresh both.
+function syncSpeakBtn(changed) {
+  if (changed !== 'translation') {
+    const speaking = speech.channel === 'source';
+    el.speak.classList.toggle('on', speaking);
+    el.speak.textContent = speaking ? msg('stop') : msg('speak');
+    el.speak.setAttribute('aria-label', speaking ? msg('stopReading') : msg('speakLabel'));
+    el.speak.title = speaking ? msg('stopReading') : msg('speakTip');
+  }
+  if (changed === 'source') return;
   const reading = speech.channel === 'translation';
   const button = el.speakTranslation;
   const shortcut = !registeredHotkeys.has(speakHotkey);
   button.classList.toggle('on', reading);
   button.textContent = reading ? msg('stop') : msg('speakTranslation');
   button.setAttribute('aria-label', reading ? msg('stopTranslation') : msg('speakTranslationLabel'));
-  button.setAttribute('aria-keyshortcuts', shortcut ? 'Meta+Shift+S' : '');
+  if (!changed) button.setAttribute('aria-keyshortcuts', shortcut ? 'Meta+Shift+S' : '');
   button.title = reading ? msg('stopTranslation') : shortcut ? msg('speakTranslationTip') : msg('speakTranslationLabel');
 }
 function speak(channel) {
