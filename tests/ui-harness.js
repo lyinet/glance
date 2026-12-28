@@ -23,6 +23,7 @@ function element(a = {}, text = '') {
     set textContent(value) { text = value; this.children = []; this.lastChild = null; },
     style: { setProperty() {} }, focus() {}, addEventListener() {},
     scrollIntoView() {},
+    select() { this.selectionStart = 0; this.selectionEnd = this.value.length; },
     click() {
       const event = { target: this, detail: 0, stopPropagation() { this.stopped = true; } };
       let result;
@@ -111,7 +112,15 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
   }
   for (const node of nodes) node.focus = focus;
   const form = nodes.find(node => node.tagName === 'FORM');
-  if (form) form.elements = Object.fromEntries(nodes.filter(n => n.name).map(n => [n.name, n]));
+  if (form) {
+    form.elements = Object.fromEntries(nodes.filter(n => n.name).map(n => [n.name, n]));
+    // 'invalid' does not bubble. Only a capture listener can reveal a filtered field.
+    const capture = {};
+    form.addEventListener = (type, handler, useCapture) => {
+      if (useCapture === true) capture[type] = handler;
+    };
+    form.reportInvalid = target => capture.invalid?.({ target });
+  }
   const events = {};
   const document = {
     documentElement: nodes[0], body: element(),

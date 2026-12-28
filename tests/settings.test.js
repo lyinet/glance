@@ -193,6 +193,243 @@ test('no-op, switching away, and late file or preview responses do not revive an
   assert.equal(main.status(), '');
 });
 
+const defaults = { ...prefs(), target_lang: 'zh-CN' };
+
+function search(main, query) {
+  const input = main.id('settings-search');
+  input.value = query;
+  input.oninput();
+  return main.document.querySelectorAll('[data-setting]').filter(row => !row.hidden);
+}
+
+test('settings search indexes static translations, options and aliases in all locales', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const main = await open(prefs(locale));
+    const rows = main.document.querySelectorAll('[data-setting]');
+    const headings = main.document.querySelectorAll('[data-setting-heading]');
+    const keys = row => row.getAttribute('data-setting').split(' ');
+    for (const row of rows) {
+      for (const key of keys(row)) assert.ok(Object.hasOwn(messages, key), key);
+      // Indexing and searching must not read any live content.
+      for (const prop of ['textContent', 'value', 'innerHTML']) {
+        Object.defineProperty(row, prop, { get() { throw Error('live row read'); } });
+      }
+    }
+    for (const [query, key] of [
+      ['  ＯＣＲ  japanese  ', 'ocr'], ['快速鍵', 'hotkeys'], ['重置', 'settingsReset'],
+      ['重設', 'settingsReset'], ['  COPY　auto', 'autoCopy'], ['自動複製', 'autoCopy'],
+      ['主题', 'windowTheme'], ['OpenAI', 'siliconflow'], ['permissions', 'diagnostics'],
+      ['history limit', 'historyLimit'], ['github', 'softwareUpdates'], ['JSON', 'settingsSync'],
+      ['launch', 'autoStart'], ['TRAnSLATion 目標', 'target'], ['reload pack', 'dictionaryReload'],
+    ]) {
+      const found = search(main, query);
+      assert.equal(found.length, 1, query);
+      assert.ok(keys(found[0]).includes(key), query);
+      assert.equal(main.id('settings-results').textContent, messages.settingsMatches[i].replace('{count}', 1));
+      for (const heading of headings) {
+        assert.equal(heading.hidden, heading.getAttribute('data-setting-heading') !== keys(found[0])[0]);
+      }
+    }
+    assert.equal(search(main, '<b>missing</b>').length, 0);
+    assert.equal(main.id('settings-results').textContent, messages.settingsNoResults[i]);
+    assert.equal(search(main, '  \t ').length, rows.length);
+    assert.equal(main.id('settings-results').textContent, '');
+    assert.ok(headings.every(h => !h.hidden));
+  }
+});
+
+test('keyboard search respects IME and recording, preserves edits, and clears on exit', async () => {
+  const main = await open(prefs());
+  const { id, document, keydown, form } = main;
+  const input = id('settings-search');
+  const field = form.elements.model;
+  field.value = 'unsaved-draft-42';
+  field.focus();
+  assert.equal(keydown('f', { metaKey: true, isComposing: true }), false);
+  assert.equal(document.activeElement, field);
+  assert.equal(keydown('f', { metaKey: true }), true);
+  assert.equal(document.activeElement, input);
+  assert.equal(search(main, field.value).length, 0);
+  assert.equal(keydown('F', { ctrlKey: true }), true);
+  assert.equal(input.selectionEnd, input.value.length);
+  assert.equal(keydown('Enter'), false);
+  assert.equal(keydown('Escape', { isComposing: true }), false);
+  assert.equal(input.value, field.value);
+  assert.equal(keydown('Escape'), true);
+  assert.equal(input.value, '');
+  assert.equal(id('view-settings').hidden, false);
+  search(main, 'history');
+  id('settings-clear').click();
+  assert.equal(document.activeElement, input);
+  assert.equal(id('settings-clear').hidden, true);
+  assert.equal(field.value, 'unsaved-draft-42');
+  search(main, 'hotkey');
+  await id('hotkey-capture-record').click();
+  keydown('Escape');
+  assert.equal(input.value, 'hotkey');
+  id('btn-cancel').click();
+  assert.equal(input.value, '');
+  await id('btn-settings').click();
+  assert.equal(id('settings-sync').hidden, false);
+  keydown('Escape');
+  assert.equal(id('view-settings').hidden, true);
+});
+
+test('native validation reveals filtered fields before the browser tries to focus them', async () => {
+  const main = await open(prefs());
+  const field = main.form.elements.history_limit;
+  const row = main.document.querySelectorAll('[data-setting]').find(n => n['data-setting'].includes('historyLimit'));
+  field.value = '2';
+  search(main, 'dark');
+  assert.equal(row.hidden, true);
+  main.form.reportInvalid(field);
+  assert.equal(row.hidden, false);
+  assert.equal(main.id('settings-search').value, '');
+  assert.equal(field.value, '2');
+});
+
+test('a hidden shortcut conflict is revealed and focused before Save', async () => {
+  let saves = 0;
+  const main = await open(prefs(), { save_config: () => saves++ });
+  main.form.elements.hotkey_clipboard.value = main.form.elements.hotkey_capture.value;
+  search(main, 'dark');
+  await main.save();
+  assert.equal(saves, 0);
+  assert.equal(main.id('settings-search').value, '');
+  assert.equal(main.document.activeElement, main.id('hotkey-capture'));
+});
+
+test('reset previews the entire portable scope and restores English only after confirmation', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const current = { ...incoming, ui_lang: locale };
+    const changes = { current, incoming: defaults };
+    let saved = 0;
+    const main = await open(current, {
+      preview_settings_reset: args => { assert.equal(args, undefined); return changes; },
+      import_settings: ({ preview }) => { assert.deepEqual(preview, changes); saved++; },
+    });
+    const { id, form, keydown, document } = main;
+    const trigger = id('settings-reset');
+    form.elements.model.value = 'unsaved';
+    form.elements.custom_prompt.value = 'draft';
+    form.elements.history_limit.value = '750';
+    search(main, '重設');
+    await trigger.click();
+    assert.equal(id('settings-preview').hidden, false);
+    assert.equal(id('settings-review').textContent, messages.settingsResetReview[i]);
+    assert.equal(id('settings-apply').textContent, messages.settingsResetConfirm[i]);
+    assert.equal(id('settings-changes').children.length, locale === 'en' ? 12 : 13);
+    assert.equal(main.locale(), locale);
+    assert.equal(saved, 0);
+    keydown('Escape');
+    assert.equal(id('settings-preview').hidden, true);
+    assert.equal(document.activeElement, trigger);
+    assert.equal(id('settings-search').value, '重設');
+    assert.equal(saved, 0);
+    await trigger.click();
+    const applying = id('settings-apply').click();
+    assert.equal(id('settings-search-bar').inert, true);
+    await id('settings-apply').click();
+    await applying;
+    assert.equal(saved, 1);
+    assert.equal(id('settings-search-bar').inert, false);
+    assert.equal(main.status(), messages.settingsResetDone[0]);
+    assert.equal(id('settings-results').textContent, messages.settingsMatches[0].replace('{count}', 1));
+    assert.equal(main.locale(), 'en');
+    assert.equal(document.activeElement, trigger);
+    assert.equal(form.elements.target_lang.value, 'zh-CN');
+    assert.equal(form.elements.ocr_languages.value, 'auto');
+    assert.equal(form.elements.auto_copy.checked, false);
+    assert.equal(form.elements.model.value, 'unsaved');
+    assert.equal(form.elements.custom_prompt.value, 'draft');
+    assert.equal(form.elements.history_limit.value, '750');
+  }
+});
+
+test('reset rejects drafts at preview and confirmation, no-op and load failures never save', async () => {
+  let saved = 0;
+  let current = prefs();
+  const main = await open(current, {
+    preview_settings_reset: () => {
+      if (!current) throw Error('internal');
+      return { current, incoming: defaults };
+    },
+    import_settings: () => saved++,
+  });
+  const { id, form } = main;
+  const reset = () => id('settings-reset').click();
+  form.elements.auto_copy.checked = true;
+  await reset();
+  assert.equal(main.status(), messages.settingsDraft[0]);
+  form.elements.auto_copy.checked = false;
+  await reset();
+  assert.equal(id('settings-preview').hidden, false);
+  form.elements.target_lang.value = 'ja';
+  await id('settings-apply').click();
+  assert.equal(main.status(), messages.settingsDraft[0]);
+  assert.equal(form.elements.target_lang.value, 'ja');
+  current = defaults;
+  form.elements.target_lang.value = defaults.target_lang;
+  await reset();
+  assert.equal(main.status(), messages.settingsResetSame[0]);
+  current = null;
+  await reset();
+  assert.equal(main.status(), messages.settingsResetFailed[0]);
+  assert.equal(id('settings-preview').hidden, true);
+  assert.equal(saved, 0);
+});
+
+test('reset and import previews invalidate each other and stale replies after filtering or leaving', async () => {
+  let release;
+  const current = prefs();
+  const main = await open(current, {
+    preview_settings_reset: () => new Promise(resolve => { release = () => resolve({ current, incoming: defaults }); }),
+  });
+  const { id } = main;
+  const reset = () => id('settings-reset').click();
+  const first = reset();
+  await main.choose();
+  release();
+  await first;
+  assert.equal(id('settings-review').textContent, messages.settingsReview[0]);
+  assert.equal(id('settings-apply').textContent, messages.settingsApply[0]);
+  const second = reset();
+  assert.equal(id('settings-preview').hidden, true);
+  search(main, 'history');
+  search(main, '');
+  release();
+  await second;
+  assert.equal(id('settings-preview').hidden, true);
+  const third = reset();
+  release();
+  await third;
+  assert.equal(id('settings-preview').hidden, false);
+  search(main, 'dark');
+  assert.equal(id('settings-preview').hidden, true);
+  search(main, '');
+  const last = reset();
+  id('btn-cancel').click();
+  release();
+  await last;
+  assert.equal(id('settings-preview').hidden, true);
+});
+
+test('failed reset leaves locale and edits unchanged and supports retry', async () => {
+  let attempts = 0;
+  const main = await open(incoming, {
+    preview_settings_reset: () => ({ current: incoming, incoming: defaults }),
+    import_settings: () => { if (++attempts < 3) throw attempts === 1 ? 'settingsConflict' : 'disk'; },
+  });
+  for (const key of ['settingsConflict', 'settingsSaveFailed', 'settingsResetDone']) {
+    await main.id('settings-reset').click();
+    await main.id('settings-apply').click();
+    const applied = attempts === 3;
+    assert.equal(main.status(), messages[key][applied ? 0 : 2]);
+    assert.equal(main.locale(), applied ? 'en' : 'zh-TW');
+    assert.equal(main.form.elements.auto_copy.checked, !applied);
+  }
+});
+
 const initial = { font_size: 22, interval_ms: 800, opacity: 0.9, show_src: true };
 const imported = { font_size: 30, interval_ms: 1100, opacity: 0.6, show_src: false };
 function timers(lens) {

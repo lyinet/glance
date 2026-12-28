@@ -142,6 +142,14 @@ pub struct Preview {
 }
 
 impl Preview {
+    /// Project both sides through the same allowlist as settings imports.
+    pub fn reset(cfg: &Config) -> Self {
+        Self {
+            current: Preferences::from(cfg),
+            incoming: Preferences::from(&Config::default()),
+        }
+    }
+
     pub fn apply(&self, cfg: &mut Config) -> Result<(), &'static str> {
         self.incoming.validate()?;
         if self.current != Preferences::from(&*cfg) {
@@ -207,6 +215,32 @@ mod tests {
         };
         cfg.normalize();
         cfg
+    }
+
+    #[test]
+    fn reset_only_restores_portable_defaults_after_confirmation() {
+        let mut cfg = fixture("reset");
+        let original = serde_json::to_value(&cfg).unwrap();
+        changed().write_to(&mut cfg);
+        let preview = Preview::reset(&cfg);
+        assert_eq!(preview.current, changed());
+        assert_eq!(preview.incoming, Preferences::from(&Config::default()));
+        assert_eq!(preview.incoming.ui_lang, "en");
+        assert!(!cfg.file_path.exists());
+
+        cfg.auto_copy = !cfg.auto_copy;
+        assert_eq!(preview.apply(&mut cfg), Err("settingsConflict"));
+        assert!(!cfg.file_path.exists());
+        cfg.auto_copy = !cfg.auto_copy;
+        preview.apply(&mut cfg).unwrap();
+        let disk: Config = serde_json::from_slice(&fs::read(&cfg.file_path).unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&disk).unwrap(), original);
+        assert_eq!(serde_json::to_value(&cfg).unwrap(), original);
+
+        fs::remove_file(&cfg.file_path).unwrap();
+        Preview::reset(&cfg).apply(&mut cfg).unwrap();
+        assert!(!cfg.file_path.exists());
+        fs::remove_dir_all(cfg.file_path.parent().unwrap()).unwrap();
     }
 
     fn changed() -> Preferences {

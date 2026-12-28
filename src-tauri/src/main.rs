@@ -827,6 +827,11 @@ fn preview_settings(
 }
 
 #[tauri::command]
+fn preview_settings_reset(state: State<AppState>) -> settings::Preview {
+    settings::Preview::reset(&state.config.lock())
+}
+
+#[tauri::command]
 fn import_settings(
     app: AppHandle,
     state: State<AppState>,
@@ -1594,6 +1599,7 @@ fn main() {
             save_config,
             export_settings,
             preview_settings,
+            preview_settings_reset,
             import_settings,
             switch_profile,
             delete_profile,

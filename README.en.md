@@ -172,9 +172,15 @@ Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchma
 
 **Settings → Software updates** shows your installed version. Choose **Check for updates** to compare it with the latest public stable release on [GitHub](https://github.com/lyinet/glance/releases). Glance only checks on request. It sends no translation text, screenshots, or service settings. If your build is ahead, you can keep it. **View GitHub releases** opens your browser for manual download and installation.
 
+### Search settings and restore defaults
+
+In Settings, press <kbd>⌘F</kbd> and enter terms in English, Simplified Chinese or Traditional Chinese. Separate terms with spaces, for example `OCR Japanese`. Search matches built-in labels and aliases and keeps your edits. Press <kbd>Esc</kbd> to dismiss a preview, clear the search, then return to the main view.
+
+Choose **Sync and reset → Reset preferences…** and review the old and new values. **Restore and save defaults** immediately saves the preferences listed in the sync section below and returns the interface to English. A search leaves the reset scope unchanged. Save or cancel pending preference edits first. Glance keeps your profiles, credentials, prompts, shortcuts, theme, startup settings, history and wordbook.
+
 ### Sync settings between Macs
 
-1. In **Settings → Sync settings**, choose **Export settings**. Glance writes the saved preferences to a new `Glance-settings-*.json` in Downloads with owner-only permissions (0600). Save pending edits first if you want to include them.
+1. In **Settings → Sync and reset**, choose **Export settings**. Glance writes the saved preferences to a new `Glance-settings-*.json` in Downloads with owner-only permissions (0600). Save pending edits first if you want to include them.
 2. Move the file to the other Mac yourself. Choose **Import settings…**, review the changes and select **Apply changes** to save immediately. Cancel leaves settings unchanged. If a preference changed during preview, open the file again.
 
 The file carries the interface language (English on first launch), translation target and style, ordered OCR languages, dictionary options, automatic word collection, copying, hiding and Subtitle Lens preferences. Open windows pick up the saved language and Lens appearance. Shortcuts, login, history limit, service profiles, credentials, prompts, HTTP policy, wordbook, history and offline packs stay local. Glance does not upload or poll for settings. Import accepts only version 1 Glance settings JSON up to 16 KiB. Wordbook backups use a separate format.
@@ -207,7 +213,7 @@ Glance flags duplicate assignments and conflicts with its window shortcuts as yo
 | Settings / Lexicon / Explain / Speak source | <kbd>⌘,</kbd> / <kbd>⌘B</kbd> / <kbd>⌘E</kbd> / <kbd>⌘S</kbd> |
 | Recapture / pin / copy translation | <kbd>⌘R</kbd> / <kbd>⌘P</kbd> / <kbd>⌘C</kbd> |
 | Submit an edit or retry when Retry is visible | <kbd>⌘↩</kbd> |
-| Search in Lexicon | <kbd>⌘F</kbd> |
+| Search in Lexicon or Settings | <kbd>⌘F</kbd> |
 | Echo reveal / navigate / grade | <kbd>Space</kbd> / <kbd>←→</kbd> / <kbd>1–4</kbd> |
 | Look up a source word | <kbd>Tab</kbd> into the text, <kbd>← →</kbd> to choose a word, <kbd>Enter</kbd> or Space to look it up, <kbd>Esc</kbd> to return to that word |
 | Wordbook and history | <kbd>← →</kbd> switch tabs, <kbd>↑ ↓</kbd> move between entries, <kbd>Home</kbd> and <kbd>End</kbd> jump to the first and last entries on the page |
@@ -286,6 +292,8 @@ Run `./scripts/bench-hotkeys.sh` with Bash, Rust and Node.js for a short offline
 Run `./scripts/bench-result.sh` with Bash, Git and Node.js for a short offline result card benchmark. It alternates the local revision `471d80c95376` and the working tree for 20 warm-up pairs and 101 measured pairs. It reports p50 / p95 in µs for building a 480-word card, refreshing on focus, and replaying 64 simulated frame updates with scrolling after the first chunk. It also checks node counts. The default uses a mock DOM. Run `./scripts/bench-result.sh --html result.html` with a new filename and open the standalone page in a browser to include synchronous layout (5 warm-up pairs and 31 measured pairs). Neither mode measures painting, frame rate or IPC.
 
 The wordbook filters and sorts the full collection, then displays 40 entries per page. Use ↑ / ↓ to move across pages and Enter to open the editor and all examples. Reopen an entry after changing pages to resume unsaved edits while the wordbook stays open.
+
+Run `node --single-threaded scripts/bench-settings-search.js` for trilingual search. Each round has 13 queries. After 10 warmups, 51 rounds alternate the measurement order and report p50 / p95 of the mean time per query. The script compares rebuilding and reusing the index, times a simulated UI separately and checks every match in order. Layout and painting are excluded. The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
 

@@ -151,6 +151,13 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 - 确认时持锁重新过滤已有词，返回实际新增与跳过数。无新增时不写盘。否则 `save_with` 将当前词条、尚未刷盘的遇见记录、学习统计和新词一次原子写入，成功后更新内存与短语索引，释放锁再刷新复习角标。不会调用整包恢复。
 - JSON、CSV、Anki TSV 按全词表导出，统一用 `atomic_write_unique` 在下载目录以 0600 权限另存，Finder 和界面均使用实际路径。原始例句及应用名可能涉及隐私。离线复核用 `./scripts/bench-wordbook.sh`。
 
+### 设置搜索与重置
+
+- `ui/lib/settings-search.js` 首次搜索时缓存 `data-setting` 列出的三语静态消息和可选的 `data-setting-aliases`。第一个键关联 `data-setting-heading`。NFKC 归一化后忽略大小写，按空白分词，要求同一区块匹配全部词。查询留在当前视图，不发 IPC，不索引表单值、方案名或诊断输出。
+- `filterSettings` 只切换区块可见性。离开设置时清空搜索，隐藏同步区时使预览请求失效，校验失败时显示需要修改的控件。快捷键录制和输入法组字优先于搜索快捷键。
+- `preview_settings_reset` 从持锁配置与 `Config::default()` 投影出相同的 13 项 `Preferences`。预览与确认各查一次草稿。确认复用 `import_settings` 和 `Preview::apply`，校验当前快照、跳过无变化写入、失败回滚，并同步语言、失焦策略和字幕镜。重置不依赖筛选结果，保留历史上限、启动项、HTTP 开关和所有非同步数据。
+- `node --single-threaded scripts/bench-settings-search.js` 使用真实页面标记和模拟 DOM。索引重建是对照实现。每条查询在计时外检查全部命中及顺序。`./scripts/bench-settings.sh` 对每次导入、重置分别计时，写入隔离临时文件后回读比对。
+
 ### 手动检查更新
 
 打开设置时从现有 `get_diagnostics` 读取应用版本。只有点击检查才会调用无参数的

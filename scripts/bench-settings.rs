@@ -20,6 +20,10 @@ fn measure<T>(label: &str, mut work: impl FnMut() -> T, mut verify: impl FnMut(T
             samples.push(us);
         }
     }
+    report(label, &mut samples);
+}
+
+fn report(label: &str, samples: &mut [f64]) {
     samples.sort_unstable_by(f64::total_cmp);
     println!("{label:<31} {:9.2} {:9.2}", samples[50], samples[95]);
 }
@@ -66,6 +70,14 @@ fn main() {
         },
     );
     measure(
+        "Reset preview / 重置预览 / 重設預覽",
+        || Preview::reset(black_box(&source)),
+        |p| {
+            assert_eq!(p.current, incoming);
+            assert_eq!(p.incoming, original);
+        },
+    );
+    measure(
         "Export + disk / 导出 / 匯出",
         || {
             storage::atomic_write_unique(&path, &Preferences::from(&source).encode().unwrap(), true)
@@ -80,24 +92,24 @@ fn main() {
         current: original.clone(),
         incoming: incoming.clone(),
     };
-    let backward = Preview {
-        current: incoming.clone(),
-        incoming: original.clone(),
-    };
-    let mut reverse = false;
-    measure(
-        "Apply + disk / 应用 / 套用",
-        || {
-            let preview = if reverse { &backward } else { &forward };
+    let backward = Preview::reset(&source);
+    // Each reset starts with a real imported file. Check both writes separately.
+    let mut imports = Vec::with_capacity(101);
+    let mut resets = Vec::with_capacity(101);
+    for i in 0..111 {
+        for (preview, samples) in [(&forward, &mut imports), (&backward, &mut resets)] {
+            let start = Instant::now();
             preview.apply(&mut cfg).unwrap();
-            reverse = !reverse;
-            &preview.incoming
-        },
-        |expected| {
+            let us = start.elapsed().as_secs_f64() * 1e6;
             let disk: Config = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            assert_eq!(&Preferences::from(&disk), expected);
-        },
-    );
+            assert_eq!(Preferences::from(&disk), preview.incoming);
+            if i >= 10 {
+                samples.push(us);
+            }
+        }
+    }
+    report("Apply + disk / 应用 / 套用", &mut imports);
+    report("Reset + disk / 重置 / 重設", &mut resets);
     let same = Preview {
         current: Preferences::from(&cfg),
         incoming: Preferences::from(&cfg),

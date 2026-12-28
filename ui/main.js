@@ -731,6 +731,14 @@ document.addEventListener('keydown', (e) => {
   const meta = e.metaKey || e.ctrlKey;
   const k = e.key.toLowerCase();
   const active = document.activeElement;
+  if (curView === 'settings' && meta && !e.shiftKey && k === 'f') {
+    e.preventDefault();
+    if (!applyingSettings) {
+      settingsSearch.focus();
+      settingsSearch.select();
+    }
+    return;
+  }
   if (shouldSuppressShortcut(active?.tagName, e.key, meta)) return;
   // 回响视图内的单键操作：空格揭晓 / ←→ 翻遇见记录 / 1-4 评分
   if (curView === 'review' && !meta && !e.shiftKey) {
@@ -762,6 +770,10 @@ document.addEventListener('keydown', (e) => {
     }
     if (curView === 'settings' && !$('#settings-preview').hidden) {
       $('#settings-discard').click();
+      return;
+    }
+    if (curView === 'settings' && settingsSearch.value) {
+      clearSettingsSearch(true);
       return;
     }
     switch (resolveEscAction({
@@ -819,7 +831,7 @@ let mainReturn = null;
 function showView(v) {
   const previous = curView;
   if (previous === 'main' && v !== 'main') mainReturn = document.activeElement;
-  if (curView === 'settings') { stopRecording(); resetTransfer(); }
+  if (curView === 'settings') { stopRecording(); resetTransfer(); clearSettingsSearch(); }
   if (previous === 'lexicon' && v !== previous) {
     clearBookTransfer();
     resetHistory();
@@ -2199,6 +2211,7 @@ function checkHotkeys({ focus = false, retry = false } = {}) {
   });
   const first = issues.findIndex(Boolean);
   if (focus && first !== -1) {
+    clearSettingsSearch();
     hotkeyRows[first].input.focus();
     hotkeyRows[first].input.scrollIntoView({ block: 'center' });
   }
@@ -2340,6 +2353,7 @@ function applyLanguage(code) {
   $('#ui-lang').value = next;
   if (i18n.locale === next) return;
   i18n.apply(next);
+  if (settingsSearch.value) filterSettings();
   renderHotkeys();
   checkHotkeys();
   renderSourceLanguage();
@@ -2375,7 +2389,7 @@ async function persistConfig({ saveLanguage = false } = {}) {
     base_url: cfg.base_url, model: cfg.model, temperature: el.form.elements.temperature.value,
     allow_insecure_http: cfg.allow_insecure_http,
   });
-  if (bad) { say(bad, 'err'); return false; }
+  if (bad) { clearSettingsSearch(); say(bad, 'err'); return false; }
   try {
     await invoke('save_config', { config: cfg });
     hotkeyStatusPending = false;
@@ -2473,6 +2487,48 @@ document.querySelectorAll('.preset').forEach((b) => {
   };
 });
 
+const settingsSearch = $('#settings-search');
+const settingsRows = document.querySelectorAll('[data-setting]');
+const settingsHeadings = document.querySelectorAll('[data-setting-heading]');
+let searchSettings;
+
+function filterSettings() {
+  const query = settingsSearch.value.trim();
+  searchSettings ??= window.indexSettings(settingsRows, window.GlanceMessages);
+  const matches = searchSettings(query);
+  const visible = new Set(matches.map(match => match.row));
+  const syncWasHidden = $('#settings-sync').hidden;
+  const groups = new Set(matches.map(match => match.group));
+  for (const row of settingsRows) {
+    const hidden = !visible.has(row);
+    if (row.hidden !== hidden) row.hidden = hidden;
+  }
+  for (const heading of settingsHeadings) {
+    const hidden = !groups.has(heading.getAttribute('data-setting-heading'));
+    if (heading.hidden !== hidden) heading.hidden = hidden;
+  }
+  el.settings.classList.toggle('searching', !!query);
+  $('#settings-clear').hidden = !settingsSearch.value;
+  $('#settings-results').textContent = !query ? '' : matches.length
+    ? msg('settingsMatches', { count: matches.length }) : msg('settingsNoResults');
+  el.settings.scrollTop = 0;
+  // A hidden preview must never be confirmable, even after a late IPC reply.
+  if (!syncWasHidden && $('#settings-sync').hidden) resetTransfer();
+}
+
+function clearSettingsSearch(focus = false) {
+  if (settingsSearch.value) {
+    settingsSearch.value = '';
+    filterSettings();
+  }
+  if (focus) settingsSearch.focus();
+}
+
+settingsSearch.oninput = filterSettings;
+$('#settings-clear').onclick = () => clearSettingsSearch(true);
+// Native validation happens before submit and must be able to focus the field.
+el.form.addEventListener('invalid', () => clearSettingsSearch(), true);
+
 async function openSettings({ errorId, onboarding = false } = {}) {
   const cfg = await invoke('get_config');
   if (onboarding && (curView !== 'main' || !el.result.hidden || !needsSetup)) return;
@@ -2542,7 +2598,7 @@ function hasPreferenceDraft(current) {
   });
 }
 
-function previewSettings(preview) {
+function previewSettings(preview, reset = false) {
   const { current, incoming } = preview;
   if (hasPreferenceDraft(current)) return transferStatus(msg('settingsDraft'), true);
   const list = $('#settings-changes');
@@ -2555,8 +2611,10 @@ function previewSettings(preview) {
     item.append(values);
     list.append(item);
   }
-  if (!list.children.length) return transferStatus(msg('settingsSame'));
-  pendingSettings = preview;
+  if (!list.children.length) return transferStatus(reset ? msg('settingsResetSame') : msg('settingsSame'));
+  pendingSettings = { preview, reset };
+  $('#settings-review').textContent = reset ? msg('settingsResetReview') : msg('settingsReview');
+  $('#settings-apply').textContent = reset ? msg('settingsResetConfirm') : msg('settingsApply');
   $('#settings-preview').hidden = false;
   $('#settings-preview').focus();
 }
@@ -2571,8 +2629,19 @@ $('#settings-export').onclick = async () => {
   }
 };
 $('#settings-discard').onclick = () => {
+  const trigger = pendingSettings?.reset ? $('#settings-reset') : $('#settings-import');
   resetTransfer();
-  $('#settings-import').focus();
+  trigger.focus();
+};
+$('#settings-reset').onclick = async () => {
+  if (applyingSettings) return;
+  const request = resetTransfer();
+  try {
+    const preview = await invoke('preview_settings_reset');
+    if (request === transferRequest) previewSettings(preview, true);
+  } catch {
+    if (request === transferRequest) transferStatus(msg('settingsResetFailed'), true);
+  }
 };
 $('#settings-import').onclick = () => {
   resetTransfer();
@@ -2597,12 +2666,14 @@ $('#settings-file').onchange = async ({ target }) => {
 };
 $('#settings-apply').onclick = async () => {
   if (!pendingSettings || applyingSettings) return;
-  const preview = pendingSettings;
+  const { preview, reset } = pendingSettings;
+  const trigger = reset ? $('#settings-reset') : $('#settings-import');
   const request = resetTransfer();
-  $('#settings-import').focus();
+  trigger.focus();
   if (hasPreferenceDraft(preview.current)) return transferStatus(msg('settingsDraft'), true);
   applyingSettings = true;
   el.form.inert = true;
+  $('#settings-search-bar').inert = true;
   try {
     await invoke('import_settings', { preview });
     applyLanguage(preview.incoming.ui_lang);
@@ -2610,14 +2681,15 @@ $('#settings-apply').onclick = async () => {
     rebuildProfileSelect();
     renderProfileQuick();
     renderEmpty();
-    if (request === transferRequest) transferStatus(msg('settingsApplied'));
+    if (request === transferRequest) transferStatus(reset ? msg('settingsResetDone') : msg('settingsApplied'));
   } catch (err) {
     const key = ['settingsInvalid', 'settingsConflict'].includes(err) ? err : 'settingsSaveFailed';
     if (request === transferRequest) transferStatus(msg(key), true);
   } finally {
     applyingSettings = false;
     el.form.inert = false;
-    if (curView === 'settings' && request === transferRequest) $('#settings-import').focus();
+    $('#settings-search-bar').inert = false;
+    if (curView === 'settings' && request === transferRequest) trigger.focus();
   }
 };
 
