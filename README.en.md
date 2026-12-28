@@ -333,6 +333,8 @@ Run `./scripts/bench-onboarding.sh` with Bash, Git, Node.js and local revision `
 
 Add `--compare` to use `65ed98a31f84` as the baseline and time a fourth refresh case that alternates between denial and a failed check. For both alternating cases, the script counts `hidden` writes and `classList` calls outside the timed runs.
 
+Run `./scripts/bench-onboarding.sh --five` to compare against `1fbf8ddcba00`. The fifth refresh case times repeated clicks on **Check again** while access stays denied and the notice is already visible. A separate check starts with the notice hidden and counts writes to its `hidden` property over five clicks. Each invocation runs one benchmark round.
+
 Run `./scripts/bench-retry.sh` with Bash, Git, Node.js and local revision `98f48ff0aca1` to measure error display and manual retry offline. It rotates through all three languages with 21 warmup pairs and 101 timed pairs per sample size (8 and 512 words). It compares Edit → Translate again with Retry and reports p50 / p95 in microseconds. Synthetic text and a simulated DOM exclude user delays, painting, native communication and network time.
 
 Run `./scripts/bench-retry.sh --compare` to compare the same Retry action in local revision `0dd29c801448` and the working tree. Each sample simulates an offline error, HTTP 503 and an interrupted stream, with one manual retry after each failure. The benchmark times the three alerts separately and pools 303 retry clicks per text length.

@@ -195,6 +195,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   // Indirect choices include status callbacks, native error identifiers and
   // conditional msg() calls. Give each a name so deleting its row also fails.
   const indirect = [
+    'permissionStillDenied', 'checkFailed', 'permOpened',
     'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable', 'duplicateShortcut', 'shortcutFailed',
     'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed', 'settingsExportFailed',
     'settingsFontSize', 'settingsSource', 'settingsOn', 'settingsOff', 'hide',

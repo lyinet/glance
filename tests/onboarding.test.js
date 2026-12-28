@@ -26,7 +26,8 @@ function checkPanels(id, status, column = 0) {
   const help = status === 'denied' || status === 'permissionUnknown';
   assert.equal(id('settings-perm-banner').hidden, !help);
   assert.equal(id('onb-perm-actions').hidden, !help);
-  assert.equal(id('onb-perm-tip').hidden, !help);
+  // The tip inherits visibility from the action group, just like its buttons.
+  assert.equal(id('onb-perm-tip').hidden, false);
   assert.equal(id('onb-capture').hidden, status !== 'granted');
   for (const [name, open, reveal] of panels) {
     const tag = id(name + '-perm');
@@ -45,6 +46,8 @@ test('hidden permission groups contain all three controls and cannot trigger a s
   // The lightweight DOM flattens markup, so check the actual containers too.
   const html = read('index.html');
   const guide = html.match(/id="onb-perm-actions"[^>]* hidden>([\s\S]*?)<\/div>/)[1];
+  assert.match(guide, /aria-describedby="onb-perm-tip"/);
+  assert.match(guide, /<p id="onb-perm-tip"[^>]*data-i18n="permissionTip"/);
   const banner = html.match(/id="settings-perm-banner"[^>]* hidden>[\s\S]*?class="perm-banner-actions">([\s\S]*?)<\/div>/)[1];
   const actions = [];
   let checks = 0;
@@ -240,6 +243,47 @@ test('failed and malformed checks stay recoverable and never count as a denial o
   assert.equal(id('onboarding').hidden, false);
 });
 
+test('five manual denials keep one live region visible through language changes until grant', async () => {
+  let granted = false, checks = 0;
+  const { id, window, document } = await start('index', config(), {
+    check_screen_permission() { checks++; return granted; },
+  });
+  const button = id('onb-recheck'), feedback = id('onb-perm-msg');
+  const controls = panels.flatMap(([name, open, reveal]) => [id(name + '-recheck'), id(open), id(reveal)]);
+  const writes = [];
+  let hidden = feedback.hidden;
+  Object.defineProperty(feedback, 'hidden', {
+    get() { return hidden; }, set(value) { writes.push(value); hidden = value; },
+  });
+  assert.equal(hidden, true);
+  button.focus();
+  for (let i = 0; i < 5; i++) {
+    const pending = button.click();
+    id('diag-recheck').click();
+    for (const control of controls) assert.equal(control['aria-disabled'], 'true');
+    const column = i % locales.length;
+    window.applyLanguage(locales[column]);
+    assert.equal(feedback.hidden, false);
+    assert.equal(feedback.textContent, messages.checking[column]);
+    assert.equal(feedback.classList.contains('bad'), false);
+    await pending;
+    assert.equal(checks, i + 2);
+    assert.equal(feedback.textContent, messages.permissionStillDenied[column]);
+    assert.equal(feedback.classList.contains('bad'), true);
+    assert.equal(document.activeElement, button);
+    for (const control of controls) assert.equal(control['aria-disabled'], 'false');
+  }
+  window.applyLanguage('en');
+  assert.equal(feedback.textContent, messages.permissionStillDenied[0]);
+  assert.deepEqual(writes, [false]);
+  granted = true;
+  await button.click();
+  assert.deepEqual(writes, [false, true]);
+  assert.equal(feedback.textContent, '');
+  assert.equal(document.activeElement, id('btn-capture'));
+  checkPanels(id, 'granted');
+});
+
 test('newer focus check wins over manual recheck and releases all controls', async () => {
   const pending = deferred();
   let checks = 0;
@@ -290,7 +334,7 @@ test('all permission actions report localized failures locally and can retry wit
 
 test('settings and diagnostics recheck, restore focus and preserve the unsaved form', async () => {
   let granted = false;
-  const { id, form, document } = await start('index', config(), { check_screen_permission: () => granted });
+  const { id, form, document, window } = await start('index', config(), { check_screen_permission: () => granted });
   await id('btn-settings').click();
   form.elements.model.value = 'draft';
   granted = true;
@@ -304,6 +348,17 @@ test('settings and diagnostics recheck, restore focus and preserve the unsaved f
   checkPanels(id, 'denied');
   assert.equal(document.activeElement, id('diag-recheck'));
   assert.equal(id('diag-perm-msg').textContent, messages.permissionStillDenied[0]);
+  id('btn-open-perm').focus();
+  granted = true;
+  await window.refreshPermission();
+  assert.equal(document.activeElement, id('diag-recheck'));
+  assert.equal(id('diag-perm-msg').hidden, true);
+  granted = false;
+  await window.refreshPermission();
+  form.elements.model.focus();
+  granted = true;
+  await window.refreshPermission();
+  assert.equal(document.activeElement, form.elements.model);
   assert.equal(form.elements.model.value, 'draft');
 });
 
