@@ -48,6 +48,85 @@ test('all three duplicates are marked, empty slots and default modified view key
   }
 });
 
+test('typing and recording agree for all 16 modifier combinations and physical key families', () => {
+  const names = ['CommandOrControl', 'Control', 'Alt', 'Shift'];
+  const aliases = ['super', 'ctrl', 'option', 'shift'];
+  for (let mask = 0; mask < 16; mask++) {
+    const enabled = (_, i) => mask & (1 << i);
+    const flags = { metaKey: !!(mask & 1), ctrlKey: !!(mask & 2), altKey: !!(mask & 4), shiftKey: !!(mask & 8) };
+    for (const [code, key, standalone] of [
+      ['KeyK', 'K'], ['Digit0', '0'], ['Numpad2', 'Numpad2'], ['Comma', 'Comma'], ['ArrowLeft', 'ArrowLeft'],
+      ['F24', 'F24', true], ['AudioVolumeDown', 'AudioVolumeDown', true], ['MediaTrackNext', 'MediaTrackNext', true],
+    ]) {
+      const expected = (mask & 7) || standalone ? [...names.filter(enabled), key].join('+') : '';
+      const typed = [...aliases.filter(enabled).reverse(), code].join(' + ');
+      assert.equal(H.normalizeHotkey('  ' + typed + '  '), expected, typed);
+      assert.equal(H.recordedHotkey({ ...flags, code, key: '?' }), expected, typed);
+    }
+  }
+  assert.equal(H.recordedHotkey({ key: '/', altKey: true }), 'Alt+Slash');
+  for (const invalid of ['+Q', 'Cmd++A', 'Shift + ', 'Alt+Ctrl+Option+K', 'Cmd+Ctrl+Alt+Shift+Meta+K']) {
+    assert.equal(H.normalizeHotkey(invalid), '');
+  }
+});
+
+test('a prior inspection cannot override later validation or hold on to an old conflict', () => {
+  const first = H.inspectHotkeys(['Alt+K', 'Option+KeyK', 'Alt+F1']);
+  assert.ok(first.issues[0] && first.issues[1]);
+  first.keys[1] = 'Shift+K';
+  first.issues[2] = 'changed';
+  const second = H.inspectHotkeys(['Alt+K', 'Shift+K', 'Alt+F1']);
+  assert.deepEqual(second.keys, ['Alt+K', '', 'Alt+F1']);
+  assert.deepEqual(second.issues.map(Boolean), [false, true, false]);
+  assert.deepEqual(H.hotkeyIssues(['Alt+K', '', 'Alt+F1']), ['', '', '']);
+  for (const code of ['F0', 'F01', 'F25', 'Digit10', 'Numpad10', 'KeyAA', 'Key0']) {
+    assert.equal(H.normalizeHotkey('Alt+' + code), '');
+  }
+});
+
+test('three-way conflicts follow language changes and recompute after edits', async () => {
+  const { window } = await open();
+  const input = ['Cmd+P', 'super+KeyP', 'meta+p'];
+  for (const index of [0, 1, 2, 0]) {
+    window.GlanceI18n.apply(['en', 'zh-CN', 'zh-TW'][index], null);
+    const { keys, issues } = window.GlanceHelpers.inspectHotkeys(input);
+    assert.deepEqual([...keys], Array(3).fill('CommandOrControl+P'));
+    assert.deepEqual([...issues], ['lens', 'capture', 'capture'].map(action =>
+      messages.hotkeyConflict[index].replace('{action}', messages[action][index])));
+    issues[0] = 'changed';
+    assert.deepEqual([...window.GlanceHelpers.hotkeyIssues(['Cmd+P', '', 'shift+k'])],
+      [messages.hotkeyReserved[index], '', messages.hotkeyInvalid[index]]);
+  }
+});
+
+test('a valid edit keeps unchanged labels, alerts and ARIA attributes intact', async () => {
+  let saved;
+  const page = await open(settings(), { save_config: ({ config }) => { saved = config; } });
+  const writes = [];
+  for (const name of ['capture', 'clipboard', 'lens']) {
+    const button = page.id('hotkey-' + name + '-record');
+    const alert = page.id('hotkey-' + name + '-error');
+    for (const node of [button, alert]) {
+      const prop = Object.getOwnPropertyDescriptor(node, 'textContent');
+      Object.defineProperty(node, 'textContent', {
+        ...prop, set(value) { writes.push(name + '.text'); prop.set.call(this, value); },
+      });
+    }
+    for (const node of [button, page.form.elements['hotkey_' + name]]) {
+      const set = node.setAttribute;
+      node.setAttribute = function (attr, value) { writes.push(name + '.' + attr); set.call(this, attr, value); };
+    }
+  }
+  const fields = page.form.elements;
+  edit(fields.hotkey_capture, ' shift + option + KeyK ');
+  edit(fields.hotkey_clipboard, '  ');
+  edit(fields.hotkey_lens, 'ctrl+Return');
+  assert.deepEqual(writes, ['lens.aria-invalid', 'lens.text']);
+  edit(fields.hotkey_lens, 'ctrl + F10');
+  await page.save();
+  assert.deepEqual([saved.hotkey_capture, saved.hotkey_clipboard, saved.hotkey_lens], ['Alt+Shift+K', '', 'Control+F10']);
+});
+
 test('live conflicts identify the other action, block IPC and recover in all languages', async () => {
   for (const [index, lang] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const state = settings(lang);

@@ -9,7 +9,7 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
-  resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs, hotkeyIssues, normalizeHotkey, recordedHotkey,
+  resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs, inspectHotkeys, normalizeHotkey, recordedHotkey,
   filterHistory, guessSpeechLang, screenPermissionStatus,
 } = window.GlanceHelpers;
 
@@ -2326,18 +2326,22 @@ function showStartupFailures() {
 
 function checkHotkeys({ focus = false, retry = false } = {}) {
   const values = hotkeyRows.map(row => row.input.value);
-  const issues = hotkeyIssues(values);
+  const { keys, issues } = inspectHotkeys(values);
+  const recordLabel = msg('hotkeyRecord');
   hotkeyRows.forEach((row, i) => {
     if (retry || row.failure?.value !== values[i]) row.failure = null;
     if (!issues[i] && row.failure) {
-      issues[i] = msg(row.failure.reason, { shortcut: normalizeHotkey(values[i]) || values[i] });
+      issues[i] = msg(row.failure.reason, { shortcut: keys[i] || values[i] });
     }
     const listening = row === recording;
-    row.record.setAttribute('aria-pressed', String(listening));
-    row.record.textContent = listening ? msg('cancel') : msg('hotkeyRecord');
-    row.input.setAttribute('aria-invalid', String(!!issues[i]));
+    const label = listening ? msg('cancel') : recordLabel;
+    const error = listening ? msg('hotkeyListening') : issues[i];
+    const pressed = String(listening), invalid = String(!!issues[i]);
+    if (row.record.getAttribute('aria-pressed') !== pressed) row.record.setAttribute('aria-pressed', pressed);
+    if (row.record.textContent !== label) row.record.textContent = label;
+    if (row.input.getAttribute('aria-invalid') !== invalid) row.input.setAttribute('aria-invalid', invalid);
     row.error.classList.toggle('listening', listening);
-    row.error.textContent = listening ? msg('hotkeyListening') : issues[i];
+    if (row.error.textContent !== error) row.error.textContent = error;
   });
   const first = issues.findIndex(Boolean);
   if (focus && first !== -1) {
@@ -2345,14 +2349,17 @@ function checkHotkeys({ focus = false, retry = false } = {}) {
     hotkeyRows[first].input.focus();
     hotkeyRows[first].input.scrollIntoView({ block: 'center' });
   }
-  return first !== -1;
+  return { values, keys, invalid: first !== -1 };
 }
 
-function stopRecording() {
-  if (!recording) return;
+function endRecording() {
+  if (!recording) return false;
   recording = null;
   invoke('set_hotkey_recording', { active: false, session: recordingSession }).catch(() => {});
-  checkHotkeys();
+  return true;
+}
+function stopRecording() {
+  if (endRecording()) checkHotkeys();
 }
 function acceptRecording(value) {
   if (!recording) return;
@@ -2380,11 +2387,10 @@ document.addEventListener('pointerdown', e => {
   if (recording && e.target !== recording.record) stopRecording();
 });
 hotkeyRows.forEach(row => {
-  row.input.oninput = () => { stopRecording(); checkHotkeys(); };
+  row.input.oninput = () => { endRecording(); checkHotkeys(); };
   row.record.onclick = () => {
-    const cancel = recording === row;
-    stopRecording();
-    if (cancel) return;
+    if (recording === row) return stopRecording();
+    endRecording();
     recording = row;
     row.record.focus();
     checkHotkeys();
@@ -2396,13 +2402,13 @@ hotkeyRows.forEach(row => {
     });
   };
   row.clear.onclick = () => {
-    stopRecording();
+    endRecording();
     row.input.value = '';
     checkHotkeys();
   };
 });
 $('#hotkey-defaults').onclick = () => {
-  stopRecording();
+  endRecording();
   hotkeyRows.forEach(({ input }, i) => { input.value = defaultHotkeys[i]; });
   checkHotkeys();
 };
@@ -2507,12 +2513,11 @@ function applyLanguage(code) {
 // Creating a profile also persists settings. Apply a pending language choice only on Save.
 async function persistConfig({ saveLanguage = false } = {}) {
   if (applyingSettings) return false;
-  stopRecording();
-  const submittedKeys = hotkeyRows.map(row => row.input.value);
-  if (checkHotkeys({ focus: true, retry: true })) return false;
+  endRecording();
+  const { values: submittedKeys, keys, invalid } = checkHotkeys({ focus: true, retry: true });
+  if (invalid) return false;
   resetTransfer();
-  const cfg = readForm();
-  for (const { input } of hotkeyRows) cfg[input.name] = normalizeHotkey(cfg[input.name]);
+  const cfg = readForm(keys);
   if (!saveLanguage) cfg.ui_lang = i18n.locale;
   const bad = validateSettings({
     base_url: cfg.base_url, model: cfg.model, temperature: el.form.elements.temperature.value,
@@ -2543,7 +2548,7 @@ async function persistConfig({ saveLanguage = false } = {}) {
       showNotice(err);
       say(msg(err), 'err');
     } else if (attachFailure(String(err), submittedKeys)) {
-      if (!checkHotkeys({ focus: true })) say(msg('hotkeyDraftChanged'), 'err');
+      if (!checkHotkeys({ focus: true }).invalid) say(msg('hotkeyDraftChanged'), 'err');
     } else {
       say(errorText(err), 'err');
     }
@@ -2959,7 +2964,7 @@ $('#btn-copy-diag').onclick = async () => {
   catch (err) { say(errorText(err), 'err'); }
 };
 
-function readForm() {
+function readForm(hotkeys = hotkeyRows.map(row => row.input.value.trim())) {
   const f = el.form.elements;
   captureFormIntoProfile();
   return {
@@ -2975,9 +2980,9 @@ function readForm() {
     custom_prompt: sanitizeCustomPrompt(f.custom_prompt.value),
     profiles: profiles.map((p) => ({ ...p })),
     active_profile_id: activeProfileId,
-    hotkey_capture: f.hotkey_capture.value.trim(),
-    hotkey_clipboard: f.hotkey_clipboard.value.trim(),
-    hotkey_lens: f.hotkey_lens.value.trim(),
+    hotkey_capture: hotkeys[0],
+    hotkey_clipboard: hotkeys[1],
+    hotkey_lens: hotkeys[2],
     dictionary_mode: f.dictionary_mode.checked,
     offline_dictionary_only: f.offline_dictionary_only.checked,
     auto_collect: f.auto_collect.checked,

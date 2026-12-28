@@ -377,10 +377,17 @@
   const isValidModel = (m) => { const v = String(m || '').trim(); return !!v && !/\s/.test(v); };
 
   // Glance targets macOS. Keep Control distinct from Command, including in pasted accelerators.
-  const HOTKEY_MODS = ['CommandOrControl', 'Control', 'Alt', 'Shift'];
+  // Same bits as hotkeys.rs. Build the 16 canonical prefixes once, in display order.
+  const COMMAND = 1, CONTROL = 2, ALT = 4, SHIFT = 8;
+  const MOD_NAMES = new Map([[COMMAND, 'CommandOrControl'], [CONTROL, 'Control'], [ALT, 'Alt'], [SHIFT, 'Shift']]);
+  const MOD_PREFIX = Array.from({ length: 16 }, (_, mask) => {
+    let prefix = '';
+    for (const [bit, name] of MOD_NAMES) if (mask & bit) prefix += name + '+';
+    return prefix;
+  });
   const MOD_ALIAS = new Map([
-    ...['commandorcontrol', 'cmdorctrl', 'cmdorcontrol', 'commandorctrl', 'cmd', 'command', 'meta', 'super'].map(m => [m, HOTKEY_MODS[0]]),
-    ['ctrl', 'Control'], ['control', 'Control'], ['option', 'Alt'], ['alt', 'Alt'], ['shift', 'Shift'],
+    ...['commandorcontrol', 'cmdorctrl', 'cmdorcontrol', 'commandorctrl', 'cmd', 'command', 'meta', 'super'].map(m => [m, COMMAND]),
+    ['ctrl', CONTROL], ['control', CONTROL], ['option', ALT], ['alt', ALT], ['shift', SHIFT],
   ]);
   const KEY_ALIAS = new Map([
     ['esc', 'Escape'], ['return', 'Enter'], ['up', 'ArrowUp'], ['down', 'ArrowDown'],
@@ -397,63 +404,85 @@
     'MediaPlayPause', 'MediaStop', 'MediaTrackNext', 'MediaTrackPrevious',
   ]) KEY_ALIAS.set(code.toLowerCase(), code);
 
-  function hotkeyCode(raw) {
-    const k = raw.toLowerCase();
-    if (/^(?:key)?[a-z]$|^(?:digit)?[0-9]$/.test(k)) return k.slice(-1).toUpperCase();
-    if (/^f(?:[1-9]|1\d|2[0-4])$/.test(k)) return k.toUpperCase();
-    if (/^numpad\d$/.test(k)) return 'Numpad' + k.slice(-1);
-    return KEY_ALIAS.get(k);
+  for (const letter of 'abcdefghijklmnopqrstuvwxyz') {
+    KEY_ALIAS.set(letter, letter.toUpperCase());
+    KEY_ALIAS.set('key' + letter, letter.toUpperCase());
+  }
+  for (let i = 0; i <= 9; i++) {
+    KEY_ALIAS.set(String(i), String(i));
+    KEY_ALIAS.set('digit' + i, String(i));
+    KEY_ALIAS.set('numpad' + i, 'Numpad' + i);
+  }
+  for (let i = 1; i <= 24; i++) KEY_ALIAS.set('f' + i, 'F' + i);
+  const hotkeyCode = raw => KEY_ALIAS.get(raw.toLowerCase());
+
+  function composeHotkey(mask, key) {
+    if (!key) return '';
+    // Avoid taking over normal typing globally. Allow standalone function/media keys.
+    if (!(mask & (COMMAND | CONTROL | ALT)) && !/^(F\d|Media|Audio)/.test(key)) return '';
+    return MOD_PREFIX[mask] + key;
   }
 
   function normalizeHotkey(hk) {
-    const parts = String(hk ?? '').trim().split('+');
-    if (parts.length > 5) return '';
-    const key = hotkeyCode(parts.pop().trim());
-    if (!key) return '';
-    const mods = new Set();
-    for (const part of parts) {
-      const mod = MOD_ALIAS.get(part.trim().toLowerCase());
-      if (!mod || mods.has(mod)) return '';
-      mods.add(mod);
+    const text = String(hk ?? '');
+    let start = 0, mask = 0;
+    for (let end; (end = text.indexOf('+', start)) !== -1; start = end + 1) {
+      const bit = MOD_ALIAS.get(text.slice(start, end).trim().toLowerCase());
+      if (!bit || (mask & bit)) return '';
+      mask |= bit;
     }
-    // Avoid taking over normal typing globally. Allow standalone function/media keys.
-    if (mods.size === Number(mods.has('Shift')) && !/^(F\d|Media|Audio)/.test(key)) return '';
-    return [...HOTKEY_MODS.filter(m => mods.has(m)), key].join('+');
+    return composeHotkey(mask, hotkeyCode(text.slice(start).trim()));
   }
   const isValidHotkey = hk => !!normalizeHotkey(hk);
 
-  const LOCAL_KEYS = new Set(['1', '2', '3', '4', 'R', 'P', 'B', 'E', 'S', 'C', 'F', 'Comma', 'Enter']);
+  const RESERVED_KEYS = new Set(['CommandOrControl+Q']);
+  for (const code of ['1', '2', '3', '4', 'R', 'P', 'B', 'E', 'S', 'C', 'F', 'Comma', 'Enter']) {
+    RESERVED_KEYS.add(MOD_PREFIX[COMMAND] + code);
+    RESERVED_KEYS.add(MOD_PREFIX[CONTROL] + code);
+  }
   const HOTKEY_LABELS = ['capture', 'clipShortcut', 'lens'];
-  function hotkeyIssues(hotkeys) {
-    const issues = hotkeys.map(() => '');
-    const seen = new Map();
-    hotkeys.forEach((raw, i) => {
-      const shortcut = String(raw ?? '').trim();
-      if (!shortcut) return;
-      const key = normalizeHotkey(shortcut);
-      if (!key) { issues[i] = msg('hotkeyInvalid'); return; }
-      const [mod, code, extra] = key.split('+');
-      if (seen.has(key)) {
-        const first = seen.get(key);
-        const conflict = other => msg('hotkeyConflict', { action: msg(HOTKEY_LABELS[other]) });
-        issues[first] = conflict(i);
-        issues[i] = conflict(first);
-      } else {
-        seen.set(key, i);
-        if (key === 'CommandOrControl+Q' || (!extra && (mod === 'CommandOrControl' || mod === 'Control') && LOCAL_KEYS.has(code))) {
-          issues[i] = msg('hotkeyReserved');
-        }
-      }
-    });
-    return issues;
+  // Only the three fixed action names are interpolated. Never cache a user's draft.
+  let conflictLocale = null, conflicts;
+  function conflict(other) {
+    if (conflictLocale !== i18n.locale) {
+      conflicts = HOTKEY_LABELS.map(label => msg('hotkeyConflict', { action: msg(label) }));
+      conflictLocale = i18n.locale;
+    }
+    return conflicts[other];
   }
 
+  // Reuse only canonical strings that this parser produced, one per slot.
+  // Aliases and invalid input are parsed again. Always recheck cross-slot conflicts.
+  const lastKeys = ['', '', ''];
+  function inspectHotkeys(hotkeys) {
+    const keys = [], issues = [];
+    hotkeys.forEach((raw, i) => {
+      const shortcut = String(raw ?? '').trim();
+      let key = lastKeys[i];
+      if (shortcut !== key) {
+        key = shortcut && normalizeHotkey(shortcut);
+        if (i < lastKeys.length) lastKeys[i] = key;
+      }
+      // Only three slots. Search the already normalized keys before appending this one.
+      const first = key ? keys.indexOf(key) : -1;
+      keys[i] = key;
+      if (first !== -1) {
+        issues[first] = conflict(i);
+        issues[i] = conflict(first);
+      } else if (shortcut && !key) {
+        issues[i] = msg('hotkeyInvalid');
+      } else {
+        issues[i] = RESERVED_KEYS.has(key) ? msg('hotkeyReserved') : '';
+      }
+    });
+    return { keys, issues };
+  }
+  const hotkeyIssues = hotkeys => inspectHotkeys(hotkeys).issues;
+
   function recordedHotkey(event) {
-    const code = hotkeyCode(event.code || event.key);
-    if (!code) return '';
     const { metaKey, ctrlKey, altKey, shiftKey } = event;
-    const mods = HOTKEY_MODS.filter((_, i) => [metaKey, ctrlKey, altKey, shiftKey][i]);
-    return normalizeHotkey([...mods, code].join('+'));
+    const mask = (metaKey ? COMMAND : 0) | (ctrlKey ? CONTROL : 0) | (altKey ? ALT : 0) | (shiftKey ? SHIFT : 0);
+    return composeHotkey(mask, hotkeyCode(event.code || event.key));
   }
 
   // 返回错误文案；通过则返回 null。快捷键留空合法（等于不注册）
@@ -518,7 +547,7 @@
     return s.split('+').map((t) => {
       const k = t.trim();
       if (!k) return '';
-      const code = MOD_ALIAS.get(k.toLowerCase()) || hotkeyCode(k) || k;
+      const code = MOD_NAMES.get(MOD_ALIAS.get(k.toLowerCase())) || hotkeyCode(k) || k;
       return HOTKEY_GLYPHS[code.toLowerCase().replace(/^arrow/, '')] || code;
     }).filter(Boolean);
   }
@@ -536,7 +565,7 @@
     clamp, parseNumber, parseTemperature, escapeHtml, joinStatus,
     WORD_RE, wordTokens, lemmas, isKnownWord, sentenceAt, wordRangeIn, cloze,
     ago, todayStr,
-    isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, hotkeyIssues, recordedHotkey, validateSettings, endpointUrlError,
+    isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, inspectHotkeys, hotkeyIssues, recordedHotkey, validateSettings, endpointUrlError,
     OCR_LANGUAGE_CODES, TARGET_LANGUAGE_CODES,
     isValidOcrLanguage, isValidTargetLang, normalizeOcrLanguages, normalizeTargetLang,
     PROFILE_PRESETS, TRANSLATION_STYLES, isValidTranslationStyle, normalizeTranslationStyle,
