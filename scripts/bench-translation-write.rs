@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 #[cfg(not(test))]
 mod baseline;
+#[cfg(not(test))]
+mod baseline_cache;
 mod cache;
 mod history;
 mod storage;

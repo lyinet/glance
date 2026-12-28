@@ -871,6 +871,38 @@ mod tests {
     }
 
     #[test]
+    fn replay_rechecks_tags_when_buckets_split_and_merge() {
+        let mut h = mem_history();
+        let row = |tag, result: &str| Record {
+            cache_tag: tag,
+            result: result.into(),
+            ..rec("same", "translate", 1)
+        };
+        // At four rows the tags 1 and 5 collide. At five they split.
+        h.items.extend([
+            row(Some(5), "other"),
+            row(None, "untagged"),
+            row(Some(1), "new"),
+            row(Some(1), "old"),
+        ]);
+        let check = |h: &mut History| {
+            h.index_translations();
+            assert_eq!(h.cached("same", "translate", 1).as_deref(), Some("new"));
+            assert_eq!(h.cached("same", "translate", 5).as_deref(), Some("other"));
+            assert_eq!(h.cached("same", "translate", 9), None);
+        };
+        check(&mut h);
+        h.items.push_front(row(Some(1), "  "));
+        check(&mut h);
+        h.items.pop_back();
+        check(&mut h);
+        h.items[1].cache_tag = None;
+        h.index_translations();
+        assert_eq!(h.cached("same", "translate", 5), None);
+        assert_eq!(h.cached("same", "translate", 1).as_deref(), Some("new"));
+    }
+
+    #[test]
     fn replay_index_matches_scan_after_trim_and_wraparound() {
         let mut h = mem_history();
         for n in 0..=LIMIT_MIN {

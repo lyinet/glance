@@ -62,12 +62,14 @@ if [[ ${1:-} == --write && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) )
   export TMPDIR="$tmp"
   cp src-tauri/src/{cache,storage,translation_request}.rs "$tmp/"
   sed -n '/^mod config {/,/^}/p' scripts/bench-translation.rs > "$tmp/config_stub.rs"
-  # Only widen visibility for the harness. Both sides use the same atomic writer.
+  # Share the atomic writer, but keep each history paired with its own index.
   stage_history() {
     sed -e 's/^    fn load_at(/    pub(crate) fn load_at(/' \
         -e 's/^    fn index_translations(/    pub(crate) fn index_translations(/'
   }
-  git show "$base:src-tauri/src/history.rs" | stage_history > "$tmp/baseline.rs"
+  git show "$base:src-tauri/src/cache.rs" > "$tmp/baseline_cache.rs"
+  git show "$base:src-tauri/src/history.rs" | stage_history |
+    sed 's/crate::cache::/crate::baseline_cache::/g' > "$tmp/baseline.rs"
   stage_history < src-tauri/src/history.rs > "$tmp/history.rs"
   cp scripts/bench-translation-write.rs "$tmp/main.rs"
   cat > "$tmp/Cargo.toml" <<'TOML'

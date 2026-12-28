@@ -2,6 +2,8 @@
 mod baseline;
 mod current;
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -16,6 +18,17 @@ struct Key {
     source: String,
     #[cfg(not(tagged_baseline))]
     encoded: String,
+}
+
+impl Key {
+    fn new(tag: u64, source: String) -> Self {
+        Self {
+            tag,
+            #[cfg(not(tagged_baseline))]
+            encoded: format!("{tag:016x}{source}"),
+            source,
+        }
+    }
 }
 
 fn batch(keys: &[Key], trace: &[usize], mut get: impl FnMut(&Key) -> Option<String>) -> f64 {
@@ -37,26 +50,28 @@ fn percentiles(mut samples: Vec<f64>) -> (f64, f64) {
 
 fn compare(name: &str, keys: &[Key], index: impl FnMut(usize) -> usize) {
     let trace: Vec<_> = (0..OPS).map(index).collect();
+    let values: Vec<_> = (0..CAP).map(|i| format!("{i:0128}")).collect();
     let mut before = Vec::new();
     let mut after = Vec::new();
     for round in 0..ROUNDS {
         let mut old = baseline::Cache::new(CAP);
         let mut new = current::Cache::new(CAP);
-        for (i, key) in keys[..CAP].iter().enumerate() {
-            let value = format!("{i:0128}");
+        for (key, value) in keys.iter().zip(&values) {
             #[cfg(not(tagged_baseline))]
             old.put(key.encoded.clone(), value.clone());
             #[cfg(tagged_baseline)]
             old.put(key.tag, key.source.clone(), value.clone());
-            new.put(key.tag, key.source.clone(), value);
+            new.put(key.tag, key.source.clone(), value.clone());
         }
         assert_eq!((old.len(), new.len()), (CAP, CAP));
+        #[cfg(not(tagged_baseline))]
+        let mut get_old = |k: &Key| old.get(&k.encoded);
+        #[cfg(tagged_baseline)]
+        let mut get_old = |k: &Key| old.get(k.tag, &k.source);
+        let mut get_new = |k: &Key| new.get(k.tag, &k.source);
         for sample in 0..WARMUP + SAMPLES {
-            #[cfg(not(tagged_baseline))]
-            let mut a = || batch(keys, &trace, |k| old.get(&k.encoded));
-            #[cfg(tagged_baseline)]
-            let mut a = || batch(keys, &trace, |k| old.get(k.tag, &k.source));
-            let mut b = || batch(keys, &trace, |k| new.get(k.tag, &k.source));
+            let mut a = || batch(keys, &trace, &mut get_old);
+            let mut b = || batch(keys, &trace, &mut get_new);
             let (x, y) = if (round + sample) % 2 == 0 {
                 (a(), b())
             } else {
@@ -67,6 +82,11 @@ fn compare(name: &str, keys: &[Key], index: impl FnMut(usize) -> usize) {
                 before.push(x);
                 after.push(y);
             }
+        }
+        // Replay outside the timer. A hit with another entry's value is a failure.
+        for &i in &trace {
+            assert_eq!(get_old(&keys[i]).as_ref(), values.get(i), "A {name} {i}");
+            assert_eq!(get_new(&keys[i]).as_ref(), values.get(i), "B {name} {i}");
         }
     }
     let (p50, p95) = percentiles(before);
@@ -80,14 +100,16 @@ fn compare(name: &str, keys: &[Key], index: impl FnMut(usize) -> usize) {
 
 fn main() {
     let keys: Vec<_> = (0..2 * CAP)
-        .map(|i| Key {
-            tag: i as u64,
-            source: format!("{i:048}"),
-            #[cfg(not(tagged_baseline))]
-            encoded: format!("{i:016x}{i:048}"),
+        .map(|i| {
+            // Sequential tags would place exactly one entry in every bucket.
+            let source = format!("{i:048}");
+            let mut hasher = DefaultHasher::new();
+            source.hash(&mut hasher);
+            Key::new(hasher.finish(), source)
         })
         .collect();
     println!("{ROUNDS} x {SAMPLES} batches of {OPS} reads | ns/op per batch");
+    println!("# bucket-hit / 同桶命中 / 同桶命中 · bucket-miss / 同桶未命中 / 同桶未命中");
     println!("               old p50  old p95   new p50  new p95      p50     p95");
     compare("repeat", &keys, |_| CAP - 1);
     compare("cycle", &keys, |i| i % CAP);
@@ -105,4 +127,17 @@ fn main() {
         (seed >> 16) as usize % CAP
     });
     compare("miss", &keys, |i| CAP + i % CAP);
+
+    // Each occupied bucket has two tags × two sources. Misses reuse the
+    // sources and low tag bits but change the full tag.
+    let collisions: Vec<_> = (0..2 * CAP)
+        .map(|i| {
+            let source = i % (CAP / 2);
+            let bucket = source % (CAP / 4);
+            let tag = bucket + (i / (CAP / 2)) * CAP;
+            Key::new(tag as u64, format!("{source:048}"))
+        })
+        .collect();
+    compare("bucket-hit", &collisions, |i| i % CAP);
+    compare("bucket-miss", &collisions, |i| CAP + i % CAP);
 }
