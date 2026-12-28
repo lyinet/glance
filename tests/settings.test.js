@@ -20,11 +20,11 @@ const incoming = {
   auto_copy: true, hide_on_blur: false, lens_interval_ms: 1251,
   lens_font_size: 34, lens_show_src: false, lens_opacity: 0.75,
 };
-async function open(current, handlers = {}) {
+async function open(current, handlers = {}, config = {}) {
   const profile = { id: 'default', name: 'Default profile', model: 'local',
     base_url: 'http://localhost:1234', temperature: 0.2 };
   const state = { ...current, ...profile, profiles: [profile], active_profile_id: profile.id,
-    hotkey_capture: 'CommandOrControl+Shift+1', history_limit: 200 };
+    hotkey_capture: 'CommandOrControl+Shift+1', history_limit: 200, ...config };
   const main = await start('index', state, {
     preview_settings: () => ({ current, incoming }), ...handlers,
   });
@@ -197,6 +197,75 @@ test('a language change refreshes both profile labels, including on reset', asyn
   }
 });
 
+test('language imports and reset keep both menus, the active profile and literal names intact', async () => {
+  const profiles = [
+    { id: 'default', name: '默认方案' },
+    { id: 'local', name: '方案 09' },
+    { id: 'other', name: 'Profile 12' },
+    { id: 'custom', name: 'Personal {number} $&' },
+    { id: 'fallback', name: '' },
+  ];
+  let current = prefs(), incoming;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming }),
+    preview_settings_reset: () => ({ current, incoming: prefs() }),
+    import_settings: ({ preview }) => { current = preview.incoming; },
+  }, { ...profiles[1], profiles, active_profile_id: 'local' });
+  const menus = [main.id('profile-select'), main.id('profile-quick')];
+  const options = menus.map(menu => [...menu.children]);
+  let customWrites = 0;
+  for (const list of options) {
+    Object.defineProperty(list[3], 'textContent', {
+      get: () => profiles[3].name, set: () => customWrites++,
+    });
+  }
+  main.form.elements.model.value = 'draft';
+  for (const code of ['zh-CN', 'zh-TW', 'en']) {
+    incoming = prefs(code);
+    const reset = code === 'en';
+    if (reset) await main.id('settings-reset').click();
+    else await main.choose();
+    await main.id('settings-apply').click();
+    const col = locales.indexOf(code);
+    const labels = [messages.defaultProfile[col],
+      ...['09', '12'].map(n => messages.profileNumber[col].replace('{number}', n)),
+      profiles[3].name, 'fallback'];
+    assert.equal(main.locale(), code);
+    assert.equal(main.form.elements.model.value, 'draft');
+    assert.equal(customWrites, 0);
+    assert.ok(main.document.activeElement === main.id(reset ? 'settings-reset' : 'settings-import'));
+    for (const [i, menu] of menus.entries()) {
+      assert.equal(menu.value, 'local');
+      assert.equal(menu.children.length, profiles.length);
+      for (const [j, option] of options[i].entries()) {
+        assert.ok(menu.children[j] === option);
+        assert.equal(option.value, profiles[j].id);
+        assert.equal(option.textContent, labels[j]);
+      }
+    }
+  }
+});
+
+test('a language import repairs incomplete or out-of-sync profile menus', async () => {
+  for (const missing of [true, false]) {
+    const main = await open(prefs());
+    const select = main.id('profile-select'), quick = main.id('profile-quick');
+    await main.choose();
+    if (missing) quick.firstElementChild.remove();
+    else select.firstElementChild.value = 'obsolete';
+    await main.id('settings-apply').click();
+    assert.equal(main.status(), messages.settingsApplied[2]);
+    for (const menu of [select, quick]) {
+      assert.equal(menu.value, 'default');
+      assert.equal(menu.children.length, 1);
+      assert.equal(menu.firstElementChild.value, 'default');
+      assert.equal(menu.firstElementChild.textContent, messages.defaultProfile[2]);
+    }
+    assert.equal(quick.hidden, true);
+    assert.equal(main.id('btn-profile-del').disabled, true);
+  }
+});
+
 test('export uses saved settings only, returns the actual unique path, and hides internal errors', async () => {
   for (const [i, code] of locales.entries()) {
     let count = 0;
@@ -239,6 +308,23 @@ test('file size is checked before reading, repeated selection works, invalid pre
     await main.choose(null);
     assert.equal(main.status(), '');
   }
+});
+
+test('draft checks read the current sample interval string at preview and confirmation', async () => {
+  let applied = 0;
+  const main = await open(prefs(), { import_settings: () => applied++ });
+  const interval = main.form.elements.lens_interval_ms;
+  interval.value = '';
+  await main.choose();
+  assert.equal(main.status(), messages.settingsDraft[0]);
+  interval.value = '800';
+  await main.choose();
+  assert.equal(main.id('settings-preview').hidden, false);
+  interval.value = '0800';
+  await main.id('settings-apply').click();
+  assert.equal(main.status(), messages.settingsDraft[0]);
+  assert.equal(interval.value, '0800');
+  assert.equal(applied, 0);
 });
 
 test('draft edits, duplicate confirmation, stale previews and disk failures cannot silently apply', async () => {

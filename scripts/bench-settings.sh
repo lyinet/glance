@@ -2,8 +2,14 @@
 # Run the actual settings codec, merge and atomic writer on synthetic data only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# == 1 && $1 == --compare ]]; then
-  base=8bdbc1a6e515
+if (( $# )); then
+  if (( $# > 2 )) || [[ $1 != --compare || ( $# == 2 && ! ${2-} =~ ^[0-9a-fA-F]{7,40}$ ) ]]; then
+    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT]]' >&2
+    exit 2
+  fi
+  export GIT_NO_LAZY_FETCH=1
+  base=${2-a520abb4ffed}
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   {
     git show "$base:ui/main.js"
     printf '\0'
@@ -12,10 +18,6 @@ if [[ $# == 1 && $1 == --compare ]]; then
     git show "$base:ui/lib/i18n.js"
   } | node --single-threaded scripts/bench-settings-sync.js "$base"
   exit
-fi
-if [[ $# != 0 ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare]' >&2
-  exit 2
 fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/settings.XXXXXXXX")

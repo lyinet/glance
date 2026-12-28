@@ -2928,6 +2928,25 @@ function rebuildProfileSelect() {
   $('#btn-profile-del').disabled = profiles.length <= 1;
 }
 
+// A settings transfer changes the locale, never the set of profiles. Keep the
+// selected options in place and format each shared label just once.
+function relabelProfileOptions() {
+  const settings = $('#profile-select').children;
+  const quick = el.profileQuick.children;
+  if (settings.length !== profiles.length || quick.length !== profiles.length ||
+      profiles.some(({ id }, i) => settings[i].value !== id || quick[i].value !== id)) {
+    // A concurrent profile edit may still be updating the menus.
+    rebuildProfileSelect();
+    renderProfileQuick();
+    return;
+  }
+  for (let i = 0; i < profiles.length; i++) {
+    const label = profileLabel(profiles[i]);
+    if (settings[i].textContent !== label) settings[i].textContent = label;
+    if (quick[i].textContent !== label) quick[i].textContent = label;
+  }
+}
+
 // 后端返回的 profiles 里没有 api_key：保留本地已知的 Key，
 // 激活方案的 Key 由顶层 api_key 字段带回来。
 // keepLocalEdits：切换/删除时保留其它方案里还没保存的编辑
@@ -3203,6 +3222,10 @@ const transferLabels = {
   lens_font_size: 'settingsFontSize', lens_show_src: 'settingsSource', lens_opacity: 'opacity',
 };
 const transferFields = Object.keys(transferLabels);
+// Only preferences with a control in this form can have a local draft.
+// Keep the static controls, never their values, across preview and confirmation.
+const transferControls = transferFields.map(key => ({ key, field: el.form.elements[key] }))
+  .filter(({ field }) => field);
 const transferUI = {
   status: $('#settings-transfer-msg'), preview: $('#settings-preview'), changes: $('#settings-changes'),
   review: $('#settings-review'), apply: $('#settings-apply'), reset: $('#settings-reset'),
@@ -3241,12 +3264,11 @@ function preferenceText(key, value) {
 
 // Preserve unrelated edits (including service settings) without reading them.
 function hasPreferenceDraft(current) {
-  return transferFields.some(key => {
-    const field = el.form.elements[key];
-    if (!field) return false;
+  return transferControls.some(({ key, field }) => {
     if (field.type === 'checkbox') return field.checked !== current[key];
     const saved = key === 'ocr_languages' ? current[key][0] : current[key];
-    return String(field.value) !== String(saved);
+    const value = field.value;
+    return value !== saved && String(value) !== String(saved);
   });
 }
 
@@ -3339,8 +3361,7 @@ transferUI.apply.onclick = async () => {
     const { incoming } = preview;
     if (changes.includes('ui_lang') || incoming.ui_lang !== i18n.locale) {
       applyLanguage(incoming.ui_lang);
-      rebuildProfileSelect();
-      renderProfileQuick();
+      relabelProfileOptions();
     }
     for (const key of changes) {
       if (key === 'ocr_languages') savedOcrLanguages = normalizeOcrLanguages(incoming[key]);

@@ -1,17 +1,18 @@
 // Synthetic settings transfers using the production handlers and a simulated DOM.
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const { start } = require('../tests/ui-harness.js');
+const { start, flush } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
-if (process.argv.length !== 3 || !/^[0-9a-f]{12}$/.test(process.argv[2])) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh --compare');
+if (process.argv.length !== 3 || !/^[0-9a-f]{7,40}$/i.test(process.argv[2])) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh --compare [COMMIT]');
   process.exit(2);
 }
 const sources = readFileSync(0, 'utf8').split('\0');
 assert.ok(sources.length === 3 && sources.every(s => s.trim().length));
 const before = { 'main.js': sources[0], 'lens.js': sources[1], 'lib/i18n.js': sources[2] };
 const warmup = 10, samples = 51, batch = 16;
+const locales = ['en', 'zh-CN', 'zh-TW'];
 const clock = process.hrtime.bigint;
 
 // Both versions use static HTML IDs. Keep the harness's linear node search
@@ -38,7 +39,8 @@ async function mainWindow(scripts, count, operation) {
     id: i ? String(i) : 'default', name: i ? 'Profile ' + i : 'Default profile',
     base_url: 'http://localhost:1234', model: 'local', temperature: 0.2,
   }));
-  const state = { ...defaults, ...profiles[0], profiles, active_profile_id: 'default' };
+  const active = profiles.at(-1);
+  const state = { ...defaults, ...active, profiles, active_profile_id: active.id };
   let current = defaults, preview, applied;
   const { id, form, locale, document } = await start('index', state, {
     preview_settings: () => preview,
@@ -47,16 +49,23 @@ async function mainWindow(scripts, count, operation) {
   indexIds(document);
   await id('btn-settings').click();
   const file = id('settings-file'), apply = id('settings-apply');
-  const select = id('profile-select'), quick = id('profile-quick');
+  const menus = [id('profile-select'), id('profile-quick')];
+  const options = menus.map(menu => [...menu.children]);
+  const labels = locales.map((_, lang) => profiles.map((_, j) =>
+    j ? messages.profileNumber[lang].replace('{number}', j) : messages.defaultProfile[lang]));
   file.files = [{ size: 2, text: async () => '{}' }];
   form.elements.model.value = 'draft';
+  // Number inputs also expose a string through HTMLInputElement.value.
+  form.elements.lens_interval_ms.value = String(defaults.lens_interval_ms);
   return async () => {
     const next = { ...current, ocr_languages: current.ocr_languages.slice() };
-    if (operation === 'language') next.ui_lang = current.ui_lang === 'en' ? 'zh-TW' : 'en';
+    if (operation === 'language') next.ui_lang = locales[(locales.indexOf(current.ui_lang) + 1) % locales.length];
     if (operation === 'one') next.auto_copy = !current.auto_copy;
     preview = { current, incoming: next };
     applied = null;
-    const options = [select.firstElementChild, quick.firstElementChild];
+    // File selection and confirmation are separate UI events. Leave both
+    // event-loop turns and all verification outside the handler timings.
+    await flush();
     const startPreview = clock();
     await file.onchange({ target: file });
     const elapsed = clock() - startPreview;
@@ -67,6 +76,7 @@ async function mainWindow(scripts, count, operation) {
       return Number(elapsed) / 1000;
     }
     assert.equal(id('settings-changes').children.length, 1);
+    await flush();
     const startApply = clock();
     await apply.click();
     const time = clock() - startApply;
@@ -74,12 +84,18 @@ async function mainWindow(scripts, count, operation) {
     assert.equal(form.elements.auto_copy.checked, next.auto_copy);
     assert.equal(form.elements.model.value, 'draft');
     assert.equal(locale(), next.ui_lang);
-    const lang = next.ui_lang === 'en' ? 0 : 2;
+    const lang = locales.indexOf(next.ui_lang);
     assert.equal(id('settings-transfer-msg').textContent, messages.settingsApplied[lang]);
-    for (const [i, menu] of [select, quick].entries()) {
+    assert.ok(document.activeElement === id('settings-import'));
+    for (const [i, menu] of menus.entries()) {
+      assert.equal(menu.value, active.id);
       assert.equal(menu.children.length, count);
-      assert.equal(menu.firstElementChild.textContent, messages.defaultProfile[lang]);
-      assert.equal(menu.firstElementChild === options[i], !scripts && operation === 'one');
+      for (let j = 0; j < count; j++) {
+        const option = menu.children[j];
+        assert.equal(option.value, profiles[j].id);
+        assert.equal(option.textContent, labels[lang][j]);
+        assert.ok(option === options[i][j] || scripts === before);
+      }
     }
     current = next;
     return Number(time) / 1000;
@@ -115,8 +131,13 @@ async function lensWindow(scripts, revert) {
       await tick?.(); // Flush the timer without including the 350 ms wait.
     }
     const time = clock() - t;
-    assert.equal(saves, !scripts && revert ? 0 : batch);
-    assert.equal(writes, scripts ? batch * 3 : saves);
+    // Older baselines saved reversals and wrote all three appearance fields.
+    if (scripts && writes === batch * 3) {
+      assert.equal(saves, batch);
+    } else {
+      assert.equal(saves, revert ? 0 : batch);
+      assert.equal(writes, saves);
+    }
     assert.equal(saved.font_size, 22);
     assert.equal(saved.interval_ms, 800);
     assert.equal(style['--size'], '22px');
@@ -146,6 +167,7 @@ async function compare(label, fixture, ...args) {
   await compare('Apply / 确认 / 確認 ×1', mainWindow, 1, 'one');
   await compare('Apply / 确认 / 確認 ×12', mainWindow, 12, 'one');
   await compare('Language / 语言 / 語言 ×1', mainWindow, 1, 'language');
+  await compare('Language / 语言 / 語言 ×12', mainWindow, 12, 'language');
   await compare('Lens size / 字幕字号 / 字幕字級', lensWindow, false);
   await compare('Lens revert / 改回原值 / 改回原值', lensWindow, true);
 })();
