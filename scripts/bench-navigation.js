@@ -174,14 +174,7 @@ async function selectAllFixture(count, baseline) {
 
 // Compare complete keyboard tasks with the same initial and final state.
 // The old handler can use Select all before removing the unwanted prefix.
-async function rangeFixture(count, baseline) {
-  const { page, entries } = await historyPage(count, baseline);
-  const { id, document, keydown } = page;
-  const selection = { isCollapsed: true };
-  page.window.getSelection = () => selection;
-  id('hist-select').click();
-  const list = id('lex-list'), stats = id('lex-stats'), all = id('hist-all');
-  const rows = list.children.map(item => item.firstElementChild);
+function rangeSteps(count, baseline) {
   const middle = count / 2;
   const shift = { shiftKey: true };
   const keys = baseline ? {
@@ -196,41 +189,80 @@ async function rangeFixture(count, baseline) {
     keys.suffix.push(['End']);
   }
 
-  const times = { prefix: [], shrink: [], suffix: [] }, operations = {};
+  return { start: middle, steps: [
+    { name: 'prefix', presses: keys.prefix, first: 0, last: middle, focus: 0, writes: baseline ? middle + 1 : 1 },
+    { name: 'shrink', presses: keys.shrink, first: 1, last: middle, focus: 1, writes: 1 },
+    { name: 'suffix', presses: keys.suffix, first: middle, last: count - 1, focus: count - 1, writes: baseline ? middle + 1 : 0 },
+  ] };
+}
+
+// One simulated screen spans five rows. Cross the pinned/unpinned boundary
+// so a retraction must update both the count and the available actions.
+function pageSteps(count, baseline, list) {
+  const heights = [76, 88, 76, 84, 76];
+  list.clientHeight = 400;
+  let top = 0;
+  list.children.forEach((item, i) => {
+    item.offsetTop = top;
+    top += heights[i % heights.length];
+  });
+  const start = count / 5 - 2, end = start + heights.length;
+  const shift = { shiftKey: true };
+  const presses = (direction, flags) => baseline
+    ? Array(heights.length).fill(['Arrow' + direction, flags]) : [['Page' + direction, flags]];
+  const writes = baseline ? heights.length : 1;
+  return { start, steps: [
+    { name: 'move', presses: presses('Down'), focus: end, writes: 0 },
+    { name: 'extend', presses: presses('Up', shift), first: start, last: end, focus: start, writes },
+    { name: 'shrink', presses: presses('Down', shift), first: end, last: end, focus: end, writes },
+  ] };
+}
+
+async function rangeFixture(count, baseline) {
+  const { page, entries } = await historyPage(count, baseline);
+  const { id, document, keydown } = page;
+  const selection = { isCollapsed: true };
+  page.window.getSelection = () => selection;
+  id('hist-select').click();
+  const list = id('lex-list'), stats = id('lex-stats'), all = id('hist-all');
+  const rows = list.children.map(item => item.firstElementChild);
+  const paging = process.argv[2] === '--page';
+  const { start, steps } = paging ? pageSteps(count, baseline, list) : rangeSteps(count, baseline);
+  const times = Object.fromEntries(steps.map(step => [step.name, []])), operations = {};
   let announcements = 0;
-  function measure(name, first, last, focus, record) {
-    const presses = keys[name];
+  function measure({ name, presses, first, last, focus, writes }, record) {
     announcements = 0;
     const t = process.hrtime.bigint();
     for (const press of presses) keydown(press[0], press[1]);
     const elapsed = Number(process.hrtime.bigint() - t);
     if (record) times[name].push(elapsed / 1000);
     if (operations[name] === undefined) {
-      const expected = baseline ? { prefix: middle + 1, shrink: 1, suffix: middle + 1 }
-        : { prefix: 1, shrink: 1, suffix: 0 };
-      assert.equal(announcements, expected[name]);
+      assert.equal(announcements, writes);
       operations[name] = [presses.length, announcements].join('\t');
     }
     assert.ok(document.activeElement === rows[focus]);
-    assert.equal(stats.textContent, (last - first + 1) + ' of ' + count + ' selected');
-    assert.equal(id('hist-pin').disabled, false);
-    assert.equal(id('hist-unpin').disabled, first >= count / 5);
+    if (paging && !baseline) assert.equal(list.scrollTop, list.children[focus].offsetTop);
+    const selected = first === undefined ? 0 : last - first + 1;
+    assert.equal(stats.textContent, selected + ' of ' + count + ' selected');
+    assert.equal(id('hist-pin').disabled, !selected || last < count / 5);
+    assert.equal(id('hist-unpin').disabled, !selected || first >= count / 5);
+    assert.equal(id('hist-delete').disabled, !selected);
+    assert.equal(id('hist-csv').disabled, !selected);
     assert.equal(all.textContent, 'Select all matches');
     assert.equal(list.children.length, count);
     for (let i = 0; i < count; i++) {
       assert.equal(list.children[i].entryKey, entries[i].id);
       assert.ok(list.children[i].firstElementChild === rows[i]);
       assert.equal(rows[i].tabIndex, i === focus ? 0 : -1);
-      assert.equal(rows[i]['aria-pressed'], String(first <= i && i <= last));
+      assert.equal(rows[i]['aria-pressed'], String(!!selected && first <= i && i <= last));
     }
   }
   function run(record) {
-    rows[middle].focus();
-    measure('prefix', 0, middle, 0, record);
-    measure('shrink', 1, middle, 1, record);
-    measure('suffix', middle, count - 1, count - 1, record);
-    all.click();
-    all.click();
+    rows[start].focus();
+    if (paging) list.scrollTop = list.children[start].offsetTop;
+    for (const step of steps) measure(step, record);
+    if (paging) keydown(' ');
+    else { all.click(); all.click(); }
     assert.equal(stats.textContent, '0 of ' + count + ' selected');
   }
   // Count live region writes once, outside the warmup and timing samples.
@@ -263,6 +295,7 @@ async function run() {
   if (process.argv[2] === '--compare') return compareSelection(selectionFixture, 8, 41, 'buttons_replaced');
   if (process.argv[2] === '--select-all') return compareSelection(selectAllFixture, 80, 201, 'pressed_writes');
   if (process.argv[2] === '--range') return compareSelection(rangeFixture, 32, 81, 'keys\tstatus_writes');
+  if (process.argv[2] === '--page') return compareSelection(rangeFixture, 48, 101, 'keys\tstatus_writes');
   console.log({ warmup, samples, batch });
   console.log('rows\tvariant\tp50_ns\tp95_ns\tlist_queries/key');
   for (const count of [40, 400]) {

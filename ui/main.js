@@ -993,7 +993,7 @@ document.addEventListener('keydown', (e) => {
   }
   if (e.shiftKey) {
     if (!meta && curView === 'lexicon' && lexTab === 'history' && histPicking) {
-      extendHistSelection(e, active);
+      moveHistory(e, active);
       return;
     }
     // An existing user-defined global binding takes precedence over this local one.
@@ -1356,7 +1356,8 @@ let histDefaultSelected = false;
 const histToggled = new Set();
 let histSelectedPins = 0;
 let histRange = null;
-const histRangeKeys = 'Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End';
+const histPageKeys = 'PageUp PageDown';
+const histRangeKeys = histPageKeys + ' Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End Shift+PageUp Shift+PageDown';
 const histKeys = $('#hist-keys'), listKeys = $('#list-keys');
 let histAllKeys = [], histAllShortcuts = '';
 const histSelect = $('#hist-select'), histDone = $('#hist-done'), histAll = $('#hist-all');
@@ -1418,6 +1419,10 @@ function resetEntries(list, keyOf, move = null) {
 
 function navigateLibrary(e, active) {
   const key = e.key;
+  if (lexTab === 'history' && (key === 'PageUp' || key === 'PageDown')) {
+    moveHistory(e, active);
+    return;
+  }
   if (active?.dataset?.tab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) {
     e.preventDefault();
     const tab = key === 'Home' ? lexTabs[0] : key === 'End' ? lexTabs[1]
@@ -1586,17 +1591,18 @@ function isHistSelected(h) {
 function updateHistTools() {
   const total = histRows.length;
   const locked = histBusy || !!histPending;
+  const available = !locked && total > 0;
   histSelect.hidden = el.histClear.hidden = el.histExport.hidden = histPicking;
   histDone.hidden = !histPicking || !!histPending;
   $('#hist-batch').hidden = !histPicking || !!histPending;
-  const hint = histPicking ? histKeys.textContent : msg('listKeys');
+  const hint = !available ? '' : histPicking ? histKeys.textContent : msg('listKeys') + ' ' + msg('histPageKeys');
   if (listKeys.textContent !== hint) listKeys.textContent = hint;
   histDone.disabled = histBusy;
-  histSelect.disabled = histAll.disabled = locked || !total;
+  histSelect.disabled = histAll.disabled = !available;
   el.histClear.disabled = histPicking || locked || !histSnapshot || histSnapshot.pinnedCount === histSnapshot.entries.length;
   el.histExport.disabled = locked || !histSnapshot;
   el.lexList.setAttribute('aria-busy', String(histBusy));
-  if (histPicking && !locked && total) el.lexList.setAttribute('aria-keyshortcuts', histRangeKeys);
+  if (available) el.lexList.setAttribute('aria-keyshortcuts', histPicking ? histRangeKeys : histPageKeys);
   else el.lexList.removeAttribute('aria-keyshortcuts');
   updateHistSelection();
 }
@@ -1641,8 +1647,35 @@ function clearHistRange() {
   histRange = null;
 }
 
-function extendHistSelection(e, active) {
-  if (histBusy || histPending || !currentEntry || active !== currentEntry.firstElementChild) return;
+// Row heights vary with wrapping and zoom. Read only the siblings within one
+// viewport plus the first one beyond it, before scrolling or changing focus.
+function pageHistory(e) {
+  const list = el.lexList, height = list.clientHeight;
+  // Leave native paging available to read a long expanded translation.
+  if (!height || (!histPicking && currentEntry.classList.contains('open') && currentEntry.offsetHeight > height)) return;
+  e.preventDefault();
+  const down = e.key === 'PageDown';
+  let target = currentEntry, distance = 0;
+  const top = currentEntry.offsetTop, direction = down ? 1 : -1;
+  while (distance < height) {
+    const next = down ? target.nextElementSibling : target.previousElementSibling;
+    if (!next) break;
+    const delta = (next.offsetTop - top) * direction;
+    if (target !== currentEntry && delta > height) break;
+    // Even a viewport shorter than one row should advance by one entry.
+    target = next;
+    distance = delta;
+  }
+  if (distance) list.scrollTop += direction * distance;
+  if (e.shiftKey) extendHistSelection(currentEntry.entryIndex, target.entryIndex);
+  else {
+    clearHistRange();
+    target.firstElementChild.focus();
+  }
+}
+
+function moveHistory(e, active) {
+  if (histBusy || histPending || !histRows.length || !currentEntry || active !== currentEntry.firstElementChild) return;
   const from = currentEntry.entryIndex, last = histRows.length - 1;
   let to;
   switch (e.key) {
@@ -1650,10 +1683,18 @@ function extendHistSelection(e, active) {
     case 'ArrowDown': to = from < last ? from + 1 : last; break;
     case 'Home': to = 0; break;
     case 'End': to = last; break;
+    case 'PageUp':
+    case 'PageDown': break;
     default: return;
   }
   if (window.getSelection?.()?.isCollapsed === false) return;
+  // Page keys need layout information only after native text selection yields.
+  if (to === undefined) return pageHistory(e);
   e.preventDefault();
+  extendHistSelection(from, to);
+}
+
+function extendHistSelection(from, to) {
   if (histRange && from === to) return;
   const target = histSnapshot.items.get(histRows[to]).firstElementChild;
   if (!histRange && histSelectedCount() === histRows.length) {

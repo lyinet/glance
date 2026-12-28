@@ -112,7 +112,7 @@ test('history selection keeps the current button, one Tab stop and localized pin
       assert.equal(row(3)['aria-pressed'], 'true');
       keydown('Escape');
       assert.ok(document.activeElement === id('hist-select'));
-      assert.equal(id('list-keys').textContent, messages.listKeys[i]);
+      assert.equal(id('list-keys').textContent, messages.listKeys[i] + ' ' + messages.histPageKeys[i]);
       assert.equal(id('lex-stats').textContent, stats);
       assert.equal(row(0)['aria-label'], pinned);
       const restored = list.querySelectorAll('.h-act');
@@ -170,7 +170,143 @@ test('select all from a history row keeps focus and respects filters, display or
   }
 });
 
-const rangeKeys = 'Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End';
+const pageKeys = 'PageUp PageDown';
+const rangeKeys = pageKeys + ' Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End Shift+PageUp Shift+PageDown';
+
+test('history pages follow the current viewport and variable row heights without rebuilding or wrapping', async () => {
+  const data = Array.from({ length: 8 }, (_, i) => ({ ...entries[1], id: String(10 - i), ts: 10 - i }));
+  for (const [i, lang] of locales.entries()) {
+    const { id, row, document, keydown, calls } = await history({
+      history_list: () => ({ entries: data, revision: 1, limit: 20 }),
+    }, lang);
+    const list = id('lex-list'), buttons = list.children.map(item => item.firstElementChild);
+    assert.equal(list['aria-keyshortcuts'], pageKeys);
+    assert.equal(id('list-keys').textContent, messages.listKeys[i] + ' ' + messages.histPageKeys[i]);
+    assert.match(messages.histPageKeys[i], /Page Up.*Page Down/);
+    assert.match(messages.histKeys[i], /Page Up.*Page Down/);
+    const tops = [30, 80, 150, 200, 270, 330, 390, 460];
+    list.clientHeight = 120;
+    let reads = 0;
+    list.children.forEach((item, j) => {
+      Object.defineProperty(item, 'offsetTop', { get() { reads++; return tops[j]; } });
+    });
+    function page(key, index, repeat = false) {
+      reads = 0;
+      assert.equal(keydown(key, { repeat }), true);
+      assert.ok(document.activeElement === buttons[index]);
+      assert.ok(reads <= 4);
+      buttons.forEach((button, j) => {
+        assert.ok(button === row(j));
+        assert.equal(button.tabIndex, index === j ? 0 : -1);
+        assert.equal(button['aria-expanded'], 'false');
+        for (const action of list.children[j].querySelectorAll('.h-act')) {
+          assert.equal(action.tabIndex, button.tabIndex);
+        }
+      });
+    }
+    row(0).focus();
+    page('PageUp', 0);
+    page('PageDown', 2);
+    assert.equal(list.scrollTop, 120);
+    page('PageDown', 4, true);
+    list.clientHeight = 105;
+    page('PageUp', 3);
+    assert.equal(list.scrollTop, 170);
+    list.clientHeight = 25;
+    page('PageDown', 4);
+    list.clientHeight = 120;
+    page('PageDown', 6);
+    page('PageDown', 7);
+    page('PageDown', 7, true);
+    page('PageUp', 6);
+    assert.deepEqual(calls, []);
+    await id('tab-words').click();
+    assert.equal(list['aria-keyshortcuts'], undefined);
+    assert.equal(id('list-keys').textContent, messages.listKeys[i]);
+  }
+});
+
+test('Shift paging crosses the anchor, keeps earlier choices and publishes only changed totals', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const { id, row, click, keydown, document, calls } = await history({}, lang);
+    const list = id('lex-list'), stats = id('lex-stats');
+    list.clientHeight = 100;
+    list.children.forEach((item, j) => { item.offsetTop = j * 50; });
+    click('select');
+    row(3).click();
+    row(1).focus();
+    let writes = 0, text = stats.textContent;
+    Object.defineProperty(stats, 'textContent', {
+      get: () => text, set(value) { writes++; text = value; },
+    });
+    function move(key, focus, selected, shiftKey = true, repeat = false) {
+      const expected = messages.histCount[i].replace('{count}', selected.length).replace('{total}', 4);
+      const updates = Number(text !== expected);
+      writes = 0;
+      assert.equal(keydown(key, { shiftKey, repeat }), true);
+      assert.ok(document.activeElement === row(focus));
+      assert.equal(writes, updates);
+      assert.equal(text, expected);
+      assert.equal(id('hist-unpin').disabled, !selected.includes(0));
+      for (let j = 0; j < entries.length; j++) {
+        assert.equal(row(j).tabIndex, j === focus ? 0 : -1);
+        assert.equal(row(j)['aria-pressed'], String(selected.includes(j)));
+      }
+    }
+    move('PageDown', 3, [1, 2, 3]);
+    move('PageDown', 3, [1, 2, 3], true, true);
+    move('PageUp', 1, [1, 3]);
+    move('ArrowUp', 0, [0, 1, 3]);
+    move('PageDown', 2, [1, 2, 3]);
+    move('PageUp', 0, [0, 1, 3]);
+    move('PageDown', 2, [0, 1, 3], false);
+    move('PageDown', 3, [0, 1, 2, 3]);
+    move('PageUp', 1, [0, 1, 2, 3]);
+    await click('csv');
+    assert.deepEqual(calls[0].selection.ids, entries.map(h => h.id));
+  }
+});
+
+test('history paging leaves native scrolling, editing and modified keys alone', async () => {
+  const { id, row, click, keydown, document, window, search } = await history();
+  const list = id('lex-list');
+  row(0).focus();
+  list.clientHeight = 0;
+  assert.equal(keydown('PageDown'), false);
+  list.clientHeight = 120;
+  list.children.forEach((item, j) => { item.offsetTop = j * 60; });
+  assert.equal(keydown('PageDown', { shiftKey: true }), false);
+  keydown('Enter');
+  list.firstElementChild.offsetHeight = 200;
+  assert.equal(keydown('PageDown'), false);
+  keydown('Enter');
+  list.firstElementChild.querySelector('.h-act').focus();
+  assert.equal(keydown('PageDown'), false);
+  click('select');
+  window.getSelection = () => assert.fail('unrelated keys must leave the selection alone');
+  assert.equal(keydown('Tab', { shiftKey: true }), false);
+  assert.equal(keydown('Shift', { shiftKey: true }), false);
+  for (const shiftKey of [false, true]) {
+    for (const flags of [{ isComposing: true }, { keyCode: 229 }, { altKey: true }, { ctrlKey: true }, { metaKey: true }]) {
+      assert.equal(keydown('PageDown', { shiftKey, ...flags }), false);
+    }
+    keydown('PageDown', { shiftKey, defaultPrevented: true });
+    window.getSelection = () => ({ isCollapsed: false });
+    assert.equal(keydown('PageDown', { shiftKey }), false);
+    window.getSelection = () => ({ isCollapsed: true });
+    assert.ok(document.activeElement === row(0));
+    for (const name of ['lex-search', 'hist-all', 'tab-history']) {
+      id(name).focus();
+      assert.equal(keydown('PageDown', { shiftKey }), false);
+    }
+    row(0).focus();
+  }
+  assert.equal(list.scrollTop, 0);
+  assert.equal(id('hist-delete').disabled, true);
+  search('nothing matches');
+  assert.equal(keydown('PageDown'), false);
+  assert.equal(keydown('PageUp', { shiftKey: true }), false);
+});
 
 test('Shift selects only visible history, keeps one Tab stop and reports pinned counts in all locales', async () => {
   for (const [i, lang] of locales.entries()) {
@@ -180,12 +316,20 @@ test('Shift selects only visible history, keeps one Tab stop and reports pinned 
     const first = row(0), last = row(1);
     last.focus();
     assert.equal(keydown('Home', { shiftKey: true }), false);
-    assert.equal(list['aria-keyshortcuts'], undefined);
+    assert.equal(list['aria-keyshortcuts'], pageKeys);
     click('select');
     assert.match(id('hist-keys').textContent, /Shift/);
     assert.equal(id('list-keys').textContent, id('hist-keys').textContent);
     assert.equal(list['aria-keyshortcuts'], rangeKeys);
     assert.equal(keydown('Home', { shiftKey: true }), true);
+    assert.ok(document.activeElement === first);
+    assert.equal(keydown('End', { shiftKey: true }), true);
+    assert.ok(document.activeElement === last);
+    assert.equal(first['aria-pressed'], 'false');
+    list.clientHeight = 200;
+    list.children[0].offsetTop = 0;
+    list.children[1].offsetTop = 60;
+    assert.equal(keydown('PageUp', { shiftKey: true }), true);
     assert.ok(document.activeElement === first && first === row(0) && last === row(1));
     assert.deepEqual([first.tabIndex, last.tabIndex], [0, -1]);
     assert.equal(id('hist-all').textContent, messages.histNone[i]);
@@ -194,16 +338,20 @@ test('Shift selects only visible history, keeps one Tab stop and reports pinned 
     assert.equal(id('hist-unpin').disabled, false);
     click('delete');
     assert.equal(list['aria-keyshortcuts'], undefined);
+    assert.equal(id('list-keys').textContent, '');
     assert.equal(id('hist-warning').textContent, messages.histDeletePrompt[i].replace('{count}', 2).replace('{pinned}', 1));
     last.focus();
     assert.equal(keydown('Home', { shiftKey: true }), false);
+    assert.equal(keydown('PageUp', { shiftKey: true }), false);
+    assert.equal(keydown('PageUp'), false);
     assert.equal(id('hist-confirm').hidden, false);
     keydown('Escape');
     assert.equal(list['aria-keyshortcuts'], rangeKeys);
+    assert.equal(id('list-keys').textContent, id('hist-keys').textContent);
     await click('csv');
     assert.deepEqual(calls[0].selection.ids, [entries[0].id, '2']);
     keydown('Escape');
-    assert.equal(list['aria-keyshortcuts'], undefined);
+    assert.equal(list['aria-keyshortcuts'], pageKeys);
   }
 });
 
@@ -261,7 +409,8 @@ test('a range stops at the only match and empty results remove the shortcut hint
   const { id, row, click, search, keydown, document } = await history();
   search('sample-1');
   click('select');
-  for (const key of ['ArrowUp', 'ArrowDown', 'Home', 'End']) {
+  id('lex-list').clientHeight = 100;
+  for (const key of ['PageDown', 'PageUp', 'ArrowUp', 'ArrowDown', 'Home', 'End']) {
     assert.equal(keydown(key, { shiftKey: true }), true);
     assert.ok(document.activeElement === row(0));
     assert.equal(row(0)['aria-pressed'], 'true');
@@ -270,6 +419,7 @@ test('a range stops at the only match and empty results remove the shortcut hint
   assert.equal(id('hist-unpin').disabled, false);
   search('nothing matches');
   assert.equal(id('lex-list')['aria-keyshortcuts'], undefined);
+  assert.equal(id('list-keys').textContent, '');
   assert.equal(keydown('End', { shiftKey: true }), false);
   search('');
   assert.equal(id('lex-list')['aria-keyshortcuts'], rangeKeys);
@@ -743,8 +893,12 @@ test('in-flight operations reject repeated actions and late replies cannot repla
   const pending = click('pin');
   assert.equal(id('hist-all')['aria-keyshortcuts'], undefined);
   assert.equal(id('lex-list')['aria-keyshortcuts'], undefined);
+  assert.equal(id('list-keys').textContent, '');
   row(1).focus();
   assert.equal(keydown('Home', { shiftKey: true }), false);
+  id('lex-list').clientHeight = 120;
+  assert.equal(keydown('PageUp'), false);
+  assert.equal(keydown('PageUp', { shiftKey: true }), false);
   assert.equal(keydown('a', { metaKey: true }), false);
   click('all');
   assert.equal(row(0)['aria-pressed'], 'false');

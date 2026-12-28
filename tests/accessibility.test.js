@@ -151,6 +151,10 @@ test('Home/End stay within a page, Tab reaches tags and delete, text inputs keep
   keydown('Home');
   const first = list.firstElementChild;
   assert.equal(document.activeElement, first.firstElementChild);
+  list.clientHeight = 160;
+  assert.equal(keydown('PageDown'), false);
+  assert.equal(keydown('PageDown', { shiftKey: true }), false);
+  assert.equal(document.activeElement, first.firstElementChild);
   assert.equal(first.firstElementChild.tagName, 'BUTTON');
   assert.equal(first.querySelector('.del').tabIndex, 0);
   assert.equal(list.lastElementChild.querySelector('.del').tabIndex, -1);
@@ -280,6 +284,8 @@ test('a late history reply cannot replace the wordbook after using Home on the t
   assert.equal(document.activeElement, id('tab-words'));
   assert.equal(id('lex-list').firstElementChild.dataset.word, 'alpha');
   assert.equal(id('lex-panel')['aria-labelledby'], 'tab-words');
+  assert.equal(id('lex-list')['aria-keyshortcuts'], undefined);
+  assert.equal(id('list-keys').textContent, messages.listKeys[0]);
   const filter = document.querySelectorAll('#lex-filters .fpill');
   filter[1].click();
   assert.equal(filter[0]['aria-pressed'], 'false');
