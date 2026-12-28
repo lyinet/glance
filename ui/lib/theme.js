@@ -4,7 +4,7 @@
   'use strict';
   const storageKey = 'glance-theme';
   const normalize = value => value === 'light' || value === 'dark' ? value : 'system';
-  let storage, system, root;
+  let storage, system, usesEventTarget, root;
   let applied = 'light'; // Initial data-theme in index.html, also the default CSS palette.
   let mode = 'system';
   try {
@@ -24,22 +24,16 @@
   function systemChanged(event) {
     if (mode === 'system') apply(event.matches ? 'dark' : 'light');
   }
-  function sync(previous) {
-    if (mode === 'system') {
-      system ??= window.matchMedia?.('(prefers-color-scheme: dark)');
-      if (system?.addEventListener) system.addEventListener('change', systemChanged);
-      else system?.addListener?.(systemChanged);
-      // The system may have changed while we were unsubscribed.
-      apply(system?.matches ? 'dark' : 'light');
-    } else {
-      if (previous === 'system') {
-        if (system?.removeEventListener) system.removeEventListener('change', systemChanged);
-        else system?.removeListener?.(systemChanged);
-      }
-      apply(mode);
-    }
+  function followSystem() {
+    system ??= window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (!system) return 'light';
+    // Cache the query's listener API, but always sample its current color on rejoin.
+    usesEventTarget ??= typeof system.addEventListener === 'function';
+    if (usesEventTarget) system.addEventListener('change', systemChanged);
+    else system.addListener?.(systemChanged);
+    return system.matches ? 'dark' : 'light';
   }
-  sync();
+  apply(mode === 'system' ? followSystem() : mode);
 
   document.addEventListener('DOMContentLoaded', () => {
     // Native radios clear their peers. Also correct a selection restored by the WebView.
@@ -52,7 +46,11 @@
       if (mode === next) return;
       const previous = mode;
       mode = next;
-      sync(previous);
+      if (previous === 'system') {
+        if (usesEventTarget) system.removeEventListener?.('change', systemChanged);
+        else system?.removeListener?.(systemChanged);
+      }
+      apply(next === 'system' ? followSystem() : next);
       let failed = false;
       try {
         storage ??= window.localStorage;

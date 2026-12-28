@@ -137,6 +137,57 @@ test('fixed startup defers media queries and every rejoin takes exactly one fres
   }
 });
 
+test('rejoining probes the listener API only once, after a media query is available', () => {
+  const script = new vm.Script(read('lib/theme.js'));
+  for (const legacy of [false, true]) {
+    const page = themeStartup({ stored: 'dark', dark: false });
+    const group = {};
+    page.document.getElementById = id => ({ 'ui-theme': group, 'theme-dark': {} })[id];
+    let queries = 0, addReads = 0, removeReads = 0, listener;
+    const display = {
+      matches: false,
+      get addEventListener() {
+        addReads++;
+        return legacy ? undefined : (type, fn) => {
+          assert.equal(type, 'change');
+          listener = fn;
+        };
+      },
+      get removeEventListener() {
+        removeReads++;
+        return legacy ? undefined : (type, fn) => {
+          assert.equal(type, 'change');
+          assert.equal(fn, listener);
+          listener = undefined;
+        };
+      },
+      addListener(fn) { assert.ok(legacy); listener = fn; },
+      removeListener(fn) { assert.ok(legacy); assert.equal(fn, listener); listener = undefined; },
+    };
+    page.window.matchMedia = () => ++queries === 1 ? null : display;
+    script.runInNewContext({ document: page.document, window: page.window });
+    page.ready();
+    const choose = value => group.onchange({ target: { value } });
+    choose('system');
+    assert.equal(page.theme(), 'light');
+    choose('dark');
+    for (const matches of [true, false, true, false]) {
+      display.matches = matches;
+      choose('system');
+      assert.equal(typeof listener, 'function');
+      assert.equal(page.theme(), matches ? 'dark' : 'light');
+      const late = listener;
+      choose('dark');
+      assert.equal(listener, undefined);
+      late({ matches: false });
+      assert.equal(page.theme(), 'dark');
+    }
+    assert.equal(queries, 2);
+    // One capability check, plus one method read per modern subscription.
+    assert.deepEqual([addReads, removeReads], legacy ? [1, 0] : [5, 4]);
+  }
+});
+
 test('theme binding corrects restored radios with at most one write and leaves storage alone', () => {
   for (const stored of [null, 'invalid', 'system', 'dark', 'light']) {
     const mode = stored === 'dark' || stored === 'light' ? stored : 'system';

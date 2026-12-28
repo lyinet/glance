@@ -48,7 +48,14 @@ function themeStartup({ stored, dark, html }) {
   const root = new ThemeRoot(html, stats);
   const display = {
     get matches() { stats.snapshots++; return dark; },
-    addEventListener(type, handler) { if (type === 'change') listener = handler; },
+    addEventListener(type, handler) {
+      if (type !== 'change' || listener) throw Error('unexpected theme listener');
+      listener = handler;
+    },
+    removeEventListener(type, handler) {
+      if (type !== 'change' || listener !== handler) throw Error('wrong theme listener');
+      listener = undefined;
+    },
   };
   const window = {
     localStorage: themeStorage(stored, stats),

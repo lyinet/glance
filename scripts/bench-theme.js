@@ -7,8 +7,9 @@ const { openTheme, themeControls, initialTheme, themeStartup } = require('../tes
 const [base, output, oldRoot] = process.argv.slice(2);
 const controls = output === '--controls';
 const windowBench = output === '--window';
+const switches = output === '--switch';
 const startup = output === '--startup' || windowBench;
-const warmup = controls || startup ? 80 : 20, samples = 101, batch = 128;
+const warmup = controls || startup || switches ? 80 : 20, samples = 101, batch = 128;
 // Four colors across two versions. Keep at most 128 page contexts for --window.
 const startupBatch = windowBench ? 16 : batch;
 const before = base && readFileSync(0, 'utf8');
@@ -134,6 +135,74 @@ function startupRun(stored, dark, { html, baseline, step }) {
   };
 }
 
+// Time one change per page. Between samples either boot the script again
+// (first choice) or return via the opposite choice (same live handler).
+function switchRun(from, to, dark, first, { html, baseline, step }) {
+  const color = mode => mode === 'system' ? (dark ? 'dark' : 'light') : mode;
+  const changes = Number(color(from) !== color(to));
+  const systemSwitch = from === 'system' || to === 'system';
+  const suffix = systemSwitch ? (changes ? '_flip' : '_same') : '';
+  const scenario = from + '_to_' + to + suffix;
+  const pages = Array.from({ length: batch }, () => {
+    const page = themeStartup({ stored: from, dark, html });
+    const boot = step(page);
+    const group = {}, previous = { target: { value: from } }, next = { target: { value: to } };
+    page.document.getElementById = id => id === 'ui-theme' ? group :
+      id === 'theme-' + from ? previous.target : undefined;
+    const storage = page.window.localStorage;
+    const { stats } = page;
+    function check(mode) {
+      assert.equal(page.theme(), color(mode));
+      assert.equal(storage.value, mode);
+      assert.equal(previous.target.checked, mode === from);
+      assert.equal(next.target.checked, mode === to);
+      assert.equal(typeof page.listener, mode === 'system' ? 'function' : 'undefined');
+    }
+    function prepare(i) {
+      next.target.checked = false;
+      if (first || i === 0) {
+        page.reset();
+        storage.value = from;
+        group.onchange = undefined;
+        previous.target.checked = from === 'system';
+        boot();
+        page.ready();
+      } else {
+        previous.target.checked = true;
+        group.onchange(previous);
+      }
+      check(from);
+      stats.reads = stats.writes = stats.changes = stats.snapshots = stats.queries = 0;
+      previous.target.checked = false;
+      next.target.checked = true;
+    }
+    return {
+      prepare,
+      choose: () => group.onchange(next),
+      verify(n) {
+        check(to);
+        assert.equal(stats.reads, 0);
+        assert.equal(stats.writes, 1);
+        assert.equal(stats.changes, changes);
+        assert.equal(stats.snapshots, Number(to === 'system'));
+        assert.equal(stats.queries, Number(to === 'system' && (first || n === 1)));
+      },
+    };
+  });
+  const clock = timer(pages.map(page => page.choose));
+  return {
+    measure(i) {
+      for (const page of pages) page.prepare(i);
+      clock.measure(i);
+    },
+    check(n) { for (const page of pages) page.verify(n); },
+    report() {
+      console.log([baseline ? base : 'worktree', first ? 'first' : 'repeat', scenario,
+        ...clock.percentiles(), changes, Number(to === 'system')].join('\t'));
+    },
+  };
+}
+
 function controlsRun(scenario, baseline) {
   const legacy = baseline && controls;
   const manual = scenario === 'manual';
@@ -250,6 +319,18 @@ async function browser(styles, base) {
 }
 
 async function run() {
+  if (switches) {
+    const versions = [startupScript(true), startupScript(false)];
+    console.log({ warmup, samples, batch });
+    console.log('version\tchoice\tscenario\tp50_ns\tp95_ns\troot_writes/event\tmedia_reads/event');
+    const cases = [['light', 'dark', false], ['dark', 'light', true],
+      ['system', 'dark', true], ['dark', 'system', true],
+      ['system', 'dark', false], ['dark', 'system', false]];
+    for (const first of [true, false]) {
+      for (const args of cases) compare(versions.map(version => switchRun(...args, first, version)));
+    }
+    return;
+  }
   if (startup || controls) {
     console.log(windowBench ? { warmup, samples, startupBatch, batch } : { warmup, samples, batch });
     if (startup) {
