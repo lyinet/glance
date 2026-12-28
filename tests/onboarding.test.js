@@ -111,7 +111,8 @@ test('preflight and focus never request access, read the clipboard or open anoth
 
 test('disabled or unavailable shortcuts never suggest a default shortcut', async () => {
   const { id } = await start('index', { ...config(), hotkey_capture: '', hotkey_lens: '' },
-    { hotkey_status: () => ['shortcutFailed:1'], check_screen_permission: () => true });
+    { window_startup_status: () => ({ pinned: false, hotkey_errors: ['shortcutFailed:1'] }),
+      check_screen_permission: () => true });
   assert.equal(id('empty-capture').hidden, true);
   assert.equal(id('empty-select').hidden, true);
   assert.equal(id('empty-menu').hidden, false);

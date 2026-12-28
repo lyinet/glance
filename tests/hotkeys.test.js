@@ -268,18 +268,36 @@ test('shortening, clearing and restoring a binding updates both guides and the m
   }
 });
 
+test('a save supersedes late hotkey errors without discarding the live window pin', async () => {
+  let finish;
+  const page = await open(settings(), {
+    window_startup_status: () => new Promise(resolve => { finish = resolve; }),
+  });
+  const pin = page.id('btn-pin');
+  assert.equal(pin.disabled, true);
+  page.id('ui-lang').value = 'zh-TW';
+  await page.save();
+  finish({ pinned: true, hotkey_errors: ['shortcutFailed:1'] });
+  await flush();
+  assert.equal(pin.disabled, false);
+  assert.equal(pin['aria-pressed'], 'true');
+  assert.equal(pin.title, messages.unpinTip[2]);
+  assert.equal(page.id('empty-clipboard').textContent, '⌘⇧2');
+  assert.equal(page.id('onb-clipboard-menu').hidden, true);
+});
+
 test('a late native failure releases only affected keycaps and a retry reuses them', async () => {
   let resolveStatus;
   const status = new Promise(resolve => { resolveStatus = resolve; });
   const page = await open({ ...settings(), hotkey_clipboard: 'CommandOrControl+Shift+S' },
-    { hotkey_status: () => status });
+    { window_startup_status: () => status });
   const speech = page.id('btn-speak-translation');
   assert.equal(speech['aria-keyshortcuts'], '');
   const rows = ['onb-clipboard-keys', 'empty-clipboard'].map(page.id);
   const caps = new Set(rows.flatMap(row => row.children));
   const capture = page.id('empty-capture').firstElementChild;
   assert.equal(caps.size, 6);
-  resolveStatus(['shortcutFailed:1']);
+  resolveStatus({ pinned: false, hotkey_errors: ['shortcutFailed:1'] });
   await flush();
   for (const cap of caps) {
     assert.equal(cap.parent, null);
@@ -338,7 +356,9 @@ test('existing global chords feed the recorder, late events and unmodified input
 
 test('startup failures show the slot, suppress stale hints and disappear after repair', async () => {
   const state = settings('zh-TW');
-  const page = await open(state, { hotkey_status: () => ['shortcutFailed:1'] });
+  const page = await open(state, {
+    window_startup_status: () => ({ pinned: false, hotkey_errors: ['shortcutFailed:1'] }),
+  });
   assert.equal(page.id('settings-msg').textContent, messages.hotkeyUnavailable[2]);
   assert.equal(page.id('onb-capture-keys').hidden, false);
   assert.ok(page.id('btn-lens').title.endsWith('⌘⇧3'));
@@ -415,7 +435,7 @@ test('recorder IPC failure allows typing and shows a translated explanation', as
 test('startup reports multiple failures, retries unchanged settings and only hides affected hints', async () => {
   let saves = 0;
   const page = await open(settings(), {
-    hotkey_status: () => ['shortcutFailed:0', 'shortcutFailed:2'],
+    window_startup_status: () => ({ pinned: false, hotkey_errors: ['shortcutFailed:0', 'shortcutFailed:2'] }),
     save_config: () => { saves++; },
   });
   assert.equal(page.id('onb-capture-keys').hidden, true);
@@ -448,7 +468,9 @@ test('an asynchronous rejection never blames a later draft value', async () => {
 test('editing one side of a saved duplicate immediately resolves both warnings', async () => {
   const state = settings();
   state.hotkey_clipboard = 'Shift+Cmd+Digit1';
-  const page = await open(state, { hotkey_status: () => ['duplicateShortcut:1', 'duplicateShortcut:0'] });
+  const page = await open(state, {
+    window_startup_status: () => ({ pinned: false, hotkey_errors: ['duplicateShortcut:1', 'duplicateShortcut:0'] }),
+  });
   const { hotkey_clipboard: clip, hotkey_capture: capture } = page.form.elements;
   assert.equal(clip['aria-invalid'], 'true');
   assert.equal(capture['aria-invalid'], 'true');

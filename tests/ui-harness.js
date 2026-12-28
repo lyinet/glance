@@ -177,6 +177,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
   const listeners = {}, windowEvents = {};
   const frames = [];
   const handlers = {
+    window_startup_status: () => ({ pinned: false, hotkey_errors: [] }),
     is_pinned: () => false,
     get_config: () => structuredClone(state),
     get_ui_lang: () => state.ui_lang,

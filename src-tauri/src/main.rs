@@ -744,6 +744,21 @@ fn hotkey_status(state: State<AppState>) -> Vec<String> {
     state.hotkey_errors.lock().clone()
 }
 
+#[derive(Serialize)]
+struct WindowStartupStatus {
+    pinned: bool,
+    hotkey_errors: Vec<String>,
+}
+
+// Both values are already in memory. Keep startup independent of config and lexicon I/O.
+#[tauri::command]
+fn window_startup_status(state: State<AppState>) -> WindowStartupStatus {
+    WindowStartupStatus {
+        pinned: state.window_policy.is_pinned(),
+        hotkey_errors: hotkey_status(state),
+    }
+}
+
 // ---------------- 前端调用的命令 ----------------
 
 #[tauri::command]
@@ -1639,6 +1654,7 @@ fn main() {
             get_ui_lang,
             set_hotkey_recording,
             hotkey_status,
+            window_startup_status,
             save_config,
             export_settings,
             preview_settings,

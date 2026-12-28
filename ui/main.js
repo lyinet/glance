@@ -766,7 +766,7 @@ $('#btn-capture').onclick = () => invoke('capture_now');
 $('#btn-close').onclick = hideWindow;
 $('#btn-lens').onclick = () => invoke('lens_toggle');
 $('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('main'));
-el.pin.onclick = () => updatePin(true);
+el.pin.onclick = togglePin;
 $('#btn-settings').onclick = () => (el.settings.hidden ? openSettings() : showView('main'));
 el.retry.onclick = retryRequest;
 el.editSource.onclick = () => toggleEdit(true);
@@ -782,26 +782,27 @@ el.retr.onclick = () => { toggleEdit(false); retranslate(); };
 el.edit.onclick = () => toggleEdit();
 el.mode.onclick = () => retranslate(mode === 'dict' ? 'translate' : 'dict');
 
-function renderPin() {
-  el.pin.classList.toggle('on', !!pinned);
-  el.pin.setAttribute('aria-pressed', String(!!pinned));
+function setPin(value) {
+  if (typeof value !== 'boolean') throw new TypeError('pinFailed');
+  // The initial HTML already represents an unpinned window.
+  const changed = !!pinned !== value;
+  pinned = value;
+  if (!changed) return;
+  el.pin.setAttribute('aria-pressed', String(pinned));
   el.pin.title = pinned ? msg('unpinTip') : msg('pinTip');
 }
-async function updatePin(toggle) {
+async function togglePin() {
   if (el.pin.disabled) return;
   el.pin.disabled = true;
   try {
-    if (pinned === null) pinned = await invoke('is_pinned');
-    if (toggle) {
-      const next = !pinned;
-      await invoke('set_pinned', { pinned: next });
-      pinned = next;
-    }
+    if (pinned === null) setPin(await invoke('is_pinned'));
+    const next = !pinned;
+    await invoke('set_pinned', { pinned: next });
+    setPin(next);
     if (statusNotice === 'pinFailed') showNotice('');
   } catch {
     showNotice('pinFailed');
   } finally {
-    renderPin();
     el.pin.disabled = false;
   }
 }
@@ -904,11 +905,11 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   if (!meta) return;
+  if (k === 'p') { e.preventDefault(); if (!e.repeat) togglePin(); return; }
   // ⌘1 翻译结果 / ⌘2 遇见本 / ⌘3 回响复习 / ⌘4 历史记录
   const v = viewForShortcut(k);
   if (v) { e.preventDefault(); goView(v); return; }
   if (k === 'r') { e.preventDefault(); invoke('capture_now'); }
-  else if (k === 'p') { e.preventDefault(); if (!e.repeat) updatePin(true); }
   else if (k === 'b') { e.preventDefault(); curView === 'lexicon' ? showView('main') : openLexicon(); }
   else if (k === 'e' && curView === 'main') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
   else if (k === 's') { e.preventDefault(); if (curView === 'main' && !e.repeat) speak('source'); }
@@ -2684,7 +2685,7 @@ function applyLanguage(code) {
   profileName = profileLabel(activeProfile());
   renderPermission();
   setDue(dueCount);
-  renderPin();
+  if (pinned) el.pin.title = msg('unpinTip');
   if (!el.chip.hidden) setMode(mode);
   if (!el.src.hidden) el.edit.textContent = msg('done');
   if (!el.err.hidden) renderError();
@@ -3236,9 +3237,9 @@ $('#toggle-key').onclick = () => {
 
 el.form.elements.base_url.oninput = updateKeyHint;
 
-updatePin(false);
-invoke('hotkey_status').then(errors => {
-  if (!hotkeyStatusPending || !Array.isArray(errors) || !errors.length) return;
+function applyHotkeyStatus(errors) {
+  if (!hotkeyStatusPending || !Array.isArray(errors) || !errors.length ||
+      errors.some(error => typeof error !== 'string')) return;
   inactiveHotkeys = errors;
   hotkeyNotice = errors.includes('hotkeyRestoreFailed') ? 'hotkeyRestoreFailed' : 'hotkeyUnavailable';
   renderHotkeys();
@@ -3248,7 +3249,27 @@ invoke('hotkey_status').then(errors => {
     checkHotkeys();
     say(msg(hotkeyNotice), 'err');
   }
-}).catch(() => {});
+}
+
+async function initWindowStatus() {
+  el.pin.disabled = true;
+  let status;
+  try { status = await invoke('window_startup_status'); }
+  catch { /* Fall back to the individual reads below. */ }
+  // If either value is missing, recover it independently of the other.
+  const errors = status?.hotkey_errors;
+  if (!Array.isArray(errors)) invoke('hotkey_status').then(applyHotkeyStatus).catch(() => {});
+  else if (errors.length) applyHotkeyStatus(errors);
+  try {
+    setPin(typeof status?.pinned === 'boolean' ? status.pinned : await invoke('is_pinned'));
+  } catch {
+    showNotice('pinFailed');
+  } finally {
+    el.pin.disabled = false;
+  }
+}
+
+initWindowStatus();
 invoke('get_config').then((c) => {
   if (needsSetup !== null) return; // A more recent settings read already completed.
   applyLanguage(c.ui_lang);

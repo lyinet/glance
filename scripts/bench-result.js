@@ -199,6 +199,7 @@ function installMock() {
   window.__TAURI__ = {
     event: { listen: async (name, cb) => { handlers[name] = cb; } },
     core: { invoke: async name => {
+      if (name === 'window_startup_status') return { pinned: false, hotkey_errors: [] };
       if (name === 'window_focus_snapshot') return { revision: app.words.length, words: app.words, due: 0 };
       return name === 'lexicon_words' ? app.words : name === 'get_config' ? {} : 0;
     } },

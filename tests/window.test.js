@@ -1,11 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { start, flush } = require('./ui-harness.js');
+const { start, flush, read } = require('./ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const { locales } = require('../ui/lib/i18n.js');
 
 function checkPin(button, pinned, locale = 0) {
-  assert.equal(button.classList.contains('on'), pinned);
   assert.equal(button['aria-pressed'], String(pinned));
   assert.equal(button['aria-label'], messages.pin[locale]);
   assert.equal(button.title, messages[pinned ? 'unpinTip' : 'pinTip'][locale]);
@@ -27,16 +26,85 @@ test('main starts at normal level, reloading reads the live pin in all three loc
     for (const pinned of [false, true]) {
       const calls = [];
       const page = await start('index', { ui_lang }, {
-        is_pinned: () => pinned, set_pinned: args => calls.push(args.pinned),
+        window_startup_status: () => {
+          calls.push('startup');
+          return { pinned, hotkey_errors: [] };
+        },
+        is_pinned: () => calls.push('pin'),
+        hotkey_status: () => calls.push('hotkeys'),
+        set_pinned: args => calls.push(args.pinned),
       });
       const button = page.id('btn-pin');
       checkPin(button, pinned, index);
-      assert.deepEqual(calls, []);
+      assert.deepEqual(calls, ['startup']);
       await button.click();
       checkPin(button, !pinned, index);
-      assert.deepEqual(calls, [!pinned]);
+      assert.deepEqual(calls, ['startup', !pinned]);
     }
   }
+});
+
+test('pin and shortcut fallbacks run independently, including partial startup responses', async () => {
+  for (const response of [null, { pinned: true }, { pinned: 'false', hotkey_errors: ['shortcutFailed:1'] }]) {
+    const reads = [];
+    let finish;
+    const page = await start('index', {}, {
+      window_startup_status() {
+        if (!response) throw Error('unavailable');
+        return response;
+      },
+      is_pinned() {
+        reads.push('pin');
+        return new Promise(resolve => { finish = resolve; });
+      },
+      hotkey_status() {
+        reads.push('hotkeys');
+        return ['shortcutFailed:1'];
+      },
+      set_pinned() { reads.push('write'); },
+    });
+    const pin = page.id('btn-pin');
+    assert.equal(page.id('onb-clipboard-menu').hidden, false);
+    if (finish) {
+      assert.equal(pin.disabled, true);
+      await pin.click();
+      assert.equal(shortcut(page), true);
+      finish(true);
+      await flush();
+    }
+    assert.deepEqual(reads, !response ? ['hotkeys', 'pin'] : response.hotkey_errors ? ['pin'] : ['hotkeys']);
+    assert.equal(pin.disabled, false);
+    checkPin(pin, true);
+  }
+});
+
+test('pin appearance follows aria-pressed and only a confirmed change rewrites it', async () => {
+  const styles = read('style.css');
+  assert.match(styles, /#btn-pin\[aria-pressed="true"\]\s*\{/);
+  assert.match(styles, /#btn-pin\[aria-pressed="true"\] svg\s*\{[^}]*fill:\s*currentColor/);
+  let fail = true;
+  const page = await start('index', {}, {
+    set_pinned() { if (fail) throw Error('unavailable'); },
+  });
+  const pin = page.id('btn-pin');
+  const writes = [];
+  const set = pin.setAttribute.bind(pin);
+  pin.setAttribute = (name, value) => {
+    if (name === 'aria-pressed') writes.push(value);
+    set(name, value);
+  };
+  await pin.click();
+  checkPin(pin, false);
+  assert.deepEqual(writes, []);
+  fail = false;
+  await pin.click();
+  for (const index of [2, 1, 0]) {
+    page.window.applyLanguage(locales[index]);
+    checkPin(pin, true, index);
+  }
+  await pin.click();
+  checkPin(pin, false);
+  assert.deepEqual(writes, ['true', 'false']);
 });
 
 test('pin waits for native confirmation and ignores overlapping clicks and key repeat', async () => {
@@ -73,6 +141,7 @@ test('failed read or native change is retryable without a false pin indication',
     let reads = 0;
     const changes = [];
     const page = await start('index', { ui_lang }, {
+      window_startup_status() { throw new Error('unavailable'); },
       is_pinned() {
         if (!reads++) throw new Error('unavailable');
         return true;
@@ -99,7 +168,7 @@ test('failed read or native change is retryable without a false pin indication',
 test('the pin does not override explicit close, Escape or typing in an input', async () => {
   const calls = [];
   const page = await start('index', {}, {
-    is_pinned: () => true,
+    window_startup_status: () => ({ pinned: true, hotkey_errors: [] }),
     set_pinned: () => calls.push('set'),
     hide_window: () => calls.push('hide'),
   });

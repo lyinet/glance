@@ -205,6 +205,8 @@ Press **⌘P** again to unpin. To keep the window open behind other apps, turn o
 
 Run `./scripts/bench-window.sh` offline with a local Cargo cache of `parking_lot 0.12.5` and its dependencies. It compares the blur decision in four states and reports p50 / p95 of batch averages in nanoseconds, excluding native window operations, IPC and drawing.
 
+Run `./scripts/bench-window.sh --pin` with Node.js and local Git history to compare startup status reads, reloading a pinned window, clicking the pin and pressing **⌘P** against `e8bf28028d4b`. It checks the number of calls and reports p50 / p95 of batch averages in microseconds. The test uses a simulated DOM and IPC. It excludes native window changes and drawing.
+
 When you return to the main window, Glance still checks screen recording access and refreshes the review count. It reuses highlights when the list of saved words is unchanged. Run `./scripts/bench-window.sh --focus` with local Git history, Node.js and cached Rust dependencies to compare focus refreshes on synthetic wordbooks. The benchmark reports p50 / p95 in microseconds separately for Rust queries with JSON encoding and for mock page handling. It excludes real permission checks, IPC and drawing.
 
 ### If translation fails

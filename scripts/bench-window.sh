@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# Offline blur decision or main-window focus refresh. Synthetic data only.
+# Offline blur decision, pin controls or main-window focus refresh. Synthetic data only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# > 1 )) || [[ $# == 1 && $1 != --focus ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-window.sh [--focus]' >&2
+if (( $# > 1 )) || [[ $# == 1 && $1 != --focus && $1 != --pin ]]; then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-window.sh [--focus | --pin]' >&2
   exit 2
+fi
+if [[ ${1:-} == --pin ]]; then
+  export GIT_NO_LAZY_FETCH=1
+  base=e8bf28028d4b
+  printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(node -v)" "$(uname -sm)"
+  git show "$base:ui/main.js" | node --single-threaded scripts/bench-pin.js
+  exit
 fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/window.XXXXXXXX")
