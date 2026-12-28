@@ -80,6 +80,7 @@ function pairs(label, run, warmup = WARMUP, samples = SAMPLES) {
     }
   }
   console.log([label, ...times.map(stats)].join('\t'));
+  return times;
 }
 
 async function fixture(entries, scripts, reuse = true) {
@@ -141,10 +142,16 @@ async function compare() {
   const entries = makeEntries(1000);
   // A different term on each sample, so repeated-query hits cannot mask
   // the cost of visiting a full snapshot with warm text fields.
-  pairs('new/1000', versions.map(create => {
+  const changing = pairs('new/1000', versions.map(create => {
     const search = create(entries);
     return i => scan(search, fresh(entries, i));
   }));
+  // With 50 hits and 51 misses the overall median can sit on the boundary
+  // between distributions. Break down the same samples without re-timing.
+  for (const [parity, label] of ['new-miss/1000', 'new-hit/1000'].entries()) {
+    const split = changing.map(times => stats(times.filter((_, i) => i % 2 === parity)));
+    console.log([label, ...split].join('\t'));
+  }
   // Include creation of per-snapshot search state in every first query.
   pairs('first/1000', versions.map(create => i => scan(opts => create(entries)(opts), mixed(entries, i))));
   for (const edit of ['refine', 'backspace']) {
@@ -179,6 +186,23 @@ async function compare() {
       }), 5, 31);
     }
   }
+
+  // The numbered terms above have rare endings. Also time ordinary words
+  // whose final letter occurs throughout the passage, before the real hit.
+  const words = [
+    'archive', 'bicycle', 'candle', 'delicate', 'exercise', 'feature', 'glove', 'house', 'image',
+    'jungle', 'kettle', 'language', 'minute', 'notice', 'orange', 'package', 'queue', 'recipe',
+    'schedule', 'table', 'unique', 'village', 'whale', 'example', 'yellowstone', 'zone', 'bridge',
+    'centre', 'device', 'engine', 'frame', 'guide', 'handle', 'invite', 'judge', 'knee',
+  ];
+  const prose = makeEntries(200);
+  const passage = 'We keep the daily notes in the library and read them before lunch. '.repeat(60);
+  for (const [i, row] of prose.entries()) row.source = passage + (words[i] || '');
+  const warmup = 5;
+  pairs('new-prose/200', versions.map(create => {
+    const search = create(prose);
+    return i => scan(search, { options: { query: words[i + warmup] }, expected: [prose[i + warmup]] });
+  }), warmup, words.length - warmup);
 
   // Full input sequence: narrow twice, backspace, then clear. Report the
   // sum of five handlers per sample, excluding the checks between keystrokes.

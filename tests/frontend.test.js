@@ -802,6 +802,52 @@ test('history lowercase shortcut preserves Unicode mappings inside mixed scripts
   }
 });
 
+test('history search verifies the whole term after early, overlapping and missing endings', () => {
+  for (const [query, match, miss] of [
+    ['AbA', 'aaaba', 'aabba'],
+    ['  ABC  ', 'cccbcabC', 'ccccacb'],
+    ['1a1', '111a1', '1111'],
+    ['EnD。', '。。。End。', 'end.'],
+    ['note-7', '7'.repeat(512) + 'NOTE-7', 'note-8 note-17'],
+    ['Été', 'été', 'ét'],
+    ['aİ', 'aI\u0307', 'ai'],
+    ['i\u0307', 'İ', 'i'],
+    ['x\0', '\0x\0', 'x'],
+    ['a😃', '😃a😃', 'a😄'],
+    ['a\uDE03', 'a\uDE03', 'a😃'],
+    ['字幕e', '字幕E', '字幕'],
+  ]) {
+    for (const field of ['source', 'result', 'app']) {
+      const records = [{ [field]: miss }, { [field]: match }, { [field]: match + miss }];
+      const search = H.createHistorySearch(records);
+      const expected = records.slice(1);
+      assert.deepEqual(search({ query }), expected);
+      assert.deepEqual(H.filterHistory(records, { query }), expected);
+      assert.deepEqual(search({ query: query.trim().toLowerCase() }), expected);
+    }
+  }
+});
+
+test('history search keeps later fields eligible after incomplete matches and edits', () => {
+  const prefix = 'take 1 note '.repeat(350);
+  const rows = [
+    { source: prefix + 'page', result: '1', app: 'Books' },
+    { source: prefix + 'pale1', result: 'See PAGE1', app: 'Notes', mode: 'subtitle' },
+    { source: 'page12', result: 'pale1', app: 'Books', mode: 'dict' },
+    { source: prefix, result: 'pale1', app: 'Page12', pinned: true },
+  ];
+  const search = H.createHistorySearch(rows);
+  for (const [query, filter, ids] of [
+    ['page', 'all', [0, 1, 2, 3]], ['page1', 'all', [1, 2, 3]], ['page12', 'all', [2, 3]],
+    ['PAGE1', 'translate', [1, 3]], ['page12', 'pinned', [3]], ['page1', 'all', [1, 2, 3]],
+    ['pale1', 'all', [1, 2, 3]], ['PALE1', 'dict', [2]], ['page', 'all', [0, 1, 2, 3]],
+  ]) {
+    const matches = search({ query, filter });
+    assert.equal(matches.length, ids.length);
+    ids.forEach((id, index) => assert.equal(matches[index], rows[id]));
+  }
+});
+
 test('isHistoryFilter 与 HISTORY_FILTERS 一致', () => {
   assert.deepEqual(H.HISTORY_FILTERS, ['all', 'pinned', 'dict', 'translate']);
   for (const f of H.HISTORY_FILTERS) assert.ok(H.isHistoryFilter(f), f);

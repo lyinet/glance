@@ -274,6 +274,15 @@
     return text.toLowerCase();
   }
 
+  function containsHistoryText(text, q, last) {
+    if (text.length < q.length) return false;
+    if (!last) return text.includes(q);
+    // No match can end before the first possible occurrence of its last
+    // code unit. Skip that prefix, then verify the entire literal as usual.
+    const end = text.indexOf(last, q.length - 1);
+    return end !== -1 && text.includes(q, end - q.length + 1);
+  }
+
   // Cache each field separately by position in this immutable snapshot.
   // Joining fields would let a query match across their boundaries.
   function createHistorySearch(entries) {
@@ -300,6 +309,11 @@
     function scan(q, f, from) {
       const rows = [];
       const matches = [];
+      // A leading non-Latin-1 character already rules out one-byte text.
+      // Ordinary English endings are common in prose. Only probe for more
+      // distinctive endings (e.g. a number, punctuation or script change).
+      const last = q.length > 1 && q.charCodeAt(0) <= 0xff && /[^a-z]$/.test(q)
+        ? q[q.length - 1] : '';
       const count = from ? from.length : entries.length;
       for (let j = 0; j < count; j++) {
         const i = from ? from[j] : j;
@@ -309,8 +323,8 @@
           if (f === 'dict' && h.mode !== 'dict') continue;
           if (f === 'translate' && h.mode === 'dict') continue; // Includes subtitles.
         }
-        if (q && !(source[i] ??= lower(h.source)).includes(q) &&
-            !(result[i] ??= lower(h.result)).includes(q) &&
+        if (q && !containsHistoryText(source[i] ??= lower(h.source), q, last) &&
+            !containsHistoryText(result[i] ??= lower(h.result), q, last) &&
             !(app[i] ??= lower(h.app)).includes(q)) continue;
         matches.push(i);
         rows.push(h);
