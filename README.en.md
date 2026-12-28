@@ -176,22 +176,24 @@ Glance’s six-column CSV (`word,meaning,encounters,context,app,definition`) als
 
 Glance parses the file once at preview. When you confirm, it checks your wordbook again and keeps any matching words you added after the preview. Canceling or choosing another file discards the previous preview. CSV review schedules start when you confirm.
 
-Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark. It requires Bash, Rust and cached Cargo dependencies. Add `--compare` to alternate between round three (local Git revision `4513a6f31175`) and the working tree. Each batch has 1,000 synthetic entries. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports preview, confirmation and total times.
+Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark. It requires Bash, Rust and cached Cargo dependencies. Add `--compare` to alternate between round four (local Git revision `20f6659c2da9`) and the working tree. Use `--self` to run the working tree on both sides. Each batch has 1,000 synthetic entries. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports preview, confirmation and total times.
 
-The table shows the median of each total-time percentile across four consecutive runs on Linux x86_64, in milliseconds per batch.
+The table shows the median of each total-time percentile across five consecutive runs on Linux x86_64, in milliseconds per batch.
 
-| Scenario | Round 3 p50 / p95 | Round 4 p50 / p95 | p50 ratio |
+| Scenario | Round 4 p50 / p95 | Round 5 p50 / p95 | p50 ratio |
 |---|---:|---:|---:|
-| JSON | 1.944 / 2.233 | 1.922 / 2.095 | 1.01× |
-| Six-column CSV | 1.005 / 1.089 | 0.964 / 1.006 | 1.04× |
-| Two-column CSV | 0.472 / 0.518 | 0.431 / 0.475 | 1.09× |
-| Two-column CSV, Japanese terms | 0.702 / 0.807 | 0.583 / 0.653 | 1.20× |
-| JSON, 90% already present | 1.982 / 2.314 | 1.955 / 2.101 | 1.01× |
-| Two-column CSV, 10,000 existing phrases with 1,000 first words | 0.774 / 0.991 | 0.625 / 0.691 | 1.24× |
-| Two-column CSV, 10,000 existing phrases sharing one first word | 0.672 / 0.781 | 0.561 / 0.734 | 1.20× |
-| JSON with atomic write | 31.652 / 40.056 | 30.512 / 38.273 | 1.04× |
+| JSON | 1.939 / 2.372 | 1.905 / 2.553 | 1.02× |
+| Six-column CSV | 0.962 / 1.040 | 0.976 / 1.153 | 0.99× |
+| Two-column CSV | 0.431 / 0.464 | 0.420 / 0.478 | 1.03× |
+| Two-column CSV, Japanese terms | 0.584 / 0.846 | 0.585 / 0.655 | 1.00× |
+| JSON, 90% already present | 1.945 / 2.163 | 1.969 / 2.341 | 0.99× |
+| Two-column CSV, 10,000 existing phrases with 1,000 first words | 0.668 / 0.966 | 0.645 / 0.851 | 1.04× |
+| Two-column CSV, 10,000 phrases sharing one first word, all new phrases shorter | 0.578 / 0.732 | 0.551 / 0.730 | 1.05× |
+| Two-column CSV, 10,000 phrases sharing one first word, alternating words and phrases | 0.768 / 0.897 | 0.643 / 0.740 | 1.19× |
+| Two-column CSV, 10,000 phrases sharing one first word, new phrases interleaved in sort order | 0.942 / 1.170 | 0.745 / 0.994 | 1.26× |
+| JSON with atomic write | 44.436 / 59.895 | 45.884 / 62.042 | 0.97× |
 
-With 1,000 first words, confirming a mix of words and phrases fell from 0.434 to 0.304 ms at p50 and from 0.569 to 0.371 ms at p95. With one shared first word, all incoming phrases were shorter and confirmation p95 rose in one run. Disk timings varied widely. Entry, index and file read-back checks ran outside the timer. File selection, IPC, user wait time and UI refresh were excluded.
+With 10,000 phrases sharing one first word, alternating single words with long and short phrases reduced confirmation p50 / p95 from 0.439 / 0.578 to 0.311 / 0.361 ms. When new phrases sorted among existing ones, confirmation fell from 0.603 / 0.767 to 0.417 / 0.511 ms. Both percentiles for confirmation and total time fell in all five runs for both cases. Total p95 rose in all five runs for JSON with 90% of entries already present. Disk timings varied widely. Entry, index and file read-back checks ran outside the timer. File selection, IPC, lock contention, user wait time and UI refresh were excluded.
 
 ### Check for updates
 

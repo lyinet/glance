@@ -2,8 +2,8 @@
 # Standalone wordbook and storage tests, then a short offline benchmark.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# > 1 )) || { (( $# )) && [[ $1 != --compare ]]; }; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare]' >&2
+if (( $# > 1 )) || { (( $# )) && [[ $1 != --compare && $1 != --self ]]; }; then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare | --self]' >&2
   exit 2
 fi
 mkdir -p src-tauri/target
@@ -47,14 +47,18 @@ export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-wordbook --manifest-path "$tmp/Cargo.toml")
 if (( $# )); then
   export GIT_NO_LAZY_FETCH=1
-  base=4513a6f31175
+  base=20f6659c2da9
+  if [[ $1 == --self ]]; then base=working-tree; fi
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
-  # Share the book and storage, but run the original index update on the
-  # baseline side. The JSON export methods would conflict on the shared type.
-  git show "$base:src-tauri/src/wordbook.rs" |
-    sed -e '/^impl Lexicon {/,/^}/d' -e 's/book.index_import(/book.prior_index_import(/' > "$tmp/prior.rs"
-  grep -q 'book\.prior_index_import(' "$tmp/prior.rs"
-  cat >> "$tmp/lexicon.rs" <<'RS'
+  if [[ $1 == --self ]]; then
+    echo 'pub(crate) use self::wordbook as prior;' >> "$tmp/lexicon.rs"
+  else
+    # Share the book and storage. Omit conflicting export methods and keep
+    # the baseline's index update and ordering code together.
+    git show "$base:src-tauri/src/wordbook.rs" |
+      sed -e '/^impl Lexicon {/,/^}/d' -e 's/book.index_import(/book.prior_index_import(/' > "$tmp/prior.rs"
+    grep -q 'book\.prior_index_import(' "$tmp/prior.rs"
+    cat >> "$tmp/lexicon.rs" <<'RS'
 
 #[allow(unused_imports)]
 #[path = "prior.rs"]
@@ -62,10 +66,14 @@ pub mod prior;
 
 impl Lexicon {
 RS
-  git show "$base:src-tauri/src/lexicon.rs" |
-    sed -n -e '/^    fn sort_phrases(/,/^    }$/p' -e '/^    fn index_import(/,/^    }$/p' |
-    sed -e 's/sort_phrases(/prior_sort_phrases(/g' -e 's/fn index_import(/fn prior_index_import(/' >> "$tmp/lexicon.rs"
+    git show "$base:src-tauri/src/lexicon.rs" |
+      sed -n -e '/^    fn phrase_order(/,/^    }$/p' -e '/^    fn sort_phrases(/,/^    }$/p' -e '/^    fn index_import(/,/^    }$/p' |
+      sed -e 's/phrase_order(/prior_phrase_order(/g' -e 's/sort_phrases(/prior_sort_phrases(/g' -e 's/fn index_import(/fn prior_index_import(/' >> "$tmp/lexicon.rs"
+    echo '}' >> "$tmp/lexicon.rs"
+  fi
   cat >> "$tmp/lexicon.rs" <<'RS'
+
+impl Lexicon {
     pub(crate) fn check_import_index(&mut self) -> &HashMap<String, Entry> {
         let actual = std::mem::take(&mut self.phrase_index);
         self.rebuild_index();

@@ -243,8 +243,11 @@ impl Batch {
             }
             book.save_with(&self.entries).map_err(|_| Error::Save)?;
             book.index_import(&self.entries);
-            book.entries
-                .extend(self.entries.into_iter().map(|e| (e.word.clone(), e)));
+            // The exact number of new keys is known after the local check.
+            book.entries.reserve(added);
+            for entry in self.entries {
+                book.entries.insert(entry.word.clone(), entry);
+            }
             book.dirty = false;
             book.last_flushed = Some(Instant::now());
         }
@@ -730,6 +733,68 @@ mod tests {
             assert_eq!(book.phrase_index["行"], ["行 人", "行 走"]);
             assert_eq!(book.phrase_index["stay"], ["stay put"]);
         }
+    }
+
+    #[test]
+    fn merging_each_split_of_a_phrase_bucket_matches_full_sort() {
+        // Every subset is a possible sorted prefix. Supply the rest in
+        // reverse order, including same-length ties and multibyte keys.
+        let mut expected = [
+            "go a",
+            "go é",
+            "go 中",
+            "go aaa",
+            "go z",
+            "go 字",
+            "go zz",
+            "go home",
+            "go home now",
+            "go home soon",
+        ]
+        .map(String::from);
+        Lexicon::sort_phrases(&mut expected);
+        for mask in 0..1 << expected.len() {
+            let mut bucket = Vec::new();
+            let mut added = Vec::new();
+            for (i, word) in expected.iter().enumerate() {
+                if mask & (1 << i) == 0 {
+                    bucket.push(word.clone());
+                } else {
+                    added.push(word.clone());
+                }
+            }
+            let old = bucket.len();
+            bucket.extend(added.into_iter().rev());
+            Lexicon::merge_import(&mut bucket, old);
+            assert_eq!(bucket, expected, "split {mask}");
+        }
+    }
+
+    #[test]
+    fn large_buckets_merge_repeated_runs_across_words_and_other_phrases() {
+        let mut book = Lexicon::default();
+        let mut seed = String::from("word,meaning\n");
+        let mut incoming = String::from("word,meaning\n");
+        for n in 0..128 {
+            seed.push_str(&format!("go item{n:03},local\n行 人{n:03},local\n"));
+            incoming.push_str(&format!(
+                "go item{n:03}x,long\nterm{n},single\ngo x{n},short\n行 字{n:03},new\n"
+            ));
+        }
+        Batch::decode(&seed).unwrap().apply(&mut book).unwrap();
+        incoming.push_str("go item000,skip\n GO  X0 ,skip\ngood day,other\n行動 方案,other");
+        let batch = Batch::decode(&incoming).unwrap();
+        let revision = book.word_revision;
+        let report = batch.apply(&mut book).unwrap();
+        assert_eq!((report.added, report.skipped), (514, 2));
+        assert_eq!(book.word_revision, revision + 1);
+        assert_eq!(book.entries["go item000"].gloss, "local");
+        assert_eq!(book.entries["go x0"].gloss, "short");
+        assert_eq!(book.phrase_index["go"].len(), 384);
+        assert_eq!(book.phrase_index["行"].len(), 256);
+        let actual = std::mem::take(&mut book.phrase_index);
+        book.rebuild_index();
+        assert_eq!(actual, book.phrase_index);
     }
 
     #[test]

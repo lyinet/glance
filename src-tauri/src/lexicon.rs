@@ -796,12 +796,45 @@ impl Lexicon {
         self.phrase_index = idx;
     }
 
+    // The old prefix is sorted. New phrases often fall entirely before or
+    // after it, so move whole ranges without comparing every existing key.
+    fn merge_import(bucket: &mut [String], old: usize) {
+        let (existing, added) = bucket.split_at_mut(old);
+        Self::sort_phrases(added);
+        let Some(last) = existing.last() else { return };
+        let end = added.partition_point(|s| Self::phrase_order(s, last).is_lt());
+        if end == 0 {
+            return;
+        }
+        // added[0] precedes last, so start is inside the old prefix.
+        let start = existing.partition_point(|s| Self::phrase_order(s, &added[0]).is_lt());
+        if Self::phrase_order(&added[end - 1], &existing[start]).is_lt() {
+            bucket[start..old + end].rotate_right(end);
+            return;
+        }
+
+        // Leave the tail in place and merge backwards into the vacated slots.
+        // Only the overlapping additions need temporary storage.
+        let pending: Vec<_> = added[..end].iter_mut().map(std::mem::take).collect();
+        let mut left = old;
+        let mut out = old + end;
+        for word in pending.into_iter().rev() {
+            while left > start && Self::phrase_order(&word, &bucket[left - 1]).is_lt() {
+                left -= 1;
+                out -= 1;
+                bucket.swap(left, out);
+            }
+            out -= 1;
+            bucket[out] = word;
+        }
+    }
+
     /// Only for a committed batch of distinct, normalized, new words.
     fn index_import(&mut self, mut additions: &[Entry]) {
         // Bound the cost of shifting a sorted bucket, even for reverse-order input.
         const INSERT_LIMIT: usize = 32;
         self.invalidate_word_caches();
-        let mut deferred = HashSet::new();
+        let mut deferred = HashMap::new();
         while let Some((entry, tail)) = additions.split_first() {
             let Some(first) = Self::phrase_first_word(&entry.word) else {
                 additions = tail;
@@ -826,25 +859,28 @@ impl Lexicon {
                 bucket.insert(pos, entry.word.clone());
                 continue;
             }
-            // A shorter run can often be sorted without touching the old prefix.
-            let overlaps = bucket.last().is_some_and(|last| {
-                run.iter()
-                    .any(|e| Self::phrase_order(&e.word, last).is_lt())
-            });
             bucket.extend(run.iter().map(|e| e.word.clone()));
-            if !overlaps {
-                Self::sort_phrases(&mut bucket[old..]);
-            } else if bucket.len() < INSERT_LIMIT {
+            if old == 0 || bucket.len() < INSERT_LIMIT {
                 Self::sort_phrases(bucket);
             } else {
-                // Only large buckets can be unsorted between runs. They never
-                // re-enter the binary insertion path and are sorted just once.
-                deferred.insert(first);
+                // Single words need no index entry. Keep appending to the
+                // same large bucket until another first word is encountered.
+                while let Some((next, rest)) = additions.split_first() {
+                    if next.word.starts_with(prefix) {
+                        bucket.push(next.word.clone());
+                    } else if next.word.contains(' ') {
+                        break;
+                    }
+                    additions = rest;
+                }
+                // Only remember the original sorted prefix, even if this
+                // bucket recurs. It cannot re-enter binary insertion.
+                deferred.entry(first).or_insert(old);
             }
         }
-        for first in deferred {
+        for (first, old) in deferred {
             if let Some(bucket) = self.phrase_index.get_mut(first) {
-                Self::sort_phrases(bucket);
+                Self::merge_import(bucket, old);
             }
         }
     }
