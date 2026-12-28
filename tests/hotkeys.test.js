@@ -211,6 +211,93 @@ test('clear, defaults, Cancel and reload agree with the saved shortcuts and tool
   assert.ok(reload.id('btn-lens').title.endsWith('⌘⇧3'));
 });
 
+test('reopening settings and saving a single edit reuse all five rows of keycaps', async () => {
+  const page = await open();
+  const rows = ['onb-hotkey', 'empty-capture', 'onb-clipboard-keys', 'empty-clipboard', 'empty-lens'].map(page.id);
+  const before = rows.map(node => [...node.children]);
+  const writes = [];
+  for (const key of before.flat()) {
+    const prop = Object.getOwnPropertyDescriptor(key, 'textContent');
+    Object.defineProperty(key, 'textContent', {
+      ...prop, set(value) { writes.push(value); prop.set.call(this, value); },
+    });
+  }
+  await page.emit('open-settings');
+  edit(page.form.elements.hotkey_clipboard, 'Cmd+Shift+7');
+  assert.equal(rows[2].textContent, '⌘⇧2');
+  await page.save();
+  assert.deepEqual(rows.map(node => node.textContent), ['⌘⇧1', '⌘⇧1', '⌘⇧7', '⌘⇧7', '⌘⇧3']);
+  rows.forEach((row, i) => before[i].forEach((key, j) => assert.ok(row.children[j] === key)));
+  assert.deepEqual(writes, ['7', '7']);
+});
+
+test('localized speech and lens hints refresh even when all keycaps stay the same', async () => {
+  const page = await open({ ...settings(), hotkey_capture: 'CommandOrControl+Shift+S', hotkey_lens: 'Alt+F12' });
+  const lens = page.id('empty-lens').firstElementChild;
+  const speech = page.id('btn-speak-translation');
+  for (const [lang, column] of [['zh-CN', 1], ['zh-TW', 2], ['en', 0]]) {
+    page.form.elements.ui_lang.value = lang;
+    await page.save();
+    assert.equal(page.locale(), lang);
+    assert.equal(page.id('btn-lens').title, messages.lens[column] + ' ⌥F12');
+    assert.equal(speech['aria-keyshortcuts'], '');
+    assert.equal(speech.title, messages.speakTranslationLabel[column]);
+    assert.ok(page.id('empty-lens').firstElementChild === lens);
+    await page.emit('open-settings');
+  }
+  edit(page.form.elements.hotkey_capture, 'Ctrl+Shift+S');
+  await page.save();
+  assert.equal(speech['aria-keyshortcuts'], 'Meta+Shift+S');
+  assert.equal(speech.title, messages.speakTranslationTip[0]);
+});
+
+test('shortening, clearing and restoring a binding updates both guides and the menu fallback', async () => {
+  const page = await open();
+  const first = page.id('empty-capture').firstElementChild;
+  for (const [raw, text] of [['F9', 'F9'], ['Ctrl+Alt+Shift+Numpad2', '⌃⌥⇧Numpad2'], ['', ''], ['Alt+Up', '⌥↑']]) {
+    edit(page.form.elements.hotkey_capture, raw);
+    await page.save();
+    for (const name of ['onb-hotkey', 'empty-capture']) {
+      assert.equal(page.id(name).textContent, text);
+      assert.equal(page.id(name).hidden, !raw);
+    }
+    if (raw === 'F9') assert.ok(page.id('empty-capture').firstElementChild === first);
+    for (const name of ['onb-capture-keys', 'empty-select']) assert.equal(page.id(name).hidden, !raw);
+    for (const name of ['onb-capture-menu', 'empty-menu']) assert.equal(page.id(name).hidden, !!raw);
+    await page.emit('open-settings');
+  }
+});
+
+test('a late native failure releases only affected keycaps and a retry reuses them', async () => {
+  let resolveStatus;
+  const status = new Promise(resolve => { resolveStatus = resolve; });
+  const page = await open({ ...settings(), hotkey_clipboard: 'CommandOrControl+Shift+S' },
+    { hotkey_status: () => status });
+  const speech = page.id('btn-speak-translation');
+  assert.equal(speech['aria-keyshortcuts'], '');
+  const rows = ['onb-clipboard-keys', 'empty-clipboard'].map(page.id);
+  const caps = new Set(rows.flatMap(row => row.children));
+  const capture = page.id('empty-capture').firstElementChild;
+  assert.equal(caps.size, 6);
+  resolveStatus(['shortcutFailed:1']);
+  await flush();
+  for (const cap of caps) {
+    assert.equal(cap.parent, null);
+    assert.equal(cap.textContent, '');
+  }
+  assert.equal(page.id('onb-clipboard-menu').hidden, false);
+  assert.equal(speech['aria-keyshortcuts'], 'Meta+Shift+S');
+  await page.save();
+  for (const row of rows) {
+    assert.equal(row.textContent, '⌘⇧S');
+    for (const cap of row.children) assert.ok(caps.delete(cap));
+  }
+  assert.equal(caps.size, 0);
+  assert.ok(page.id('empty-capture').firstElementChild === capture);
+  assert.equal(page.id('onb-clipboard-menu').hidden, true);
+  assert.equal(speech['aria-keyshortcuts'], '');
+});
+
 test('native rejection stays on the affected field, with no optimistic tooltip change', async () => {
   for (const [index, lang] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const page = await open(settings(lang), { save_config: () => { throw 'shortcutFailed:2'; } });

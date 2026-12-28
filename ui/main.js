@@ -63,6 +63,7 @@ let backState = null;     // 点词查询前的整句结果，用于「返回整
 let curView = 'main';     // 当前视图：main | settings | lexicon | review | report
 let needsSetup = null;    // 读到实际配置之前不显示「已配置」或默认快捷键
 const defaultHotkeys = [1, 2, 3].map(n => 'CommandOrControl+Shift+' + n);
+const speakHotkey = 'CommandOrControl+Shift+S';
 let activeHotkeys = defaultHotkeys;
 let registeredHotkeys = new Set();
 let inactiveHotkeys = [];
@@ -655,7 +656,7 @@ function syncSpeakBtn() {
   el.speak.title = speaking ? msg('stopReading') : msg('speakTip');
   const reading = speech.channel === 'translation';
   const button = el.speakTranslation;
-  const shortcut = !registeredHotkeys.has('CommandOrControl+Shift+S');
+  const shortcut = !registeredHotkeys.has(speakHotkey);
   button.classList.toggle('on', reading);
   button.textContent = reading ? msg('stop') : msg('speakTranslation');
   button.setAttribute('aria-label', reading ? msg('stopTranslation') : msg('speakTranslationLabel'));
@@ -877,7 +878,7 @@ document.addEventListener('keydown', (e) => {
   if (e.shiftKey) {
     // An existing user-defined global binding takes precedence over this local one.
     if (meta && k === 's' && curView === 'main' && !el.speakTranslation.disabled &&
-        !registeredHotkeys.has(e.metaKey ? 'CommandOrControl+Shift+S' : 'Control+Shift+S')) {
+        !registeredHotkeys.has(e.metaKey ? speakHotkey : 'Control+Shift+S')) {
       e.preventDefault();
       if (!e.repeat) speak('translation');
     }
@@ -975,30 +976,75 @@ function syncSetup(config) {
   renderEmpty();
 }
 
-// Only show registered shortcuts, never unsaved drafts or a disabled default.
+// The guide and empty state share a binding, but own separate rows of keycaps.
+const hotkeyHints = [
+  { rows: [el.onbHotkey, $('#empty-capture')], enabled: [$('#onb-capture-keys'), $('#empty-select')],
+    fallback: [$('#onb-capture-menu'), $('#empty-menu')] },
+  { rows: [$('#onb-clipboard-keys'), $('#empty-clipboard')], enabled: [$('#onb-clipboard-shortcut')],
+    fallback: [$('#onb-clipboard-menu')] },
+  { rows: [$('#empty-lens')], enabled: [], fallback: [] },
+];
+const lensHint = hotkeyHints[2];
+const spareKeycaps = [];
+let hintLocale;
+
+function makeKeycap(glyph) {
+  const cap = spareKeycaps.pop() ?? document.createElement('kbd');
+  cap.textContent = glyph;
+  return cap;
+}
+
+function updateHotkeyHint(hint, key) {
+  const glyphs = hotkeyGlyphs(key);
+  for (const row of hint.rows) {
+    while (row.children.length > glyphs.length) {
+      const cap = row.lastElementChild;
+      cap.remove();
+      // Reuse empty nodes across clears and restores. Five rows, at most four modifiers plus a key each.
+      if (spareKeycaps.length < 25) {
+        cap.textContent = '';
+        spareKeycaps.push(cap);
+      }
+    }
+    const caps = row.children;
+    for (let i = 0; i < caps.length; i++) {
+      if (caps[i].textContent !== glyphs[i]) caps[i].textContent = glyphs[i];
+    }
+    if (caps.length < glyphs.length) row.append(...glyphs.slice(caps.length).map(makeKeycap));
+  }
+  if (hint.key === undefined || !!key !== !!hint.key) {
+    for (const row of hint.rows) row.hidden = !key;
+    for (const node of hint.enabled) node.hidden = !key;
+    for (const node of hint.fallback) node.hidden = !!key;
+  }
+  hint.key = key;
+  hint.canonical = normalizeHotkey(key);
+  if (hint === lensHint) hint.label = glyphs.join('');
+}
+
+// Compare after masking native failures. A retry can change the visible binding
+// without changing the saved configuration. Drafts never enter this path.
 function renderHotkeys(config) {
   if (config) activeHotkeys = hotkeyRows.map(({ input }, i) => config[input.name] ?? defaultHotkeys[i]);
-  const [capture, clipboard, lens] = activeHotkeys.map((key, slot) =>
-    hotkeyNotice === 'hotkeyRestoreFailed' || inactiveHotkeys.some(error => error.endsWith(':' + slot)) ? '' : key);
-  registeredHotkeys = new Set([capture, clipboard, lens].map(normalizeHotkey));
-  syncSpeakBtn();
-  function keys(key, ...nodes) {
-    const glyphs = hotkeyGlyphs(key);
-    for (const node of nodes) {
-      node.replaceChildren(...glyphs.map(glyph => elem('kbd', '', glyph)));
-      node.hidden = !key;
-    }
+  const previousLens = lensHint.key;
+  let changed = false;
+  hotkeyHints.forEach((hint, slot) => {
+    const failed = hotkeyNotice === 'hotkeyRestoreFailed' || inactiveHotkeys.some(error => error.endsWith(':' + slot));
+    const key = failed ? '' : activeHotkeys[slot];
+    if (hint.key === key) return;
+    updateHotkeyHint(hint, key);
+    changed = true;
+  });
+  const relabel = hintLocale !== i18n.locale;
+  if (!changed && !relabel) return;
+  const wasBound = registeredHotkeys.has(speakHotkey);
+  if (changed) registeredHotkeys = new Set(hotkeyHints.map(hint => hint.canonical));
+  // Language changes also reset translated titles even if the shortcuts stay put.
+  if (relabel || wasBound !== registeredHotkeys.has(speakHotkey)) syncSpeakBtn();
+  if (relabel || previousLens !== lensHint.key) {
+    $('#btn-lens').title = [msg('lens'), lensHint.label].filter(Boolean).join(' ');
   }
-  keys(capture, el.onbHotkey, $('#empty-capture'));
-  keys(clipboard, $('#onb-clipboard-keys'), $('#empty-clipboard'));
-  $('#onb-clipboard-shortcut').hidden = !clipboard;
-  $('#onb-clipboard-menu').hidden = !!clipboard;
-  keys(lens, $('#empty-lens'));
-  $('#onb-capture-keys').hidden = !capture;
-  $('#onb-capture-menu').hidden = !!capture;
-  $('#empty-select').hidden = !capture;
-  $('#empty-menu').hidden = !!capture;
-  $('#btn-lens').title = [msg('lens'), hotkeyGlyphs(lens).join('')].filter(Boolean).join(' ');
+  hintLocale = i18n.locale;
 }
 
 // Within the guide, only opening System Settings can request screen access.

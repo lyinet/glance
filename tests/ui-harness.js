@@ -8,6 +8,8 @@ const attrs = tag => Object.fromEntries([...tag.matchAll(/([\w-]+)="([^"]*)"/g)]
 // Only the DOM operations needed by the startup paths, settings and wordbook.
 function element(a = {}, text = '') {
   const classes = new Set((a.class || '').split(' ').filter(Boolean));
+  // Element-only rows reflect edits to a child, including in-place keycap changes.
+  let elementsOnly = !text;
   return {
     ...a, value: a.value || '', children: [], scrollTop: 0,
     dataset: { i18n: a['data-i18n'], tab: a['data-tab'], filter: a['data-filter'],
@@ -19,12 +21,15 @@ function element(a = {}, text = '') {
     },
     get firstElementChild() { return this.children[0]; },
     get lastElementChild() { return this.children.at(-1); },
-    get textContent() { return text; },
+    get textContent() {
+      return elementsOnly && this.children.length ? this.children.map(child => child.textContent).join('') : text;
+    },
     set textContent(value) {
       for (const child of this.children) {
         if (child.parent === this) child.parent = child.previousElementSibling = child.nextElementSibling = null;
       }
       text = value;
+      elementsOnly = !value;
       this.children = [];
       this.lastChild = null;
     },
@@ -67,6 +72,10 @@ function element(a = {}, text = '') {
     },
     append(...items) {
       for (const x of items) {
+        if (elementsOnly && (x.nodeType === 11 || typeof x !== 'object')) {
+          text = this.textContent;
+          elementsOnly = false;
+        }
         if (x.nodeType === 11) {
           text += x.textContent;
           for (const child of x.children) { child.parent = this; this.children.push(child); }
@@ -78,7 +87,7 @@ function element(a = {}, text = '') {
           if (x.previousElementSibling) x.previousElementSibling.nextElementSibling = x;
           this.children.push(x);
           this.lastChild = x;
-          text += x.textContent;
+          if (!elementsOnly) text += x.textContent;
         } else {
           text += x;
           this.lastChild = {
