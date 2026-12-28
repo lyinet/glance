@@ -423,7 +423,9 @@ Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deletin
 
 Add `--compare` to compare batch operations against local commit `20baad62b1a5` by default and test pinning entries that are already pinned. You can pass the hash of another local commit that supports batch operations. To measure the effect of sharing records with snapshots, run `./scripts/bench-history-batch.sh --compare 7d47d71b039e` four times in sequence. Take the median of the four p50 values and the median of the four p95 values separately.
 
-The script compares snapshots, change counts and removal counts. It checks that a batch writes once if anything changed and skips the write otherwise. Each case reports total time in milliseconds and time outside `atomic_write` in microseconds, calculated per sample. Both include snapshot creation and file serialization when data changes. Response encoding happens after timing stops.
+To measure selection validation and snapshot ID formatting, run `./scripts/bench-history-batch.sh --compare 3ca947cc5f24` five times in sequence. Take the median of each percentile across the five runs. The script compares snapshots, change counts and removal counts. It checks that a batch writes once if anything changed and skips the write otherwise.
+
+The first line measures the batch call in milliseconds, including snapshot creation and file serialization when data changes. The next two lines subtract each sample’s `atomic_write` time and report microseconds. The last line also includes encoding the JSON response and releasing the snapshot. No line measures IPC or rendering.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 

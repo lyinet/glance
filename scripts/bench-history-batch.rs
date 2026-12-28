@@ -40,7 +40,7 @@ mod storage {
 
 use history::{Action, History};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const WARM: usize = 2;
 const SAMPLES: usize = 21;
@@ -50,6 +50,7 @@ const BATCH: u64 = 8;
 struct Sample {
     ms: f64,
     outside_write_us: f64,
+    with_response_us: f64,
     file: Vec<u8>,
     report: Option<Vec<u8>>,
 }
@@ -73,19 +74,24 @@ fn sample(path: &Path, initial: &[u8], action: Action, current: bool, unchanged:
             let start = Instant::now();
             let report = h.batch(&selected, op).unwrap();
             let elapsed = start.elapsed();
-            assert_eq!(report.changed, if unchanged { 0 } else { BATCH as usize });
+            // Also measure work deferred to IPC encoding, including releasing the snapshot.
+            let response = serde_json::to_vec(&report).unwrap();
+            let (changed, removed) = (report.changed, report.removed);
+            drop(report);
+            let completed = start.elapsed();
+            assert_eq!(changed, if unchanged { 0 } else { BATCH as usize });
             assert_eq!(
-                report.removed,
+                removed,
                 if action == Action::Delete {
                     BATCH as usize
                 } else {
                     0
                 }
             );
-            (elapsed, Some(serde_json::to_vec(&report).unwrap()))
+            (elapsed, completed, Some(response))
         }};
     }
-    let (elapsed, report) = if current {
+    let (elapsed, completed, report) = if current {
         batch!(history)
     } else {
         #[cfg(feature = "compare")]
@@ -103,7 +109,8 @@ fn sample(path: &Path, initial: &[u8], action: Action, current: bool, unchanged:
                     Action::Unpin => assert_eq!(h.toggle_pin(id), Some(false)),
                 }
             }
-            (start.elapsed(), None)
+            let elapsed = start.elapsed();
+            (elapsed, elapsed, None)
         }
     };
     let (writes, write_time) = storage::WRITES.take();
@@ -127,9 +134,11 @@ fn sample(path: &Path, initial: &[u8], action: Action, current: bool, unchanged:
     if unchanged {
         assert!(file == initial, "unchanged pin rewrote the file");
     }
+    let excluding_write = |duration: Duration| (duration - write_time).as_secs_f64() * 1_000_000.0;
     Sample {
         ms: elapsed.as_secs_f64() * 1000.0,
-        outside_write_us: (elapsed - write_time).as_secs_f64() * 1_000_000.0,
+        outside_write_us: excluding_write(elapsed),
+        with_response_us: excluding_write(completed),
         file,
         report,
     }
@@ -182,6 +191,7 @@ fn main() {
             serde_json::to_vec(&serde_json::json!({"schema_version": 1, "items": rows})).unwrap();
         let mut times = [Vec::new(), Vec::new()];
         let mut outside = [Vec::new(), Vec::new()];
+        let mut with_response = [Vec::new(), Vec::new()];
         for i in 0..WARM + SAMPLES {
             let first = i % 2 == 0;
             let a = sample(&path, &initial, action, first, unchanged);
@@ -191,15 +201,21 @@ fn main() {
                 assert!(a.report == b.report, "batch reports differ");
             }
             if i >= WARM {
-                times[first as usize].push(a.ms);
-                times[!first as usize].push(b.ms);
-                outside[first as usize].push(a.outside_write_us);
-                outside[!first as usize].push(b.outside_write_us);
+                for (current, sample) in [(first as usize, a), (!first as usize, b)] {
+                    times[current].push(sample.ms);
+                    outside[current].push(sample.outside_write_us);
+                    with_response[current].push(sample.with_response_us);
+                }
             }
         }
         print_times(label, before, times);
         if cfg!(feature = "compare") {
             print_times("  excl. atomic_write (µs)", before, outside);
+            print_times(
+                "  with response, excl. atomic_write (µs)",
+                before,
+                with_response,
+            );
         }
     }
 }

@@ -49,8 +49,16 @@ pub struct Snapshot {
 }
 
 struct Row {
-    id: String,
     record: Arc<Record>,
+}
+
+// Format directly into the response after the history lock is released.
+struct DecimalId(u64);
+
+impl Serialize for DecimalId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
 }
 
 // The IPC projection deliberately omits the cache tag and uses a decimal string ID.
@@ -59,7 +67,7 @@ impl Serialize for Row {
         use serde::ser::SerializeStruct;
         let r = &self.record;
         let mut row = serializer.serialize_struct("Row", 7)?;
-        row.serialize_field("id", &self.id)?;
+        row.serialize_field("id", &DecimalId(r.id))?;
         row.serialize_field("pinned", &r.pinned)?;
         row.serialize_field("source", &r.source)?;
         row.serialize_field("result", &r.result)?;
@@ -305,11 +313,15 @@ impl History {
     }
 
     // Stable pinned-first order without sorting or copying cache metadata.
+    fn ordered_with_positions(&self) -> impl Iterator<Item = (usize, &Arc<Record>)> {
+        let rows = self.items.iter().enumerate();
+        rows.clone()
+            .filter(|(_, r)| r.pinned)
+            .chain(rows.filter(|(_, r)| !r.pinned))
+    }
+
     fn ordered(&self) -> impl Iterator<Item = &Arc<Record>> {
-        self.items
-            .iter()
-            .filter(|r| r.pinned)
-            .chain(self.items.iter().filter(|r| !r.pinned))
+        self.ordered_with_positions().map(|(_, row)| row)
     }
 
     pub fn list(&self) -> Vec<Record> {
@@ -324,7 +336,6 @@ impl History {
     pub fn snapshot(&self) -> Snapshot {
         let mut entries = Vec::with_capacity(self.items.len());
         entries.extend(self.ordered().map(|r| Row {
-            id: r.id.to_string(),
             record: Arc::clone(r),
         }));
         Snapshot {
@@ -336,7 +347,7 @@ impl History {
 
     // Validate both identity and order under the same lock as the operation.
     // Empty means zero rows, never "all". Ambiguous duplicate IDs fail closed.
-    fn selected(&self, selection: &Selection) -> Result<HashMap<u64, usize>, &'static str> {
+    fn selected(&self, selection: &Selection) -> Result<Vec<bool>, &'static str> {
         if selection.revision != self.revision || selection.ids.len() > self.items.len() {
             return Err("historyStale");
         }
@@ -351,17 +362,22 @@ impl History {
                 return Err("historyStale");
             }
         }
+        // Check display order, but keep membership by queue position for edits and CSV.
+        let mut selected = vec![false; self.items.len()];
         let mut matched = 0;
-        for &rank in self.ordered().filter_map(|row| ids.get(&row.id)) {
-            if rank != matched {
-                return Err("historyStale");
+        for (pos, row) in self.ordered_with_positions() {
+            if let Some(&rank) = ids.get(&row.id) {
+                if rank != matched {
+                    return Err("historyStale");
+                }
+                selected[pos] = true;
+                matched += 1;
             }
-            matched += 1;
         }
         if matched != ids.len() {
             return Err("historyStale");
         }
-        Ok(ids)
+        Ok(selected)
     }
 
     pub fn batch(
@@ -369,7 +385,7 @@ impl History {
         selection: &Selection,
         action: Action,
     ) -> Result<BatchResult, &'static str> {
-        let ids = self.selected(selection)?;
+        let selected = self.selected(selection)?;
         let target = match action {
             Action::Pin => Some(true),
             Action::Unpin => Some(false),
@@ -377,8 +393,8 @@ impl History {
         };
         let mut changed = 0;
         let mut pins = Vec::with_capacity(self.items.len());
-        for row in &self.items {
-            if ids.contains_key(&row.id) {
+        for (row, &chosen) in self.items.iter().zip(&selected) {
+            if chosen {
                 changed += usize::from(target != Some(row.pinned));
                 pins.push(target);
             } else {
@@ -390,11 +406,11 @@ impl History {
             // Evict oldest unpinned rows first, including already unpinned
             // selections. Never skip an unselected victim to force a batch through.
             let excess = pins.len() - self.limit;
-            for (row, pin) in self.items.iter().zip(&mut pins).rev() {
+            for (&chosen, pin) in selected.iter().zip(&mut pins).rev() {
                 if *pin != Some(false) {
                     continue;
                 }
-                if !ids.contains_key(&row.id) {
+                if !chosen {
                     return Err("historyCapacity");
                 }
                 *pin = None;
@@ -437,8 +453,10 @@ impl History {
         path: &std::path::Path,
         selection: &Selection,
     ) -> Result<PathBuf, &'static str> {
-        let ids = self.selected(selection)?;
-        let records = self.ordered().filter(|r| ids.contains_key(&r.id));
+        let selected = self.selected(selection)?;
+        let records = self
+            .ordered_with_positions()
+            .filter_map(|(pos, row)| selected[pos].then_some(row));
         let mut out = String::from("\u{feff}id,source,result,mode,app,timestamp,pinned\n");
         for r in records {
             out.push_str(&format!(
@@ -742,8 +760,9 @@ mod tests {
         assert_eq!((report.changed, report.removed), (2, 2));
         assert_eq!(report.snapshot.revision, selection.revision + 1);
         assert_eq!(h.cached("4", "dict", 71), None);
-        let rows = &report.snapshot.entries;
-        assert_eq!((rows[0].id.as_str(), rows[1].id.as_str()), ("2", "1"));
+        let rows = serde_json::to_value(&report.snapshot.entries).unwrap();
+        assert_eq!(rows[0]["id"], "2");
+        assert_eq!(rows[1]["id"], "1");
         let reloaded = History::load_at(h.path.clone(), h.limit);
         assert_eq!(reloaded.items.len(), 2);
         assert!(!reloaded.items[0].pinned && reloaded.items[1].pinned);
@@ -835,6 +854,57 @@ mod tests {
         }
         assert_eq!(std::fs::read(&original).unwrap(), before);
         let _ = std::fs::remove_file(original);
+    }
+
+    #[test]
+    fn batch_and_csv_match_sparse_display_order_with_max_id() {
+        let mut h = mem_history();
+        for (id, pinned) in [
+            (8, false),
+            (3, true),
+            (u64::MAX, false),
+            (4, true),
+            (2, false),
+        ] {
+            h.items.push_back(Arc::new(Record {
+                id,
+                pinned,
+                cache_tag: Some(id),
+                ..rec(&id.to_string(), "dict", id)
+            }));
+        }
+        let initial = h.snapshot();
+        let bytes = serde_json::to_vec(&initial).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(v["entries"][3]["id"], "18446744073709551615");
+        assert_eq!(v["entries"][3].as_object().unwrap().len(), 7);
+        let csv = tmp();
+        let reversed = h.selection(&[8, 4, u64::MAX]);
+        assert_eq!(h.export_csv(&csv, &reversed).err(), Some("historyStale"));
+        assert_eq!(
+            h.batch(&reversed, Action::Delete).err(),
+            Some("historyStale")
+        );
+        assert!(!csv.exists() && !h.path.exists());
+
+        let chosen = h.selection(&[4, 8, u64::MAX]);
+        h.export_csv(&csv, &chosen).unwrap();
+        let text = std::fs::read_to_string(&csv).unwrap();
+        let ids: Vec<_> = text
+            .lines()
+            .skip(1)
+            .map(|line| line.split_once(',').unwrap().0)
+            .collect();
+        assert_eq!(ids, ["4", "8", "18446744073709551615"]);
+        let report = h.batch(&chosen, Action::Pin).unwrap();
+        assert_eq!((report.changed, report.removed), (2, 0));
+        assert_eq!(
+            h.ordered().map(|r| r.id).collect::<Vec<_>>(),
+            [8, 3, u64::MAX, 4, 2]
+        );
+        assert_eq!(serde_json::to_vec(&initial).unwrap(), bytes);
+        let _ = std::fs::remove_file(csv);
+        let _ = std::fs::remove_file(h.path);
     }
 
     #[test]

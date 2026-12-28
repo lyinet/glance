@@ -51,5 +51,6 @@ cargo test "${args[@]}" -- --test-threads=1
 echo 'serial / 逐条 / 逐筆  ·  batch / 批量 / 批次  ·  pin / 固定 / 釘選  ·  unpin / 取消固定 / 取消釘選  ·  delete / 删除 / 刪除'
 if [[ ${1:-} == --compare ]]; then
   echo 'repin / 重复固定 / 重複釘選  ·  excl. atomic_write / 扣除原子写入 / 扣除原子寫入'
+  echo 'with response / including JSON encoding and snapshot drop / 含返回 JSON 编码和快照释放 / 含回傳 JSON 編碼和快照釋放'
 fi
 cargo run "${args[@]}" -- "$tmp"
