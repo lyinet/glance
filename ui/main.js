@@ -8,7 +8,7 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
-  previewIntervals, formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
+  formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs, hotkeyIssues, normalizeHotkey, recordedHotkey,
   filterHistory, guessSpeechLang, screenPermissionStatus,
 } = window.GlanceHelpers;
@@ -775,9 +775,9 @@ document.addEventListener('keydown', (e) => {
     if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && rvMode === 'cloze' && rvSights.length > 1) {
       e.preventDefault(); cycleSight(e.key === 'ArrowRight' ? 1 : -1); return;
     }
-    if (rvRevealed) {
+    if (rvRevealed && !rvPractice) {
       const g = ECHO_GRADES.find((x) => x.key === e.key);
-      if (g) { e.preventDefault(); grade(g.id); return; }
+      if (g) { e.preventDefault(); if (!e.repeat) grade(g.id); return; }
     }
   }
   if (e.key === 'Escape' && !meta) {
@@ -869,6 +869,7 @@ function showView(v) {
     clearBookTransfer();
     resetHistory();
   }
+  if (previous === 'review' && v !== previous) clearReview();
   if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
@@ -1732,19 +1733,60 @@ $('#due-banner').onclick = () => openReview();
 $('#lex-review').onclick = () => openReview();
 
 // ---------- 回响 v2：SM-2 四档评分 · 连续天数 · 双模式 ----------
-let rvQueue = [], rvIndex = 0, rvRevealed = false, rvStats = { ok: 0, miss: 0 }, rvCur = null;
+let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
+let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
+const rvActions = document.querySelector('.review .rv-actions');
+const rvGrades = document.querySelectorAll('.rv-grade');
 let rvMode = 'cloze';   // 出题方式：cloze 原句挖空 / recall 看释义想词
 let rvSights = [];      // 当前卡可用于挖空的遇见记录
 let rvSightIdx = 0;
 let rvEcho = { today_reviewed: 0, daily_goal: 15, current_streak: 0, best_streak: 0 };
 const GOAL_STEPS = [10, 15, 20, 30];
 
+function clearReview() {
+  ++rvSession; // Late reads and writes must never replace another round or steal focus.
+  rvQueue = []; rvMissed = []; rvSights = [];
+  rvIndex = 0; rvCur = null; rvPractice = false; rvRevealed = false;
+}
+
+function reviewBusy(busy) {
+  rvBusy = busy;
+  $('#rv-stats').disabled = busy;
+  for (const button of rvGrades) button.disabled = busy;
+}
+
+function reviewStatus(key = '', reload = false) {
+  const status = $('#rv-status');
+  status.hidden = !key;
+  status.classList.toggle('error', !!key && key !== 'reviewLoading');
+  status.textContent = key ? msg(key) : '';
+  $('#rv-reload').hidden = !reload;
+  if (reload) $('#rv-reload').focus();
+}
+
 async function openReview() {
-  rvQueue = await invoke('lexicon_due');
-  try { rvEcho = await invoke('echo_stats'); } catch { /* 忽略统计失败 */ }
-  rvIndex = 0; rvStats = { ok: 0, miss: 0 };
-  $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
+  clearReview();
+  const session = rvSession;
   showView('review');
+  $('#rv-card').hidden = rvActions.hidden = $('#rv-done').hidden = true;
+  $('#rv-practice-note').hidden = $('#rv-options').hidden = true;
+  $('#rv-progress').textContent = $('#rv-stats').textContent = '';
+  $('#rv-bar').firstElementChild.style.width = '0%';
+  $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
+  reviewBusy(true);
+  reviewStatus('reviewLoading');
+  $('#rv-quit').focus();
+  try {
+    const { cards, progress } = await invoke('echo_round');
+    if (session !== rvSession) return;
+    rvQueue = cards;
+    rvEcho = progress;
+  } catch {
+    if (session === rvSession) reviewStatus('reviewLoadFailed', true);
+    return;
+  }
+  reviewStatus();
+  reviewBusy(false);
   nextCard();
 }
 
@@ -1778,12 +1820,12 @@ function renderPrompt() {
     nav.hidden = true;
     return;
   }
-  const s = rvSights.length ? rvSights[rvSightIdx] : null;
-  const parts = s && clozeOf(s.sentence, rvCur.word);
+  const s = rvSights[rvSightIdx];
+  const parts = s?.parts;
   if (parts) {
     const blank = document.createElement('span');
     blank.className = 'blank' + (rvRevealed ? ' filled' : '');
-    blank.textContent = parts[1];
+    blank.textContent = rvRevealed ? parts[1] : '…';
     const hint = document.createElement('span');
     hint.className = 'hint';
     hint.textContent = msg('hint', { text: rvCur.gloss || msg('missingWord') });
@@ -1799,52 +1841,57 @@ function renderPrompt() {
   }
 }
 
+function reviewSummary() {
+  const done = $('#rv-done');
+  const n = rvQueue.length;
+  const miss = rvMissed.length;
+  const big = elem('p', 'big');
+  const sub = elem('p', 'sub');
+  let title;
+  if (rvPractice) {
+    title = msg('practiceDone');
+    big.textContent = String(n);
+    sub.append(msg('practiceSummary', { count: n }), document.createElement('br'), reviewStats());
+  } else if (n) {
+    title = msg('reviewDone');
+    big.append(String(Math.round((n - miss) * 100 / n)), elem('small', '', '%'));
+    sub.append(msg('reviewTotals', { ok: n - miss, miss }), document.createElement('br'), reviewStats());
+  } else {
+    title = msg('nothingDue');
+    big.textContent = '0';
+    sub.append(msg('reviewSchedule'), document.createElement('br'), msg('reviewReal'));
+  }
+  done.replaceChildren(big, elem('p', '', title), sub);
+  const practice = $('#rv-practice'), more = $('#rv-more');
+  practice.hidden = rvPractice || !miss;
+  practice.textContent = msg('practiceMissed', { count: miss });
+  more.hidden = !rvEcho.due_count;
+  more.textContent = msg('reviewMore', { count: rvEcho.due_count || 0 });
+  $('#rv-options').hidden = practice.hidden && more.hidden;
+}
+
 function nextCard() {
   const done = $('#rv-done');
   rvRevealed = false;
   renderRvTop();
-  if (rvIndex >= rvQueue.length) {
-    rvCur = null;
+  rvCur = rvQueue[rvIndex];
+  $('#rv-card').hidden = rvActions.hidden = !rvCur;
+  $('#rv-practice-note').hidden = !rvPractice || !rvCur;
+  $('#rv-advance').hidden = $('#rv-grades').hidden = $('#rv-answer').hidden = true;
+  $('#rv-show').hidden = false;
+  done.hidden = !!rvCur;
+  if (!rvCur) {
     rvSights = [];
-    $('#rv-card').hidden = true;
-    document.querySelector('.review .rv-actions').hidden = true;
-    done.hidden = false;
-    const n = rvStats.ok + rvStats.miss;
-    const pct = n ? Math.round(rvStats.ok * 100 / n) : 0;
-    done.textContent = '';
-    if (n) {
-      const big = elem('p', 'big');
-      big.append(String(pct), elem('small', '', '%'));
-      const sub = elem('p', 'sub');
-      sub.append(
-        msg('reviewTotals', { ok: rvStats.ok, miss: rvStats.miss }),
-        document.createElement('br'),
-        reviewStats(),
-      );
-      done.append(big, elem('p', '', msg('reviewDone')), sub);
-    } else {
-      const sub = elem('p', 'sub');
-      sub.append(
-        msg('reviewSchedule'),
-        document.createElement('br'),
-        msg('reviewReal'),
-      );
-      done.append(elem('p', 'big', '0'), elem('p', '', msg('nothingDue')), sub);
-    }
-    if (curView === 'review') done.focus();
+    reviewSummary();
+    done.focus();
     return;
   }
-  done.hidden = true;
-  $('#rv-card').hidden = false;
-  document.querySelector('.review .rv-actions').hidden = false;
-  rvCur = rvQueue[rvIndex];
-  rvSights = (rvCur.sightings || []).filter((s) => clozeOf(s.sentence, rvCur.word));
-  rvSightIdx = Math.max(0, rvSights.length - 1); // 默认最新一句
-  $('#rv-answer').hidden = true;
-  $('#rv-show').hidden = false;
-  $('#rv-grades').hidden = true;
+  $('#rv-options').hidden = true;
+  rvSights = rvCur.sightings.map(s => ({ ...s, parts: clozeOf(s.sentence, rvCur.word) })).filter(s => s.parts);
+  rvSightIdx = Math.max(0, rvSights.length - 1);
+  $('#rv-card').scrollTop = 0;
   renderPrompt();
-  if (curView === 'review') $('#rv-show').focus();
+  $('#rv-show').focus();
 }
 
 // 翻遇见记录：cloze 模式、多句时可用（←/→ 同效）
@@ -1857,36 +1904,70 @@ function cycleSight(d) {
 function reveal() {
   if (!rvCur || rvRevealed) return;
   rvRevealed = true;
-  document.querySelector('#rv-prompt .blank')?.classList.add('filled');
+  const blank = $('#rv-prompt').querySelector('.blank');
+  if (blank) {
+    blank.textContent = rvSights[rvSightIdx].parts[1];
+    blank.classList.add('filled');
+  }
   $('#rv-word').textContent = rvCur.word;
   $('#rv-gloss').textContent = rvCur.gloss;
   $('#rv-def').textContent = rvCur.definition.split('\n').slice(1).join('\n').trim();
   $('#rv-answer').hidden = false;
   $('#rv-show').hidden = true;
-  const grades = $('#rv-grades');
-  grades.hidden = false;
+  if (rvPractice) {
+    const advance = $('#rv-advance');
+    advance.textContent = msg(rvIndex + 1 === rvQueue.length ? 'practiceFinish' : 'practiceNext');
+    advance.hidden = false;
+    advance.focus();
+    return;
+  }
+  for (const b of rvGrades) {
+    b.querySelector('small').textContent = formatIntervalDays(rvCur.preview[b.dataset.grade]);
+  }
+  $('#rv-grades').hidden = false;
   $('#rv-answer').focus();
-  // 评分按钮下标 = 各自的下次间隔：优先后端预览，失败退回本地镜像计算
-  (async () => {
-    let pv;
-    try { pv = await invoke('echo_preview', { word: rvCur.word }); }
-    catch { pv = previewIntervals(rvCur); }
-    grades.querySelectorAll('.rv-grade').forEach((b) => {
-      b.querySelector('small').textContent = formatIntervalDays(pv?.[b.dataset.grade]);
-    });
-  })();
 }
 
 async function grade(g) {
-  if (!rvCur || !rvRevealed) return;
-  rvRevealed = false;
-  g === 'again' ? rvStats.miss++ : rvStats.ok++;
-  try { rvEcho = await invoke('echo_review_grade', { word: rvCur.word, grade: g }); }
-  catch { await invoke('lexicon_review', { word: rvCur.word, remembered: g !== 'again' }).catch(() => {}); }
+  if (!rvCur || !rvRevealed || rvPractice || rvBusy) return;
+  const session = rvSession;
+  reviewBusy(true);
+  reviewStatus();
+  try {
+    const stats = await invoke('echo_review_grade', { word: rvCur.word, grade: g });
+    if (session !== rvSession) return;
+    rvEcho = stats;
+  } catch (err) {
+    if (session !== rvSession) return;
+    if (err === 'reviewChanged') {
+      reviewStatus('reviewChanged', true);
+    } else {
+      reviewBusy(false);
+      reviewStatus('reviewSaveFailed');
+      $('#rv-answer').focus();
+    }
+    return;
+  }
+  reviewBusy(false);
+  if (g === 'again') rvMissed.push(rvCur);
   rvIndex++;
   nextCard();
 }
 
+$('#rv-reload').onclick = $('#rv-more').onclick = openReview;
+$('#rv-practice').onclick = () => {
+  if (rvPractice || rvCur || !rvMissed.length || rvBusy) return;
+  rvPractice = true;
+  rvQueue = rvMissed;
+  rvIndex = 0;
+  reviewStatus();
+  nextCard();
+};
+$('#rv-advance').onclick = () => {
+  if (!rvPractice || !rvCur || !rvRevealed) return;
+  rvIndex++;
+  nextCard();
+};
 $('#rv-show').onclick = reveal;
 $('#rv-prev').onclick = () => cycleSight(-1);
 $('#rv-next').onclick = () => cycleSight(1);
@@ -1897,11 +1978,25 @@ $('#rv-mode').onclick = () => {
 };
 // 点统计胶囊切换每日目标（10 → 15 → 20 → 30 循环）
 $('#rv-stats').onclick = async () => {
+  if (rvBusy) return;
+  const session = rvSession;
   const i = GOAL_STEPS.indexOf(rvEcho.daily_goal);
   const next = GOAL_STEPS[(i + 1) % GOAL_STEPS.length];
-  try { rvEcho = await invoke('echo_set_goal', { goal: next }); renderRvTop(); } catch { /* 忽略 */ }
+  reviewBusy(true);
+  reviewStatus();
+  try {
+    const stats = await invoke('echo_set_goal', { goal: next });
+    if (session !== rvSession) return;
+    rvEcho = stats;
+    renderRvTop();
+    if (!rvCur) reviewSummary();
+  } catch {
+    if (session === rvSession) reviewStatus('reviewGoalFailed');
+  } finally {
+    if (session === rvSession) reviewBusy(false);
+  }
 };
-document.querySelectorAll('.rv-grade').forEach((b) => (b.onclick = () => grade(b.dataset.grade)));
+rvGrades.forEach((b) => (b.onclick = () => grade(b.dataset.grade)));
 $('#rv-quit').onclick = () => openLexicon();
 
 // ---------- 遇见周报 v2：连续天数 / 掌握分布 / 来源应用 · 浅深双主题 ----------

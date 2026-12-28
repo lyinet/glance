@@ -233,6 +233,9 @@
       <button id="rv-quit" class="ghost" data-i18n="quitReview">End</button>
     </div>
     <div id="rv-bar" class="rv-bar"><i></i></div>
+    <div id="rv-status" class="rv-status" role="status" hidden></div>
+    <button id="rv-reload" class="pill primary" data-i18n="reviewReload" hidden>Reload review</button>
+    <div id="rv-practice-note" class="rv-note" data-i18n="practiceNote" hidden>Practice only. Your schedule and daily count stay the same.</div>
     <div id="rv-card" class="rv-card">
       <div class="rv-where-row">
         <span id="rv-where" class="rv-where"></span>
@@ -248,6 +251,7 @@
     </div>
     <div class="rv-actions">
       <button id="rv-show" aria-describedby="rv-progress rv-prompt" class="pill wide primary"><span data-i18n="showAnswer">Show answer</span> <kbd data-i18n="space">Space</kbd></button>
+      <button id="rv-advance" class="pill wide primary" aria-describedby="rv-word rv-gloss rv-def rv-practice-note" data-i18n="practiceNext" hidden>Next word</button>
       <div id="rv-grades" class="rv-grades" hidden>
         <button data-grade="again" class="rv-grade"><b data-i18n="again">Again</b><small></small><kbd>1</kbd></button>
         <button data-grade="hard" class="rv-grade"><b data-i18n="hard">Hard</b><small></small><kbd>2</kbd></button>
@@ -256,6 +260,10 @@
       </div>
     </div>
     <div id="rv-done" tabindex="-1" role="status" class="empty" hidden></div>
+    <div id="rv-options" hidden>
+      <button id="rv-practice" class="pill primary" data-i18n="practiceAction" hidden>Practice missed words</button>
+      <button id="rv-more" class="pill" data-i18n="reviewContinue" hidden>Continue review</button>
+    </div>
   </section>
 
   <!-- 遇见周报 -->

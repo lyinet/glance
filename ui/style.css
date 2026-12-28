@@ -437,6 +437,10 @@ button.solid:hover { filter: brightness(1.15); }
 .rv-word b { font-size: 20px; }
 .rv-word span { color: var(--fg-2); }
 .rv-def { white-space: pre-wrap; font-size: 13px; color: var(--fg-2); margin-top: 6px; line-height: 1.6; }
+#rv-options { display: flex; justify-content: center; flex-wrap: wrap; gap: 8px; }
+.rv-status, .rv-note { font-size: 13px; line-height: 1.45; text-align: center; color: var(--fg-2); }
+.rv-status.error { color: var(--danger); }
+#rv-reload { align-self: center; }
 .rv-actions { display: flex; gap: 8px; }
 /* 四档评分：占了整行动作区 */
 .rv-grades { display: flex; gap: 8px; flex: 1; }

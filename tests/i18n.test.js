@@ -108,6 +108,8 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed', 'settingsExportFailed',
     'settingsFontSize', 'settingsSource', 'settingsOn', 'settingsOff', 'hide',
     'dict', 'translating', 'lookingUp', 'explaining', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed',
+    'reviewLoading', 'reviewLoadFailed', 'reviewChanged', 'reviewSaveFailed', 'reviewGoalFailed',
+    'practiceNext', 'practiceFinish',
     'imageSaved', 'imageNotCopied', 'merged', 'replaced',
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',
     'badRequest', 'authError', 'notFound', 'rateLimit', 'serviceError', 'canceled',

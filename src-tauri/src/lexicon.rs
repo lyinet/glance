@@ -200,6 +200,37 @@ pub fn preview_intervals(e: &Entry) -> IntervalPreview {
     }
 }
 
+/// Opening a round only needs the daily counters, not a second scan of the book.
+#[derive(Debug, Serialize)]
+pub struct ReviewProgress {
+    pub today_reviewed: u32,
+    pub daily_goal: u32,
+    pub current_streak: u32,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReviewRound {
+    pub cards: Vec<ReviewCard>,
+    pub progress: ReviewProgress,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReviewCard {
+    pub word: String,
+    pub gloss: String,
+    pub definition: String,
+    pub encounters: u32,
+    pub added: u64,
+    pub sightings: Vec<Sighting>,
+    pub preview: IntervalPreview,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GradeError {
+    Stale,
+    Save,
+}
+
 /// 回响复习的学习统计（顶栏胶囊 / 周报共用）
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct EchoStats {
@@ -337,12 +368,12 @@ pub struct Hit {
 /// 靠下面的 parse_lexicon_bytes 按形态显式识别升级。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct LexiconData {
+struct LexiconData<T = Entry> {
     /// 信封版本：v0.8.5 起恒写 1；磁盘侧版本判定走
     /// storage::detect_schema_version，字段本身读侧不需要读。
     #[allow(dead_code)]
     schema_version: u32,
-    entries: Vec<Entry>,
+    entries: Vec<T>,
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数（只留最近 120 天）
     daily_counts: HashMap<String, u32>,
@@ -350,7 +381,7 @@ struct LexiconData {
     best_streak: u32,
 }
 
-impl Default for LexiconData {
+impl<T> Default for LexiconData<T> {
     fn default() -> Self {
         Self {
             schema_version: 0,
@@ -635,7 +666,8 @@ impl Lexicon {
         }
         let data = LexiconData {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
-            entries: self.entries.values().chain(additions).cloned().collect(),
+            // The serializer can borrow every word, including its examples and notes.
+            entries: self.entries.values().chain(additions).collect(),
             daily_goal: self.daily_goal,
             daily_counts: self.daily_counts.clone(),
             best_streak: self.best_streak,
@@ -852,11 +884,14 @@ impl Lexicon {
 
     /// 到期待回响的词（最早到期的在前）；已归档的词不参与回响
     pub fn due(&self, limit: usize) -> Vec<Entry> {
+        self.due_entries_at(limit, now()).into_iter().cloned().collect()
+    }
+
+    fn due_entries_at(&self, limit: usize, mut latest: u64) -> Vec<&Entry> {
         if limit == 0 {
             return Vec::new();
         }
         // 堆顶是入选词中最晚到期的一项。序号保留旧稳定排序的同秒顺序。
-        let mut latest = now();
         let mut queue = BinaryHeap::with_capacity(limit.min(self.entries.len()));
         for (i, (k, e)) in self.entries.iter().enumerate() {
             if e.due > latest || e.archived || e.mastered() {
@@ -881,8 +916,27 @@ impl Lexicon {
         queue
             .into_sorted_vec()
             .into_iter()
-            .map(|(_, _, k)| self.entries[k].clone())
+            .map(|(_, _, k)| &self.entries[k])
             .collect()
+    }
+
+    /// One lock and one timestamp for the cards, button labels and daily progress.
+    pub fn review_round(&self) -> ReviewRound {
+        let t = now();
+        let cards = self
+            .due_entries_at(30, t)
+            .into_iter()
+            .map(|e| ReviewCard {
+                word: e.word.clone(),
+                gloss: e.gloss.clone(),
+                definition: e.definition.clone(),
+                encounters: e.encounters,
+                added: e.added,
+                sightings: e.sightings.clone(),
+                preview: preview_intervals(e),
+            })
+            .collect();
+        ReviewRound { cards, progress: self.progress_at(t) }
     }
 
     pub fn due_count(&self) -> usize {
@@ -893,21 +947,49 @@ impl Lexicon {
     /// 回响评分（SM-2）：更新 ease/间隔/due/stage，记录今日复习与连续天数，
     /// 原子落盘后返回最新学习统计。词不在遇见本返回 None。
     pub fn review_grade(&mut self, word: &str, grade: ReviewGrade) -> Option<EchoStats> {
+        self.apply_grade(word, grade, false).ok()
+    }
+
+    /// Interactive cards can become stale, e.g. after an automatic screen encounter.
+    pub fn grade_due(&mut self, word: &str, grade: ReviewGrade) -> Result<EchoStats, GradeError> {
+        self.apply_grade(word, grade, true)
+    }
+
+    fn apply_grade(&mut self, word: &str, grade: ReviewGrade, only_due: bool) -> Result<EchoStats, GradeError> {
         let t = now();
-        let e = self.entries.get_mut(&key(word))?;
+        let k = key(word);
+        let e = self.entries.get_mut(&k).ok_or(GradeError::Stale)?;
+        if only_due && (e.archived || e.mastered() || e.due > t) {
+            return Err(GradeError::Stale);
+        }
+        let previous = e.clone();
+        let counts = self.daily_counts.clone();
+        let best = self.best_streak;
         let (ease, iv) = next_schedule(e, grade);
-        e.reviews += 1;
+        e.reviews = e.reviews.saturating_add(1);
         e.ease = ease;
         e.interval_days = iv;
-        e.due = t + (iv * DAY as f32) as u64;
+        e.due = t.saturating_add((iv * DAY as f32) as u64);
         e.stage = stage_from_interval(iv);
         if grade == ReviewGrade::Again {
-            e.lapses += 1;
+            e.lapses = e.lapses.saturating_add(1);
         }
         self.record_review_at(t);
-        self.mark_dirty();
-        self.flush_now();
-        Some(self.echo_stats())
+        if self.save_review().is_err() {
+            self.entries.insert(k, previous);
+            self.daily_counts = counts;
+            self.best_streak = best;
+            return Err(GradeError::Save);
+        }
+        Ok(self.echo_stats())
+    }
+
+    // Clear any pending encounters only after the atomic write succeeds.
+    fn save_review(&mut self) -> std::io::Result<()> {
+        self.save_with(&[])?;
+        self.dirty = false;
+        self.last_flushed = Some(Instant::now());
+        Ok(())
     }
 
     /// 旧版二值打分：记得 → Good，忘了 → Again（行为等价，保持兼容）
@@ -941,11 +1023,14 @@ impl Lexicon {
     }
 
     /// 设置每日复习目标（收敛 5..=100），原子落盘后返回最新统计
-    pub fn set_goal(&mut self, goal: u32) -> EchoStats {
+    pub fn set_goal(&mut self, goal: u32) -> std::io::Result<EchoStats> {
+        let previous = self.daily_goal;
         self.daily_goal = goal.clamp(GOAL_MIN, GOAL_MAX);
-        self.mark_dirty();
-        self.flush_now();
-        self.echo_stats()
+        if let Err(err) = self.save_review() {
+            self.daily_goal = previous;
+            return Err(err);
+        }
+        Ok(self.echo_stats())
     }
 
     /// 词条四档评分的下次间隔预览；词不在遇见本返回 None
@@ -953,14 +1038,23 @@ impl Lexicon {
         self.entries.get(&key(word)).map(preview_intervals)
     }
 
-    /// 回响复习的完整学习统计
-    pub fn echo_stats(&self) -> EchoStats {
-        let t = now();
+    fn progress_at(&self, t: u64) -> ReviewProgress {
         let today = day_key(t);
-        let mut s = EchoStats {
+        ReviewProgress {
             today_reviewed: self.daily_counts.get(&today).copied().unwrap_or(0),
             daily_goal: self.daily_goal,
             current_streak: self.streak_ending(day_num(&today).unwrap_or(0)),
+        }
+    }
+
+    /// 回响复习的完整学习统计
+    pub fn echo_stats(&self) -> EchoStats {
+        let t = now();
+        let progress = self.progress_at(t);
+        let mut s = EchoStats {
+            today_reviewed: progress.today_reviewed,
+            daily_goal: progress.daily_goal,
+            current_streak: progress.current_streak,
             best_streak: self.best_streak,
             ..Default::default()
         };
@@ -1469,6 +1563,106 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         (Lexicon { path: p.clone(), persist: true, ..Default::default() }, p)
     }
+    #[test]
+    fn round_matches_due_order_progress_and_intervals_without_notes() {
+        let mut l = lex();
+        l.record_review_at(now());
+        l.daily_goal = 20;
+        for i in 0..100 {
+            let word = format!("word{i}");
+            let entry = Entry {
+                word: word.clone(),
+                gloss: format!("meaning {i}"),
+                definition: format!("{word}\nexample"),
+                sightings: vec![Sighting { sentence: format!("a {word}"), app: "Reader".into(), ts: 2 }],
+                encounters: i + 1,
+                added: u64::from(i),
+                due: if i % 7 == 0 { u64::MAX } else { u64::from(i % 5) },
+                stage: (i % 9) as u8,
+                archived: i % 13 == 0,
+                reviews: i % 4,
+                note: "not needed for review".into(),
+                tags: vec!["skip".into()],
+                ..Entry::default()
+            };
+            l.entries.insert(word, entry);
+        }
+        let round = l.review_round();
+        let stats = l.echo_stats();
+        assert_eq!(round.progress.today_reviewed, stats.today_reviewed);
+        assert_eq!(round.progress.daily_goal, stats.daily_goal);
+        assert_eq!(round.progress.current_streak, stats.current_streak);
+        assert_eq!(round.cards.len(), 30);
+        for (card, e) in round.cards.iter().zip(l.due(30)) {
+            let actual = serde_json::to_value(card).unwrap();
+            let mut expected = serde_json::to_value(&e).unwrap();
+            expected.as_object_mut().unwrap().retain(|k, _| {
+                matches!(k.as_str(), "word" | "gloss" | "definition" | "sightings" | "encounters" | "added")
+            });
+            expected["preview"] = serde_json::to_value(l.preview(&e.word).unwrap()).unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn due_grading_rejects_changed_cards_and_duplicate_submissions() {
+        let mut l = lex();
+        assert!(l.review_round().cards.is_empty());
+        for (word, archived, stage, due) in [
+            ("archived", true, 0, 0),
+            ("mastered", false, 8, 0),
+            ("future", false, 0, u64::MAX),
+            ("ready", false, 1, 0),
+        ] {
+            l.entries.insert(word.into(), Entry { word: word.into(), archived, stage, due, ..Entry::default() });
+        }
+        assert_eq!(l.review_round().cards.len(), 1);
+        let stats = l.grade_due("Ready", ReviewGrade::Again).unwrap();
+        assert_eq!(stats.due_count, 0);
+        for word in ["archived", "mastered", "future", "deleted", "ready"] {
+            assert_eq!(l.grade_due(word, ReviewGrade::Easy).unwrap_err(), GradeError::Stale);
+        }
+        assert_eq!(l.echo_stats().today_reviewed, 1);
+        assert_eq!(l.entries["ready"].lapses, 1);
+        assert_eq!(l.entries["ready"].reviews, 1);
+        assert!(l.review_round().cards.is_empty());
+    }
+
+    #[test]
+    fn failed_review_write_preserves_pending_encounters_and_allows_retry() {
+        let (mut l, path) = persisted_lex("retry");
+        l.add("alpha", "alpha\nword", None, "Reader").unwrap();
+        l.entries.get_mut("alpha").unwrap().due = 0;
+        l.entries.get_mut("alpha").unwrap().encounters = 8;
+        l.mark_dirty();
+        let before = std::fs::read(&path).unwrap();
+        let entry = serde_json::to_vec(&l.entries["alpha"]).unwrap();
+        let flushed = l.last_flushed;
+        // A real file cannot act as the parent directory, even for a privileged test user.
+        l.path = path.join("impossible.json");
+        assert_eq!(l.grade_due("alpha", ReviewGrade::Again).unwrap_err(), GradeError::Save);
+        assert!(l.set_goal(30).is_err());
+        assert_eq!(l.daily_goal, DEFAULT_GOAL);
+        assert_eq!(l.best_streak, 0);
+        assert!(l.daily_counts.is_empty());
+        assert_eq!(serde_json::to_vec(&l.entries["alpha"]).unwrap(), entry);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(l.dirty);
+        assert_eq!(l.last_flushed, flushed);
+        l.path = path.clone();
+        let stats = l.grade_due("alpha", ReviewGrade::Again).unwrap();
+        assert_eq!(stats.today_reviewed, 1);
+        assert!(!l.dirty);
+        let loaded = Lexicon::load_at(path.clone());
+        assert_eq!(loaded.entries["alpha"].reviews, 1);
+        assert_eq!(loaded.entries["alpha"].lapses, 1);
+        assert_eq!(loaded.entries["alpha"].encounters, 8);
+        assert_eq!(loaded.echo_stats().today_reviewed, 1);
+        assert_eq!(loaded.best_streak, 1);
+        assert!(loaded.review_round().cards.is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn add_then_meet_again() {
         let mut l = lex();
@@ -2058,7 +2252,7 @@ mod tests {
         assert_eq!(e.interval_days, 7.0);
         assert_eq!(l.daily_goal, DEFAULT_GOAL);
         // 写盘后文件升级成带统计的对象格式
-        l.set_goal(20);
+        l.set_goal(20).unwrap();
         let v: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
         assert!(v.get("entries").is_some(), "{v}");
@@ -2271,16 +2465,16 @@ mod tests {
     #[test]
     fn set_goal_clamps() {
         let mut l = lex();
-        assert_eq!(l.set_goal(20).daily_goal, 20);
-        assert_eq!(l.set_goal(0).daily_goal, GOAL_MIN);
-        assert_eq!(l.set_goal(999).daily_goal, GOAL_MAX);
+        assert_eq!(l.set_goal(20).unwrap().daily_goal, 20);
+        assert_eq!(l.set_goal(0).unwrap().daily_goal, GOAL_MIN);
+        assert_eq!(l.set_goal(999).unwrap().daily_goal, GOAL_MAX);
     }
 
     #[test]
     fn study_stats_persist_round_trip() {
         let (mut l, p) = persisted_lex("stats");
         l.add("gamma", "gamma\nn. 伽马", None, "Safari").unwrap();
-        l.set_goal(20);
+        l.set_goal(20).unwrap();
         l.review_grade("gamma", ReviewGrade::Good).unwrap();
         l.review_grade("gamma", ReviewGrade::Hard).unwrap();
         let l2 = Lexicon::load_at(p.clone());

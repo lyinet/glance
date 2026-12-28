@@ -230,8 +230,8 @@ test('review leaves Space on buttons, moves focus on reveal and grade, and stops
   const stats = { today_reviewed: 1, daily_goal: 15, current_streak: 2 };
   const grades = [];
   const { id, document, keydown, emit } = await app('en', {
-    lexicon_due: () => ['alpha', 'beta'].map(word),
-    echo_stats: () => stats, echo_review_grade: args => { grades.push(args.grade); return stats; },
+    echo_round: () => ({ cards: ['alpha', 'beta'].map(name => ({ ...word(name), preview: { again: 1, hard: 1, good: 1, easy: 4 } })), progress: stats }),
+    echo_review_grade: args => { grades.push(args.grade); return stats; },
   });
   await emit('open-review');
   assert.equal(document.activeElement, id('rv-show'));

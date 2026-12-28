@@ -155,6 +155,12 @@ Press ⌘4 to open **History**. Search or filter first, then choose **Select**. 
 
 **Clear unpinned** applies to the entire history, including hidden matches. If unpinning would trigger the history limit, Glance asks first and blocks any operation that would remove an unselected entry. If history changes in the background, review the refreshed list and select again.
 
+### Echo review and a second pass
+
+Press ⌘3 to review up to 30 words, earliest due first. Press Space to reveal the answer, then 1–4 for Again, Hard, Good or Easy. Use ← and → to switch between examples. A saved rating advances to the next card. If saving fails, retry on the same card. Reload if the word is no longer due.
+
+After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
+
 ### Import and export words
 
 Open **Wordbook** with ⌘B. **Export words JSON** saves all entries, including notes, tags, examples and their source apps, stars, archive status and review schedules. The file leaves out history, settings and daily totals. Treat it as private. JSON, CSV and Anki TSV exports go to Downloads. Existing files are kept and a suffix such as `-2` is added to the new filename.
@@ -305,6 +311,8 @@ Run `./scripts/bench-tts.sh` with Bash and Node.js for a short offline speech be
 Run `./scripts/bench-dictionary.sh` with Bash and `rustc`. It uses 1,000, 20,000 and 100,000 synthetic entries. After one warm-up, 21 loads measure file reads, validation and indexing in µs with warm filesystem caches. Exact hits, normalized hits and misses report ns per lookup over 101 batches of 128 after five warm-ups. The script checks results outside timing and reports p50/p95. It excludes IPC, rendering and network requests.
 
 To compare with a local Git revision, run `./scripts/bench-dictionary.sh 9f8bbe2ee872` or substitute another trusted local commit with a compatible dictionary API. A uses that revision and B uses the working tree. Both run in one process with the same synthetic file and queries. The order alternates on each load and each query batch. Lookup percentiles describe batch averages. With no argument, the script tests only the working tree and needs no Git installation.
+
+Run `./scripts/bench-review.sh` to compare local commit `78c3b07c20fe` with your working tree. It requires Bash, Git, Cargo and cached dependencies for serde, serde_json and log. The benchmark times Rust queries and JSON encoding for opening a round and for opening plus revealing every card in synthetic books of 1,000 and 20,000 words. It also times a single rating with an atomic save at 1,000 words. It alternates the two versions serially and reports p50 and p95 in microseconds, excluding actual IPC, rendering and user input time.
 
 Run `./scripts/bench-lexicon.sh [REV]` with Bash, Git and `rustc` for a short offline wordbook and Echo benchmark. It compares `6bb20c368392` by default with the working tree on 1,000, 5,000 and 20,000 synthetic entries. It times the full list in most-recently-seen order and the earliest 30 reviews with either many or only 10 entries due. Each case warms up for 5 pairs, alternates order for 101 measured pairs, checks every field and result order, and reports p50 / p95 in µs. Timings cover Rust in-memory queries only and exclude disk I/O, IPC and rendering.
 

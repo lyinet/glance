@@ -249,6 +249,11 @@ fn remember_front_app(app: &AppHandle) {
 pub fn refresh_review_badge(app: &AppHandle) {
     let st = app.state::<AppState>();
     let n = st.lexicon.lock().due_count();
+    publish_review_badge(app, n);
+}
+
+fn publish_review_badge(app: &AppHandle, n: usize) {
+    let st = app.state::<AppState>();
     let lang = ui_language::labels(&st.config.lock().ui_lang);
     let items = st.tray_items.lock().clone();
     if let Some(items) = items {
@@ -1174,6 +1179,11 @@ fn import_backup(
 }
 
 #[tauri::command]
+fn echo_round(state: State<AppState>) -> lexicon::ReviewRound {
+    state.lexicon.lock().review_round()
+}
+
+#[tauri::command]
 fn lexicon_due(state: State<AppState>) -> Vec<lexicon::Entry> {
     state.lexicon.lock().due(30)
 }
@@ -1189,12 +1199,11 @@ fn lexicon_review(app: AppHandle, state: State<AppState>, word: String, remember
 #[tauri::command]
 fn echo_review_grade(app: AppHandle, state: State<AppState>, word: String, grade: String) -> Result<lexicon::EchoStats, String> {
     let g = lexicon::ReviewGrade::parse(&grade).ok_or_else(|| format!("无效的回响评分 {grade}"))?;
-    let s = state
-        .lexicon
-        .lock()
-        .review_grade(&word, g)
-        .ok_or_else(|| "这个词不在遇见本里".to_string())?;
-    refresh_review_badge(&app);
+    let s = state.lexicon.lock().grade_due(&word, g).map_err(|err| match err {
+        lexicon::GradeError::Stale => "reviewChanged",
+        lexicon::GradeError::Save => "reviewSaveFailed",
+    })?;
+    publish_review_badge(&app, s.due_count);
     Ok(s)
 }
 
@@ -1217,7 +1226,7 @@ fn echo_preview(state: State<AppState>, word: String) -> Result<lexicon::Interva
 /// 每日复习目标（收敛 5..=100），返回最新学习统计
 #[tauri::command]
 fn echo_set_goal(state: State<AppState>, goal: u32) -> Result<lexicon::EchoStats, String> {
-    Ok(state.lexicon.lock().set_goal(goal))
+    state.lexicon.lock().set_goal(goal).map_err(|_| "reviewGoalFailed".to_string())
 }
 
 /// 遇见周报 v2：遇见/重逢、连续天数、掌握分布、来源应用与高频词
@@ -1647,6 +1656,7 @@ fn main() {
             lens_pause,
             lens_stop,
             lens_lookup,
+            echo_round,
             lexicon_due,
             lexicon_review,
             echo_review_grade,
