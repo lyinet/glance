@@ -134,6 +134,58 @@ test('an early failure and retry do not rewrite the translation or mode labels',
   assert.deepEqual(calls, [{ text: 'Example', mode: 'dict', context: null }]);
 });
 
+test('a connection failure leaves unrelated recovery controls untouched', async () => {
+  const { source, fail, id, retry } = await setup();
+  source();
+  for (const name of ['btn-err-edit', 'btn-err-settings', 'btn-err-capture', 'error-perm-actions', 'source-box']) {
+    const hidden = id(name).hidden;
+    Object.defineProperty(id(name), 'hidden', { get: () => hidden, set: () => assert.fail(name) });
+  }
+  fail('translationUnavailable');
+  assert.equal(retry.hidden, false);
+  assert.equal(id('error-actions').hidden, false);
+});
+
+test('strict dictionary failures switch recovery actions without resending in each locale', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const { source, fail, event, id, retry, calls } = await setup(lang);
+    source('Tokyo', 'dict');
+    for (const message of ['dictionaryMissing', 'dictionaryMiss', 'dictionaryInvalid', 'translationUnavailable']) {
+      fail(message);
+      assert.equal(id('error').textContent, messages[message][i]);
+      assert.equal(id('btn-err-settings').hidden, !['dictionaryMissing', 'dictionaryInvalid'].includes(message));
+      assert.equal(id('btn-err-edit').hidden, message !== 'dictionaryMiss');
+      assert.equal(retry.hidden, message === 'dictionaryMiss');
+      assert.equal(id('error-actions').hidden, false);
+      assert.equal(id('source').value, 'Tokyo');
+    }
+    assert.equal(calls.length, 0);
+    await retry.click();
+    event('done', 2, { fromDictionary: true, targetLang: 'ja', localText: '東京' });
+    assert.deepEqual(calls, [{ text: 'Tokyo', mode: 'dict', context: null }]);
+    assert.equal(id('error-actions').hidden, true);
+    assert.equal(id('status').textContent, messages.offlineDictionary[i]);
+    assert.equal(id('status').title, 'dictionary.tsv');
+    assert.equal(id('translation').textContent, '東京');
+  }
+});
+
+test('history completion uses the current OCR language and the next input clears the time', async () => {
+  const { source, event, id, emit, save } = await setup('en');
+  source();
+  await emit('open-settings');
+  id('ui-lang').value = 'zh-CN';
+  await save();
+  const history = { cached: true, fromHistory: true, localText: 'Saved' };
+  event('done', 1, history);
+  assert.equal(id('status').textContent, '识别 15 ms · ' + messages.fromHistory[1]);
+  for (const [request, ocrMs] of [[2, 0], [3, 23], [4, null]]) {
+    event('source', request, { text: 'Next', mode: 'translate', ocrMs });
+    event('done', request, history);
+    assert.equal(id('status').textContent, (ocrMs ? '识别 23 ms · ' : '') + messages.fromHistory[1]);
+  }
+});
+
 test('retry after finishing a changed lookup resets position and sends only the new text', async () => {
   const { source, event, fail, id, retry, calls } = await setup();
   source();

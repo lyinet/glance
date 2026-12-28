@@ -37,6 +37,29 @@ test('a local completion publishes the exact text, source and actions in one eve
   }
 });
 
+test('a direct local hit skips stream cleanup, but a visible partial reply and its tail are replaced', async () => {
+  const { main, emit, tr } = await setup();
+  const status = main.id('status');
+  const remove = tr.classList.remove;
+  const title = status.title;
+  const removed = [];
+  tr.classList.remove = (...names) => { removed.push(...names); remove(...names); };
+  Object.defineProperty(status, 'title', {
+    get: () => title, set: () => assert.fail('unchanged service title'),
+  });
+  const local = id => main.emit('glance', { kind: 'done', id, cached: true, localText: 'Complete' });
+  local(1);
+  assert.deepEqual(removed, []);
+  emit('source', 2, 'Next');
+  emit('delta', 2, 'Partial');
+  emit('delta', 2, ' tail');
+  local(2);
+  main.renderFrame();
+  assert.equal(tr.textContent, 'Complete');
+  assert.equal(tr.classList.contains('streaming'), false);
+  assert.equal(tr.classList.contains('fade'), true);
+});
+
 test('a queued frame cannot overwrite a local reply and a late local reply cannot undo an offline failure', async () => {
   const { main, emit, tr } = await setup();
   emit('delta', 1, 'old');
@@ -54,6 +77,18 @@ test('a queued frame cannot overwrite a local reply and a late local reply canno
   assert.equal(main.id('source').value, 'Retry me');
   assert.equal(main.id('btn-err-retry').hidden, false);
   assert.equal(main.id('btn-speak-translation').disabled, true);
+});
+
+test('a frame drained by an interruption does not touch the DOM again', async () => {
+  const { main, emit, tr, skeleton } = await setup();
+  emit('delta', 1, 'partial');
+  emit('delta', 1, ' tail');
+  main.emit('glance', { kind: 'error', id: 1, message: 'translationUnavailable' });
+  assert.equal(skeleton.hidden, true);
+  Object.defineProperty(skeleton, 'hidden', { get: () => assert.fail('empty frame read the skeleton') });
+  main.renderFrame();
+  assert.equal(tr.textContent, '');
+  assert.equal(main.id('btn-err-retry').hidden, false);
 });
 
 async function setup() {

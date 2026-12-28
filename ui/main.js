@@ -43,7 +43,7 @@ let activeRequest = null; // Only the displayed translation owns a retry, includ
 let restoredResult = false; // 返回整句或打开历史后，不接收已离开的请求的尾帧
 let completedResult = null; // Trim once at completion, including any final buffered delta.
 let mode = 'translate';   // translate | dict | explain
-let ocrMs = 0;
+let ocrMs = 0, ocrLabel = '';
 let model = '';
 let profileName = '';     // 当前激活模型方案名（状态栏 tooltip）
 let profiles = [];        // 设置页里编辑中的方案列表（api_key 只在本地内存）
@@ -77,25 +77,31 @@ const i18n = window.GlanceI18n;
 const { msg, errorText } = i18n;
 const modeLabel = (id) => msg(id === 'subtitle' ? 'lens' : id === 'dict' || id === 'explain' ? id : 'translate');
 const busyLabel = (id) => msg(id === 'dict' ? 'lookingUp' : id === 'explain' ? 'explaining' : 'translating');
-const ocrLabel = () => ocrMs ? msg('ocrTime', { time: ocrMs + ' ms' }) : null;
+// The busy and completed states share the same localized capture time.
+function updateOcrLabel(ms = ocrMs) {
+  ocrMs = ms;
+  ocrLabel = ms ? msg('ocrTime', { time: ms + ' ms' }) : '';
+}
+const withOcr = label => ocrLabel ? ocrLabel + ' · ' + label : label;
 
 // A language change can happen while the result is still on screen.
-let statusLabel = () => '';
+let statusLabel = null;
 let statusNotice = '';
 let statusFromDictionary = false;
 let lastError = '';
 let collectedCount = null;
-function renderStatus() {
-  el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel();
-  el.status.title = statusFromDictionary ? 'dictionary.tsv'
+const renderStatus = () => {
+  el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel?.() ?? '';
+  const title = statusFromDictionary ? 'dictionary.tsv'
     : profileName && model ? profileName + ' · ' + model : profileName || model || '';
-}
-function setStatus(label, fromDictionary = false) {
+  if (el.status.title !== title) el.status.title = title;
+};
+const setStatus = (label = null, fromDictionary = false) => {
   statusNotice = '';
   statusLabel = label;
   statusFromDictionary = fromDictionary;
   renderStatus();
-}
+};
 function renderCollected() {
   el.collected.textContent = collectedCount == null
     ? msg('collected') : msg('encounter', { count: collectedCount });
@@ -361,39 +367,49 @@ function flush() {
 
 function flushFrame() {
   frameQueued = false;
-  // A newer request may still be waiting for its first text.
-  if (el.skeleton.hidden) flush();
+  // Completion or interruption may have drained the queue. A newer request
+  // can also have leading whitespace waiting for its first visible text.
+  if (pending && el.skeleton.hidden) flush();
 }
 
-function renderError() {
+const setHidden = (node, hidden) => {
+  if (node.hidden !== hidden) node.hidden = hidden;
+};
+
+const renderError = () => {
   const { text, action } = i18n.errorInfo(lastError);
   el.err.textContent = action === 'clipboard' ? text + ' ' + msg('clipboardHint') : text;
-  el.permissionActions.hidden = action !== 'permission' && action !== 'noText';
-  el.recapture.hidden = action !== 'capture' && action !== 'noText';
-  el.fixSettings.hidden = action !== 'settings';
+  const capture = action === 'capture' || action === 'noText';
+  const settings = action === 'settings';
   const hasSource = activeRequest && el.src.hidden;
   const canSubmit = hasSource && sourceText.trim().length > 0;
   const corrected = action === 'edit' && canSubmit && sourceText !== activeRequest.text;
-  el.editSource.hidden = !hasSource || action !== 'edit' || corrected;
-  el.retry.hidden = !canSubmit || !(action == null || action === 'settings' || corrected);
-  el.errorActions.hidden = el.retry.hidden && el.editSource.hidden && el.fixSettings.hidden && el.recapture.hidden;
-}
+  const edit = hasSource && action === 'edit' && !corrected;
+  const retry = canSubmit && (action == null || settings || corrected);
+  setHidden(el.permissionActions, action !== 'permission' && action !== 'noText');
+  setHidden(el.recapture, !capture);
+  setHidden(el.fixSettings, !settings);
+  setHidden(el.editSource, !edit);
+  setHidden(el.retry, !retry);
+  setHidden(el.errorActions, !(retry || edit || settings || capture));
+};
 
 function showError(error) {
-  lastError = String(error);
+  lastError = typeof error === 'string' ? error : String(error);
   pending = '';
   if (el.src.hidden) el.result.scrollTop = 0;
+  const waiting = !el.skeleton.hidden;
   if (completedResult || restoredResult) clearTranslation();
-  else if (el.skeleton.hidden) {
+  else if (!waiting) {
     el.tr.textContent = '';
     el.tr.classList.remove('streaming');
   }
   el.tr.setAttribute('aria-busy', 'false');
-  el.skeleton.hidden = true;
+  if (waiting) el.skeleton.hidden = true;
   el.err.hidden = false;
-  el.sourceBox.hidden = !activeRequest;
+  setHidden(el.sourceBox, !activeRequest);
   renderError();
-  setStatus(() => '');
+  setStatus();
 }
 
 // Clipboard and capture can fail before a source event. Never offer an
@@ -450,7 +466,7 @@ listen('glance', ({ payload: e }) => {
     case 'source':
       showView('main');
       beginInput(e.id);
-      ocrMs = e.ocrMs ?? 0;
+      updateOcrLabel(e.ocrMs ?? 0);
       setSource(e.text, e.app, {
         capture: e.ocrMs != null, language: e.ocrMs != null ? e.detectedLanguage : null,
       });
@@ -458,7 +474,7 @@ listen('glance', ({ payload: e }) => {
       if (e.captureBench) {
         el.tr.setAttribute('aria-busy', 'false');
         el.skeleton.hidden = true;
-        setStatus(() => ocrLabel() || '');
+        setStatus(() => ocrLabel);
         requestAnimationFrame(() => {
           if (current === e.id && curView === 'main' && !document.hidden && !el.result.hidden
               && !el.srcView.hidden && sourceText === e.text && sourceText.trim()) {
@@ -468,7 +484,7 @@ listen('glance', ({ payload: e }) => {
         break;
       }
       activeRequest = { id: e.id, text: e.text, mode, context: null };
-      setStatus(() => joinStatus(ocrLabel(), busyLabel(mode)));
+      setStatus(() => withOcr(busyLabel(mode)));
       break;
     case 'hits':
       if (e.id === current) renderHits(e.hits);
@@ -505,13 +521,14 @@ listen('glance', ({ payload: e }) => {
         flush();
       }
       el.tr.setAttribute('aria-busy', 'false');
-      el.skeleton.hidden = true;
-      el.tr.classList.remove('streaming');
+      // Only a visible first delta has replaced the skeleton with a stream.
+      if (el.skeleton.hidden) el.tr.classList.remove('streaming');
+      else el.skeleton.hidden = true;
       const { cached, fromDictionary, fromHistory, ms } = e;
       if (cached) el.tr.classList.add('fade');
       setResultActions(e.localText ?? el.tr.textContent, e.targetLang);
       el.explain.disabled = mode === 'explain' || !sourceText.trim();
-      setStatus(() => joinStatus(ocrLabel(), fromDictionary ? msg('offlineDictionary')
+      setStatus(() => withOcr(fromDictionary ? msg('offlineDictionary')
         : fromHistory ? msg('fromHistory')
         : cached ? msg('cached') : modeLabel(mode) + ' ' + ms + ' ms'), fromDictionary);
       break;
@@ -538,7 +555,7 @@ listen('review-count', ({ payload }) => {
 async function request(text, forceMode, context, { retry = false } = {}) {
   if (!text) return;
   resetResult({ keepHits: forceMode === 'explain', retry });
-  ocrMs = 0;
+  updateOcrLabel(0);
   if (forceMode && !retry) setMode(forceMode);
   setStatus(() => busyLabel(forceMode || mode));
   const args = { text, mode, context: context ?? null };
@@ -1218,7 +1235,7 @@ function recoveryButton(button, run, failure) {
     if (button.disabled || el.err.hidden || curView !== 'main') return;
     const id = current;
     button.disabled = true;
-    setStatus(() => '');
+    setStatus();
     try { await run(); }
     catch {
       if (current === id && !el.err.hidden) setStatus(failure);
@@ -2814,6 +2831,7 @@ function applyLanguage(code) {
   $('#ui-lang').value = next;
   if (i18n.locale === next) return;
   i18n.apply(next);
+  updateOcrLabel();
   // Imports can change language without closing Settings. Retire transient
   // notices from the old locale, but keep any active shortcut warning.
   resetSettingsMessage();

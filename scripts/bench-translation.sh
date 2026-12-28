@@ -3,9 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} == --offline && $# -eq 1 ]]; then
-  # This revision delivers local hits as delta + done.
+  # Both revisions deliver local hits in a single done event.
   export GIT_NO_LAZY_FETCH=1
-  base=5beb823d2ec8
+  base=4513a6f31175
   git show "$base:ui/main.js" | node --single-threaded scripts/bench-offline.js "$base"
   exit
 fi
