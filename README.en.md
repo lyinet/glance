@@ -174,7 +174,11 @@ take off,"leave the ground, depart"
 
 Glance’s six-column CSV (`word,meaning,encounters,context,app,definition`) also works. CSV starts a new review schedule. Anki TSV is for export only. Use **Restore** for full backups. Import limits are 20 MiB and 20,000 rows. An invalid row cancels the whole import.
 
-Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark with 1,000 synthetic words. It reports JSON encoding, previews for both formats, repeat imports and an import with an atomic disk write. Requires Bash and Rust with cached Cargo dependencies.
+Glance parses the file once at preview. When you confirm, it checks your wordbook again and keeps any matching words you added after the preview. Canceling or choosing another file discards the previous preview. CSV review schedules start when you confirm.
+
+Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark with 1,000 synthetic words. Requires Bash and Rust with cached Cargo dependencies. Add `--compare` to alternate between local Git revision `cf7a82889723` and the working tree. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports p50 / p95 for preview, confirmation and total time.
+
+On Linux x86_64, the median of three runs’ total p50 times fell from 4.386 to 1.998 ms per batch for JSON in memory, from 2.882 to 1.175 for six-column CSV and from 1.668 to 0.647 for two-column CSV. With 90% of the words already present, JSON fell from 4.672 to 2.201. Importing JSON into an empty wordbook with an atomic disk write fell from 43.119 to 39.718 ms, with substantial storage variability. Read-back checks run outside the timer. File selection, IPC, time waiting for confirmation and UI refresh are excluded.
 
 ### Check for updates
 

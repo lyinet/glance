@@ -1,5 +1,8 @@
 //! Real codecs, indexes and atomic writes on synthetic words, without application state.
 #![allow(dead_code)]
+#[cfg(feature = "compare")]
+#[path = "compare.rs"]
+mod compare;
 mod history;
 mod lexicon;
 mod storage;
@@ -37,7 +40,6 @@ fn measure<T>(label: &str, mut run: impl FnMut() -> T, check: impl Fn(T)) {
 
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args_os().nth(1).unwrap());
-    let path = dir.join("words.json");
     let mut rows = String::from("word,meaning,encounters,context,app,definition\r\n");
     for n in 0..WORDS {
         rows.push_str(&format!(
@@ -56,12 +58,19 @@ fn main() {
     let csv_path = source.export_csv(&dir.join("words.csv")).unwrap();
     let csv = std::fs::read_to_string(csv_path).unwrap();
     let json = String::from_utf8(source.wordbook_json().unwrap()).unwrap();
-    let empty = Lexicon::default();
     println!(
         "{WORDS} words · JSON {} B · CSV {} B · {WARM} warm-up + {SAMPLES} timed · ms/batch",
         json.len(),
         csv.len()
     );
+    #[cfg(feature = "compare")]
+    compare::run(&json, &csv, &dir.join("words.json"));
+    #[cfg(not(feature = "compare"))]
+    standalone(dir.join("words.json"), source, json, csv);
+}
+
+fn standalone(path: std::path::PathBuf, mut source: Lexicon, json: String, csv: String) {
+    let empty = Lexicon::default();
     measure(
         "JSON encode",
         || source.wordbook_json().unwrap(),

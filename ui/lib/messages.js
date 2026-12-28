@@ -103,6 +103,7 @@
     wordApply: ["Add words", "添加新词", "加入新詞"],
     wordChecking: ["Checking words…", "正在检查词条…", "正在檢查詞條…"],
     wordSaving: ["Saving words…", "正在保存词条…", "正在儲存詞條…"],
+    wordExpired: ["This preview is no longer available. Choose the file again.", "预览已失效，请重新选择文件。", "預覽已失效，請重新選擇檔案。"],
     wordNoChanges: ["No new words. Skipped {skipped} duplicates.", "没有新词，跳过 {skipped} 条重复项。", "沒有新詞，略過 {skipped} 筆重複項目。"],
     wordAdded: ["Added {added} · Skipped {skipped} duplicates", "新增 {added} 条，跳过 {skipped} 条重复项", "新增 {added} 筆，略過 {skipped} 筆重複項目"],
     wordInvalid: ["Choose a Glance wordbook JSON or UTF-8 CSV with a word,meaning header or all six Glance columns.", "请选择遇见本 JSON，或表头为 word,meaning 或瞥译完整六列的 UTF-8 CSV。", "請選擇遇見本 JSON，或標題列為 word,meaning 或瞥譯完整六欄的 UTF-8 CSV。"],

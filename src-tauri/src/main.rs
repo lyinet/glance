@@ -70,6 +70,7 @@ pub struct AppState {
     pub cache: Mutex<Cache>,
     dictionary: tokio::sync::Mutex<Option<Arc<dictionary::Loaded>>>,
     pub lexicon: Mutex<lexicon::Lexicon>,
+    pending_wordbook: Mutex<wordbook::Pending>,
     /// 最近一次截图时的前台应用（遇见本记录「在哪里遇见」）
     last_app: Mutex<String>,
     pub lens: lens::LensState,
@@ -1109,18 +1110,25 @@ async fn lexicon_export_json(state: State<'_, AppState>) -> Result<String, wordb
 async fn preview_wordbook(
     state: State<'_, AppState>,
     content: String,
-) -> Result<wordbook::Report, wordbook::Error> {
+) -> Result<wordbook::Preview, wordbook::Error> {
+    let id = state.pending_wordbook.lock().begin();
     let batch = wordbook::Batch::decode(&content)?;
-    Ok(batch.preview(&state.lexicon.lock()))
+    let report = batch.preview(&state.lexicon.lock());
+    state.pending_wordbook.lock().finish(id, batch, report)
+}
+
+#[tauri::command]
+fn discard_wordbook(state: State<'_, AppState>, id: u64) {
+    let _ = state.pending_wordbook.lock().take(id);
 }
 
 #[tauri::command]
 async fn import_wordbook(
     app: AppHandle,
     state: State<'_, AppState>,
-    content: String,
+    id: u64,
 ) -> Result<wordbook::Report, wordbook::Error> {
-    let batch = wordbook::Batch::decode(&content)?;
+    let batch = state.pending_wordbook.lock().take(id)?;
     let report = batch.apply(&mut state.lexicon.lock())?;
     if report.added > 0 {
         refresh_review_badge(&app);
@@ -1604,6 +1612,7 @@ fn main() {
             cache: Mutex::new(Cache::new(CACHE_CAP)),
             dictionary: tokio::sync::Mutex::new(None),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
+            pending_wordbook: Mutex::new(wordbook::Pending::default()),
             last_app: Mutex::new(String::new()),
             lens: lens::LensState::default(),
             history: Mutex::new(history::History::load_with_limit(config.history_limit)),
@@ -1647,6 +1656,7 @@ fn main() {
             lexicon_export_tsv,
             lexicon_export_json,
             preview_wordbook,
+            discard_wordbook,
             import_wordbook,
             export_backup,
             import_backup,

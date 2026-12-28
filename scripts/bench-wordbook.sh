@@ -2,8 +2,8 @@
 # Standalone wordbook and storage tests, then a short offline benchmark.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# )); then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh' >&2
+if (( $# > 1 )) || { (( $# )) && [[ $1 != --compare ]]; }; then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare]' >&2
   exit 2
 fi
 mkdir -p src-tauri/target
@@ -14,7 +14,7 @@ cleanup() {
   for dir in "$tmp"/glance-storage-test-*-create; do
     if [[ -d "$dir" ]]; then rmdir "$dir"; fi
   done
-  rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,lexicon.rs,wordbook.rs,storage.rs,history.rs,textproc.rs,words.json,words.csv}
+  rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,lexicon.rs,wordbook.rs,prior.rs,compare.rs,storage.rs,history.rs,textproc.rs,words.json,words.csv}
   rmdir "$tmp"
 }
 trap cleanup EXIT
@@ -33,6 +33,8 @@ edition = "2021"
 [[bin]]
 name = "glance-wordbook-bench"
 path = "main.rs"
+[features]
+compare = []
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -43,5 +45,17 @@ codegen-units = 1
 TOML
 export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-wordbook --manifest-path "$tmp/Cargo.toml")
+if (( $# )); then
+  export GIT_NO_LAZY_FETCH=1
+  base=cf7a82889723
+  printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
+  # Share the Lexicon and storage implementation. Remove only the conflicting
+  # JSON export methods from the original wordbook module.
+  git show "$base:src-tauri/src/wordbook.rs" | sed '/^impl Lexicon {/,/^}/d' > "$tmp/prior.rs"
+  printf '\n#[allow(unused_imports)]\n#[path = "prior.rs"]\npub mod prior;\n' >> "$tmp/lexicon.rs"
+  cp scripts/bench-wordbook-compare.rs "$tmp/compare.rs"
+  cargo run "${args[@]}" --features compare -- "$tmp"
+  exit
+fi
 cargo test "${args[@]}" -- --test-threads=1
 cargo run "${args[@]}" -- "$tmp"

@@ -837,7 +837,7 @@ document.addEventListener('keydown', (e) => {
       else disarmHistClear();
       return;
     }
-    if (curView === 'lexicon' && pendingWordsImport !== null) {
+    if (curView === 'lexicon' && pendingWordId !== null) {
       $('#word-cancel').click();
       return;
     }
@@ -2251,15 +2251,19 @@ $('#report-save').onclick = async () => {
   } catch (err) { $('#report-msg').textContent = errorText(err); }
 };
 const sayLex = (msg) => { el.lexStats.textContent = msg; };
-// Keep a file only until confirmation. Leaving the wordbook invalidates slow reads and previews.
-let bookRequest = 0, pendingWordsImport = null, bookWriting = false;
+// The native side holds one validated batch. Only its one-use ID stays in the UI.
+let bookRequest = 0, pendingWordId = null, bookWriting = false;
 const wordExports = [
   ['#lex-export-json', 'lexicon_export_json'],
   ['#lex-export', 'lexicon_export'],
   ['#lex-export-tsv', 'lexicon_export_tsv'],
 ];
+function discardWordPreview(id) {
+  if (id != null) invoke('discard_wordbook', { id }).catch(() => {});
+}
 function clearBookTransfer() {
-  pendingWordsImport = null;
+  discardWordPreview(pendingWordId);
+  pendingWordId = null;
   pendingRestore = null;
   el.restoreBar.hidden = true;
   $('#word-preview').hidden = true;
@@ -2267,6 +2271,7 @@ function clearBookTransfer() {
   $('#word-message').textContent = '';
   return ++bookRequest;
 }
+window.addEventListener('pagehide', clearBookTransfer);
 function bookMessage(text, error = false) {
   const node = $('#word-message');
   node.hidden = false;
@@ -2316,15 +2321,19 @@ $('#word-file').onchange = async ({ target }) => {
   if (request !== bookRequest) return;
   try {
     const report = await invoke('preview_wordbook', { content });
-    if (request !== bookRequest) return;
+    if (request !== bookRequest) return discardWordPreview(report.id);
     if (!report.added) return bookMessage(msg('wordNoChanges', report));
-    pendingWordsImport = content;
+    if (!Number.isSafeInteger(report.id) || report.id <= 0) return bookMessage(msg('wordExpired'), true);
+    pendingWordId = report.id;
     $('#word-message').hidden = true;
     $('#word-summary').textContent = msg('wordPreview', report);
     $('#word-preview').hidden = false;
     $('#word-apply').focus();
   } catch (err) {
-    if (request === bookRequest) bookMessage(err === 'limit' ? msg('wordLimit') : msg('wordInvalid'), true);
+    if (request === bookRequest) {
+      const message = err === 'limit' ? msg('wordLimit') : err === 'expired' ? msg('wordExpired') : msg('wordInvalid');
+      bookMessage(message, true);
+    }
   }
 };
 $('#word-cancel').onclick = () => {
@@ -2332,15 +2341,16 @@ $('#word-cancel').onclick = () => {
   $('#lex-import').focus();
 };
 $('#word-apply').onclick = async () => {
-  if (pendingWordsImport === null || bookWriting) return;
-  const content = pendingWordsImport;
+  if (pendingWordId === null || bookWriting) return;
+  const id = pendingWordId;
+  pendingWordId = null;
   const request = clearBookTransfer();
   setBookWriting(true);
   $('#lex-import').focus();
   bookMessage(msg('wordSaving'));
   let saved = false;
   try {
-    const report = await invoke('import_wordbook', { content });
+    const report = await invoke('import_wordbook', { id });
     saved = true;
     const entries = await invoke('lexicon_list');
     known = new Set(entries.map(entry => entry.word));
@@ -2350,8 +2360,11 @@ $('#word-apply').onclick = async () => {
       if (lexTab === 'words') renderLexicon();
     }
     if (request === bookRequest) bookMessage(msg('wordAdded', report));
-  } catch {
-    if (request === bookRequest) bookMessage(saved ? msg('wordReloadError') : msg('wordSaveError'), true);
+  } catch (err) {
+    if (request === bookRequest) {
+      const message = saved ? msg('wordReloadError') : err === 'expired' ? msg('wordExpired') : msg('wordSaveError');
+      bookMessage(message, true);
+    }
   } finally { setBookWriting(false); }
 };
 $('#lex-backup').onclick = async () => {

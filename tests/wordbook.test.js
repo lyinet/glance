@@ -6,6 +6,7 @@ const { locales } = require('../ui/lib/i18n.js');
 const messages = require('../ui/lib/messages.js');
 const csv = 'word,meaning\nsample,例子';
 const report = { added: 1, skipped: 2 };
+const preview = { ...report, id: 42 };
 const words = [{ word: 'sample', gloss: '例子', tags: [], sightings: [], encounters: 1, last_seen: 5 }];
 const file = (s = csv) => ({ size: Buffer.byteLength(s), arrayBuffer: async () => new TextEncoder().encode(s).buffer });
 
@@ -13,8 +14,9 @@ async function open(handlers = {}, ui_lang = 'en') {
   const calls = [];
   const app = await start('index', { ui_lang }, {
     history_list: () => ({ revision: 0, entries: [] }), lexicon_list: () => [],
-    preview_wordbook: args => { calls.push(['preview', args.content]); return report; },
-    import_wordbook: args => { calls.push(['apply', args.content]); return report; },
+    preview_wordbook: args => { calls.push(['preview', args.content]); return preview; },
+    import_wordbook: args => { calls.push(['apply', { ...args }]); return report; },
+    discard_wordbook: args => calls.push(['discard', { ...args }]),
     import_backup: () => calls.push(['backup']), ...handlers,
   }, undefined, undefined, { TextDecoder });
   await app.emit('open-lexicon');
@@ -45,7 +47,7 @@ test('all locales preview counts, explicitly confirm the same data and refresh t
     await id('word-apply').click();
     assert.equal(document.activeElement, id('lex-import'));
     assert.equal(id('word-preview').hidden, true);
-    assert.deepEqual(calls, [['preview', csv], ['apply', csv]]);
+    assert.deepEqual(calls, [['preview', csv], ['apply', { id: 42 }]]);
     assert.equal(id('lex-list').firstElementChild.dataset.word, 'sample');
     assert.equal(status(), messages.wordAdded[i].replace('{added}', '1').replace('{skipped}', '2'));
   }
@@ -63,7 +65,7 @@ test('Escape and Cancel discard preview, restore focus and allow reselecting a f
   await id('word-apply').click();
   await choose(null);
   assert.equal(id('word-preview').hidden, true);
-  assert.deepEqual(calls, [['preview', csv], ['preview', csv]]);
+  assert.deepEqual(calls, [['preview', csv], ['discard', { id: 42 }], ['preview', csv], ['discard', { id: 42 }]]);
 });
 
 test('oversize and unreadable files are rejected locally, invalid UTF-8 is never repaired silently', async () => {
@@ -110,25 +112,72 @@ test('switching tabs or leaving discards pending reads, previews and confirmatio
   await id('btn-book').click();
   await id('word-apply').click();
   assert.equal(id('word-preview').hidden, true);
-  assert.deepEqual(calls, [['preview', csv]]);
+  assert.deepEqual(calls, [['preview', csv], ['discard', { id: 42 }]]);
 });
 
 test('old preview cannot replace a newer choice or the full restore dialog', async () => {
   let finish;
   const { choose, id, calls } = await open({
-    preview_wordbook: ({ content }) => content === 'old' ? new Promise(resolve => { finish = resolve; }) : report,
+    preview_wordbook: ({ content }) => content === 'old' ? new Promise(resolve => { finish = resolve; }) : preview,
   });
   const slow = choose(file('old'));
   await flush();
   await choose();
-  finish({ added: 10, skipped: 0 });
+  finish({ added: 10, skipped: 0, id: 41 });
   await slow;
   await id('word-apply').click();
-  assert.deepEqual(calls, [['apply', csv]]);
+  assert.deepEqual(calls, [['discard', { id: 41 }], ['apply', { id: 42 }]]);
   await choose();
   await id('lex-restore').click();
   await id('word-apply').click();
-  assert.deepEqual(calls, [['apply', csv]]);
+  assert.deepEqual(calls, [['discard', { id: 41 }], ['apply', { id: 42 }], ['discard', { id: 42 }]]);
+});
+
+test('page hide releases both ready and late previews, even if discard fails', async () => {
+  let finish;
+  const discarded = [];
+  const { choose, id, calls, window } = await open({
+    preview_wordbook: ({ content }) => content === 'slow' ? new Promise(resolve => { finish = resolve; }) : preview,
+    discard_wordbook: ({ id }) => { discarded.push(id); throw Error('closed'); },
+  });
+  await choose();
+  window.dispatchEvent({ type: 'pagehide' });
+  await id('word-apply').click();
+  const slow = choose(file('slow'));
+  await flush();
+  window.dispatchEvent({ type: 'pagehide' });
+  finish({ ...preview, id: 43 });
+  await slow;
+  await id('word-apply').click();
+  assert.deepEqual(discarded, [42, 43]);
+  assert.deepEqual(calls, []);
+  assert.equal(id('word-preview').hidden, true);
+});
+
+test('only a valid preview can be confirmed and expired batches have localized recovery', async () => {
+  for (const [i, locale] of locales.entries()) {
+    let next = null, writes = 0;
+    const { choose, id, status } = await open({
+      preview_wordbook() {
+        if (next === 'expired') throw next;
+        return { ...report, id: next };
+      },
+      import_wordbook() { writes++; throw 'expired'; },
+    }, locale);
+    for (next of [null, 0, -2, '2', 2 ** 53, 'expired']) {
+      await choose();
+      assert.equal(id('word-preview').hidden, true);
+      await id('word-apply').click();
+      assert.equal(status(), messages.wordExpired[i]);
+    }
+    assert.equal(writes, 0);
+    next = 7;
+    await choose();
+    await id('word-apply').click();
+    await id('word-apply').click();
+    assert.equal(writes, 1);
+    assert.equal(status(), messages.wordExpired[i]);
+  }
 });
 
 test('only one write at a time and no forced navigation after confirmation', async () => {

@@ -20,6 +20,7 @@ const VERSION: u32 = 1;
 pub enum Error {
     Invalid,
     Limit,
+    Expired,
     Save,
     Export,
 }
@@ -28,6 +29,48 @@ pub enum Error {
 pub struct Report {
     pub added: usize,
     pub skipped: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Preview {
+    pub id: Option<u64>,
+    #[serde(flatten)]
+    pub report: Report,
+}
+
+/// One slot for the wordbook window. Reserve it before decoding so a slow
+/// preview cannot publish over a newer one. Never hold it while locking the book.
+#[derive(Default)]
+pub struct Pending {
+    generation: u64,
+    batch: Option<Batch>,
+}
+
+impl Pending {
+    pub fn begin(&mut self) -> u64 {
+        self.generation += 1;
+        self.batch = None;
+        self.generation
+    }
+
+    pub fn finish(&mut self, id: u64, batch: Batch, report: Report) -> Result<Preview, Error> {
+        if id != self.generation {
+            return Err(Error::Expired);
+        }
+        let id = (report.added > 0).then_some(id);
+        if id.is_some() {
+            self.batch = Some(batch);
+        }
+        Ok(Preview { id, report })
+    }
+
+    /// Both confirmation and cancellation consume only the matching preview.
+    pub fn take(&mut self, id: u64) -> Result<Batch, Error> {
+        if id != self.generation {
+            return Err(Error::Expired);
+        }
+        self.batch.take().ok_or(Error::Expired)
+    }
 }
 
 #[derive(Serialize)]
@@ -102,6 +145,7 @@ impl Lexicon {
 pub struct Batch {
     entries: Vec<Entry>,
     total: usize,
+    csv: bool,
 }
 
 impl Batch {
@@ -110,7 +154,8 @@ impl Batch {
             return Err(Error::Limit);
         }
         let text = content.strip_prefix('\u{feff}').unwrap_or(content);
-        let mut entries = if text.trim_start().starts_with('{') {
+        let json = text.trim_start().starts_with('{');
+        let mut entries = if json {
             let input: Input = serde_json::from_str(text).map_err(|_| Error::Invalid)?;
             if input.format != FORMAT || input.version != VERSION {
                 return Err(Error::Invalid);
@@ -124,25 +169,57 @@ impl Batch {
             return Err(Error::Limit);
         }
         let mut seen = HashSet::with_capacity(total);
-        for e in &mut entries {
+        let mut duplicates = Vec::new();
+        for (index, e) in entries.iter_mut().enumerate() {
             validate(e)?;
-            e.word = key(&e.word);
-            if e.word.is_empty() || e.word.chars().count() > IMPORT_WORD_MAX {
-                return Err(Error::Invalid);
+            // Controls were rejected above. In ASCII only spaces can need folding.
+            if e.word.is_ascii()
+                && !e.word.starts_with(' ')
+                && !e.word.ends_with(' ')
+                && !e.word.contains("  ")
+            {
+                e.word.make_ascii_lowercase();
+            } else {
+                e.word = key(&e.word);
+                if e.word.is_empty() || e.word.chars().count() > IMPORT_WORD_MAX {
+                    return Err(Error::Invalid);
+                }
             }
-            e.tags = normalize_tags(&e.tags);
-            e.migrate_schedule();
+            if json {
+                e.tags = normalize_tags(&e.tags);
+                e.migrate_schedule();
+            }
+            if !seen.insert(e.word.as_str()) {
+                duplicates.push(index);
+            }
         }
-        entries.retain(|e| seen.insert(e.word.clone()));
-        Ok(Self { entries, total })
+        // Borrow the normalized keys until validation is complete, then compact
+        // only if necessary. Even a discarded duplicate must be valid.
+        if !duplicates.is_empty() {
+            let mut duplicates = duplicates.into_iter().peekable();
+            let mut index = 0;
+            entries.retain(|_| {
+                let keep = duplicates.next_if_eq(&index).is_none();
+                index += 1;
+                keep
+            });
+        }
+        Ok(Self {
+            entries,
+            total,
+            csv: !json,
+        })
     }
 
     pub fn preview(&self, book: &Lexicon) -> Report {
-        let added = self
-            .entries
-            .iter()
-            .filter(|e| !book.entries.contains_key(&e.word))
-            .count();
+        let added = if book.entries.is_empty() {
+            self.entries.len()
+        } else {
+            self.entries
+                .iter()
+                .filter(|e| !book.entries.contains_key(&e.word))
+                .count()
+        };
         Report {
             added,
             skipped: self.total - added,
@@ -151,9 +228,24 @@ impl Batch {
 
     pub fn apply(mut self, book: &mut Lexicon) -> Result<Report, Error> {
         // Re-check under the caller's lock. Local edits made since preview always win.
-        self.entries.retain(|e| !book.entries.contains_key(&e.word));
+        if !book.entries.is_empty() {
+            self.entries.retain(|e| !book.entries.contains_key(&e.word));
+        }
         let added = self.entries.len();
         if added > 0 {
+            // A CSV has no timestamps. Start its review clock on confirmation,
+            // even if the preview has been open for a long time.
+            if self.csv {
+                let ts = now();
+                for entry in &mut self.entries {
+                    entry.added = ts;
+                    entry.last_seen = ts;
+                    entry.due = ts + interval(0);
+                    for sighting in &mut entry.sightings {
+                        sighting.ts = ts;
+                    }
+                }
+            }
             book.save_with(&self.entries).map_err(|_| Error::Save)?;
             book.entries
                 .extend(self.entries.into_iter().map(|e| (e.word.clone(), e)));
@@ -187,7 +279,7 @@ fn validate(e: &Entry) -> Result<(), Error> {
         return Err(Error::Invalid);
     }
     fn fits(s: &str, max: usize) -> bool {
-        s.chars().take(max + 1).count() <= max && !s.contains('\0')
+        (s.len() <= max || (s.len() <= 4 * max && s.chars().count() <= max)) && !s.contains('\0')
     }
     if !fits(&e.word, IMPORT_WORD_MAX)
         || !fits(&e.gloss, IMPORT_GLOSS_MAX)
@@ -205,13 +297,9 @@ fn validate(e: &Entry) -> Result<(), Error> {
 
 // A small strict reader for the two supported CSV schemas. Quoted cells may
 // contain commas, doubled quotes and embedded line breaks. Reject ragged rows.
-fn row(input: &mut &str) -> Result<Vec<String>, Error> {
-    let mut cells = Vec::with_capacity(6);
-    loop {
-        if cells.len() == 6 {
-            return Err(Error::Invalid);
-        }
-        let mut cell = String::new();
+fn row(input: &mut &str, cells: &mut [String; 6]) -> Result<usize, Error> {
+    for (index, cell) in cells.iter_mut().enumerate() {
+        cell.clear();
         if let Some(rest) = input.strip_prefix('"') {
             *input = rest;
             loop {
@@ -226,27 +314,35 @@ fn row(input: &mut &str) -> Result<Vec<String>, Error> {
                 }
             }
         } else {
-            let n = input.find([',', '"', '\r', '\n']).unwrap_or(input.len());
+            // All delimiters are ASCII, hence the split is on a UTF-8 boundary.
+            let n = input
+                .as_bytes()
+                .iter()
+                .position(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'))
+                .unwrap_or(input.len());
             cell.push_str(&input[..n]);
             *input = &input[n..];
         }
-        cells.push(cell);
         if let Some(rest) = input.strip_prefix(',') {
             *input = rest;
-        } else if input.is_empty() {
-            return Ok(cells);
-        } else {
+            continue;
+        }
+        if !input.is_empty() {
             *input = input
                 .strip_prefix("\r\n")
                 .or_else(|| input.strip_prefix(['\r', '\n']))
                 .ok_or(Error::Invalid)?;
-            return Ok(cells);
         }
+        return Ok(index + 1);
     }
+    Err(Error::Invalid)
 }
 
 fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
-    let header = row(&mut input)?;
+    // Reuse the row and numeric field buffers. Move owned text into each entry.
+    let mut fields = [const { String::new() }; 6];
+    let columns = row(&mut input, &mut fields)?;
+    let header = &fields[..columns];
     let full = header
         == [
             "word",
@@ -259,14 +355,13 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
     if !full && header != ["word", "meaning"] {
         return Err(Error::Invalid);
     }
-    let ts = now();
     let mut entries = Vec::new();
     while !input.is_empty() {
-        let mut fields = row(&mut input)?;
-        if fields.len() == 1 && fields[0].is_empty() {
+        let count = row(&mut input, &mut fields)?;
+        if count == 1 && fields[0].is_empty() {
             continue;
         }
-        if fields.len() != header.len() {
+        if count != columns {
             return Err(Error::Invalid);
         }
         if entries.len() == MAX_IMPORT_ENTRIES {
@@ -283,9 +378,6 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
             word: std::mem::take(&mut fields[0]),
             gloss: std::mem::take(&mut fields[1]),
             encounters: 1,
-            added: ts,
-            last_seen: ts,
-            due: ts + interval(0),
             ease: DEFAULT_EASE,
             ..Entry::default()
         };
@@ -295,7 +387,7 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
                 e.sightings.push(Sighting {
                     sentence: std::mem::take(&mut fields[3]),
                     app: std::mem::take(&mut fields[4]),
-                    ts,
+                    ts: 0, // assigned on confirmation
                 });
             }
             e.definition = std::mem::take(&mut fields[5]);
@@ -326,6 +418,108 @@ mod tests {
 
     fn package(entries: &str) -> String {
         format!(r#"{{"format":"glance-wordbook","version":1,"entries":[{entries}]}}"#)
+    }
+
+    #[test]
+    fn late_completion_and_cancel_cannot_displace_the_latest_preview() {
+        let mut pending = Pending::default();
+        let mut book = Lexicon::default();
+        let first = pending.begin();
+        let old = Batch::decode("word,meaning\nold,a").unwrap();
+        let second = pending.begin();
+        let new = Batch::decode("word,meaning\nnew,b\nNEW,c").unwrap();
+        let report = new.preview(&book);
+        let preview = pending.finish(second, new, report).unwrap();
+        assert_eq!(
+            serde_json::to_value(preview).unwrap(),
+            serde_json::json!({"id": second, "added": 1, "skipped": 1})
+        );
+        let report = old.preview(&book);
+        assert_eq!(
+            pending.finish(first, old, report).unwrap_err(),
+            Error::Expired
+        );
+        assert!(matches!(pending.take(first), Err(Error::Expired)));
+        assert!(book.entries.is_empty());
+        let batch = pending.take(second).unwrap();
+        assert!(matches!(pending.take(second), Err(Error::Expired)));
+        assert_eq!(batch.apply(&mut book).unwrap().added, 1);
+        assert_eq!(book.entries["new"].gloss, "b");
+        assert!(!book.entries.contains_key("old"));
+    }
+
+    #[test]
+    fn cancellation_replacement_and_duplicate_only_leave_no_applicable_batch() {
+        let mut pending = Pending::default();
+        let mut book = Lexicon::default();
+        let prepare = |pending: &mut Pending, book: &Lexicon| {
+            let id = pending.begin();
+            let batch = Batch::decode("word,meaning\nOne,1").unwrap();
+            let report = batch.preview(book);
+            pending.finish(id, batch, report).unwrap()
+        };
+        let id = prepare(&mut pending, &book).id.unwrap();
+        drop(pending.take(id).unwrap());
+        assert!(matches!(pending.take(id), Err(Error::Expired)));
+        let id = prepare(&mut pending, &book).id.unwrap();
+        book.add_manual("one", "local", "", "").unwrap();
+        let preview = prepare(&mut pending, &book);
+        assert_eq!(preview.id, None);
+        assert_eq!(
+            preview.report,
+            Report {
+                added: 0,
+                skipped: 1
+            }
+        );
+        assert!(matches!(pending.take(id), Err(Error::Expired)));
+        assert!(pending.batch.is_none());
+    }
+
+    #[test]
+    fn csv_clock_starts_on_confirmation_and_json_dates_are_preserved() {
+        let mut book = Lexicon::default();
+        let csv = "word,meaning,encounters,context,app,definition\nOne,1,3,One!,Demo,First";
+        let batch = Batch::decode(csv).unwrap();
+        assert_eq!(batch.entries[0].added, 0);
+        assert_eq!(batch.entries[0].sightings[0].ts, 0);
+        let before = now();
+        batch.apply(&mut book).unwrap();
+        let entry = &book.entries["one"];
+        assert!((before..=now()).contains(&entry.added));
+        assert_eq!(entry.last_seen, entry.added);
+        assert_eq!(entry.due, entry.added + interval(0));
+        assert_eq!(entry.sightings[0].ts, entry.added);
+        let json = package(r#"{"word":"Two","added":11,"last_seen":22,"due":33,"stage":1}"#);
+        Batch::decode(&json).unwrap().apply(&mut book).unwrap();
+        let entry = &book.entries["two"];
+        assert_eq!((entry.added, entry.last_seen, entry.due), (11, 22, 33));
+        assert_eq!(entry.interval_days, INTERVALS[1] as f32);
+    }
+
+    #[test]
+    fn normalized_duplicates_keep_order_and_invalid_duplicates_still_fail() {
+        let csv = "word,meaning\nAB C,1\n ab  c ,2\nab\u{3000}C,3\nİ,4\ni\u{307},5\nLast,6\nLAST,7";
+        let batch = Batch::decode(csv).unwrap();
+        assert_eq!(batch.total, 7);
+        let rows: Vec<_> = batch
+            .entries
+            .iter()
+            .map(|e| (e.word.as_str(), e.gloss.as_str()))
+            .collect();
+        assert_eq!(rows, [("ab c", "1"), ("i\u{307}", "4"), ("last", "6")]);
+        let bad = format!("{csv}\nlast,{}", "😀".repeat(IMPORT_GLOSS_MAX + 1));
+        assert!(matches!(Batch::decode(&bad), Err(Error::Limit)));
+        let max = format!("word,meaning\na,{}", "😀".repeat(IMPORT_GLOSS_MAX));
+        assert!(Batch::decode(&max).is_ok());
+        assert!(matches!(
+            Batch::decode("word,meaning\nx,1\nX,bad\0"),
+            Err(Error::Limit)
+        ));
+        let bad = package(r#"{"word":"a"},{"word":"A","stage":255}"#);
+        assert!(matches!(Batch::decode(&bad), Err(Error::Invalid)));
+        let expanded = format!("word,meaning\n{},x", "İ".repeat(IMPORT_WORD_MAX));
+        assert!(matches!(Batch::decode(&expanded), Err(Error::Invalid)));
     }
 
     #[test]
@@ -438,6 +632,34 @@ mod tests {
             assert_eq!(other.sightings[0].app, e.sightings[0].app);
         }
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reused_csv_fields_do_not_leak_across_blank_or_shorter_rows() {
+        let csv = concat!(
+            "word,meaning,encounters,context,app,definition\r\n",
+            "Long phrase,\"line\n,second\",123,Example,Demo,\"A\"\"B\"\r",
+            "\r\n",
+            "x,,0,,,\n",
+            "雪,雪,2,雪が降る,,冰"
+        );
+        let batch = Batch::decode(csv).unwrap();
+        assert_eq!(batch.total, 3);
+        let short = &batch.entries[1];
+        assert_eq!((short.word.as_str(), short.encounters), ("x", 0));
+        assert!(
+            short.gloss.is_empty() && short.definition.is_empty() && short.sightings.is_empty()
+        );
+        let last = &batch.entries[2];
+        assert_eq!(last.sightings[0].sentence, "雪が降る");
+        assert!(last.sightings[0].app.is_empty());
+        assert_eq!(last.definition, "冰");
+        for tail in ["\nx", "\nx,y,1,too,few", "\nx,y,2,,,,", "\nx,y,,,,"] {
+            assert!(matches!(
+                Batch::decode(&format!("{csv}{tail}")),
+                Err(Error::Invalid)
+            ));
+        }
     }
 
     #[test]
