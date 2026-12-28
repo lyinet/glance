@@ -11,7 +11,13 @@
       return { row, group: keys[0], text };
     });
     return query => {
-      const terms = normalize(query).trim().split(/\s+/);
+      const normalized = normalize(query).trim();
+      if (!normalized) return index.slice();
+      const terms = normalized.split(/\s+/);
+      if (terms.length === 1) {
+        const term = terms[0];
+        return index.filter(({ text }) => text.includes(term));
+      }
       return index.filter(({ text }) => terms.every(term => text.includes(term)));
     };
   }
