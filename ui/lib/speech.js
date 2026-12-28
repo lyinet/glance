@@ -6,8 +6,9 @@
   const CACHE_ENTRIES = 8;
   const CACHE_TEXT_LIMIT = 8192;
   const sentenceEnd = /[。！？]+[」』”’）]*|[.!?]+["'”’)]*(?=\s|$)|[\r\n]+/gu;
-  // CJK runs have no breaks. Test code units so all surrogates take the full path.
-  const outsideCJK = /[^ぁ-ゖァ-ヺ一-鿿가-힣]/;
+  // From Hiragana up to the surrogate range, no code unit can match a
+  // sentence or soft break. nextPart still checks the grapheme at the cut.
+  const unbroken = /^[\u3040-\ud7ff]+$/;
   const softBreak = /[\s,;，、；：]/u;
   // Adjacent ordinary letters, syllables and punctuation cannot share a grapheme.
   const simple = /[\n -~、。「」『』“”‘’（）ぁ-ゖァ-ヺ一-鿿가-힣！？]/u;
@@ -17,7 +18,7 @@
   function nextEnd(text, start) {
     // Look one character ahead so the end of the sample isn't a false full stop.
     const sample = text.slice(start, start + CHUNK + 1);
-    if (sample.length > CHUNK && !outsideCJK.test(sample)) return start + CHUNK;
+    if (sample.length > CHUNK && unbroken.test(sample)) return start + CHUNK;
     // Use the match end directly, without allocating a result array per sentence.
     sentenceEnd.lastIndex = 0;
     if (sentenceEnd.test(sample) && sentenceEnd.lastIndex <= CHUNK) {

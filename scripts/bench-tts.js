@@ -2,7 +2,6 @@
 const assert = require('node:assert/strict');
 const { performance } = require('node:perf_hooks');
 const { readFileSync } = require('node:fs');
-const { guessSpeechLang } = require('../ui/lib/helpers.js');
 const { start } = require('../tests/ui-harness.js');
 
 const [dir, revision] = process.argv.slice(2);
@@ -17,18 +16,27 @@ const quotes = [
 const cjk = [...Array(36).fill(['湖'.repeat(220), 'zh-CN']), ['湖'.repeat(80), 'zh-CN']];
 // Same lengths, but even the last code unit must match to reuse detection.
 const varied = cjk.map(([s, lang], i) => [s.slice(0, -1) + String.fromCharCode(0x4e00 + i), lang]);
+// A late Hangul syllable overrides Han. Kana wins even after Hangul.
+const mixedCJK = varied.map(([s, lang], i) => {
+  if (i % 3 === 0) return [s, lang];
+  const kana = i % 3 === 2;
+  return [s.slice(0, -2) + (kana ? '한あ' : '한字'), kana ? 'ja-JP' : 'ko-KR'];
+});
 const cases = [
   ['Short / 短句 / 短句', 'Hello!', [['Hello!', 'en-US']]],
   ['Mixed / 混合 / 混合', mixed.map(([s]) => s).join(' ').concat('\n').repeat(16).trim(), Array(16).fill(mixed).flat()],
   ['Quotes / 引号 / 引號', quotes.map(([s]) => s).join(' ').concat(' ').repeat(16).trim(), Array(16).fill(quotes).flat()],
   ['CJK / 长文 / 長文', '湖'.repeat(8000), cjk, { coldGuesses: 2 }],
   ['Varied CJK / 尾字变化 / 尾字變化', varied.map(([s]) => s).join(''), varied],
+  ['Mixed CJK / 中日韩长文 / 中日韓長文', mixedCJK.map(([s]) => s).join(''), mixedCJK],
 ];
 
 function version(base) {
   const lib = base || '../ui/lib';
   const { createQueue } = require(lib + '/speech.js');
+  const { guessSpeechLang } = require(lib + '/helpers.js');
   const scripts = base && {
+    'lib/helpers.js': readFileSync(base + '/helpers.js', 'utf8'),
     'lib/speech.js': readFileSync(base + '/speech.js', 'utf8'),
     'main.js': readFileSync(base + '/main.js', 'utf8'),
   };

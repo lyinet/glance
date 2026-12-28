@@ -378,6 +378,33 @@ test('the 220-unit lookahead distinguishes CJK runs, soft breaks and decimal poi
   assert.deepEqual((await read(prefix + ' End.')).map(u => u.text), [prefix, 'End.']);
 });
 
+test('long runs still respect combining kana, Hangul clusters and adjacent separators', async () => {
+  const { read } = reader();
+  const prefix = '湖'.repeat(219);
+  for (const cluster of ['は\u3099', '가\ud7cb']) {
+    const tail = cluster + '岸'.repeat(218);
+    const parts = await read(prefix + tail);
+    assert.deepEqual(parts.map(u => u.text), [prefix, tail]);
+  }
+  for (const separator of ['\u3000', '\ufeff', '、', '，', '；', '：']) {
+    const start = '湖'.repeat(110) + separator;
+    assert.deepEqual((await read(start + prefix)).map(u => u.text), [start.trim(), prefix]);
+  }
+});
+
+test('late kana wins over Hangul and only Han switches voice on cached translation replay', async () => {
+  const { read, guesses } = reader();
+  const prefix = '湖'.repeat(218);
+  const chunks = ['汉字', '한字', '한あ', 'あ한'].map(suffix => prefix + suffix);
+  const text = chunks.join('');
+  for (const targetLang of [undefined, 'zh-TW']) {
+    const parts = await read(text, targetLang ? { channel: 'translation', targetLang } : undefined);
+    assert.deepEqual(parts.map(u => u.text), chunks);
+    assert.deepEqual(parts.map(u => u.lang), [targetLang || 'zh-CN', 'ko-KR', 'ja-JP', 'ja-JP']);
+    assert.deepEqual(guesses, chunks);
+  }
+});
+
 test('interrupted plans are lazy, resume planning on replay and never reuse utterances', async () => {
   const { queue, guesses, sent, read } = reader();
   queue.start('First. Second.');

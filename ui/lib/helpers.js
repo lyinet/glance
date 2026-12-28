@@ -342,15 +342,17 @@
 
   // 朗读发音的语言猜测：按文字体系给 speechSynthesis 选语言。
   // 日文的假名、韩文的谚文先于汉字判断（日文里也含汉字）。
-  const JA_RE = /[぀-ヿ]/;
-  const KO_RE = /[가-힯]/;
+  const JA_OR_KO_RE = /[\u3040-\u30ff\uac00-\ud7af]/g;
+  const JA_RE = /[\u3040-\u30ff]/;
   const ZH_RE = /[一-鿿]/;
   function guessSpeechLang(text) {
     const t = String(text || '');
-    if (JA_RE.test(t)) return 'ja-JP';
-    if (KO_RE.test(t)) return 'ko-KR';
-    if (ZH_RE.test(t)) return 'zh-CN';
-    return 'en-US';
+    // 一次跳过不含假名或谚文的前缀。先碰到谚文时，后面的假名仍然优先。
+    JA_OR_KO_RE.lastIndex = 0;
+    if (!JA_OR_KO_RE.test(t)) return ZH_RE.test(t) ? 'zh-CN' : 'en-US';
+    const end = JA_OR_KO_RE.lastIndex;
+    if (t.charCodeAt(end - 1) < 0xac00) return 'ja-JP';
+    return JA_RE.test(t.slice(end)) ? 'ja-JP' : 'ko-KR';
   }
 
   // ---------- 回响 v2：SM-2 预览与出题模式（与后端 lexicon.rs 口径一致） ----------

@@ -862,6 +862,13 @@ test('guessSpeechLang 按文字体系猜发音语言', () => {
   assert.equal(H.guessSpeechLang('今日は世界'), 'ja-JP'); // 汉字+假名 → 日文优先
   assert.equal(H.guessSpeechLang('안녕하세요'), 'ko-KR');
   assert.equal(H.guessSpeechLang('你好世界'), 'zh-CN');
+  for (const kana of ['\u3040', '\u30ff']) {
+    assert.equal(H.guessSpeechLang('한湖' + kana), 'ja-JP');
+  }
+  for (const hangul of ['\uac00', '\ud7af']) {
+    assert.equal(H.guessSpeechLang('湖' + hangul), 'ko-KR');
+  }
+  assert.equal(H.guessSpeechLang('\u303f\u3100\uabff\ud7b0'), 'en-US');
   assert.equal(H.guessSpeechLang(''), 'en-US');
   assert.equal(H.guessSpeechLang(null), 'en-US');
 });
