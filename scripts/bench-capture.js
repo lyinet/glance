@@ -10,12 +10,15 @@ if (!base || !baseline) throw new Error('Run ./scripts/bench-capture.sh');
 const samples = 101;
 
 async function runner(script) {
-  const main = await start('index', {}, { lexicon_words: () => ['river'] }, undefined, script);
+  const main = await start('index', {}, {
+    lexicon_words: () => ['river'],
+    window_focus_snapshot: () => ({ revision: 1, words: ['river'], due: 0 }),
+  }, undefined, script);
   const create = main.document.createElement;
   let spans = 0, id = 0;
   main.document.createElement = tag => {
     // The handler writes fields on spans. Avoid timing unrelated mock form controls.
-    if (tag === 'span') { spans++; return {}; }
+    if (tag === 'span') { spans++; return { setAttribute(name, value) { this[name] = value; } }; }
     return create(tag);
   };
   const view = main.id('source-view');

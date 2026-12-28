@@ -445,6 +445,7 @@ impl Lexicon {
         if let Some(e) = self.entries.get_mut(&key(word)) {
             e.added = added;
             e.due = due;
+            self.due_cache = None;
         }
     }
 
@@ -454,8 +455,26 @@ impl Lexicon {
     }
 }
 
+/// One consistent read for the main window. Omitted words mean reuse, [] means clear.
+#[derive(Serialize)]
+pub struct FocusSnapshot {
+    pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<Vec<String>>,
+    pub due: usize,
+}
+
+struct DueCount {
+    observed: u64,
+    next: u64,
+    count: usize,
+}
+
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
+    // Only the running app and its WebView share these. Never persisted.
+    word_revision: u64,
+    due_cache: Option<DueCount>,
     /// 多词短语首词 → 以它开头的词条 key 列表（长词在前）。
     /// 纯内存索引：load/add/remove/import 时同步，scan 的 O(1) 入口，不落盘。
     phrase_index: HashMap<String, Vec<String>>,
@@ -477,6 +496,8 @@ impl Default for Lexicon {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            word_revision: 0,
+            due_cache: None,
             phrase_index: HashMap::new(),
             path: PathBuf::new(),
             persist: false,
@@ -595,6 +616,8 @@ impl Lexicon {
         let entries = data.entries.into_iter().map(|e| (key(&e.word), e)).collect();
         let mut lex = Self {
             entries,
+            word_revision: 0,
+            due_cache: None,
             phrase_index: HashMap::new(),
             path: p,
             persist: true,
@@ -620,6 +643,9 @@ impl Lexicon {
 
     /// 由词条表重建短语索引：多词词条按首词分桶，桶内长词在前（贪心先长后短）
     fn rebuild_index(&mut self) {
+        // Includes replacement with the same number of words and wordbook imports.
+        self.word_revision += 1;
+        self.due_cache = None;
         let mut idx: HashMap<String, Vec<String>> = HashMap::new();
         for k in self.entries.keys() {
             if let Some(first) = Self::phrase_first_word(k) {
@@ -634,6 +660,7 @@ impl Lexicon {
 
     /// 增量索引：词条新增时同步（单词不占索引）
     fn index_add(&mut self, k: &str) {
+        self.word_revision += 1;
         if let Some(first) = Self::phrase_first_word(k) {
             let bucket = self.phrase_index.entry(first.to_string()).or_default();
             if !bucket.iter().any(|p| p == k) {
@@ -645,6 +672,7 @@ impl Lexicon {
 
     /// 增量索引：词条删除时同步（桶空即删）
     fn index_remove(&mut self, k: &str) {
+        self.word_revision += 1;
         if let Some(first) = Self::phrase_first_word(k) {
             if let Some(bucket) = self.phrase_index.get_mut(first) {
                 bucket.retain(|p| p != k);
@@ -677,6 +705,7 @@ impl Lexicon {
     }
 
     fn mark_dirty(&mut self) {
+        self.due_cache = None;
         self.dirty = true;
     }
 
@@ -939,9 +968,28 @@ impl Lexicon {
         ReviewRound { cards, progress: self.progress_at(t) }
     }
 
-    pub fn due_count(&self) -> usize {
-        let t = now();
-        self.entries.values().filter(|e| !e.archived && !e.mastered() && e.due <= t).count()
+    pub fn due_count(&mut self) -> usize {
+        self.due_count_at(now())
+    }
+
+    fn due_count_at(&mut self, t: u64) -> usize {
+        if let Some(cached) = &self.due_cache {
+            // A clock adjustment can make a previously due card ineligible.
+            if cached.observed <= t && t < cached.next {
+                return cached.count;
+            }
+        }
+        let mut count = 0;
+        let mut next = u64::MAX;
+        for e in self.entries.values().filter(|e| !e.archived && !e.mastered()) {
+            if e.due <= t {
+                count += 1;
+            } else {
+                next = next.min(e.due);
+            }
+        }
+        self.due_cache = Some(DueCount { observed: t, next, count });
+        count
     }
 
     /// 回响评分（SM-2）：更新 ease/间隔/due/stage，记录今日复习与连续天数，
@@ -981,6 +1029,7 @@ impl Lexicon {
             self.best_streak = best;
             return Err(GradeError::Save);
         }
+        self.due_cache = None;
         Ok(self.echo_stats())
     }
 
@@ -1148,6 +1197,14 @@ impl Lexicon {
 
     pub fn words(&self) -> Vec<String> {
         self.entries.keys().cloned().collect()
+    }
+
+    pub fn focus_snapshot(&mut self, revision: Option<u64>) -> FocusSnapshot {
+        FocusSnapshot {
+            revision: self.word_revision,
+            words: (revision != Some(self.word_revision)).then(|| self.words()),
+            due: self.due_count(),
+        }
     }
 
     /// 用户编辑：释义/笔记/标签/星标/归档一次写全。词条不存在返回 None。
@@ -1550,6 +1607,75 @@ mod tests {
     use super::*;
     fn lex() -> Lexicon {
         Lexicon { persist: false, ..Default::default() }
+    }
+
+    #[test]
+    fn focus_snapshot_distinguishes_reuse_from_removal_and_replacement() {
+        let mut book = lex();
+        let first = book.focus_snapshot(None);
+        assert_eq!(first.words, Some(vec![]));
+        let unchanged = book.focus_snapshot(Some(first.revision));
+        assert_eq!(
+            serde_json::to_value(unchanged).unwrap(),
+            serde_json::json!({"revision": first.revision, "due": 0})
+        );
+        book.add("River", "water", None, "").unwrap();
+        let river = book.focus_snapshot(Some(first.revision));
+        assert_eq!(river.words, Some(vec!["river".to_string()]));
+        book.add_manual("RIVER", "edited", "", "").unwrap();
+        book.remove("absent");
+        assert!(book.focus_snapshot(Some(river.revision)).words.is_none());
+
+        let entry = Entry { word: "Stream".into(), due: 1, ..Entry::default() };
+        book.import_entries(vec![entry], false);
+        let stream = book.focus_snapshot(Some(river.revision));
+        assert_eq!(stream.words, Some(vec!["stream".to_string()]));
+        assert_eq!(stream.due, 1);
+        book.remove("STREAM");
+        let empty = book.focus_snapshot(Some(stream.revision));
+        assert_eq!(empty.words, Some(vec![]));
+        assert_eq!(empty.due, 0);
+    }
+
+    #[test]
+    fn focus_count_expires_on_ties_and_clock_rollback() {
+        let mut book = lex();
+        for (word, due, archived, stage) in [
+            ("one", 10, false, 0), ("two", 10, false, 0), ("later", 40, false, 0),
+            ("archived", 15, true, 0), ("done", 12, false, 99), ("last", u64::MAX, false, 0),
+        ] {
+            book.entries.insert(word.into(), Entry { due, archived, stage, ..Entry::default() });
+        }
+        for (t, expected) in [
+            (9, 0), (10, 2), (11, 2), (39, 2), (40, 3), (9, 0), (11, 2),
+            (u64::MAX - 1, 3), (u64::MAX, 4), (0, 0),
+        ] {
+            assert_eq!(book.due_count_at(t), expected, "at {t}");
+        }
+    }
+
+    #[test]
+    fn focus_refreshes_schedules_independently_of_words() {
+        let mut book = lex();
+        book.add_manual("River", "", "", "").unwrap();
+        book.test_reschedule("river", 1, 1);
+        let first = book.focus_snapshot(None);
+        assert_eq!(first.due, 1);
+        let revision = Some(first.revision);
+        book.toggle_archive("river").unwrap();
+        assert_eq!(book.focus_snapshot(revision).due, 0);
+        book.toggle_archive("river").unwrap();
+        assert_eq!(book.focus_snapshot(revision).due, 1);
+        assert!(book.scan("A river.", "")[0].echoed);
+        assert_eq!(book.focus_snapshot(revision).due, 0);
+        book.test_reschedule("river", 1, 1);
+        assert_eq!(book.focus_snapshot(revision).due, 1);
+        book.grade_due("river", ReviewGrade::Good).unwrap();
+        let graded = book.focus_snapshot(revision);
+        assert_eq!(graded.due, 0);
+        assert!(graded.words.is_none());
+        wordbook::Batch::decode("word,meaning\ntake off,fly").unwrap().apply(&mut book).unwrap();
+        assert_eq!(book.focus_snapshot(revision).words.unwrap().len(), 2);
     }
 
     /// 落盘版遇见本：path 指到临时文件，persist=true，可观察真实写盘

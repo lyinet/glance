@@ -13,7 +13,9 @@ async function setup(overrides = {}, ui_lang = 'en') {
 
 test('focus and collection update only changed word groups and preserve selection nodes', async () => {
   let known = ['river'];
-  const { emit, source, result, position, window, document } = await setup({ lexicon_words: () => known });
+  const { emit, source, result, position, window, document } = await setup({
+    window_focus_snapshot: () => ({ revision: 1, words: known, due: 2 }),
+  });
   const text = 'Rivers flow, rivers flow. <plain> 中文與中文。\n'.repeat(20);
   emit('source', text);
   const original = [...source.children];

@@ -143,3 +143,107 @@ test('saving the blur preference or changing languages preserves the session pin
   await restart.emit('open-settings');
   assert.equal(restart.form.elements.hide_on_blur.checked, false);
 });
+
+function focus(page) {
+  page.window.dispatchEvent({ type: 'focus' });
+  return flush();
+}
+
+function showSource(page) {
+  page.emit('glance', { kind: 'source', mode: 'translate', id: 1, text: 'Rivers flow.' });
+  return page.id('source-view').children;
+}
+
+test('refocus reuses unchanged highlights and badge but checks permission and due time', async () => {
+  for (const ui_lang of locales) {
+    const revisions = [];
+    let checks = 0, snapshot = { revision: 0, words: ['river'], due: 1 };
+    const page = await start('index', { ui_lang }, {
+      check_screen_permission() { checks++; return true; },
+      window_focus_snapshot({ revision }) { revisions.push(revision); return snapshot; },
+    });
+    const [river, flow] = showSource(page);
+    const badge = page.id('due-badge');
+    assert.equal(river.className, 'w known');
+    assert.equal(badge.textContent, '1');
+    let writes = 0;
+    const descriptor = Object.getOwnPropertyDescriptor(badge, 'textContent');
+    Object.defineProperty(badge, 'textContent', {
+      ...descriptor, set(value) { writes++; descriptor.set.call(this, value); },
+    });
+    const initial = checks;
+    snapshot = { revision: 0, due: 1 };
+    await focus(page);
+    assert.equal(writes, 0);
+    snapshot = { revision: 0, due: 100 };
+    await focus(page);
+    assert.equal(badge.textContent, '99+');
+    assert.equal(river.className, 'w known');
+    snapshot = { revision: 1, words: ['flow'], due: 1 };
+    await focus(page);
+    assert.equal(river.className, 'w');
+    assert.equal(flow.className, 'w known');
+    snapshot = { revision: 2, words: [], due: 0 };
+    await focus(page);
+    assert.equal(flow.className, 'w');
+    assert.equal(badge.hidden, true);
+    assert.equal(writes, 3);
+    assert.equal(checks, initial + 4);
+    assert.deepEqual(revisions, [null, 0, 0, 0, 1]);
+  }
+});
+
+test('late focus responses cannot undo another focus or a fresher review event', async () => {
+  const pending = [];
+  const page = await start('index', {}, {
+    window_focus_snapshot: () => new Promise(resolve => pending.push(resolve)),
+  });
+  const [river, flow] = showSource(page);
+  await focus(page);
+  page.emit('review-count', 7);
+  pending[1]({ revision: 2, words: ['flow'], due: 2 });
+  await flush();
+  pending[0]({ revision: 1, words: ['river'], due: 1 });
+  await flush();
+  assert.equal(river.className, 'w');
+  assert.equal(flow.className, 'w known');
+  assert.equal(page.id('due-badge').textContent, '7');
+});
+
+test('collecting during initial focus keeps the new word and fetches the rest of the book', async () => {
+  const pending = [];
+  const page = await start('index', {}, {
+    window_focus_snapshot: () => new Promise(resolve => pending.push(resolve)),
+  });
+  const [river, flow] = showSource(page);
+  page.emit('glance', { kind: 'collected', id: 1, word: 'flow', encounters: 1 });
+  pending[0]({ revision: 1, words: ['river'], due: 2 });
+  await flush();
+  assert.equal(flow.className, 'w known');
+  assert.equal(pending.length, 2);
+  pending[1]({ revision: 2, words: ['river', 'flow'], due: 3 });
+  await flush();
+  assert.equal(river.className, 'w known');
+  assert.equal(flow.className, 'w known');
+  assert.equal(page.id('due-badge').textContent, '3');
+});
+
+test('failed focus keeps the last snapshot and retries with its revision', async () => {
+  const revisions = [];
+  const page = await start('index', {}, {
+    window_focus_snapshot({ revision }) {
+      revisions.push(revision);
+      if (revisions.length === 2) throw new Error('unavailable');
+      return revision === null ? { revision: 4, words: ['river'], due: 3 }
+        : { revision: 5, words: [], due: 0 };
+    },
+  });
+  const [river] = showSource(page);
+  await focus(page);
+  assert.equal(river.className, 'w known');
+  assert.equal(page.id('due-badge').textContent, '3');
+  await focus(page);
+  assert.equal(river.className, 'w');
+  assert.equal(page.id('due-badge').hidden, true);
+  assert.deepEqual(revisions, [null, 4, 4]);
+});

@@ -201,6 +201,8 @@ Press **⌘P** again to unpin. To keep the window open behind other apps, turn o
 
 Run `./scripts/bench-window.sh` offline with a local Cargo cache of `parking_lot 0.12.5` and its dependencies. It compares the blur decision in four states and reports p50 / p95 of batch averages in nanoseconds, excluding native window operations, IPC and drawing.
 
+When you return to the main window, Glance still checks screen recording access and refreshes the review count. It reuses highlights when the list of saved words is unchanged. Run `./scripts/bench-window.sh --focus` with local Git history, Node.js and cached Rust dependencies to compare focus refreshes on synthetic wordbooks. The benchmark reports p50 / p95 in microseconds separately for Rust queries with JSON encoding and for mock page handling. It excludes real permission checks, IPC and drawing.
+
 ### If translation fails
 
 When Retry appears in the main window, click it or press <kbd>⌘↩</kbd> to try again with your current settings. Unchanged text keeps the original lookup context or explanation mode. In the editor, the same shortcut submits your changes. Use Open Settings for configuration errors and split long text into smaller sections. If capture or clipboard access fails, follow the prompt to get new text. Glance won’t resend your previous source.

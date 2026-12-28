@@ -23,7 +23,8 @@ async function compare(before, after, label, warmup, samples) {
     app.words = highlight ? ['river'] : [];
     const refreshStart = performance.now();
     app.focus();
-    await Promise.resolve();
+    // Also drain the promise adopted across the test VM / iframe boundary.
+    for (let step = 0; step < 3; step++) await Promise.resolve();
     layout();
     const refresh = performance.now() - refreshStart;
     let replaced = 0;
@@ -79,10 +80,14 @@ async function compare(before, after, label, warmup, samples) {
 
 async function mock(script) {
   const app = { words: [] };
-  const main = await start('index', {}, { lexicon_words: () => app.words }, undefined, script);
+  const main = await start('index', {}, {
+    lexicon_words: () => app.words,
+    window_focus_snapshot: () => ({ revision: app.words.length, words: app.words, due: 0 }),
+  }, undefined, script);
   // Avoid charging every word for the test harness's unrelated form and event machinery.
   const create = main.document.createElement;
   class Word {
+    setAttribute(name, value) { this[name] = value; }
     get classList() { return this; }
     toggle(name, on) { this.className = on ? 'w ' + name : 'w'; }
   }
@@ -109,7 +114,10 @@ function installMock() {
   window.requestAnimationFrame = cb => frames.push(cb);
   window.__TAURI__ = {
     event: { listen: async (name, cb) => { handlers[name] = cb; } },
-    core: { invoke: async name => name === 'lexicon_words' ? app.words : name === 'get_config' ? {} : 0 },
+    core: { invoke: async name => {
+      if (name === 'window_focus_snapshot') return { revision: app.words.length, words: app.words, due: 0 };
+      return name === 'lexicon_words' ? app.words : name === 'get_config' ? {} : 0;
+    } },
   };
   const result = document.getElementById('result');
   const tr = document.getElementById('translation');

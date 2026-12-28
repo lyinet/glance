@@ -1018,6 +1018,11 @@ fn lexicon_words(state: State<AppState>) -> Vec<String> {
 }
 
 #[tauri::command]
+fn window_focus_snapshot(state: State<AppState>, revision: Option<u64>) -> lexicon::FocusSnapshot {
+    state.lexicon.lock().focus_snapshot(revision)
+}
+
+#[tauri::command]
 fn lexicon_delete(app: AppHandle, state: State<AppState>, word: String) {
     state.lexicon.lock().remove(&word);
     refresh_review_badge(&app);
@@ -1633,6 +1638,7 @@ fn main() {
             test_connection,
             lexicon_list,
             lexicon_words,
+            window_focus_snapshot,
             lexicon_delete,
             lexicon_update,
             lexicon_toggle_star,

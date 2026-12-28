@@ -108,10 +108,31 @@ function elem(tag, cls, text) {
 }
 
 // ---------- 遇见本词形匹配（与后端一致，实现在 lib/helpers.js） ----------
-const refreshKnown = () => invoke('lexicon_words').then((w) => {
-  known = new Set(w);
+let knownRevision = null, knownEdits = 0, focusRequest = 0, dueEvents = 0;
+function knownChanged() {
+  knownRevision = null;
+  knownEdits++;
   refreshHighlights();
-});
+}
+
+async function refreshWindow() {
+  const request = ++focusRequest, edits = knownEdits, events = dueEvents;
+  let snapshot;
+  try {
+    snapshot = await invoke('window_focus_snapshot', { revision: knownRevision });
+  } catch {
+    return; // Keep the last confirmed view and retry on the next focus.
+  }
+  if (request !== focusRequest) return;
+  // An initial load may still be missing the rest of the book after a local edit.
+  if (edits !== knownEdits) return refreshWindow();
+  if (events === dueEvents && snapshot.due !== dueCount) setDue(snapshot.due);
+  if (snapshot.words) {
+    known = new Set(snapshot.words);
+    knownRevision = snapshot.revision;
+    refreshHighlights();
+  }
+}
 
 const DEFER_WORDS_AT = 512;
 const isKnown = word => known.size > 0 && (known.has(word.toLowerCase()) || isKnownWord(word, known));
@@ -130,7 +151,7 @@ function refreshHighlights() {
 function rememberWord(word) {
   if (known.has(word)) return;
   known.add(word);
-  refreshHighlights();
+  knownChanged();
 }
 
 // 原文渲染为可点击的单词
@@ -467,7 +488,10 @@ listen('glance', ({ payload: e }) => {
 listen('open-settings', () => openSettings());
 listen('open-lexicon', () => openLexicon());
 listen('open-review', () => openReview());
-listen('review-count', ({ payload }) => setDue(payload));
+listen('review-count', ({ payload }) => {
+  dueEvents++;
+  if (payload !== dueCount) setDue(payload);
+});
 
 async function request(text, forceMode, context) {
   if (!text) return;
@@ -1489,7 +1513,8 @@ function renderHistory() {
 
 async function deleteEntry(word) {
   await invoke('lexicon_delete', { word });
-  if (known.delete(word)) refreshHighlights();
+  known.delete(word);
+  knownChanged();
   lexEntries = lexEntries.filter((x) => x.word !== word);
   renderLexicon({ page: lexPage });
 }
@@ -2232,7 +2257,7 @@ $('#word-apply').onclick = async () => {
     saved = true;
     const entries = await invoke('lexicon_list');
     known = new Set(entries.map(entry => entry.word));
-    refreshHighlights();
+    knownChanged();
     if (curView === 'lexicon') {
       lexEntries = entries;
       if (lexTab === 'words') renderLexicon();
@@ -2282,6 +2307,7 @@ const doRestore = async (merge) => {
   el.restoreBar.hidden = true;
   try {
     const r = await invoke('import_backup', { jsonContent: json, merge });
+    refreshWindow();
     await openLexicon();
     sayLex(msg('restored', {
       action: msg(merge ? 'merged' : 'replaced'), added: r.lexiconAdded,
@@ -3050,7 +3076,6 @@ invoke('get_config').then((c) => {
   syncSetup(null);
 });
 refreshPermission();
-refreshKnown();
-invoke('review_count').then(setDue);
+refreshWindow();
 // 窗口重获焦点（如从系统设置切回来）→ 刷新权限状态、遇见本与待复习数
-window.addEventListener('focus', () => { refreshPermission(); refreshKnown(); invoke('review_count').then(setDue); });
+window.addEventListener('focus', () => { refreshPermission(); refreshWindow(); });

@@ -498,12 +498,14 @@ mod tests {
         book.path = path.join("cannot-create.json");
         let index = book.phrase_index.clone();
         let before = book.wordbook_json().unwrap();
+        let revision = book.focus_snapshot(None).revision;
         let result = Batch::decode("word,meaning\nnew word,another")
             .unwrap()
             .apply(&mut book);
         assert_eq!(result, Err(Error::Save));
         assert_eq!(book.wordbook_json().unwrap(), before);
         assert_eq!(book.phrase_index, index);
+        assert!(book.focus_snapshot(Some(revision)).words.is_none());
         assert!(book.dirty);
         assert_eq!(fs::read_to_string(path).unwrap(), "intact");
         fs::remove_dir_all(dir).unwrap();
