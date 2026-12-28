@@ -1,10 +1,9 @@
 //! A local, target-specific TSV dictionary. No application state or network I/O.
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::Read;
-use std::ops::Range;
 use std::path::Path;
 
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -25,12 +24,12 @@ pub type Loaded = Result<Pack, LoadError>;
 
 #[derive(Debug)]
 pub struct Pack {
-    entries: HashMap<Headword, Range<u32>>,
+    entries: HashSet<Entry>,
     targets: u8, // One bit per target_id present in this snapshot.
-    // All display ranges fit in u32: the buffer is smaller than the 16 MiB TSV.
     definitions: String,
 }
 
+#[inline]
 fn target_id(target: &str) -> Option<u8> {
     match target {
         "en" => Some(0),
@@ -42,69 +41,130 @@ fn target_id(target: &str) -> Option<u8> {
     }
 }
 
-// Keep short keys in the hash table. Lookup borrows bytes from either variant.
-// On 64-bit builds the tag, length and 22 bytes still fit in 24 bytes.
-// The first byte is the language ID, leaving 21 bytes for the normalized term.
-const INLINE: usize = 22;
+// The display buffer is shorter than the TSV (language and a tab removed
+// per row). Every start fits in 24 bits, even for a full 16 MiB snapshot.
+const _: () = assert!(MAX_BYTES <= 1 << 24);
+const _: () = assert!(MAX_TERM < u8::MAX as usize);
+const _: () = assert!(MAX_TERM + 1 + MAX_DEFINITION <= u16::MAX as usize);
 
-#[derive(Debug, Eq, PartialEq)]
-enum Headword {
-    Short { len: u8, bytes: [u8; INLINE] },
-    Long(Box<[u8]>),
+#[derive(Debug)]
+struct Span {
+    start: [u8; 3],
+    key_len: u8,
+    display_len: [u8; 2],
 }
 
-impl From<&[u8]> for Headword {
-    fn from(key: &[u8]) -> Self {
+// On 64-bit targets the tag, 25 key bytes and six bytes of metadata fit in
+// 32 bytes. The key includes the language ID. Queries borrow either variant.
+const INLINE: usize = 25;
+
+#[derive(Debug)]
+#[repr(u8)]
+enum Entry {
+    Short { span: Span, bytes: [u8; INLINE] },
+    Long { span: Span, bytes: Box<[u8]> },
+}
+
+impl Entry {
+    fn new(key: &[u8], start: usize, end: usize) -> Self {
+        debug_assert!(start < end && end <= MAX_BYTES as usize);
+        let [a, b, c, _] = (start as u32).to_le_bytes();
+        let span = Span {
+            start: [a, b, c],
+            key_len: key.len() as u8,
+            display_len: ((end - start) as u16).to_le_bytes(),
+        };
         if key.len() > INLINE {
-            return Self::Long(key.into());
+            return Self::Long {
+                bytes: key.into(),
+                span,
+            };
         }
         let mut bytes = [0; INLINE];
         bytes[..key.len()].copy_from_slice(key);
-        Self::Short {
-            len: key.len() as u8,
-            bytes,
-        }
+        Self::Short { bytes, span }
     }
-}
 
-impl Borrow<[u8]> for Headword {
-    fn borrow(&self) -> &[u8] {
+    #[inline(always)]
+    fn display<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let (Self::Short { span, .. } | Self::Long { span, .. }) = self;
+        let [a, b, c] = span.start;
+        let start = u32::from_le_bytes([a, b, c, 0]) as usize;
+        let len = u16::from_le_bytes(span.display_len) as usize;
+        text.get(start..start + len)
+    }
+
+    #[inline(always)]
+    fn key(&self) -> &[u8] {
         match self {
-            Self::Short { len, bytes } => &bytes[..*len as usize],
-            Self::Long(bytes) => bytes,
+            Self::Short { bytes, span } => &bytes[..span.key_len as usize],
+            Self::Long { bytes, .. } => bytes,
         }
     }
 }
 
-impl Hash for Headword {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        // Hash by the same slice that lookup borrows.
-        let bytes: &[u8] = self.borrow();
-        bytes.hash(state);
+// Equality and hashing must both ignore display spelling and glosses.
+impl Eq for Entry {}
+
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
     }
 }
 
-// Prefix the normalized term with a language ID so all targets share one index.
-// Callers trim and bound the input. None of these substitutions expand UTF-8.
+impl Borrow<[u8]> for Entry {
+    #[inline(always)]
+    fn borrow(&self) -> &[u8] {
+        self.key()
+    }
+}
+
+impl Hash for Entry {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+// Fold ASCII and copy unchanged UTF-8 bytes directly. Non-ASCII whitespace
+// and U+2019 can only start with C2 or E1..E3. Mark those leading bytes
+// with a value that cannot occur in UTF-8, then decode from that boundary.
+const DECODE: u8 = 0xff;
+const FOLD: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut i = 0;
+    while i < table.len() {
+        table[i] = match i as u8 {
+            b'\t'..=b'\r' => b' ',
+            0xc2 | 0xe1..=0xe3 => DECODE,
+            b => b.to_ascii_lowercase(),
+        };
+        i += 1;
+    }
+    table
+};
+
+// Callers trim and bound the input. The language byte and folded term
+// fit in the supplied buffer because none of the substitutions expand UTF-8.
 fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8]) -> &'a [u8] {
     scratch[0] = target;
     let mut len = 1;
-    // Decode only from the first non-ASCII byte, always a character boundary.
+    let mut space = false;
     for (i, b) in term.bytes().enumerate() {
-        let folded = match b {
-            b' ' | b'\t'..=b'\r' => b' ',
-            0x80.. => return finish_unicode(&term[i..], scratch, len),
-            _ => b.to_ascii_lowercase(),
-        };
-        if folded != b' ' || scratch[len - 1] != b' ' {
+        let folded = FOLD[b as usize];
+        if folded == DECODE {
+            return finish_unicode(&term[i..], scratch, len);
+        }
+        if folded != b' ' || !space {
             scratch[len] = folded;
             len += 1;
         }
+        space = folded == b' ';
     }
     &scratch[..len]
 }
 
-// Whitespace can straddle the ASCII prefix and the Unicode suffix.
+// Whitespace can straddle the byte loop and the decoded suffix.
+#[inline(never)]
 fn finish_unicode<'a>(term: &str, scratch: &'a mut [u8], mut len: usize) -> &'a [u8] {
     let mut space = scratch[len - 1] == b' ';
     for ch in term.chars() {
@@ -138,20 +198,35 @@ fn trimmed(s: &str) -> &str {
     }
 }
 
+// Only controls, field separators and the C1 prefix need a closer look.
+const TSV_SPECIAL: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut i = 0;
+    while i < 32 {
+        table[i] = true;
+        i += 1;
+    }
+    table[127] = true;
+    table[0xc2] = true;
+    table
+};
+
 // Locate exactly two delimiters and check for controls in a single pass.
 // UTF-8 encodes C1 controls as C2 80..9F. Tabs are ASCII boundaries.
 fn fields(line: &str) -> Option<(&str, &str, &str)> {
     let mut tabs = [0; 2];
     let mut count = 0;
     for (i, b) in line.bytes().enumerate() {
+        if !TSV_SPECIAL[b as usize] {
+            continue;
+        }
         match b {
             b'\t' => {
                 *tabs.get_mut(count)? = i;
                 count += 1;
             }
-            0..=31 | 127 => return None,
-            0xc2 if matches!(line.as_bytes().get(i + 1), Some(0x80..=0x9f)) => return None,
-            _ => {}
+            0xc2 if !matches!(line.as_bytes().get(i + 1), Some(0x80..=0x9f)) => {}
+            _ => return None,
         }
     }
     if count != 2 {
@@ -190,8 +265,13 @@ impl Pack {
     }
 
     fn parse(text: &str) -> Loaded {
-        // A rough row-size hint avoids a counting pass. It never limits insertion.
-        let mut entries = HashMap::with_capacity((text.len() / 32).min(MAX_ROWS));
+        // Sample at most 4 KiB instead of counting the full file. Bound the
+        // estimate around the old 32-byte hint for comment-heavy headers and
+        // unusually long first rows. The set can grow independently of it.
+        let sample = &text.as_bytes()[..text.len().min(4096)];
+        let lines = sample.iter().filter(|&&b| b == b'\n').count() + 1;
+        let bytes_per_line = (sample.len() / lines).clamp(24, 64);
+        let mut entries = HashSet::with_capacity((text.len() / bytes_per_line).min(MAX_ROWS));
         let mut targets = 0;
         let mut definitions = String::with_capacity(text.len());
         let mut scratch = [0; MAX_TERM + 1];
@@ -223,11 +303,8 @@ impl Pack {
             definitions.push_str(term);
             definitions.push('\n');
             definitions.push_str(definition);
-            let key = Headword::from(normalize(target, term, &mut scratch));
-            if entries
-                .insert(key, start as u32..definitions.len() as u32)
-                .is_some()
-            {
+            let key = normalize(target, term, &mut scratch);
+            if !entries.insert(Entry::new(key, start, definitions.len())) {
                 return Err(invalid);
             }
         }
@@ -256,14 +333,13 @@ impl Pack {
         }
         // Size scratch by the input. A longer spelling can still normalize
         // to an inline key, and both variants borrow the same byte slice.
-        let range = if term.len() < INLINE {
+        let entry = if term.len() < INLINE {
             self.entries.get(normalize(target, term, &mut [0; INLINE]))
         } else {
             self.entries
                 .get(normalize(target, term, &mut [0; MAX_TERM + 1]))
         }?;
-        self.definitions
-            .get(range.start as usize..range.end as usize)
+        entry.display(&self.definitions)
     }
 }
 
@@ -326,15 +402,15 @@ mod tests {
     #[test]
     fn normalized_keys_cross_inline_boundary_without_changing_display_or_target() {
         // The stored spelling and the query can need differently sized buffers.
-        for len in [15, 16, INLINE - 1, INLINE, MAX_TERM - 2] {
+        for len in [15, 16, 21, 22, 23, INLINE - 1, INLINE, MAX_TERM - 2] {
             let tail = "a".repeat(len - "查 ".len());
             let term = format!("查\u{3000}{}", tail.to_ascii_uppercase());
             let query = format!("查 {tail}");
             let text = format!("zh-CN\t{term}\t简\nzh-TW\t{term}\t繁");
             let pack = Pack::parse(&text).unwrap();
             assert_eq!(pack.count(), 2);
-            for key in pack.entries.keys() {
-                assert_eq!(matches!(key, Headword::Short { .. }), len < INLINE);
+            for key in &pack.entries {
+                assert_eq!(matches!(key, Entry::Short { .. }), len < INLINE);
             }
             for (target, gloss) in [("zh-CN", "简"), ("zh-TW", "繁")] {
                 let expected = format!("{term}\n{gloss}");
@@ -345,6 +421,69 @@ mod tests {
             assert_eq!(pack.lookup("zh-CN", &format!("{query}\0")), None);
             let duplicate = format!("{text}\nzh-CN\t{query}\tx");
             assert_eq!(Pack::parse(&duplicate).unwrap_err(), LoadError::Invalid(3));
+        }
+    }
+
+    #[test]
+    fn compact_entries_preserve_late_offsets_and_maximum_display_lengths() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<Entry>(), 32);
+
+        use std::fmt::Write;
+        let term = "W".repeat(MAX_TERM);
+        let gloss = "g".repeat(MAX_DEFINITION);
+        let tail = format!("ko\t{term}\t{gloss}\nzh-TW\t查詞\t末行");
+        let mut text = String::with_capacity(MAX_BYTES as usize);
+        for n in 0..2044 {
+            writeln!(text, "en\t{n}\t{gloss}").unwrap();
+        }
+        // Fill to exactly 16 MiB without shifting the display offsets.
+        let padding = MAX_BYTES as usize - text.len() - tail.len() - 2;
+        text.push('#');
+        text.push_str(&"x".repeat(padding));
+        text.push('\n');
+        text.push_str(&tail);
+        assert_eq!(text.len(), MAX_BYTES as usize);
+        let pack = Pack::parse(&text).unwrap();
+        let expected = format!("{term}\n{gloss}");
+        assert_eq!(
+            pack.lookup("ko", &term.to_ascii_lowercase()),
+            Some(expected.as_str())
+        );
+        assert_eq!(pack.lookup("zh-TW", "查詞"), Some("查詞\n末行"));
+        assert_eq!(pack.count(), 2046);
+    }
+
+    #[test]
+    fn a_sparse_header_does_not_cap_growth_or_hide_normalized_duplicates() {
+        use std::fmt::Write;
+        let mut text = format!("#{}\n", "x".repeat(4096));
+        for n in 0..5000 {
+            writeln!(text, "en\t{n}\tx").unwrap();
+        }
+        let word = "A".repeat(INLINE);
+        writeln!(text, "en\t{word}\tfirst").unwrap();
+        let pack = Pack::parse(&text).unwrap();
+        assert_eq!(pack.lookup("en", "4999"), Some("4999\nx"));
+        writeln!(text, "en\t{}\tsecond", word.to_ascii_lowercase()).unwrap();
+        assert_eq!(Pack::parse(&text).unwrap_err(), LoadError::Invalid(5003));
+    }
+
+    #[test]
+    fn byte_loop_covers_all_unicode_substitutions_and_preserves_neighbors() {
+        let mut scratch = [0; MAX_TERM + 1];
+        for ch in char::MIN..=char::MAX {
+            if !ch.is_whitespace() && ch != '’' {
+                continue;
+            }
+            let input = format!("猫🦀A{ch}ＢZ");
+            let key = normalize(1, &input, &mut scratch);
+            let expected = if ch == '’' {
+                "猫🦀a'Ｂz"
+            } else {
+                "猫🦀a Ｂz"
+            };
+            assert_eq!(&key[1..], expected.as_bytes(), "{ch:?}");
         }
     }
 
