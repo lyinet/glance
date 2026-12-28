@@ -94,6 +94,9 @@
     408: 'timeout', 429: 'rateLimit',
   };
 
+  const namedStatus = /^(?:请求被拒绝|API Key 无效或权限不足|接口地址或模型不存在|服务端处理超时|请求太频繁或额度不足|服务端错误)（(\d{3})）/;
+  const numericStatus = /^接口返回 (\d{3})(?=$|：| )/;
+
   // Match native identifiers and headings before localization. Provider details
   // are plain text and must never select a permission or settings action.
   function errorInfo(error) {
@@ -108,6 +111,16 @@
       case '文本超过 50,000 字上限，请分段翻译': return { text: msg('sourceTooLong'), action: 'edit' };
       case '接口地址不是合法的 URL': return { text: msg('invalidUrl'), action: 'settings' };
     }
+    // Both patterns are anchored. Classify the native heading before hashing
+    // a potentially long provider detail or walking unrelated recovery prefixes.
+    const status = namedStatus.exec(text) || numericStatus.exec(text);
+    if (status) {
+      const code = status[1];
+      return {
+        text: locales[column] === 'zh-CN' ? text : msg(httpErrors[code] || 'serviceError', { status: code }),
+        action: ['400', '401', '403', '404'].includes(code) ? 'settings' : undefined,
+      };
+    }
     const key = legacyErrors.get(text);
     if (key) {
       if (profileErrors.has(key)) return { text: msg(key), action: 'settings' };
@@ -121,15 +134,6 @@
     }
     if (text.startsWith('明文 HTTP 会暴露')) return { text: msg('remoteHttp'), action: 'settings' };
     if (text.startsWith('还没有设置 API Key')) return { text: msg('checkProfile'), action: 'settings' };
-    const status = text.match(/^(?:请求被拒绝|API Key 无效或权限不足|接口地址或模型不存在|服务端处理超时|请求太频繁或额度不足|服务端错误)（(\d{3})）/)
-      || text.match(/^接口返回 (\d{3})(?=$|：| )/);
-    if (status) {
-      const code = status[1];
-      return {
-        text: locales[column] === 'zh-CN' ? text : msg(httpErrors[code] || 'serviceError', { status: code }),
-        action: ['400', '401', '403', '404'].includes(code) ? 'settings' : undefined,
-      };
-    }
     // Preserve native Simplified Chinese details on older commands.
     if (text.startsWith('TLS/证书')) return settingsIssue(text, msg('tlsError'));
     if (/^接口地址.*(凭|用户名)/.test(text)) return settingsIssue(text, msg('urlUser'));

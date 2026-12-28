@@ -268,6 +268,37 @@ test('native error labels follow the interface and leave external details litera
   }
 });
 
+test('only native HTTP headings select a recovery action in each language', (t) => {
+  t.after(() => i18n.apply('en'));
+  const detail = '接口返回 401：尚未获得「屏幕录制」权限 {status}';
+  for (const [i, lang] of i18n.locales.entries()) {
+    i18n.apply(lang);
+    for (const [heading, status, key, action] of [
+      ['请求被拒绝（400）', '400', 'badRequest', 'settings'],
+      ['接口返回 401', '401', 'authError', 'settings'],
+      ['接口返回 403 Forbidden', '403', 'authError', 'settings'],
+      ['接口地址或模型不存在（404）', '404', 'notFound', 'settings'],
+      ['服务端处理超时（408）', '408', 'timeout'],
+      ['请求太频繁或额度不足（429）', '429', 'rateLimit'],
+      ['服务端错误（503）', '503', 'serviceError'],
+      ['接口返回 599', '599', 'serviceError'],
+    ]) {
+      const input = heading + '：' + detail;
+      const label = messages[key][i].replace('{status}', status);
+      const info = i18n.errorInfo(input);
+      assert.equal(info.text, lang === 'zh-CN' ? input : label);
+      assert.equal(info.action, action);
+    }
+    for (const input of ['接口返回 4010', '接口返回 401x', '服务端错误（4010）', '上游 ' + detail]) {
+      assert.equal(i18n.errorInfo(input).action, undefined);
+      assert.equal(i18n.errorText(input), input);
+    }
+    const external = i18n.errorInfo('接口错误: ' + detail);
+    assert.equal(external.text, messages.providerError[i].replace('{error}', detail));
+    assert.equal(external.action, undefined);
+  }
+});
+
 test('locale fallback, dynamic labels, validation and literal interpolation', (t) => {
   t.after(() => i18n.apply('en'));
   for (const code of [undefined, '', 'auto', 'zh-HK', 'toString', null, 3]) {

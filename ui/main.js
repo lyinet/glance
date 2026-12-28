@@ -88,6 +88,7 @@ const withOcr = label => ocrLabel ? ocrLabel + ' · ' + label : label;
 const dictionaryStatus = () => withOcr(msg('offlineDictionary'));
 const historyStatus = () => withOcr(msg('fromHistory'));
 const cachedStatus = () => withOcr(msg('cached'));
+const requestStatus = () => busyLabel(mode);
 
 // A language change can happen while the result is still on screen.
 let statusLabel = null;
@@ -370,26 +371,29 @@ function resetResult({ keepHits = false, restored = false, retry = false } = {})
     el.result.scrollTop = 0;
     if (!retry) el.srcView.scrollTop = 0;
   }
-  if (!retry && hiddenErrorText) {
+  el.skeleton.hidden = restored;
+  setHidden(el.collected, true);
+  if (!keepHits) setHidden(el.hits, true);
+  el.tr.setAttribute('aria-busy', restored ? 'false' : 'true');
+  pending = '';
+  if (retry) {
+    // retryRequest already checked both the alert and Retry. The permission
+    // controls are mutually exclusive with Retry and the translation is empty.
+    el.err.hidden = el.errorActions.hidden = el.retry.hidden = true;
+    hiddenErrorText = true;
+    return;
+  }
+  if (hiddenErrorText) {
     el.err.textContent = '';
     hiddenErrorText = false;
   }
-  el.skeleton.hidden = restored;
   if (!el.err.hidden) {
     el.err.hidden = true;
-    // Retry replaces the message on the next failure, so keep the hidden text
-    // out of this hot path. A fresh result still clears it as before.
-    if (retry) hiddenErrorText = true;
-    else el.err.textContent = '';
+    el.err.textContent = '';
     setHidden(el.errorActions, true);
     setHidden(el.permissionActions, true);
     setHidden(el.retry, true);
   }
-  el.collected.hidden = true;
-  if (!keepHits) el.hits.hidden = true;
-  el.tr.setAttribute('aria-busy', String(!restored));
-  pending = '';
-  if (retry) return;
   el.empty.hidden = true;
   el.result.hidden = false;
   el.sourceBox.hidden = false;
@@ -606,17 +610,17 @@ listen('review-count', ({ payload }) => {
   if (payload !== dueCount) setDue(payload);
 });
 
-async function request(text, forceMode, context, { retry = false } = {}) {
+async function request(text, forceMode, context = null, { retry = false } = {}) {
   if (!text) return;
   resetResult({ keepHits: forceMode === 'explain', retry });
   updateOcrLabel(0);
   if (forceMode && !retry) setMode(forceMode);
-  setStatus(() => busyLabel(forceMode || mode));
-  const args = { text, mode, context: context ?? null };
-  const attempt = { ...args, id: null };
+  setStatus(requestStatus);
+  // Keep the same shape as a source request, with a fresh identity for late replies.
+  const attempt = { id: null, text, mode, context };
   activeRequest = attempt;
   try {
-    const id = await invoke('retranslate', args);
+    const id = await invoke('retranslate', { text, mode, context });
     // Local hits and even errors can precede the command response.
     if (activeRequest === attempt && attempt.id === null && id > current) attempt.id = current = id;
   } catch {

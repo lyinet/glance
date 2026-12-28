@@ -6,7 +6,8 @@ const { start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const { locales } = require('../ui/lib/i18n.js');
 const baseline = process.argv[2];
-const compare = process.argv[3] === '--compare';
+const five = process.argv[3] === '--five';
+const compare = five || process.argv[3] === '--compare';
 if (!baseline) throw new Error('./scripts/bench-retry.sh');
 const [main, i18n] = fs.readFileSync(0, 'utf8').split('\0');
 assert.ok(main && i18n, baseline);
@@ -32,7 +33,8 @@ async function openPage(ui_lang, before) {
     emit('glance', { kind: 'source', id: ++counter, text, mode: 'translate' });
     const first = words.firstElementChild;
     const timings = [];
-    for (const [message, expected] of failures) {
+    if (five) words.scrollTop = 72;
+    for (const [message, expected, settings = false] of failures) {
       const initial = calls;
       if (message === 'translationIncomplete') {
         emit('glance', { kind: 'delta', id: counter, text: 'partial' });
@@ -49,6 +51,7 @@ async function openPage(ui_lang, before) {
       assert.equal(tr.textContent, '');
       assert.equal(calls, initial);
       if (!legacy) assert.equal(retry.hidden, false);
+      if (five) assert.equal(id('btn-err-settings').hidden, !settings);
 
       const startRetry = clock();
       const response = click();
@@ -59,6 +62,12 @@ async function openPage(ui_lang, before) {
       assert.equal(tr['aria-busy'], 'true');
       assert.equal(id('source').value, text);
       assert.ok((first === words.firstElementChild) === !legacy);
+      if (five) {
+        assert.equal(words.scrollTop, 72);
+        assert.equal(page.document.activeElement, tr);
+        emit('glance', { kind: 'done', id: error.id, localText: 'stale' });
+        assert.equal(tr.textContent, '');
+      }
       emit('glance', { kind: 'retranslating', id: counter });
       await response;
       timings.push([Number(alertTime) / 1000, Number(retryTime) / 1000]);
@@ -68,25 +77,39 @@ async function openPage(ui_lang, before) {
     emit('glance', { kind: 'done', id: counter, cached: true });
     assert.equal(tr.textContent, 'ok');
     assert.equal(tr['aria-busy'], 'false');
+    if (five) assert.equal(alert.textContent, '');
     return timings;
   };
+}
+
+function scenarios(column, index) {
+  const offline = ['translationUnavailable', messages.translationUnavailable[column]];
+  const http = (reason, key, status, settings = false) => [
+    reason, column === 1 ? reason : messages[key][column].replace('{status}', status), settings,
+  ];
+  const service = http(five ? '服务端错误（503），通常是服务方临时故障，请稍后再试' : '服务端错误（503）', 'serviceError', '503');
+  if (!compare) return [(index & 2) === 0 ? offline : service];
+  const failures = [offline, service, ['translationIncomplete', messages.translationIncomplete[column]]];
+  if (five) failures.push(
+    http('接口地址或模型不存在（404），请检查接口地址与模型名', 'notFound', '404', true),
+    http('请求太频繁或额度不足（429），请稍后再试，或检查账户余额', 'rateLimit', '429'),
+  );
+  return failures;
 }
 
 async function run() {
   const pages = [];
   for (const lang of locales) pages.push([await openPage(lang, true), await openPage(lang, false)]);
   console.log(baseline, '-> worktree | p50/p95 µs | 21 warmup + 101 paired samples | en/zh-CN/zh-TW');
-  const names = compare ? ['offline', '503', 'partial', 'retry'] : ['error', 'retry'];
+  const names = compare ? ['offline', '503', 'partial'] : ['error'];
+  if (five) names.push('404', '429');
+  names.push('retry');
   for (const length of [8, 512]) {
     const text = 'example '.repeat(length).trim();
     const samples = names.map(() => [[], []]);
     for (let index = -21; index < 101; index++) {
       const column = (index + 21) % locales.length;
-      const offline = ['translationUnavailable', messages.translationUnavailable[column]];
-      const reason = '服务端错误（503）';
-      const service = [reason, column === 1 ? reason : messages.serviceError[column].replace('{status}', '503')];
-      const failures = compare ? [offline, service, ['translationIncomplete', messages.translationIncomplete[column]]]
-        : [(index & 2) === 0 ? offline : service];
+      const failures = scenarios(column, index);
       for (const version of [index & 1, 1 - (index & 1)]) {
         const timings = await pages[column][version](text, failures);
         if (index < 0) continue;
