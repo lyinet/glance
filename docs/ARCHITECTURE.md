@@ -144,6 +144,12 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 `snapshot` 记录待显示的尾段和两层滚动位置，`restoreResult` 在内容装回后恢复位置。
 流式更新不读取布局或写入滚动位置。`scripts/bench-result.sh` 默认测模拟 DOM，可用 `--html` 生成离线布局对照页。
 
+### 原文与译文朗读
+
+- `UiEvent::Done` 从词典、缓存或服务返回本次请求已解析的 `targetLang`。主窗口先合并待显示的尾帧，再由 `setResultActions` 保存完成文本及语言。清空、出错或重新请求时停止旧译文并撤销播放入口。手动打开的历史记录按文字推测发音，不改变历史格式。
+- `snapshot` 记录取词时整句是否仍在接收内容。`restoreResult` 恢复完整译文及其目标语言。未完成的快照可复制，不能朗读。已有全局快捷键优先于本地 ⌘⇧S。
+- `lib/speech.js` 的两个入口共用一条队列。缓存按文本保存分段和文字体系判断，发音对象按播放任务新建。目标语言只在提交时消除汉字及数字的歧义，同文切换也不会复用另一种发音。`scripts/bench-tts.sh` 分别测队列和模拟译文按钮，不依赖系统语音。
+
 ### 遇见本独立导入导出
 
 - `wordbook.rs` 是 `lexicon` 的子模块。专用 JSON 顶层仅有 `format: "glance-wordbook"`、`version: 1` 和 `entries`，不含设置、历史或按天汇总的复习统计。CSV 接受 UTF-8 BOM、CRLF、引号转义及字段内换行。两列表头为 `word,meaning`，六列与现有导出顺序一致。CSV 用当前时间初始化复习计划。

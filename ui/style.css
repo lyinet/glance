@@ -168,7 +168,8 @@ button[aria-disabled="true"] { opacity: .65; }
 .source-view .w.known { color: var(--fg); background: var(--chip); box-shadow: 0 0 0 2px var(--chip); }
 .source-view .w:focus-visible { color: var(--on-ink); background: var(--ink); outline-offset: -1px; }
 .source-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: flex-end; margin-top: 6px; opacity: 0; transition: opacity .15s; }
-.result:hover .source-actions, .source:focus-within .source-actions, #source:not([hidden]) ~ .source-actions { opacity: 1; }
+.result:hover .source-actions, .source:focus-within .source-actions,
+.source-actions:has(#btn-speak.on), #source:not([hidden]) ~ .source-actions { opacity: 1; }
 .source-actions .hint { flex: 1 0 100%; font-size: 12px; color: var(--fg-3); }
 textarea, input, select { font: inherit; color: var(--fg); background: var(--field); border: 0; box-shadow: inset 0 0 0 1px var(--line); border-radius: 12px; padding: 8px 12px; width: 100%; outline: none; user-select: text; transition: box-shadow .15s, background .15s; }
 textarea:focus, input:focus, select:focus { box-shadow: inset 0 0 0 1.5px var(--ink); background: var(--chip-2); }
@@ -367,7 +368,9 @@ button.solid:hover { filter: brightness(1.15); }
   color: var(--on-ink); border-color: var(--ink); font-weight: 700; }
 .hist-item.picking:has([aria-pressed="true"]) { background: var(--chip); }
 #hist-delete, #hist-apply, #hist-clear.arm { color: var(--danger); font-weight: 600; }
-#btn-speak.on { color: var(--hot); font-weight: 600; }
+#btn-speak-translation { margin-inline-start: auto; height: 24px; white-space: nowrap; }
+#btn-speak-translation:disabled { opacity: .5; cursor: default; background: var(--chip); }
+#btn-speak.on, #btn-speak-translation.on { color: var(--hot); font-weight: 600; }
 #profile-quick { width: auto; max-width: 130px; height: 30px; padding: 0 26px 0 12px; border-radius: 15px; font-size: 12px;
   color: var(--fg-2); background-color: var(--chip); box-shadow: inset 0 0 0 1px var(--rim);
   background-position: calc(100% - 16px) 55%, calc(100% - 10px) 55%; }

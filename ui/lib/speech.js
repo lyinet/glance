@@ -53,6 +53,20 @@
     }
   }
 
+  // A Han-only sentence can be Chinese, Japanese or Korean. Resolve ambiguity
+  // at playback time so identical source and result text can share one plan.
+  function speechLanguage(part, targetLang) {
+    if (!targetLang || targetLang === 'en') return part.lang;
+    if (part.lang === 'zh-CN' || (part.lang === 'en-US' && !/\p{L}/u.test(part.text))) {
+      switch (targetLang) {
+        case 'zh-CN': case 'zh-TW': return targetLang;
+        case 'ja': return 'ja-JP';
+        case 'ko': return 'ko-KR';
+      }
+    }
+    return part.lang;
+  }
+
   function createQueue({ guessLanguage, onChange, onError, host = root }) {
     const cache = new Map();
     let active = null;
@@ -89,7 +103,7 @@
           return;
         }
         const utterance = new host.SpeechSynthesisUtterance(value.text);
-        utterance.lang = value.lang;
+        utterance.lang = speechLanguage(value, job.targetLang);
         job.current = utterance;
         const finish = failed => {
           if (active !== job || job.current !== utterance) return;
@@ -115,9 +129,10 @@
 
     return {
       get speaking() { return active !== null; },
-      start(text) {
+      get channel() { return active?.channel; },
+      start(text, { channel = 'source', targetLang } = {}) {
         stop();
-        active = { synth: host.speechSynthesis, parts: parts(text), current: null };
+        active = { synth: host.speechSynthesis, parts: parts(text), current: null, channel, targetLang };
         onChange();
         advance(active);
       },

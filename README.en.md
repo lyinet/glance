@@ -141,11 +141,13 @@ Use one UTF-8 file without a header. Put the target code (`zh-CN`, `zh-TW`, `en`
 
 Dictionary mode checks the resolved target first, including when you click a word in context. The definition is fixed, independent of the sentence. A hit bypasses the service and translation history. Auto-copy and saving to the wordbook still apply. **On a miss or load error**, Glance can use cached translations, history and the selected service. To prevent that, enable **Use only the offline pack in dictionary mode** and save. This setting defaults to off. Sentence translation, explanations and subtitle translation can still use the service.
 
-### Read the source aloud
+### Read the source and translation aloud
 
-Click **Listen** or press ⌘S to start. Press it again to stop. Glance splits text at sentences and line breaks, estimates the language of each segment and sends one segment at a time to the system voice. It prefers spaces or punctuation when splitting long sentences. Editing or switching the source or leaving the result view stops playback.
+Click **Listen** or press ⌘S for the source. Once the result is complete, click **Read translation** above it or press ⌘⇧S. Press the same control again to stop. Switching starts the other text from the beginning. If a global shortcut already uses ⌘⇧S, use the button. Editing or switching the source or leaving the result view stops playback. Translating again stops the old translation.
 
-Replay starts from the beginning. The window keeps segment text and language choices for up to eight recent sources in memory. Sources longer than 8,192 UTF-16 code units are split on demand and skip the cache. Hiding the window clears the cache. Glance saves no audio.
+Glance sends one segment at a time to the system voice. It splits at sentences and line breaks, preferring spaces or punctuation in long sentences. The translation target helps choose a voice for Han characters and numbers. When you reopen a history entry, Glance estimates each segment’s language from its text because the entry has no target language.
+
+The window shares one in-memory cache for the eight most recent source and result texts. Texts longer than 8,192 UTF-16 code units are split on demand and skip the cache. Hiding the window clears the cache. Glance saves no audio.
 
 ### Manage history in batches
 
@@ -211,6 +213,7 @@ Glance flags duplicate assignments and conflicts with its window shortcuts as yo
 | Capture translate / clipboard translate / Live Lens | <kbd>⌘⇧1</kbd> / <kbd>⌘⇧2</kbd> / <kbd>⌘⇧3</kbd> |
 | Main / Lexicon / Echo / History views | <kbd>⌘1</kbd> / <kbd>⌘2</kbd> / <kbd>⌘3</kbd> / <kbd>⌘4</kbd> |
 | Settings / Lexicon / Explain / Speak source | <kbd>⌘,</kbd> / <kbd>⌘B</kbd> / <kbd>⌘E</kbd> / <kbd>⌘S</kbd> |
+| Read translation aloud | <kbd>⌘⇧S</kbd> |
 | Recapture / pin / copy translation | <kbd>⌘R</kbd> / <kbd>⌘P</kbd> / <kbd>⌘C</kbd> |
 | Submit an edit or retry when Retry is visible | <kbd>⌘↩</kbd> |
 | Search in Lexicon or Settings | <kbd>⌘F</kbd> |
@@ -297,7 +300,7 @@ Run `node --single-threaded scripts/bench-settings-search.js` for trilingual sea
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
 
-Run `./scripts/bench-tts.sh` with Bash and Node.js for a short offline speech queue benchmark. It compares an empty cache with replay for a short sentence, 64 multilingual sentences and 8,000 unpunctuated Chinese characters. Each case warms up for 10 pairs and alternates order for 101 timed pairs. It checks text, language, order and cache use, and reports p50 / p95 in µs for the first submission and the full queue. The mock engine excludes audible startup, playback and UI rendering.
+Run `./scripts/bench-tts.sh` with Bash and Node.js for a short offline speech benchmark. Three queue cases cover a short sentence, 64 multilingual sentences and 8,000 unpunctuated Chinese characters. Two simulated **Read translation** clicks exercise a 64-segment mixed result targeting Japanese and an 8,000-character Traditional Chinese result. Each case warms up for 10 pairs, alternates order for 101 timed pairs and checks text, language and order. The script reports cold and replay p50 / p95 in µs for first submission and full processing. It excludes translation, real rendering, audible startup and playback.
 
 Run `./scripts/bench-dictionary.sh` with Bash and `rustc`. It uses 1,000, 20,000 and 100,000 synthetic entries. After one warm-up, 21 loads measure file reads, validation and indexing in µs with warm filesystem caches. Exact hits, normalized hits and misses report ns per lookup over 101 batches of 128 after five warm-ups. The script checks results outside timing and reports p50/p95. It excludes IPC, rendering and network requests.
 

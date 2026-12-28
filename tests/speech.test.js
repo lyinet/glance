@@ -18,12 +18,16 @@ function device() {
   return { host, sent, synth: host.speechSynthesis };
 }
 
-async function page(ui_lang) {
-  const main = await start('index', { ui_lang }, { retranslate: () => 2 });
+async function page(ui_lang, config = {}, overrides = {}) {
+  const main = await start('index', { ui_lang, ...config }, { retranslate: () => 2, ...overrides });
   const audio = device();
   Object.assign(main.window, audio.host);
   const source = (text, id = 1) => main.emit('glance', { kind: 'source', id, text, mode: 'translate' });
-  return { ...main, ...audio, source, button: main.id('btn-speak'), status: main.id('status') };
+  const delta = (text, id = 1) => main.emit('glance', { kind: 'delta', id, text });
+  const done = (targetLang, id = 1, flags = {}) =>
+    main.emit('glance', { kind: 'done', id, ms: 1, targetLang, ...flags });
+  return { ...main, ...audio, source, delta, done, button: main.id('btn-speak'),
+    translation: main.id('btn-speak-translation'), status: main.id('status') };
 }
 
 function reader() {
@@ -70,6 +74,241 @@ test('one utterance at a time, with readable boundaries and a language per sente
   assert.equal(button.textContent, 'Listen');
   assert.equal(button['aria-label'], 'Read source aloud');
   assert.equal(synth.cancels, 0);
+});
+
+const chord = { metaKey: true, shiftKey: true };
+
+test('translation waits for completion, includes the pending tail and ignores late deltas and duplicate done', async () => {
+  const { source, delta, done, button, translation, sent, keydown, renderFrame, id } = await page();
+  source('Source');
+  button.click();
+  delta('  第一');
+  delta('行。\nNext!  ');
+  assert.equal(translation.disabled, true);
+  assert.equal(keydown('S', chord), false);
+  translation.click();
+  assert.equal(sent.length, 1);
+  assert.equal(button.textContent, 'Stop');
+  done('zh-TW', 0);
+  assert.equal(translation.disabled, true);
+  done('zh-TW', 1, { cached: true });
+  assert.equal(sent.length, 1);
+  assert.equal(translation.disabled, false);
+  assert.equal(keydown('S', chord), true);
+  delta('late');
+  done('ja');
+  renderFrame();
+  assert.equal(id('translation').textContent, '  第一行。\nNext!  ');
+  assert.equal(sent[1].text, '第一行。');
+  assert.equal(sent[1].lang, 'zh-TW');
+  sent[1].onend();
+  await Promise.resolve();
+  assert.equal(sent[2].text, 'Next!');
+  assert.equal(sent[2].lang, 'en-US');
+  sent[2].onend();
+  await Promise.resolve();
+  assert.equal(translation.textContent, 'Read translation');
+  source('Blank', 2);
+  delta('  \n', 2);
+  done('ja', 2);
+  assert.equal(translation.disabled, true);
+  translation.click();
+  assert.equal(sent.length, 3);
+});
+
+test('a failed stream stays silent until retry succeeds, then replay never rereads the DOM', async () => {
+  const { source, delta, done, emit, translation, id, sent, keydown } = await page();
+  source('A');
+  delta('Partial');
+  emit('glance', { kind: 'error', id: 1, message: 'requestFailed' });
+  done('en');
+  assert.equal(translation.disabled, true);
+  assert.equal(keydown('S', chord), false);
+  await id('btn-err-retry').click();
+  delta('Old tail');
+  done('en');
+  assert.equal(translation.disabled, true);
+  assert.equal(sent.length, 0);
+  delta(' Complete ', 2);
+  done('en', 2);
+  const node = id('translation');
+  assert.equal(node.textContent, ' Complete ');
+  Object.defineProperty(node, 'textContent', { get() { assert.fail('read after completion'); } });
+  translation.click();
+  translation.click();
+  translation.click();
+  assert.deepEqual(sent.map(u => u.text), ['Complete', 'Complete']);
+});
+
+test('same text shares a plan without sharing voices, active buttons or delayed callbacks', async () => {
+  const { source, delta, done, button, translation, sent, synth, status, keydown } = await page();
+  source('東京。次。');
+  delta('東京。次。');
+  done('ja');
+  button.click();
+  const { onerror, onend } = sent[0];
+  const before = status.textContent;
+  synth.cancel = () => { synth.cancels++; onerror(); onend(); };
+  translation.click();
+  assert.equal(button.textContent, 'Listen');
+  assert.equal(translation.classList.contains('on'), true);
+  onend();
+  onerror();
+  sent[1].onend();
+  keydown('s', { metaKey: true });
+  await Promise.resolve();
+  assert.deepEqual(sent.map(u => u.lang), ['zh-CN', 'ja-JP', 'zh-CN']);
+  assert.equal(status.textContent, before);
+  assert.equal(button.textContent, 'Stop');
+  assert.equal(translation.classList.contains('on'), false);
+  assert.equal(synth.cancels, 1);
+  button.click();
+  assert.equal(synth.cancels, 2);
+});
+
+test('resolved targets disambiguate Han and numbers while preserving other scripts and legacy results', async () => {
+  const { queue, sent, guesses } = reader();
+  for (const [targetLang, han, number] of [
+    ['zh-TW', 'zh-TW', 'zh-TW'], ['ja', 'ja-JP', 'ja-JP'], ['ko', 'ko-KR', 'ko-KR'],
+    ['zh-CN', 'zh-CN', 'zh-CN'], ['en', 'zh-CN', 'en-US'], [undefined, 'zh-CN', 'en-US'],
+  ]) {
+    const start = sent.length;
+    queue.start('東京。2026! English. 日本語です。한글!', { channel: 'translation', targetLang });
+    for (let i = 0; i < 5; i++) {
+      sent[start + i].onend();
+      await Promise.resolve();
+    }
+    assert.equal(queue.speaking, false);
+    assert.deepEqual(sent.slice(start).map(u => u.lang), [han, number, 'en-US', 'ja-JP', 'ko-KR']);
+    assert.equal(guesses.length, 5);
+  }
+});
+
+test('translation controls are localized, accessible and recover after unavailable or failed speech', async () => {
+  for (const [i, lang] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+    const { source, delta, done, translation, button, status, host, window, keydown, sent } = await page(lang);
+    source('A');
+    delta('詞。');
+    done('zh-TW', 1, { fromDictionary: true });
+    const original = status.textContent;
+    assert.equal(translation.textContent, messages.speakTranslation[i]);
+    assert.equal(translation.title, messages.speakTranslationTip[i]);
+    assert.equal(translation['aria-label'], messages.speakTranslationLabel[i]);
+    assert.equal(translation['aria-keyshortcuts'], 'Meta+Shift+S');
+    delete window.SpeechSynthesisUtterance;
+    translation.click();
+    assert.equal(status.textContent, messages.noSpeech[i]);
+    Object.assign(window, host);
+    translation.focus();
+    keydown('Enter');
+    assert.equal(status.textContent, original);
+    assert.equal(translation.textContent, messages.stop[i]);
+    assert.equal(translation['aria-label'], messages.stopTranslation[i]);
+    assert.equal(button.textContent, messages.speak[i]);
+    sent[0].onerror();
+    assert.equal(status.textContent, messages.speechFailed[i]);
+    assert.equal(translation.textContent, messages.speakTranslation[i]);
+    keydown('S', chord);
+    keydown('S', { ...chord, repeat: true });
+    assert.equal(status.textContent, original);
+    assert.equal(sent.length, 2);
+    assert.equal(translation.textContent, messages.stop[i]);
+    keydown('S', chord);
+    assert.equal(translation.textContent, messages.speakTranslation[i]);
+  }
+});
+
+test('translation shortcut yields to input, composition, other views and existing global assignments', async () => {
+  const { source, delta, done, id, keydown, sent, emit } = await page();
+  source('A');
+  delta('B');
+  done('en');
+  for (const flags of [{ isComposing: true }, { keyCode: 229 }, { altKey: true }, { ctrlKey: true }]) {
+    assert.equal(keydown('S', { ...chord, ...flags }), false);
+  }
+  id('btn-edit').click();
+  assert.equal(keydown('S', chord), false);
+  id('btn-edit').click();
+  await emit('open-settings');
+  assert.equal(keydown('S', chord), false);
+  assert.equal(sent.length, 0);
+  const bound = await page('en', { hotkey_capture: 'Shift+Cmd+S' });
+  bound.source('A');
+  bound.delta('B');
+  bound.done('en');
+  assert.equal(bound.keydown('S', chord), false);
+  assert.equal(bound.translation.title, messages.speakTranslationLabel[0]);
+  assert.ok(!bound.translation['aria-keyshortcuts']);
+  bound.translation.click();
+  assert.equal(bound.sent.length, 1);
+});
+
+test('switching cards, errors, editing, hiding and same-source retranslation cancel result speech', async () => {
+  const { source, delta, done, translation, synth, sent, id, emit, document, window } = await page();
+  let n = 2;
+  for (const action of [
+    () => id('btn-mode').click(),
+    () => id('btn-explain').click(),
+    () => emit('glance', { kind: 'error', id: n, message: 'requestFailed' }),
+    () => emit('glance', { kind: 'recognizing', id: ++n }),
+    () => source('Other', ++n),
+    () => { id('btn-edit').click(); id('source').oninput(); },
+    () => { document.hidden = true; document.dispatchEvent({ type: 'visibilitychange' }); document.hidden = false; },
+    () => window.dispatchEvent({ type: 'pagehide' }),
+    () => id('btn-close').click(),
+    () => emit('open-settings'),
+  ]) {
+    source('Original', ++n);
+    delta('Result. More.', n);
+    done('en', n);
+    translation.click();
+    const { onend, onerror } = sent.at(-1);
+    const before = synth.cancels;
+    await action();
+    onend();
+    onerror();
+    await Promise.resolve();
+    assert.equal(synth.cancels, before + 1);
+    assert.equal(translation.textContent, 'Read translation');
+    assert.equal(sent.length, synth.cancels);
+  }
+});
+
+test('back restores the target of a finished sentence but never speaks a partial snapshot', async () => {
+  for (const complete of [true, false]) {
+    const { source, delta, done, translation, id, sent } = await page();
+    source('Tokyo station');
+    delta('東京駅');
+    if (complete) done('ja');
+    id('source-view').querySelector('.w').click();
+    await Promise.resolve();
+    assert.equal(translation.disabled, true);
+    id('btn-back').click();
+    done('ko', 2);
+    assert.equal(id('btn-copy').disabled, false);
+    assert.equal(translation.disabled, !complete);
+    translation.click();
+    assert.equal(sent.length, complete ? 1 : 0);
+    if (complete) assert.equal(sent[0].lang, 'ja-JP');
+  }
+});
+
+test('manually reopened history estimates the language independently of the previous card', async () => {
+  const { source, delta, done, translation, emit, id, sent } = await page('en', {}, {
+    lexicon_list: () => [],
+    history_list: () => ({ revision: 1, entries: [
+      { id: '1', source: 'Earlier', result: '東京', mode: 'translate', app: '', ts: 1 },
+    ] }),
+  });
+  source('Now');
+  delta('東京');
+  done('ja');
+  translation.click();
+  await emit('open-lexicon');
+  await id('tab-history').click();
+  id('lex-list').firstElementChild.querySelector('.h-act').click();
+  translation.click();
+  assert.deepEqual(sent.map(u => u.lang), ['ja-JP', 'zh-CN']);
 });
 
 test('long words keep graphemes intact, soft breaks prefer complete words and skip blank runs', async () => {

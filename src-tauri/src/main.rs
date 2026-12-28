@@ -95,7 +95,14 @@ enum UiEvent {
     },
     Delta { id: u64, text: String },
     Retranslating { id: u64 },
-    Done { id: u64, ms: u64, cached: bool, from_history: bool, from_dictionary: bool },
+    Done {
+        id: u64,
+        ms: u64,
+        cached: bool,
+        from_history: bool,
+        from_dictionary: bool,
+        target_lang: &'static str,
+    },
     Error { id: u64, message: String },
     /// 屏幕上出现了遇见本里的老朋友
     Hits { id: u64, hits: Vec<lexicon::Hit> },
@@ -342,7 +349,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                     let ms = started.elapsed().as_millis() as u64;
                     logging::record_translate_ms(ms);
                     emit(&app, UiEvent::Delta { id, text: hit.to_owned() });
-                    emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: true });
+                    emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: true, target_lang });
                     finish(hit, None);
                     return;
                 }
@@ -368,7 +375,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             log::info!("翻译命中缓存 mode={mode}");
             logging::record_translate_ms(0);
             emit(&app, UiEvent::Delta { id, text: hit.clone() });
-            emit(&app, UiEvent::Done { id, ms: 0, cached: true, from_history, from_dictionary: false });
+            emit(&app, UiEvent::Done { id, ms: 0, cached: true, from_history, from_dictionary: false, target_lang });
             finish(&hit, None);
             return;
         }
@@ -395,7 +402,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                 log::info!("翻译完成 mode={mode} 耗时={ms}ms");
                 state.cache.lock().put(key.memory, full.clone());
                 finish(&full, Some(key.tag));
-                emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: false });
+                emit(&app, UiEvent::Done { id, ms, cached: false, from_history: false, from_dictionary: false, target_lang });
             }
             Err(message) => {
                 log::warn!("翻译未完成 mode={mode}");
@@ -1767,6 +1774,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn done_event_carries_resolved_speech_target() {
+        let event = UiEvent::Done {
+            id: 1,
+            ms: 0,
+            cached: true,
+            from_history: true,
+            from_dictionary: false,
+            target_lang: "zh-TW",
+        };
+        let data = serde_json::to_value(event).unwrap();
+        assert_eq!(data["kind"], "done");
+        assert_eq!(data["targetLang"], "zh-TW");
+    }
 
     #[test]
     fn hotkey_plan_accepts_defaults() {

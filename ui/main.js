@@ -24,7 +24,8 @@ const el = {
   srcLanguage: $('#src-language'),
   chip: $('#chip'), status: $('#status'), copy: $('#btn-copy'), explain: $('#btn-explain'), pin: $('#btn-pin'),
   mode: $('#btn-mode'), edit: $('#btn-edit'), retr: $('#btn-retranslate'), back: $('#btn-back'),
-  speak: $('#btn-speak'), collect: $('#btn-collect'), profileQuick: $('#profile-quick'),
+  speak: $('#btn-speak'), speakTranslation: $('#btn-speak-translation'),
+  collect: $('#btn-collect'), profileQuick: $('#profile-quick'),
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   review: $('#view-review'), report: $('#view-report'),
@@ -40,6 +41,7 @@ const el = {
 let current = 0;          // 当前请求编号
 let activeRequest = null; // Only the displayed translation owns a retry, including its word context.
 let restoredResult = false; // 返回整句或打开历史后，不接收已离开的请求的尾帧
+let completedResult = null; // Trim once at completion, including any final buffered delta.
 let mode = 'translate';   // translate | dict | explain
 let ocrMs = 0;
 let model = '';
@@ -62,6 +64,7 @@ let curView = 'main';     // 当前视图：main | settings | lexicon | review |
 let needsSetup = null;    // 读到实际配置之前不显示「已配置」或默认快捷键
 const defaultHotkeys = [1, 2, 3].map(n => 'CommandOrControl+Shift+' + n);
 let activeHotkeys = defaultHotkeys;
+let registeredHotkeys = new Set();
 let inactiveHotkeys = [];
 let hotkeyNotice = '';
 let hotkeyStatusPending = true;
@@ -257,6 +260,15 @@ function setMode(m) {
   el.tr.classList.toggle('explain', m === 'explain');
 }
 
+function setResultActions(text, targetLang, partial = false) {
+  if (speech.channel === 'translation') speech.stop();
+  const trimmed = text?.trim() || '';
+  // A snapshot taken mid-stream can still be copied when returning from a lookup.
+  completedResult = text == null || partial ? null : { text: trimmed, targetLang };
+  el.speakTranslation.disabled = !completedResult?.text;
+  el.copy.disabled = !trimmed;
+}
+
 function resetResult({ keepHits = false, restored = false } = {}) {
   activeRequest = null;
   lastError = '';
@@ -278,7 +290,7 @@ function resetResult({ keepHits = false, restored = false } = {}) {
   el.tr.setAttribute('aria-busy', String(!restored));
   el.tr.textContent = '';
   el.tr.classList.remove('streaming', 'fade');
-  el.copy.disabled = true;
+  setResultActions();
   el.explain.disabled = true;
   el.copy.classList.remove('done');
   pending = '';
@@ -318,7 +330,7 @@ function showError(error) {
   pending = '';
   el.tr.textContent = '';
   el.tr.setAttribute('aria-busy', 'false');
-  el.copy.disabled = true;
+  setResultActions();
   el.explain.disabled = true;
   el.skeleton.hidden = true;
   el.tr.classList.remove('streaming');
@@ -415,7 +427,7 @@ listen('glance', ({ payload: e }) => {
       el.collected.hidden = false;
       break;
     case 'delta':
-      if (e.id !== current || !el.err.hidden) return;
+      if (e.id !== current || !el.err.hidden || completedResult) return;
       pending += e.text;
       if (!el.skeleton.hidden) {
         // Preserve leading whitespace without replacing the skeleton with a blank line.
@@ -429,13 +441,13 @@ listen('glance', ({ payload: e }) => {
       }
       break;
     case 'done':
-      if (e.id !== current || !el.err.hidden) return;
+      if (e.id !== current || !el.err.hidden || completedResult) return;
       flush();
       el.tr.setAttribute('aria-busy', 'false');
       el.skeleton.hidden = true;
       el.tr.classList.remove('streaming');
       if (e.cached) el.tr.classList.add('fade');
-      el.copy.disabled = !el.tr.textContent.trim();
+      setResultActions(el.tr.textContent, e.targetLang);
       el.explain.disabled = mode === 'explain' || !sourceText.trim();
       setStatus(() => joinStatus(ocrLabel(), e.fromDictionary ? msg('offlineDictionary')
         : e.fromHistory ? msg('fromHistory')
@@ -499,6 +511,7 @@ function snapshot() {
     text: sourceText, app: sourceApp, language: sourceLanguage, mode,
     failure: el.err.hidden ? null : { message: lastError, request: activeRequest },
     tr: el.tr.textContent + pending, hits: el.hits.hidden ? null : lastHits,
+    partial: !completedResult, targetLang: completedResult?.targetLang,
     top: el.result.scrollTop, sourceTop: el.srcView.scrollTop,
   };
 }
@@ -522,7 +535,7 @@ function restoreResult(b, status) {
   setMode(b.mode);
   el.tr.textContent = b.tr; el.tr.classList.add('fade');
   if (b.hits) renderHits(b.hits);
-  el.copy.disabled = !b.tr.trim();
+  setResultActions(b.tr, b.targetLang, b.partial);
   el.explain.disabled = b.mode === 'explain' || !b.text.trim();
   if (b.failure) {
     activeRequest = b.failure.request;
@@ -579,24 +592,36 @@ function showNotice(key) {
   renderStatus();
 }
 function syncSpeakBtn() {
-  const { speaking } = speech;
+  const speaking = speech.channel === 'source';
   el.speak.classList.toggle('on', speaking);
   el.speak.textContent = speaking ? msg('stop') : msg('speak');
   el.speak.setAttribute('aria-label', speaking ? msg('stopReading') : msg('speakLabel'));
   el.speak.title = speaking ? msg('stopReading') : msg('speakTip');
+  const reading = speech.channel === 'translation';
+  const button = el.speakTranslation;
+  const shortcut = !registeredHotkeys.has('CommandOrControl+Shift+S');
+  button.classList.toggle('on', reading);
+  button.textContent = reading ? msg('stop') : msg('speakTranslation');
+  button.setAttribute('aria-label', reading ? msg('stopTranslation') : msg('speakTranslationLabel'));
+  button.setAttribute('aria-keyshortcuts', shortcut ? 'Meta+Shift+S' : '');
+  button.title = reading ? msg('stopTranslation') : shortcut ? msg('speakTranslationTip') : msg('speakTranslationLabel');
 }
-function speakSource() {
-  if (speech.speaking) { speech.stop(); return; }
+function speak(channel) {
+  if (curView !== 'main' || document.hidden) return;
+  if (speech.channel === channel) { speech.stop(); return; }
+  const translation = channel === 'translation';
+  if (translation && !completedResult?.text) return;
   if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
     showNotice('noSpeech');
     return;
   }
-  const text = (el.src.hidden ? sourceText : el.src.value).trim();
+  const text = translation ? completedResult.text : (el.src.hidden ? sourceText : el.src.value).trim();
   if (!text) { showNotice('noSource'); return; }
   if (statusNotice) showNotice('');
-  speech.start(text);
+  speech.start(text, { channel, targetLang: translation ? completedResult.targetLang : undefined });
 }
-el.speak.onclick = speakSource;
+el.speak.onclick = () => speak('source');
+el.speakTranslation.onclick = () => speak('translation');
 el.src.oninput = () => {
   speech.stop();
   sourceLanguage = null;
@@ -793,7 +818,15 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  if (e.shiftKey) return;
+  if (e.shiftKey) {
+    // An existing user-defined global binding takes precedence over this local one.
+    if (meta && k === 's' && curView === 'main' && !el.speakTranslation.disabled &&
+        !registeredHotkeys.has(e.metaKey ? 'CommandOrControl+Shift+S' : 'Control+Shift+S')) {
+      e.preventDefault();
+      if (!e.repeat) speak('translation');
+    }
+    return;
+  }
   if (!meta && curView === 'main' && active?.classList.contains('w')) {
     wordKey(e, active);
     return;
@@ -817,7 +850,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'p') { e.preventDefault(); if (!e.repeat) updatePin(true); }
   else if (k === 'b') { e.preventDefault(); curView === 'lexicon' ? showView('main') : openLexicon(); }
   else if (k === 'e' && curView === 'main') { e.preventDefault(); if (!el.explain.disabled) el.explain.click(); }
-  else if (k === 's') { e.preventDefault(); if (curView === 'main' && !e.repeat) speakSource(); }
+  else if (k === 's') { e.preventDefault(); if (curView === 'main' && !e.repeat) speak('source'); }
   else if (e.key === ',') { e.preventDefault(); openSettings(); }
   else if (k === 'c') {
     // 没有选中文字时，⌘C 直接复制整段译文
@@ -890,6 +923,8 @@ function renderHotkeys(config) {
   if (config) activeHotkeys = hotkeyRows.map(({ input }, i) => config[input.name] ?? defaultHotkeys[i]);
   const [capture, clipboard, lens] = activeHotkeys.map((key, slot) =>
     hotkeyNotice === 'hotkeyRestoreFailed' || inactiveHotkeys.some(error => error.endsWith(':' + slot)) ? '' : key);
+  registeredHotkeys = new Set([capture, clipboard, lens].map(normalizeHotkey));
+  syncSpeakBtn();
   function keys(key, ...nodes) {
     const glyphs = hotkeyGlyphs(key);
     for (const node of nodes) {
@@ -2361,7 +2396,6 @@ function applyLanguage(code) {
   renderPermission();
   setDue(dueCount);
   renderPin();
-  syncSpeakBtn();
   if (!el.chip.hidden) setMode(mode);
   if (!el.src.hidden) el.edit.textContent = msg('done');
   if (!el.err.hidden) renderError();
