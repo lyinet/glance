@@ -168,15 +168,18 @@ let pendingWords = null;
 // 查词期间整句留在原容器内。嵌套查词复用第二个容器，只保留一个返回目标。
 const sentenceView = el.srcView, lookupView = $('#lookup-view');
 let sourceWords = null;
+// 词按钮的类只由拼写组决定。命中变化时整组复用同一个类名。
+const wordClass = group => matchesKnown(group) ? 'w known' : 'w';
 function refreshHighlights() {
   if (backState?.words && backState.words !== sourceWords) backState.words.dirty = true;
   if (!sourceWords) return;
   sourceWords.dirty = false;
   for (const group of sourceWords.groups) {
-    const match = matchesKnown(group);
-    if (match === group.match) continue;
-    group.match = match;
-    for (const span of group.spans) span.classList.toggle('known', match);
+    const name = wordClass(group);
+    if (name === group.className) continue;
+    group.className = name;
+    const spans = group.spans;
+    for (let i = 0; i < spans.length; i++) spans[i].className = name;
   }
 }
 
@@ -266,12 +269,12 @@ function renderWords() {
     let group = spellings.get(lower);
     if (group) group.spans.push(span);
     else {
-      group = { word: lower, match: false, forms: null, spans: [span] };
-      group.match = matchesKnown(group);
+      group = { word: lower, className: '', forms: null, spans: [span] };
+      group.className = wordClass(group);
       groups.push(group);
       spellings.set(lower, group);
     }
-    span.className = group.match ? 'w known' : 'w';
+    span.className = group.className;
     span.textContent = word;
     span.wordStart = match.index;
     span.setAttribute('role', 'button');
@@ -356,13 +359,15 @@ const setResultActions = (text, targetLang, partial = false) => {
 // Only a stream or a restored partial result still needs the visible text.
 const resultText = () => completedResult?.text ?? el.tr.textContent.trim();
 
-function clearTranslation() {
+function clearTranslation(restoring = false) {
   if (completedResult && speech.channel === 'translation') speech.stop();
-  el.tr.textContent = '';
   el.tr.classList.remove('streaming', 'fade');
+  clearCopyFeedback();
+  // restoreResult 会在同一轮直接写回译文和按钮状态，跳过中间的空白状态。
+  if (restoring) return;
+  el.tr.textContent = '';
   setResultActions();
   el.explain.disabled = true;
-  clearCopyFeedback();
 }
 
 // The skeleton follows the request. Queued frames and terminal events need
@@ -408,7 +413,7 @@ function resetResult({ keepHits = false, restored = false, retry = false } = {})
   el.empty.hidden = true;
   el.result.hidden = false;
   el.sourceBox.hidden = false;
-  clearTranslation();
+  clearTranslation(restored);
 }
 
 function flush() {

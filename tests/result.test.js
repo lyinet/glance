@@ -12,6 +12,22 @@ async function setup(overrides = {}, ui_lang = 'en', scripts) {
   return { ...main, emit, result, source, position, tr: main.id('translation') };
 }
 
+// Keep the mock DOM's class and text setters active while counting intermediate writes.
+function trackWrites(node, key) {
+  const values = [];
+  const { get, set } = Object.getOwnPropertyDescriptor(node, key);
+  let value = node[key];
+  Object.defineProperty(node, key, {
+    get: get ?? (() => value),
+    set(next) {
+      values.push(next);
+      if (set) set.call(this, next);
+      else value = next;
+    },
+  });
+  return values;
+}
+
 test('word groups derive candidates once per card, only after an exact miss in a nonempty list', async () => {
   let words = [];
   const { emit, window, source } = await setup({
@@ -45,6 +61,49 @@ test('word groups derive candidates once per card, only after an exact miss in a
   assert.deepEqual(source.children.map(span => span.className), ['w known', 'w known', 'w known', 'w known', 'w']);
   emit('source', text, 2);
   assert.deepEqual(derived().slice(3), ['running', 'studies', 'baked']);
+});
+
+test('same-card lookups write one class per changed word and skip intermediate hidden lists', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    let words = ['run', 'studies'];
+    const { emit, source, window, id, document, result, position } = await setup({
+      window_focus_snapshot: () => ({ revision: 1, words, due: 0 }),
+    }, locale);
+    emit('source', 'Running RUNNING studies. Baked BAKED!');
+    const original = [...source.children];
+    const writes = original.map(button => trackWrites(button, 'className'));
+    const changes = () => writes.flatMap((values, index) => values.splice(0).map(value => [index, value]));
+    const refresh = async next => {
+      words = next;
+      window.dispatchEvent({ type: 'focus' });
+      await flush();
+    };
+    await refresh(['running', 'study']);
+    assert.deepEqual(changes(), []); // Same hits via different forms.
+    await refresh(['study', 'bake']);
+    assert.deepEqual(changes(), [[0, 'w'], [1, 'w'], [3, 'w known'], [4, 'w known']]);
+
+    original[4].focus();
+    source.scrollTop = 48;
+    result.scrollTop = 96;
+    original[4].click();
+    await refresh([]);
+    await refresh(['run', 'studies', 'baked']);
+    assert.deepEqual(changes(), []);
+    id('btn-back').click();
+    assert.deepEqual(changes(), [[0, 'w known'], [1, 'w known']]);
+    assert.ok(original.every((word, i) => word === source.children[i] && word.className === 'w known'));
+    assert.equal(document.activeElement, original[4]);
+    assert.deepEqual(position(), [96, 48]);
+
+    original[4].click();
+    await refresh(['running', 'study', 'bake']);
+    id('btn-back').click();
+    assert.deepEqual(changes(), []);
+    await refresh([]);
+    assert.deepEqual(changes(), original.map((_, i) => [i, 'w']));
+    assert.ok(original.every(word => word.classList.contains('w') && !word.classList.contains('known')));
+  }
 });
 
 test('case variants keep their own text, offsets and focus through hidden list replacements', async () => {
@@ -172,6 +231,31 @@ test('new cards start at the top, streaming keeps the reading position and bound
   emit('recognizing', '', 3);
   assert.deepEqual(position(), [0, 0]);
   assert.equal(tr.textContent, '');
+});
+
+test('back replaces a completed lookup directly with the completed or partial translation', async () => {
+  for (const complete of [true, false]) {
+    const { emit, id, source, tr } = await setup();
+    emit('source', 'Last word.');
+    emit('delta', '完整');
+    emit('delta', '譯文');
+    if (complete) emit('done');
+    source.lastElementChild.click();
+    emit('retranslating', '', 2);
+    emit('delta', 'definition', 2);
+    emit('done', '', 2);
+    assert.equal(tr.textContent, 'definition');
+
+    const text = trackWrites(tr, 'textContent');
+    const disabled = ['btn-copy', 'btn-speak-translation', 'btn-explain'].map(key => trackWrites(id(key), 'disabled'));
+    id('btn-back').click();
+    assert.deepEqual(text, ['完整譯文']);
+    assert.deepEqual(disabled, [[false], [!complete], [false]]);
+    assert.ok(!tr.classList.contains('streaming') && tr.classList.contains('fade'));
+    emit('source', 'Next', 3);
+    assert.equal(tr.textContent, '');
+    assert.ok(disabled.every(list => list.at(-1) === true));
+  }
 });
 
 test('back restores both scroll offsets and a queued translation even before lookup completes', async () => {

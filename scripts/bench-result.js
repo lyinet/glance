@@ -3,13 +3,14 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { start, read } = require('../tests/ui-harness.js');
 const [js, css, helpers] = readFileSync(0, 'utf8').split('\0');
 const [base, scenario, outputFile] = process.argv.slice(2);
-if (!js || !css || (['highlights', 'tail'].includes(scenario) && !helpers)) throw new Error('./scripts/bench-result.sh');
+if (!js || !css || (['highlights', 'tail', 'revisit'].includes(scenario) && !helpers)) throw new Error('./scripts/bench-result.sh');
 const baseline = { 'main.js': js, 'lib/helpers.js': helpers };
 const old = file => file === 'style.css' ? css : baseline[file] ?? read(file);
 const compare = scenario === 'initial' ? compareInitial : compareReturns;
 
 async function measure(before, after, label, warmup, samples, mirror) {
-  if (scenario !== 'tail') return compare(before, after, label, warmup, samples);
+  if (scenario !== 'tail' && scenario !== 'revisit') return compare(before, after, label, warmup, samples);
+  if (scenario === 'revisit') label += ' · Same card / 同卡复查 / 同卡複查';
   const run = (name, varied) => compare(before, after, label + ' · ' + name, warmup, samples, varied, mirror);
   const repeated = await run('6 spellings / 6 种拼写 / 6 種拼寫', false);
   const varied = await run('240 spellings / 240 种拼写 / 240 種拼寫', true);
@@ -83,7 +84,8 @@ async function compareInitial(before, after, label, warmup, samples) {
 }
 
 async function compareReturns(before, after, label, warmup, samples, varied = scenario === 'highlights', mirror) {
-  const tail = scenario === 'tail';
+  const revisit = scenario === 'revisit';
+  const tail = scenario === 'tail' || revisit;
   const measureLookup = tail || varied || scenario === 'lookup';
   const index = tail ? 479 : 11;
   let context = 'We cross the bridge?!';
@@ -138,8 +140,12 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
       layout();
       return performance.now() - start;
     }
-    row.build = time(() => emit({ kind: 'source', mode: 'translate', text: source, id }));
-    check(view.textContent === source && view.children.length === 480, 'build');
+    // Revisit the same mounted card, including across the warm-up boundary.
+    const build = !revisit || round === 1;
+    if (build) {
+      row.build = time(() => emit({ kind: 'source', mode: 'translate', text: source, id }));
+      check(view.textContent === source && view.children.length === 480, 'build');
+    }
     let known = varied || round % 2 === 0;
     if (varied) {
       const original = Array.from(view.children);
@@ -155,8 +161,10 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
         word === original[i] && word.className === expected(i, known)), 'refresh');
       check(Math.abs(view.scrollTop - 48) <= 1, 'refresh scroll');
     }
-    emit({ kind: 'delta', id, text: translation });
-    emit({ kind: 'done', id, ms: 1 });
+    if (build) {
+      emit({ kind: 'delta', id, text: translation });
+      emit({ kind: 'done', id, ms: 1 });
+    }
     for (const step of steps) {
       const original = Array.from(view.children);
       const button = step === 'edit' ? edit : step === 'explain' ? explain : original[index];
@@ -190,6 +198,8 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
       if (step === 'changed') {
         known = !known;
         await refresh(app, known);
+        if (revisit) check(original.every((word, i) =>
+          word.className === expected(i, !known)), 'hidden highlights');
       }
       // Resolve the outgoing card's layout before timing only the return.
       layout();
@@ -236,7 +246,7 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
   };
   const build = 'Build / 首建 / 首次建立';
   if (measureLookup) return report(label, warmup, samples, rows, {
-    build,
+    ...(!revisit && { build }),
     ...(varied && { refresh: 'Refresh / 刷新 / 重新整理' }),
     open: 'Open lookup / 进入查词 / 進入查詞',
     ...common,
@@ -279,7 +289,14 @@ async function mock(script) {
     get classList() { return this; }
     toggle(name, on) { this.className = on ? 'w ' + name : 'w'; }
   }
-  main.document.createElement = tag => tag === 'span' ? new Word() : create(tag);
+  // Give both update paths a mock DOM call. Preserve the old scenarios' plain field.
+  class RevisitWord extends Word {
+    get className() { return this.classes; }
+    set className(value) { this.classes = value; }
+    toggle(name, on) { this.classes = on ? 'w ' + name : 'w'; }
+  }
+  const Span = scenario === 'revisit' ? RevisitWord : Word;
+  main.document.createElement = tag => tag === 'span' ? new Span() : create(tag);
   const tr = main.id('translation'), result = main.id('result');
   const append = tr.append.bind(tr);
   let nodes = 0;
@@ -357,8 +374,11 @@ async function run() {
   const before = await mock(baseline);
   const after = await mock(read('main.js'));
   // Reverse both creation and timing order on independent pages for each tail sample.
-  const mirror = scenario === 'tail' ? [await mock(read('main.js')), await mock(baseline)] : null;
-  console.log(await measure(before, after, base + ' · JS · mock DOM / 模拟 / 模擬', 20, 101, mirror));
+  const mirror = scenario === 'tail' || scenario === 'revisit'
+    ? [await mock(read('main.js')), await mock(baseline)] : null;
+  // With just one build, warm up the repeated clicks before timing them.
+  const warmup = scenario === 'revisit' ? 100 : 20;
+  console.log(await measure(before, after, base + ' · JS · mock DOM / 模拟 / 模擬', warmup, 101, mirror));
 }
 
 run().catch(error => { console.error(error.message); process.exitCode = 1; });
