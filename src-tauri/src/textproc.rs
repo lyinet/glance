@@ -254,8 +254,12 @@ fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
             let mut max_w = 1e-6_f64;
             let mut capacity = 0;
             for line in lines {
-                same_height &= line.h == first_h;
-                max_w = max_w.max(line.w);
+                // 位模式相同即可跳过中位数计算。正负零混用时回退，行高下限不变。
+                same_height &= line.h.to_bits() == first_h.to_bits();
+                // max_w 从正数开始，直接比较会忽略 NaN，保留原来的宽度下限。
+                if line.w > max_w {
+                    max_w = line.w;
+                }
                 capacity += line.text.len() + 2; // 最长分隔符为两个换行
             }
             // 等高行无需临时数组。偶数行仍取上中位数。
@@ -736,6 +740,45 @@ mod tests {
             assert_eq!(merge_recognized(lines.clone()), "inter-\n\nnational");
             assert_eq!(merge_subtitle(lines.clone()), "inter-\nnational");
         }
+    }
+
+    #[test]
+    fn multi_line_width_ignores_nan_at_the_indent_boundary() {
+        let mut lines = vec![
+            l("A", 0.90, 0.75),
+            l("B", 0.84, f64::NAN),
+            l("C", 0.78, 0.125),
+        ];
+        lines[0].x = 0.0;
+        lines[1].x = 0.1875;
+        lines[2].x = 0.375;
+        assert_eq!(merge_recognized(lines.clone()), "A B C");
+        lines[2].x = 0.38;
+        assert_eq!(merge_recognized(lines.clone()), "A B\n\nC");
+        assert_eq!(merge_subtitle(lines.clone()), "A B\nC");
+
+        // 没有正行宽时仍以 1e-6 为下限，只有第二处偏移超过四分之一。
+        lines[0].w = -0.0;
+        lines[2].w = -1.0;
+        lines[1].x = 0.25e-6;
+        lines[2].x = 0.55e-6;
+        assert_eq!(merge_recognized(lines), "A B\n\nC");
+    }
+
+    #[test]
+    fn multi_line_heights_keep_the_gap_floor_and_nan_behavior() {
+        let mut lines = vec![l("A", 2e-6, 0.8), l("B", 1.5e-6, 0.8), l("C", 0.0, 0.8)];
+        for line in &mut lines {
+            line.h = 0.0;
+        }
+        assert_eq!(merge_recognized(lines.clone()), "A B\n\nC");
+        lines[1].h = -0.0;
+        assert_eq!(merge_recognized(lines.clone()), "A B\n\nC");
+        assert_eq!(merge_subtitle(lines.clone()), "A B\nC");
+        for line in &mut lines {
+            line.h = f64::NAN;
+        }
+        assert_eq!(merge_recognized(lines), "A B C");
     }
 
     #[test]
