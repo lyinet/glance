@@ -121,6 +121,28 @@ impl Support {
 
 const SAMPLE_LIMIT: usize = 512;
 
+fn has_four_ascii_letters(prefix: &[u8]) -> bool {
+    let mut letters = 0;
+    let (words, tail) = prefix.as_chunks::<8>();
+    for word in words {
+        // All ASCII letters have bit 6 set. Skip digits, spaces and most
+        // punctuation in bulk. Bytes like '@' still need the exact test.
+        if u64::from_ne_bytes(*word) & 0x4040_4040_4040_4040 == 0 {
+            continue;
+        }
+        for byte in word {
+            letters += usize::from(byte.is_ascii_alphabetic());
+            if letters == 4 {
+                return true;
+            }
+        }
+    }
+    tail.iter()
+        .filter(|c| c.is_ascii_alphabetic())
+        .nth(3 - letters)
+        .is_some()
+}
+
 /// Limit work on a large capture. Never infer English from digits, an empty
 /// string or just the fact that a string contains Latin letters.
 pub fn detect(
@@ -130,7 +152,9 @@ pub fn detect(
     let prefix = &text.as_bytes()[..text.len().min(SAMPLE_LIMIT)];
     if prefix.is_ascii() {
         // Four letters suffice for the model gate on an all-ASCII sample.
-        prefix.iter().filter(|c| c.is_ascii_alphabetic()).nth(3)?;
+        if !has_four_ascii_letters(prefix) {
+            return None;
+        }
         return candidate(model(&text[..prefix.len()]));
     }
     let mut han = 0;
@@ -139,10 +163,19 @@ pub fn detect(
     let mut other = 0;
     // Keep the byte boundary for the model without rescanning the UTF-8 prefix.
     let mut chars = text.char_indices();
-    for (_, c) in chars.by_ref().take(SAMPLE_LIMIT) {
-        // Handle common Han and ASCII before the less frequent Unicode ranges.
+    for _ in 0..SAMPLE_LIMIT {
+        let Some((_, c)) = chars.next() else { break };
+        // Check the common script blocks before the rarer ranges and Unicode tables.
         if ('\u{4e00}'..='\u{9fff}').contains(&c) {
             han += 1;
+            continue;
+        }
+        if ('\u{ac00}'..='\u{d7a3}').contains(&c) {
+            hangul += 1;
+            continue;
+        }
+        if ('\u{3041}'..='\u{3096}').contains(&c) {
+            kana += 1;
             continue;
         }
         if c.is_ascii() {
@@ -151,13 +184,10 @@ pub fn detect(
         }
         match c {
             '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}' => han += 1,
-            '\u{3041}'..='\u{3096}'
-            | '\u{30a1}'..='\u{30fa}'
-            | '\u{31f0}'..='\u{31ff}'
-            | '\u{ff66}'..='\u{ff9d}' => kana += 1,
-            '\u{ac00}'..='\u{d7a3}' | '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' => {
-                hangul += 1
+            '\u{30a1}'..='\u{30fa}' | '\u{31f0}'..='\u{31ff}' | '\u{ff66}'..='\u{ff9d}' => {
+                kana += 1
             }
+            '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' => hangul += 1,
             '。' | '、' | '，' | '！' | '？' => {}
             _ if c.is_alphabetic() => other += 1,
             _ => {}
@@ -380,6 +410,53 @@ mod tests {
             assert_eq!(s, "中🌐".repeat(256));
             None
         });
+    }
+
+    #[test]
+    fn ascii_gate_checks_every_byte_in_full_words_and_tails() {
+        for byte in 0u8..=127 {
+            for position in 8..24 {
+                // Three letters in the first word. Only a fourth can open the gate.
+                let mut input = *b"a1B.2z-3 456.789 012.345";
+                input[position] = byte;
+                for len in [position + 1, input.len()] {
+                    assert_eq!(
+                        has_four_ascii_letters(&input[..len]),
+                        byte.is_ascii_alphabetic(),
+                        "byte {byte}, position {position}, length {len}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_letters_cross_words_without_counting_punctuation() {
+        let prefix = format!("{}A@___[Z]{}b", "0.0 ".repeat(60), "12345678".repeat(32));
+        assert_eq!(detect(&prefix, |_| panic!("only three letters")), None);
+        let sample = format!("{prefix}......d");
+        assert_eq!(sample.len(), SAMPLE_LIMIT);
+        assert_eq!(
+            detect(&format!("{sample}かな"), |s| {
+                assert_eq!(s, sample);
+                Some(("de".to_owned(), 0.70))
+            }),
+            Some("de-DE")
+        );
+    }
+
+    #[test]
+    fn common_and_extended_scripts_share_counts_until_the_sample_limit() {
+        for (pair, extra, expected) in [
+            ("ぁヿ", "한", None),
+            ("ゖﾃ", "한", Some("ja-JP")),
+            ("ぁㇰ", "한", Some("ja-JP")),
+            ("가ㄱ", "あ", Some("ko-KR")),
+            ("힣ᄀ", "あ", Some("ko-KR")),
+        ] {
+            let text = format!("{}{pair}{extra}", "🌐".repeat(SAMPLE_LIMIT - 2));
+            assert_eq!(detect(&text, |_| panic!("unexpected model call")), expected);
+        }
     }
 
     #[test]

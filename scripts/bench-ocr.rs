@@ -89,27 +89,23 @@ fn frame(label: &str, configured: &[&str]) {
     let config: Vec<_> = configured.iter().map(|s| s.to_string()).collect();
     let support = Support::new(3, true, None);
     let old_support = old::Support::new(3, true, None);
-    let mut saved = config.clone();
+    let mut old_frames = old::FrameLanguages::default();
+    old_frames.refresh(&config);
     let mut frames = language::FrameLanguages::default();
     frames.refresh(&config);
-    let expected = old::Languages::resolve(&config);
     assert_eq!(
         frames.snapshot().plan(|| &support),
-        expected.plan(|| &old_support)
+        old_frames.snapshot().plan(|| &old_support)
     );
     pair(
         label,
         || {
             timed(
                 || {
-                    let cfg = black_box(&config);
-                    let changed = cfg != &saved;
-                    if changed {
-                        saved.clone_from(cfg);
-                    }
-                    let request = old::Languages::resolve(&saved);
+                    let changed = old_frames.refresh(black_box(&config));
+                    let request = old_frames.snapshot();
                     black_box(request.plan(|| black_box(&old_support)));
-                    (changed, black_box(&config) == &saved)
+                    (changed, old_frames.matches(black_box(&config)))
                 },
                 |out| *out == (false, true),
             )
@@ -198,12 +194,36 @@ fn main() {
         );
         sample("0–9", &"0123456789".repeat(80), None, None);
         sample(
+            "ASCII-late",
+            &format!("{}A bCd!", "123.45 ".repeat(72)),
+            Some(("en", 0.82)),
+            Some("en-US"),
+        );
+        sample(
             "zh",
             "這是一段中文文字。",
             Some(("zh-Hant", 0.94)),
             Some("zh-Hant"),
         );
         sample("es", "¡Buenos días!", Some(("es", 0.88)), Some("es-ES"));
+        sample(
+            "zh+ASCII",
+            &"本月共收到二十份新的申請，已完成 12 份。\n".repeat(30),
+            Some(("zh-Hant", 0.90)),
+            Some("zh-Hant"),
+        );
+        sample(
+            "ja-long",
+            &"今日は雨です。明日は晴れるでしょう。".repeat(32),
+            None,
+            Some("ja-JP"),
+        );
+        sample(
+            "ko-long",
+            &"지금 몇 시입니까? ".repeat(50),
+            None,
+            Some("ko-KR"),
+        );
     }
     sample("mixed", "你好 hi", None, None);
     sample(

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 base=4f7b9b35dabd
 flags=(-C opt-level=s -C codegen-units=1)
 if [[ $# == 1 && $1 == --compare ]]; then
-  base=99883a54e8f9
+  base=cf7a82889723
   flags+=(--cfg compare)
 elif (( $# )); then
   echo 'Usage / 用法 / 用法  ./scripts/bench-ocr.sh [--compare]' >&2
