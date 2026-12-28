@@ -2,13 +2,14 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
-const { start } = require('../tests/ui-harness.js');
+const { read, start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
-const [baseline, helpers] = readFileSync(0, 'utf8').split('\0');
-assert.ok(baseline && helpers, 'Missing baseline / 缺少基线 / 缺少基準');
-const baselineScripts = { 'main.js': baseline, 'lib/helpers.js': helpers };
+const [baseline, helpers, html] = readFileSync(0, 'utf8').split('\0');
+assert.ok(baseline && helpers && html, 'Missing baseline / 缺少基线 / 缺少基準');
+const baselineScripts = { 'main.js': baseline, 'lib/helpers.js': helpers, 'index.html': html };
 const warmup = 32, pairs = 52, batch = 16;
+const dispatchOnly = name => name === 'repeat' || name === 'busy' || name === 'input';
 
 async function runner(before) {
   let pinned = false, reads = 0, writes = 0;
@@ -26,6 +27,7 @@ async function runner(before) {
     },
   }, undefined, before ? baselineScripts : undefined);
   const button = page.id('btn-pin');
+  const initiallyDisabled = /<button id="btn-pin"[^>]*\sdisabled(?=\s|>)/.test(before ? html : read('index.html'));
   const targets = {
     body: page.document.body, button: page.id('btn-close'), input: page.document.createElement('input'),
   };
@@ -54,6 +56,7 @@ async function runner(before) {
   function checkPin(expected) {
     assert.equal(pinned, expected);
     assert.equal(button['aria-pressed'], String(expected));
+    assert.equal(button['aria-label'], messages.pin[0]);
     assert.equal(button.title, messages[expected ? 'unpinTip' : 'pinTip'][0]);
     if (legacy) assert.equal(button.classList.contains('on'), expected);
   }
@@ -84,20 +87,22 @@ async function runner(before) {
     }
     return elapsed / batch / 1000;
   }
+  function resetStartup(isPinned) {
+    reset();
+    button.disabled = initiallyDisabled;
+    button.classList.remove('on');
+    button.setAttribute('aria-pressed', 'false');
+    button.title = messages.pinTip[0];
+    pinned = isPinned;
+  }
   async function sample(name, focus = 'body') {
     page.document.activeElement = targets[focus];
-    if (name === 'repeat' || name === 'busy' || name === 'input') return sampleBlocked(name);
+    if (dispatchOnly(name)) return sampleBlocked(name);
     const init = name === 'startup' || name === 'reload';
     const action = actions[name];
     let total = 0;
     for (let i = 0; i < batch; i++) {
-      if (init) {
-        reset();
-        button.classList.remove('on');
-        button.setAttribute('aria-pressed', 'false');
-        button.title = messages.pinTip[0];
-        pinned = name === 'reload';
-      }
+      if (init) resetStartup(name === 'reload');
       reads = writes = 0;
       const expected = init ? pinned : !pinned;
       const t = process.hrtime.bigint();
@@ -113,7 +118,24 @@ async function runner(before) {
     }
     return total / batch / 1000;
   }
-  return { sample, expectedReads };
+  // Install the setter only after all timed samples, so it cannot skew dispatch.
+  async function startupWrites() {
+    resetStartup(false);
+    let disabled = button.disabled;
+    const changes = [];
+    Object.defineProperty(button, 'disabled', {
+      get: () => disabled,
+      set(value) { changes.push(value); disabled = value; },
+    });
+    startup();
+    if (!legacy) assert.equal(button.disabled, true);
+    for (let step = 0; step < 4; step++) await Promise.resolve();
+    assert.equal(button.disabled, false);
+    checkPin(false);
+    if (!legacy) assert.deepEqual(changes, initiallyDisabled ? [false] : [true, false]);
+    return changes.length;
+  }
+  return { sample, expectedReads, startupWrites };
 }
 
 function stats(samples) {
@@ -134,15 +156,21 @@ async function main() {
     ['busy', '⌘P button pending / 按钮等待确认 / 按鈕等待確認', 'button'],
     ['input', '⌘P input / 输入框 / 輸入框', 'input'],
   ].map(([name, label, focus]) => ({ name, label, focus, times: [[], []] }));
-  async function measure(runners) {
-    for (const { name, focus, times } of scenarios) {
-      for (let i = 0; i < warmup + pairs; i++) {
+  async function measureGroup(runners, group) {
+    // Warm every focus and event shape before timing any of them.
+    for (let i = 0; i < warmup + pairs; i++) {
+      for (const { name, focus, times } of group) {
         for (const index of i % 2 ? [1, 0] : [0, 1]) {
           const time = await runners[index].sample(name, focus);
           if (i >= warmup) times[index].push(time);
         }
       }
     }
+  }
+  async function measure(runners) {
+    // Keep dispatch-only samples apart from the batches of IPC completions.
+    await measureGroup(runners, scenarios.filter(({ name }) => !dispatchOnly(name)));
+    await measureGroup(runners, scenarios.filter(({ name }) => dispatchOnly(name)));
   }
   // Balance VM creation order independently of which version runs first.
   const versions = [await runner(true), await runner(false)];
@@ -153,5 +181,7 @@ async function main() {
     console.log('%s  %s → %s', label, stats(times[0]), stats(times[1]));
   }
   console.log('Status reads / 状态读取 / 狀態讀取  %d → %d', versions[0].expectedReads, versions[1].expectedReads);
+  console.log('Startup disabled writes / 启动禁用属性写入 / 啟動停用屬性寫入  %d → %d',
+    await versions[0].startupWrites(), await versions[1].startupWrites());
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

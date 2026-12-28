@@ -3,18 +3,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if (( $# > 2 )) || [[ $# == 1 && $1 != --focus && $1 != --pin ]] ||
-    [[ $# == 2 && ( $1 != --pin || -z $2 || $2 == -* ) ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-window.sh [--focus | --pin [REV]]' >&2
+    [[ $# == 2 && ( $1 != --pin || -z $2 || ( $2 == -* && $2 != --self ) ) ]]; then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-window.sh [--focus | --pin [REV | --self]]' >&2
   exit 2
 fi
 if [[ ${1:-} == --pin ]]; then
   export GIT_NO_LAZY_FETCH=1
-  base=$(git rev-parse --verify --end-of-options "${2-5dbefcc029e5}^{commit}")
+  base=${2-3bca2f9411cc}
+  if [[ $base != --self ]]; then
+    base=$(git rev-parse --verify --end-of-options "$base^{commit}")
+  fi
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "${base:0:12}" "$(node -v)" "$(uname -sm)"
   {
-    git cat-file blob "$base:ui/main.js"
-    printf '\0'
-    git cat-file blob "$base:ui/lib/helpers.js"
+    for file in main.js lib/helpers.js index.html; do
+      if [[ $base == --self ]]; then
+        cat "ui/$file"
+      else
+        git cat-file blob "$base:ui/$file"
+      fi
+      printf '\0'
+    done
   } | node --single-threaded scripts/bench-pin.js
   exit
 fi

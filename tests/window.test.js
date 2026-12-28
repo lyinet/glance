@@ -44,6 +44,35 @@ test('main starts at normal level, reloading reads the live pin in all three loc
   }
 });
 
+test('pin starts disabled in HTML and stays locked until the startup read settles', async () => {
+  assert.ok(/<button id="btn-pin"[^>]*\sdisabled(?=\s|>)/.test(read('index.html')));
+  for (const [index, ui_lang] of locales.entries()) {
+    let finish;
+    const calls = [];
+    const page = await start('index', { ui_lang }, {
+      window_startup_status: () => new Promise(resolve => { finish = resolve; }),
+      is_pinned: () => calls.push('read'),
+      set_pinned: ({ pinned }) => calls.push(pinned),
+    });
+    const pin = page.id('btn-pin');
+    assert.equal(pin.disabled, true);
+    checkPin(pin, false, index);
+    assert.equal(pin.click(), undefined);
+    assert.equal(shortcut(page), true);
+    assert.equal(shortcut(page, true), true);
+    page.document.createElement('textarea').focus();
+    assert.equal(shortcut(page), false);
+    assert.deepEqual(calls, []);
+    finish({ pinned: true, hotkey_errors: [] });
+    await flush();
+    assert.equal(pin.disabled, false);
+    checkPin(pin, true, index);
+    await pin.click();
+    assert.deepEqual(calls, [false]);
+    checkPin(pin, false, index);
+  }
+});
+
 test('pin and shortcut fallbacks run independently, including partial startup responses', async () => {
   for (const response of [null, { pinned: true }, { pinned: 'false', hotkey_errors: ['shortcutFailed:1'] }]) {
     const reads = [];

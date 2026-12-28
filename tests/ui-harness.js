@@ -133,6 +133,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
     const node = element(attrs(rest), content.trim().replaceAll('&amp;', '&'));
     if (tag === 'html' && node['data-theme']) node.dataset.theme = node['data-theme'];
     node.hidden = /\shidden(?:\s|$)/.test(rest);
+    if (/\sdisabled(?:\s|$)/.test(rest)) node.disabled = true;
     if (node.type === 'radio') {
       if (/\schecked(?:\s|$)/.test(rest)) selected.set(node.name, node);
       Object.defineProperty(node, 'checked', {

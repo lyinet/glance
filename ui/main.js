@@ -949,9 +949,9 @@ document.addEventListener('keydown', (e) => {
   // Let modified global chords pass through without firing any local action.
   if (e.altKey || (e.metaKey && e.ctrlKey)) return;
   const meta = e.metaKey || e.ctrlKey;
-  const k = e.key.toLowerCase();
+  const key = e.key;
   const active = document.activeElement;
-  if (curView === 'settings' && meta && !e.shiftKey && k === 'f') {
+  if (curView === 'settings' && meta && !e.shiftKey && (key === 'f' || key === 'F')) {
     e.preventDefault();
     if (!applyingSettings) {
       settingsSearch.focus();
@@ -963,7 +963,19 @@ document.addEventListener('keydown', (e) => {
   // on every event, including repeats while a native change is pending.
   const activeTag = active?.tagName;
   if (activeTag && activeTag !== 'BODY' && activeTag !== 'BUTTON' &&
-      shouldSuppressShortcut(activeTag, e.key, meta)) return;
+      shouldSuppressShortcut(activeTag, key, meta)) return;
+  // Handle the pin before normalizing or routing unrelated shortcuts.
+  if (meta && (key === 'p' || key === 'P')) {
+    if (e.shiftKey) return;
+    e.preventDefault();
+    if (!e.repeat) togglePin();
+    return;
+  }
+  handleViewKey(e, active, activeTag, meta);
+});
+
+function handleViewKey(e, active, activeTag, meta) {
+  const k = e.key.toLowerCase();
   // 回响视图内的单键操作：空格揭晓 / ←→ 翻遇见记录 / 1-4 评分
   if (curView === 'review' && !meta && !e.shiftKey) {
     if (e.key === ' ' && rvCur && !rvRevealed && activeTag !== 'BUTTON') {
@@ -1053,7 +1065,6 @@ document.addEventListener('keydown', (e) => {
     if (!e.repeat) setAllHistSelected(true);
     return;
   }
-  if (k === 'p') { e.preventDefault(); if (!e.repeat) togglePin(); return; }
   // ⌘1 翻译结果 / ⌘2 遇见本 / ⌘3 回响复习 / ⌘4 历史记录
   const v = viewForShortcut(k);
   if (v) { e.preventDefault(); goView(v); return; }
@@ -1067,7 +1078,7 @@ document.addEventListener('keydown', (e) => {
     const sel = window.getSelection()?.toString();
     if (!sel && !el.copy.disabled) { e.preventDefault(); copyText(resultText(), el.copy); }
   } else if (k === 'f' && curView === 'lexicon') { e.preventDefault(); el.lexSearch.focus(); }
-});
+}
 
 // ---------- 视图 ----------
 let mainReturn = null;
@@ -3730,7 +3741,7 @@ function applyHotkeyStatus(errors) {
 }
 
 async function initWindowStatus() {
-  el.pin.disabled = true;
+  // The HTML keeps the pin disabled until the initial read or its fallback settles.
   let status;
   try { status = await invoke('window_startup_status'); }
   catch { /* Fall back to the individual reads below. */ }
