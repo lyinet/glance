@@ -2,10 +2,11 @@
 # Synthetic configuration and text only. No screen, app settings, models or network.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export GIT_NO_LAZY_FETCH=1
 base=4f7b9b35dabd
 flags=(-C opt-level=s -C codegen-units=1)
 if [[ $# == 1 && $1 == --compare ]]; then
-  base=cf7a82889723
+  base=5ea84da8a3a8
   flags+=(--cfg compare)
 elif (( $# )); then
   echo 'Usage / 用法 / 用法  ./scripts/bench-ocr.sh [--compare]' >&2

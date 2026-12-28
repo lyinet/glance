@@ -13,26 +13,49 @@ pub enum Languages {
     Manual(Arc<[&'static str]>),
 }
 
+// Keep the full comparison at a fixed width even in size-optimized builds.
+// All supported tags are either "en-US" sized or "zh-Hans" sized.
+#[inline]
+fn language_index(code: &str) -> Option<usize> {
+    let find = |tag: &[u8]| {
+        AUTO_VISION_LANGUAGES
+            .iter()
+            .position(|s| s.as_bytes() == tag)
+    };
+    let bytes = code.as_bytes();
+    match bytes.len() {
+        5 => find(&bytes[..5]),
+        7 => find(&bytes[..7]),
+        _ => None,
+    }
+}
+
 impl Languages {
     // Snapshot the setting before handing the request to the blocking worker.
     pub fn resolve(configured: &[String]) -> Self {
-        if matches!(configured, [code] if code == "auto") {
-            return Self::Auto;
+        if let [code] = configured {
+            if code == "auto" {
+                return Self::Auto;
+            }
+            // A single unknown value also falls back to automatic detection.
+            let index = language_index(code).or_else(|| language_index(code.trim()));
+            return index.map_or(Self::Auto, |i| Self::Single(AUTO_VISION_LANGUAGES[i]));
         }
         // Only the first occurrence of each supported code can occupy a slot.
         let mut codes = [""; AUTO_VISION_LANGUAGES.len()];
         let mut len = 0;
         let mut seen = [false; AUTO_VISION_LANGUAGES.len()];
-        let lookup = |code: &str| AUTO_VISION_LANGUAGES.iter().position(|&s| s == code);
         for item in configured {
             // Settings are normally canonical. Keep normalization for legacy values.
-            let mut index = lookup(item);
+            let mut index = language_index(item);
             if index.is_none() {
                 let code = item.trim();
                 if code.eq_ignore_ascii_case("auto") {
                     return Self::Auto;
                 }
-                index = lookup(code);
+                if code.len() != item.len() {
+                    index = language_index(code);
+                }
             }
             if let Some(index) = index {
                 if !seen[index] {
@@ -234,6 +257,36 @@ mod tests {
 
     fn strings(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn every_vision_tag_resolves_exactly_and_as_a_legacy_single() {
+        for (index, tag) in AUTO_VISION_LANGUAGES.into_iter().enumerate() {
+            assert_eq!(language_index(tag), Some(index));
+            for input in [tag.to_owned(), format!("\u{3000}{tag}\t")] {
+                assert_eq!(Languages::resolve(&[input]), Languages::Single(tag));
+            }
+            for i in 0..tag.len() {
+                let mut invalid = tag.to_owned();
+                invalid.replace_range(i..=i, "_");
+                assert_eq!(language_index(&invalid), None);
+                assert!(Languages::resolve(&[invalid]).automatic());
+            }
+        }
+    }
+
+    #[test]
+    fn manual_codes_require_full_case_sensitive_matches() {
+        let mut input = strings(&[
+            "en-US!", "ja-jp", "zh-Han", "zh-Hansx", "日本a", "éabc", " en-US ", "zh-Hant",
+            "zh-Hans", "zh-Hant ", "en-US",
+        ]);
+        let request = Languages::resolve(&input);
+        let (tags, detect) = request.plan(|| panic!("unexpected support query"));
+        assert_eq!(tags, ["en-US", "zh-Hant", "zh-Hans"]);
+        assert!(!detect);
+        input.push("\u{3000}aUtO\n".into());
+        assert!(Languages::resolve(&input).automatic());
     }
 
     #[test]

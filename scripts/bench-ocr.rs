@@ -162,12 +162,33 @@ fn main() {
     plan("manual", &["ja-JP", "en-US"], &["ja-JP", "en-US"], false);
     #[cfg(compare)]
     {
+        plan("en-US", &["en-US"], &["en-US"], false);
         plan("ja-JP", &["ja-JP"], &["ja-JP"], false);
+        plan("es-ES", &["es-ES"], &["es-ES"], false);
+        plan("Padded / 带空格 / 含空格", &[" ja-JP "], &["ja-JP"], false);
+        plan(
+            "zh-Hant+zh-Hans",
+            &["zh-Hant", "zh-Hans"],
+            &["zh-Hant", "zh-Hans"],
+            false,
+        );
         plan(
             "8",
             &language::AUTO_VISION_LANGUAGES,
             &old::AUTO_VISION_LANGUAGES,
             false,
+        );
+        plan(
+            "Legacy / 旧配置 / 舊設定",
+            &[" xx ", " ko-KR ", "ko-KR", "ja-JP"],
+            &["ko-KR", "ja-JP"],
+            false,
+        );
+        plan(
+            "Late auto / 末尾自动 / 末尾自動",
+            &["zh-Hant", "en-US", "ja-JP", " Auto "],
+            &old::AUTO_VISION_LANGUAGES,
+            true,
         );
         println!("Subtitle frames / 字幕帧 / 字幕幀");
         frame("auto", &["auto"]);
