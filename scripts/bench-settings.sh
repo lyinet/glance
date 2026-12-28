@@ -3,12 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if (( $# )); then
+  if [[ $# == 1 && $1 == --self ]]; then
+    exec node --single-threaded scripts/bench-settings-sync.js --self
+  fi
   if (( $# > 2 )) || [[ $1 != --compare || ( $# == 2 && ! ${2-} =~ ^[0-9a-fA-F]{7,40}$ ) ]]; then
-    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT] | --self]' >&2
     exit 2
   fi
   export GIT_NO_LAZY_FETCH=1
-  base=${2-a520abb4ffed}
+  base=${2-3f1de79c8382}
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   {
     git show "$base:ui/main.js"

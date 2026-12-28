@@ -147,6 +147,75 @@ test('preview all portable fields, explicitly apply, re-localize and preserve se
   }
 });
 
+test('transfer previews reuse select options but read labels in the current language', async () => {
+  const defaults = prefs();
+  const edited = { ...defaults, target_lang: 'ja', ocr_languages: ['fr-FR', 'zh-Hant'], translation_style: 'technical' };
+  let current = edited, next;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    preview_settings_reset: () => ({ current, incoming: defaults }),
+    import_settings: ({ preview }) => { current = preview.incoming; },
+  });
+  let reads = 0;
+  for (const key of ['ui_lang', 'target_lang', 'ocr_languages', 'translation_style']) {
+    for (const option of main.form.elements[key].options) {
+      const value = option.value;
+      Object.defineProperty(option, 'value', { get() { reads++; return value; } });
+    }
+  }
+  const labels = ['English', '简体中文', '繁體中文'];
+  let firstReads;
+  for (const [i, lang] of locales.entries()) {
+    next = { ...(i === 1 ? edited : defaults), ui_lang: locales[(i + 1) % 3] };
+    if (lang === 'zh-TW') await main.id('settings-reset').click();
+    else await main.choose();
+    const changes = main.id('settings-changes');
+    assert.equal(changes.children.length, 4);
+    assert.ok(changes.textContent.includes(labels[i] + ' → ' + labels[(i + 1) % 3]));
+    for (const pair of [
+      [messages.english[i], messages.japanese[i]],
+      [messages.ocrAuto[i], messages.french[i] + ', ' + messages.zhTW[i]],
+      [messages.balanced[i], messages.technical[i]],
+    ]) {
+      assert.ok(changes.textContent.includes((i === 1 ? pair : pair.reverse()).join(' → ')));
+    }
+    firstReads ??= reads;
+    assert.equal(reads, firstReads);
+    await main.id('settings-apply').click();
+    assert.equal(main.locale(), locales[(i + 1) % 3]);
+  }
+});
+
+test('discard and apply clear detached rows before a shorter preview reuses them', async () => {
+  let current = prefs(), next = incoming;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    import_settings: ({ preview }) => { current = preview.incoming; },
+  });
+  const list = main.id('settings-changes');
+  await main.choose();
+  const rows = [...list.children];
+  const values = rows.map(row => row.firstElementChild);
+  assert.equal(rows.length, 13);
+  main.id('settings-discard').click();
+  assert.equal(list.children.length, 0);
+  assert.ok(values.every(node => node.textContent === ''));
+  next = prefs('zh-CN');
+  await main.choose();
+  assert.equal(list.children.length, 1);
+  assert.ok(list.firstElementChild === rows[0]);
+  assert.ok(rows[0].firstElementChild === values[0]);
+  assert.equal(values[0].textContent, 'English → 简体中文');
+  await main.id('settings-apply').click();
+  assert.equal(list.children.length, 0);
+  assert.equal(values[0].textContent, '');
+  next = { ...current, auto_copy: true };
+  await main.choose();
+  assert.equal(list.children.length, 1);
+  assert.ok(list.firstElementChild === rows[0]);
+  assert.equal(list.textContent, messages.autoCopy[1] + messages.settingsOff[1] + ' → ' + messages.settingsOn[1]);
+});
+
 test('same-language transfers update only changed controls and keep the full OCR sequence', async () => {
   for (const [i, locale] of locales.entries()) {
     const current = { ...prefs(locale), ocr_languages: ['fr-FR', 'en-US', 'ja-JP'] };
@@ -308,6 +377,30 @@ test('file size is checked before reading, repeated selection works, invalid pre
     await main.choose(null);
     assert.equal(main.status(), '');
   }
+});
+
+test('preview and confirmation both guard every portable form control against new drafts', async () => {
+  let imports = 0;
+  const main = await open(prefs(), { import_settings: () => imports++ });
+  for (const [key, value] of Object.entries(incoming)) {
+    const field = main.form.elements[key];
+    if (!field) continue;
+    const property = field.type === 'checkbox' ? 'checked' : 'value';
+    const saved = field[property];
+    const draft = Array.isArray(value) ? value[0] : value;
+    field[property] = draft;
+    await main.choose();
+    assert.equal(main.status(), messages.settingsDraft[0], key);
+    field[property] = saved;
+    await main.choose();
+    assert.equal(main.id('settings-preview').hidden, false);
+    field[property] = draft;
+    await main.id('settings-apply').click();
+    assert.equal(main.status(), messages.settingsDraft[0], key);
+    assert.equal(field[property], draft);
+    field[property] = saved;
+  }
+  assert.equal(imports, 0);
 });
 
 test('draft checks read the current sample interval string at preview and confirmation', async () => {

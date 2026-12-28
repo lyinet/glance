@@ -4,14 +4,19 @@ const { readFileSync } = require('node:fs');
 const { start, flush } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
-if (process.argv.length !== 3 || !/^[0-9a-f]{7,40}$/i.test(process.argv[2])) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh --compare [COMMIT]');
+const self = process.argv[2] === '--self';
+if (process.argv.length !== 3 || (!self && !/^[0-9a-f]{7,40}$/i.test(process.argv[2]))) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT] | --self]');
   process.exit(2);
 }
-const sources = readFileSync(0, 'utf8').split('\0');
-assert.ok(sources.length === 3 && sources.every(s => s.trim().length));
-const before = { 'main.js': sources[0], 'lens.js': sources[1], 'lib/i18n.js': sources[2] };
-const warmup = 10, samples = 51, batch = 16;
+let before;
+if (!self) {
+  const sources = readFileSync(0, 'utf8').split('\0');
+  assert.ok(sources.length === 3 && sources.every(s => s.trim().length));
+  before = { 'main.js': sources[0], 'lens.js': sources[1], 'lib/i18n.js': sources[2] };
+}
+// Multiples of six balance both execution orders for all three directions.
+const warmup = 72, samples = 60, batch = 16;
 const locales = ['en', 'zh-CN', 'zh-TW'];
 const clock = process.hrtime.bigint;
 
@@ -48,7 +53,7 @@ async function mainWindow(scripts, count, operation) {
   }, undefined, scripts);
   indexIds(document);
   await id('btn-settings').click();
-  const file = id('settings-file'), apply = id('settings-apply');
+  const file = id('settings-file'), apply = id('settings-apply'), discard = id('settings-discard');
   const menus = [id('profile-select'), id('profile-quick')];
   const options = menus.map(menu => [...menu.children]);
   const labels = locales.map((_, lang) => profiles.map((_, j) =>
@@ -61,6 +66,12 @@ async function mainWindow(scripts, count, operation) {
     const next = { ...current, ocr_languages: current.ocr_languages.slice() };
     if (operation === 'language') next.ui_lang = locales[(locales.indexOf(current.ui_lang) + 1) % locales.length];
     if (operation === 'one') next.auto_copy = !current.auto_copy;
+    if (operation === 'options') {
+      next.ui_lang = 'zh-TW';
+      next.target_lang = 'ja';
+      next.ocr_languages = ['fr-FR', 'zh-Hant', 'en-US', 'ja-JP'];
+      next.translation_style = 'technical';
+    }
     preview = { current, incoming: next };
     applied = null;
     // File selection and confirmation are separate UI events. Leave both
@@ -74,6 +85,26 @@ async function mainWindow(scripts, count, operation) {
       assert.equal(id('settings-preview').hidden, true);
       assert.equal(applied, null);
       return Number(elapsed) / 1000;
+    }
+    if (operation === 'options') {
+      const changes = id('settings-changes');
+      assert.equal(changes.children.length, 4);
+      assert.ok(changes.textContent.includes('English → 繁體中文'));
+      assert.ok(changes.textContent.includes(messages.zhCN[0] + ' → ' + messages.japanese[0]));
+      const ocr = ['french', 'zhTW', 'english', 'japanese'].map(key => messages[key][0]);
+      assert.ok(changes.textContent.includes(messages.ocrAuto[0] + ' → ' + ocr.join(', ')));
+      assert.ok(changes.textContent.includes(messages.balanced[0] + ' → ' + messages.technical[0]));
+      assert.equal(applied, null);
+      assert.equal(locale(), current.ui_lang);
+      // Count teardown as well, including clearing any reusable rows.
+      await flush();
+      const startDiscard = clock();
+      discard.click();
+      const cleanup = clock() - startDiscard;
+      assert.equal(changes.children.length, 0);
+      assert.equal(id('settings-preview').hidden, true);
+      assert.ok(document.activeElement === id('settings-import'));
+      return Number(elapsed + cleanup) / 1000;
     }
     assert.equal(id('settings-changes').children.length, 1);
     await flush();
@@ -94,7 +125,7 @@ async function mainWindow(scripts, count, operation) {
         const option = menu.children[j];
         assert.equal(option.value, profiles[j].id);
         assert.equal(option.textContent, labels[lang][j]);
-        assert.ok(option === options[i][j] || scripts === before);
+        if (!scripts) assert.ok(option === options[i][j]);
       }
     }
     current = next;
@@ -146,23 +177,33 @@ async function lensWindow(scripts, revert) {
 }
 
 async function compare(label, fixture, ...args) {
-  const old = await fixture(before, ...args);
-  const live = await fixture(undefined, ...args);
-  const a = [], b = [];
-  for (let i = 0; i < warmup + samples; i++) {
-    if (i % 2) b.push(await live());
-    a.push(await old());
-    if (!(i % 2)) b.push(await live());
+  const versions = [before, undefined];
+  const times = [[], []];
+  // Reverse VM creation as well as execution order. In A/A mode both
+  // independent windows load the worktree and run all the same checks.
+  for (const first of [0, 1]) {
+    const runs = [];
+    runs[first] = await fixture(versions[first], ...args);
+    runs[1 - first] = await fixture(versions[1 - first], ...args);
+    for (let i = 0; i < warmup + samples; i++) {
+      for (let j = 0; j < 2; j++) {
+        const side = (first + i + j) % 2;
+        const elapsed = await runs[side]();
+        if (i >= warmup) times[side].push(elapsed);
+      }
+    }
   }
-  const stats = times => {
-    const sorted = times.slice(warmup).sort((x, y) => x - y);
-    return [0.5, 0.95].map(p => sorted[Math.ceil(p * samples) - 1].toFixed(2)).join('/');
+  const stats = values => {
+    assert.equal(values.length, 2 * samples);
+    values.sort((x, y) => x - y);
+    return [0.5, 0.95].map(p => values[Math.ceil(p * values.length) - 1].toFixed(2)).join('/');
   };
-  console.log(label, stats(a), '→', stats(b));
+  console.log(label, stats(times[0]), '→', stats(times[1]));
 }
 
 (async () => {
-  console.log('µs p50/p95 ·', process.argv[2], '→ Worktree / 工作区 / 工作區 ·', warmup, '+', samples);
+  const source = self ? 'A/A' : process.argv[2] + ' →';
+  console.log('µs p50/p95 ·', source, 'Worktree / 工作区 / 工作區 · 2 × (' + warmup + ' + ' + samples + ')');
   await compare('Same preview / 相同预览 / 相同預覽', mainWindow, 1, 'same');
   await compare('Apply / 确认 / 確認 ×1', mainWindow, 1, 'one');
   await compare('Apply / 确认 / 確認 ×12', mainWindow, 12, 'one');
@@ -170,4 +211,5 @@ async function compare(label, fixture, ...args) {
   await compare('Language / 语言 / 語言 ×12', mainWindow, 12, 'language');
   await compare('Lens size / 字幕字号 / 字幕字級', lensWindow, false);
   await compare('Lens revert / 改回原值 / 改回原值', lensWindow, true);
+  await compare('Preview + discard / 预览并取消 / 預覽並取消 ×4', mainWindow, 1, 'options');
 })();

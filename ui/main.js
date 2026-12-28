@@ -3299,8 +3299,14 @@ const transferLabels = {
 const transferFields = Object.keys(transferLabels);
 // Only preferences with a control in this form can have a local draft.
 // Keep the static controls, never their values, across preview and confirmation.
-const transferControls = transferFields.map(key => ({ key, field: el.form.elements[key] }))
-  .filter(({ field }) => field);
+const transferControls = transferFields.flatMap(key => {
+  const field = el.form.elements[key];
+  return field ? [{ key, field, checkbox: field.type === 'checkbox' }] : [];
+});
+const transferOptions = new Map();
+// A preview has at most one row per portable field. Reuse the elements by
+// position, never the previous snapshot or its formatted values.
+const transferRows = [];
 const transferUI = {
   status: $('#settings-transfer-msg'), preview: $('#settings-preview'), changes: $('#settings-changes'),
   review: $('#settings-review'), apply: $('#settings-apply'), reset: $('#settings-reset'),
@@ -3318,9 +3324,10 @@ function transferStatus(text, error = false) {
 
 function resetTransfer() {
   if (pendingSettings) {
-    pendingSettings = null;
     transferUI.preview.hidden = true;
     transferUI.changes.textContent = '';
+    for (let i = 0; i < pendingSettings.changes.length; i++) transferRows[i].values.textContent = '';
+    pendingSettings = null;
   }
   if (transferUI.status.textContent) transferStatus('');
   // Invalidate late replies even when no preview has been displayed yet.
@@ -3332,35 +3339,50 @@ function preferenceText(key, value) {
   if (key === 'lens_interval_ms') return value + ' ms';
   if (key === 'lens_font_size') return value + ' px';
   if (key === 'lens_opacity') return Number((value * 100).toFixed(3)) + '%';
-  const options = Array.from(el.form.elements[key]?.options || []);
-  const label = code => options.find(o => o.value === code)?.textContent || code;
+  // The four selects have fixed codes, but their option text follows the locale.
+  let options = transferOptions.get(key);
+  if (!options) {
+    options = new Map();
+    for (const option of el.form.elements[key]?.options || []) options.set(option.value, option);
+    transferOptions.set(key, options);
+  }
+  const label = code => options.get(code)?.textContent || code;
   return Array.isArray(value) ? value.map(label).join(', ') : label(value);
 }
 
 // Preserve unrelated edits (including service settings) without reading them.
 function hasPreferenceDraft(current) {
-  return transferControls.some(({ key, field }) => {
-    if (field.type === 'checkbox') return field.checked !== current[key];
-    const saved = key === 'ocr_languages' ? current[key][0] : current[key];
-    const value = field.value;
-    return value !== saved && String(value) !== String(saved);
-  });
+  for (let i = 0; i < transferControls.length; i++) {
+    const { key, field, checkbox } = transferControls[i];
+    if (checkbox) {
+      if (field.checked !== current[key]) return true;
+    } else {
+      const saved = key === 'ocr_languages' ? current[key][0] : current[key];
+      const value = field.value;
+      if (value !== saved && value !== String(saved)) return true;
+    }
+  }
+  return false;
 }
 
 function previewSettings(preview, reset = false) {
   const { current, incoming } = preview;
   if (hasPreferenceDraft(current)) return transferStatus(msg('settingsDraft'), true);
   // OCR is the only list. Its order matters even when the first option stays put.
-  const changes = transferFields.filter(key => {
+  const changes = [];
+  for (const key of transferFields) {
     const a = current[key], b = incoming[key];
-    return key === 'ocr_languages'
-      ? a.length !== b.length || a.some((code, i) => code !== b[i])
-      : a !== b;
-  });
+    if (a === b) continue;
+    if (key === 'ocr_languages' && a.length === b.length && a.every((code, i) => code === b[i])) continue;
+    changes.push(key);
+  }
   if (!changes.length) return transferStatus(reset ? msg('settingsResetSame') : msg('settingsSame'));
-  for (const key of changes) {
-    const item = document.createElement('li');
-    const values = document.createElement('span');
+  for (let i = 0; i < changes.length; i++) {
+    const key = changes[i];
+    if (i === transferRows.length) {
+      transferRows.push({ item: document.createElement('li'), values: document.createElement('span') });
+    }
+    const { item, values } = transferRows[i];
     item.textContent = msg(transferLabels[key]);
     values.textContent = preferenceText(key, current[key]) + ' → ' + preferenceText(key, incoming[key]);
     item.append(values);

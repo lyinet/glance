@@ -164,6 +164,14 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
   const form = nodes.find(node => node.tagName === 'FORM');
   if (form) {
     form.elements = Object.fromEntries(nodes.filter(n => n.name).map(n => [n.name, n]));
+    // Static form selects have consecutive options. Keep the actual nodes so
+    // language changes are visible through select.options in transfer previews.
+    for (let i = 0; i < nodes.length; i++) {
+      const select = nodes[i];
+      if (select.tagName !== 'SELECT' || !select.name || nodes[i + 1]?.tagName !== 'OPTION') continue;
+      select.options = [];
+      while (nodes[i + 1]?.tagName === 'OPTION') select.options.push(nodes[++i]);
+    }
     // 'invalid' does not bubble. Only a capture listener can reveal a filtered field.
     const capture = {};
     form.addEventListener = (type, handler, useCapture) => {
