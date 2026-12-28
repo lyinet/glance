@@ -8,15 +8,8 @@ use std::{hint::black_box, time::Instant};
 const BATCH: usize = 128;
 const PAIRS: usize = 101;
 type Plan = Vec<Binding<usize>>;
-fn plan(last: &str) -> Plan {
-    hotkeys::prepare_update(
-        &[],
-        ["Alt+1", "Alt+2", last],
-        |s| s.strip_prefix("Alt+")?.parse().ok(),
-        &[],
-    )
-    .unwrap()
-    .unwrap()
+fn parse(s: &str) -> Option<usize> {
+    s.strip_prefix("Alt+")?.parse().ok()
 }
 
 #[derive(Clone)]
@@ -113,9 +106,15 @@ fn main() {
         ("one edit / 改一键 / 改一鍵", "Alt+4", [3, 3, 0], [1, 1, 0]),
         ("busy / 占用 / 占用", "Alt+5", [5, 5, 1], [0, 0, 1]),
     ] {
+        let startup = hotkeys::plan(["Alt+1", "Alt+2", "Alt+3"], parse, &[]);
+        assert!(startup.failures.is_empty());
+        let active = startup.bindings;
+        let next = hotkeys::prepare_update(&active, ["Alt+1", "Alt+2", last], parse, &[])
+            .unwrap()
+            .unwrap_or_else(|| active.clone());
         let trial = Trial {
-            active: plan("Alt+3"),
-            next: plan(last),
+            active,
+            next,
             slots: [None, Some(0), Some(1), Some(2), None, None],
             changes: [0; 3],
             ok: false,

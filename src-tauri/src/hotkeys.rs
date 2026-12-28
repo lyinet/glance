@@ -14,6 +14,8 @@ pub struct Plan<K> {
     pub failures: Vec<String>,
 }
 
+// Use the complete startup report as an independent oracle for save tests.
+#[cfg(test)]
 impl<K> Plan<K> {
     pub fn checked(self) -> Result<Vec<Binding<K>>, String> {
         match self.failures.into_iter().next() {
@@ -63,10 +65,10 @@ fn validate<K: PartialEq>(
     let invalid = || format!("invalidShortcut:{slot}");
     let key = parse(text).ok_or_else(invalid)?;
     // Never register a plain typing key, even if a caller bypasses the form.
-    let mut parts = text.rsplit('+');
-    let code = parts.next().unwrap_or_default();
+    let mut code = text;
     let mut mods = 0;
-    for part in parts {
+    while let Some((part, rest)) = code.split_once('+') {
+        code = rest;
         let bit = modifier_bit(part.trim()).ok_or_else(invalid)?;
         if mods & bit != 0 {
             return Err(invalid());
@@ -127,27 +129,61 @@ pub fn plan<K: PartialEq>(
 // bindings, even multiple keys in the same slot. Compare the entire sequence.
 pub fn prepare_update<K: Clone + PartialEq>(
     active: &[Binding<K>],
-    values: [&str; 3],
+    mut values: [&str; 3],
     parse: impl Fn(&str) -> Option<K>,
     reserved: &[K],
 ) -> Result<Option<Vec<Binding<K>>>, String> {
-    let requested = values.iter().enumerate().filter_map(|(slot, value)| {
-        let text = value.trim();
-        (!text.is_empty()).then_some((slot, text))
-    });
-    if requested.eq(active.iter().map(|b| (b.slot as usize, b.text.as_str()))) {
+    // Live texts are already trimmed. Consume at most one binding per slot so
+    // an extra binding left by rollback can never count as an unchanged save.
+    let mut remaining = active;
+    let mut changed = false;
+    for (slot, text) in values.iter_mut().enumerate() {
+        match remaining {
+            [binding, rest @ ..] if binding.slot as usize == slot => {
+                remaining = rest;
+                if *text != binding.text {
+                    *text = text.trim();
+                    changed |= *text != binding.text;
+                }
+            }
+            _ => {
+                *text = text.trim();
+                changed |= !text.is_empty();
+            }
+        }
+    }
+    if !changed && remaining.is_empty() {
         return Ok(None);
     }
-    // Reuse exact spellings even on a swap. The full draft still goes through
-    // validation so an edited alias can conflict with an unchanged binding.
-    let resolve = |text: &str| {
-        active
-            .iter()
-            .find(|b| b.text == text)
-            .map(|b| b.key.clone())
-            .or_else(|| parse(text))
-    };
-    plan(values, resolve, reserved).checked().map(Some)
+    // Unlike startup, a save needs only the first error. Keep the three keys
+    // on the stack until the whole draft passes, then own the requested text.
+    let mut keys = [None, None, None];
+    for (slot, text) in values.into_iter().enumerate() {
+        if text.is_empty() {
+            continue;
+        }
+        // Exact live spellings already passed validate, even on a swap. Every
+        // key still participates in duplicate checks, including edited aliases.
+        let key = match active.iter().find(|b| b.text == text) {
+            Some(binding) => binding.key.clone(),
+            None => validate(slot, text, &parse, reserved)?,
+        };
+        if keys[..slot].iter().flatten().any(|prev| *prev == key) {
+            return Err(format!("duplicateShortcut:{slot}"));
+        }
+        keys[slot] = Some(key);
+    }
+    let mut bindings = Vec::with_capacity(keys.iter().flatten().count());
+    for (slot, key) in keys.into_iter().enumerate() {
+        if let Some(key) = key {
+            bindings.push(Binding {
+                text: values[slot].into(),
+                key,
+                slot: slot as u8,
+            });
+        }
+    }
+    Ok(Some(bindings))
 }
 
 // Claim genuinely new combinations first. A conflict in another app should never
@@ -334,6 +370,62 @@ mod tests {
             &[],
         );
         assert_eq!(update, Ok(Some(keys(draft))));
+    }
+
+    #[test]
+    fn saves_stop_at_the_first_error_but_startup_reports_all_slots() {
+        let active = keys(["Alt+A", "", "Alt+C"]);
+        let reserved = ["CMD+P".to_string()];
+        for (draft, error, parsed) in [
+            (["J", "Alt+D", "Cmd+P"], "invalidShortcut:0", Some("J")),
+            (["Alt+A", "Cmd+P", "J"], "hotkeyReserved:1", Some("Cmd+P")),
+            (
+                ["alt+c", "Alt+C", "J"],
+                "duplicateShortcut:1",
+                Some("alt+c"),
+            ),
+            (["Alt+C", " Alt+C ", "J"], "duplicateShortcut:1", None),
+        ] {
+            let calls = std::cell::Cell::new(0);
+            let update = prepare_update(
+                &active,
+                draft,
+                |text| {
+                    assert_eq!(Some(text), parsed);
+                    calls.set(calls.get() + 1);
+                    Some(text.to_uppercase())
+                },
+                &reserved,
+            );
+            assert_eq!(update.unwrap_err(), error);
+            assert_eq!(calls.get(), usize::from(parsed.is_some()));
+            let startup = plan(draft, |s| Some(s.to_uppercase()), &reserved);
+            assert_eq!(startup.failures[0], error);
+            assert!(startup.failures.len() >= 2);
+        }
+    }
+
+    #[test]
+    fn saves_distinguish_sparse_slots_from_leftover_or_reordered_bindings() {
+        let draft = ["\u{3000}Alt+A ", "\t\u{a0}", " F24\n"];
+        let active = keys(draft);
+        let never = |_: &str| -> Option<String> { panic!("reparsed a live key") };
+        assert_eq!(prepare_update(&active, draft, never, &[]), Ok(None));
+        let mut extra = active.clone();
+        extra.insert(1, keys(["Alt+B", "", ""]).remove(0));
+        let mut reversed = active.clone();
+        reversed.reverse();
+        for live in [extra, reversed] {
+            assert_eq!(
+                prepare_update(&live, draft, never, &[]),
+                Ok(Some(active.clone()))
+            );
+        }
+        let moved = [" ", " Alt+A ", "F24"];
+        assert_eq!(
+            prepare_update(&active, moved, never, &[]),
+            Ok(Some(keys(moved)))
+        );
     }
 
     #[test]

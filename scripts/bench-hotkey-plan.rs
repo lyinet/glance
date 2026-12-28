@@ -31,6 +31,7 @@ fn parse(text: &str) -> Option<u8> {
         "Alt+K" => Some(4),
         "Control+Shift+J" => Some(5),
         "F24" => Some(6),
+        "J" => Some(7),
         "CommandOrControl+P" => Some(15),
         _ => None,
     }
@@ -58,9 +59,11 @@ fn measure<B>(active: &[B], draft: Draft, run: impl Fn(&[B], Draft) -> Update<B>
     start.elapsed().as_nanos() as f64 / BATCH as f64
 }
 
-fn compare(name: &str, live: Draft, draft: Draft) {
-    let old = prior::plan(live, parse, &RESERVED).checked().unwrap();
-    let new = current::plan(live, parse, &RESERVED).checked().unwrap();
+fn compare(name: &str, live: Draft, draft: Draft, expected_calls: usize, error: Option<&str>) {
+    let old = prior::plan(live, parse, &RESERVED);
+    let new = current::plan(live, parse, &RESERVED);
+    assert!(old.failures.is_empty() && new.failures.is_empty(), "{name}");
+    let (old, new) = (old.bindings, new.bindings);
     // Resolve the no-change case back to the live list and compare the whole
     // result, including slot order, spelling, key identity or exact first error.
     let calls = Cell::new(0);
@@ -70,25 +73,23 @@ fn compare(name: &str, live: Draft, draft: Draft) {
     };
     let a = before(&old, draft, counted).map(|v| v.unwrap_or_else(|| old.clone()));
     let count_a = calls.replace(0);
-    let b = current::prepare_update(&new, draft, counted, &RESERVED)
-        .map(|v| v.unwrap_or_else(|| new.clone()));
-    let count_b = calls.get();
-    let expected_calls = draft
-        .iter()
-        .filter(|text| !text.trim().is_empty() && !live.contains(text))
-        .count();
-    assert_eq!(count_b, expected_calls, "{name}");
-    let expected_error = match draft[2] {
-        "shift+cmd+digit1" => Some("duplicateShortcut:2"),
-        "CommandOrControl+P" => Some("hotkeyReserved:2"),
-        _ => None,
-    };
+    let update = current::prepare_update(&new, draft, counted, &RESERVED);
+    assert_eq!(update.as_ref().err().map(String::as_str), error, "{name}");
     assert_eq!(
-        b.as_ref().err().map(String::as_str),
-        expected_error,
+        matches!(update, Ok(None)),
+        draft.map(str::trim) == live.map(str::trim),
         "{name}"
     );
-    assert_eq!(a, prior::plan(draft, parse, &RESERVED).checked());
+    let b = update.map(|v| v.unwrap_or_else(|| new.clone()));
+    let count_b = calls.get();
+    assert_eq!(count_b, expected_calls, "{name}");
+    let full = prior::plan(draft, parse, &RESERVED);
+    let expected = full
+        .failures
+        .into_iter()
+        .next()
+        .map_or(Ok(full.bindings), Err);
+    assert_eq!(a, expected, "{name}");
     assert_eq!(
         a.map(|v| v
             .into_iter()
@@ -133,27 +134,55 @@ fn main() {
         std::env::args().nth(1).unwrap()
     );
     let [a, b, c] = DEFAULTS;
-    for (name, live, draft) in [
-        ("unchanged / 未改 / 未改", DEFAULTS, DEFAULTS),
-        ("edit / 改一栏 / 改一欄", DEFAULTS, [a, b, "Alt+K"]),
-        ("swap / 互换 / 互換", DEFAULTS, [b, a, c]),
+    for (name, live, draft, calls, error) in [
+        ("unchanged / 未改 / 未改", DEFAULTS, DEFAULTS, 0, None),
+        ("edit / 改一栏 / 改一欄", DEFAULTS, [a, b, "Alt+K"], 1, None),
+        ("swap / 互换 / 互換", DEFAULTS, [b, a, c], 0, None),
         (
             "replace / 全改 / 全改",
             DEFAULTS,
             ["Alt+K", "Control+Shift+J", "F24"],
+            3,
+            None,
         ),
-        ("retry / 缺键重试 / 缺鍵重試", [a, "", c], DEFAULTS),
+        ("retry / 缺键重试 / 缺鍵重試", [a, "", c], DEFAULTS, 1, None),
         (
             "alias / 别名重复 / 別名重複",
             DEFAULTS,
             [a, b, "shift+cmd+digit1"],
+            1,
+            Some("duplicateShortcut:2"),
         ),
         (
             "reserved / 保留键 / 保留鍵",
             DEFAULTS,
             [a, b, "CommandOrControl+P"],
+            1,
+            Some("hotkeyReserved:2"),
         ),
+        (
+            "invalid / 首栏无效 / 首欄無效",
+            DEFAULTS,
+            ["J", "Alt+K", "F24"],
+            1,
+            Some("invalidShortcut:0"),
+        ),
+        (
+            "duplicate / 第二栏重复 / 第二欄重複",
+            DEFAULTS,
+            [b, b, "F24"],
+            0,
+            Some("duplicateShortcut:1"),
+        ),
+        (
+            "padded / 带空白 / 帶空白",
+            [a, "", "F24"],
+            [a, " ", " F24 "],
+            0,
+            None,
+        ),
+        ("clear / 清空 / 清空", DEFAULTS, ["", "", ""], 0, None),
     ] {
-        compare(name, live, draft);
+        compare(name, live, draft, calls, error);
     }
 }

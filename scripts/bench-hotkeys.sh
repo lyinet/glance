@@ -10,9 +10,10 @@ mkdir -p src-tauri/target
 work=$(mktemp -d "$PWD/src-tauri/target/shortcut-bench.XXXXXXXX")
 trap 'rm -f "$work/bench" "$work/helpers.js" "$work/main.js" "$work/plan.rs" "$work/prior.rs" "$work/current.rs"; rmdir "$work"' EXIT
 if (( $# )); then
+  export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=''
   base=2cd8d49f1173
   if [[ $1 == --hints ]]; then base=eeb794571caa; fi
-  if [[ $1 == --plan ]]; then base=a7f726216de3; fi
+  if [[ $1 == --plan ]]; then base=49c1550cb470; fi
   rev=$(git rev-parse --verify --end-of-options "${2-$base}^{commit}")
   if [[ $1 == --plan ]]; then
     git show "$rev:src-tauri/src/hotkeys.rs" > "$work/prior.rs"
