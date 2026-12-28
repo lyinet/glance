@@ -68,6 +68,22 @@ fn before(lines: &[current::Line]) -> Vec<baseline::Line> {
         .collect()
 }
 
+// A continuous column isolates wrapping from paragraph gaps and column changes.
+fn column(texts: &[&str]) -> Vec<current::Line> {
+    let step = 0.9 / texts.len() as f64;
+    texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| current::Line {
+            text: (*text).into(),
+            x: 0.05,
+            y: 0.95 - i as f64 * step,
+            w: 0.8,
+            h: step * 0.8,
+        })
+        .collect()
+}
+
 fn check(lines: &[current::Line]) {
     assert_eq!(
         baseline::merge_recognized(before(lines)),
@@ -152,6 +168,32 @@ fn main() {
     prose[0].w = 0.3;
     prose[1].text = "words without a list marker ".repeat(16);
     assert!(current::merge_recognized(prose.clone()).starts_with("A short opening words"));
+    let wrapped = column(
+        &[
+            "This paragraph",
+            "in the inter-",
+            "national edition",
+            "spans four lines.",
+        ]
+        .repeat(8),
+    );
+    assert_eq!(
+        current::merge_recognized(wrapped.clone()),
+        ["This paragraph in the international edition spans four lines."; 8].join(" ")
+    );
+    let cjk = column(&["简体中文", "繁體中文", "日本語", "の文章"].repeat(8));
+    assert_eq!(
+        current::merge_recognized(cjk.clone()),
+        "简体中文繁體中文日本語の文章".repeat(8)
+    );
+    let mut short = column(&["Menu:", "Open", "• Save", "12) Close", "More options"]);
+    for line in &mut short[..4] {
+        line.w = 0.3;
+    }
+    assert_eq!(
+        current::merge_subtitle(short.clone()),
+        "Menu:\nOpen\n• Save\n12) Close More options"
+    );
     let mut pairs = fixture(1, 0);
     pairs[0].text = "第一行\n\n第二行\n\n\nend".into();
     assert_eq!(
@@ -175,9 +217,12 @@ fn main() {
         measure(round, "capture/32", fixture(32, 0), false);
         measure(round, "varied/256", fixture(256, 7), false);
         measure(round, "capture/prose", prose.clone(), false);
+        measure(round, "capture/wrap", wrapped.clone(), false);
+        measure(round, "capture/cjk", cjk.clone(), false);
         measure(round, "lens/1", fixture(1, 4), true);
         measure(round, "lens/2", fixture(2, 4), true);
         measure(round, "lens/paragraph", paragraph.clone(), true);
+        measure(round, "lens/short", short.clone(), true);
         measure(round, "lens/pairs", pairs.clone(), true);
         measure(round, "lens/block", block.clone(), true);
     }

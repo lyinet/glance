@@ -37,7 +37,8 @@ fn joins_without_space(prev: &str, next: &str) -> bool {
 /// - 中日文断行首尾相接 → 不塞空格
 /// - 其余（拉丁、谚文等）→ 中间补一个空格
 fn append_wrapped(p: &mut String, n: &str) {
-    if p.ends_with('-') && n.chars().next().is_some_and(char::is_lowercase) {
+    // 只移除 ASCII 连字符。先查末字节，命中后再按 Unicode 判断下一行的首字母。
+    if p.as_bytes().last() == Some(&b'-') && n.chars().next().is_some_and(char::is_lowercase) {
         p.pop();
     } else if !p.is_empty() && !n.is_empty() && !joins_without_space(p, n) {
         p.push(' ');
@@ -245,8 +246,7 @@ fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
             out.push_str(paragraph);
             out.push_str(t);
         } else if prev.w < max_w * 0.6
-            && (prev_text.ends_with(['.', '!', '?', ':', '"', '”'])
-                || (max_w < 0.9 && is_list_item(t)))
+            && (has_break_punctuation(prev_text) || (max_w < 0.9 && is_list_item(t)))
         {
             out.push('\n');
             out.push_str(t);
@@ -257,13 +257,22 @@ fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
     out
 }
 
+fn has_break_punctuation(t: &str) -> bool {
+    matches!(
+        t.chars().next_back(),
+        Some('.' | '!' | '?' | ':' | '"' | '”')
+    )
+}
+
 fn is_list_item(t: &str) -> bool {
-    // 编号仅接受 1–3 位 ASCII 数字加 '.' 或 ')'，不必扫描整行。
-    let digits = t.bytes().take(3).take_while(u8::is_ascii_digit).count();
-    if digits == 0 {
-        t.starts_with(['•', '-', '*', '·'])
-    } else {
-        matches!(t.as_bytes().get(digits), Some(b'.' | b')'))
+    match t.chars().next() {
+        Some('•' | '-' | '*' | '·') => true,
+        Some('0'..='9') => {
+            // 只有数字开头才检查编号，限 1–3 位 ASCII 数字加 '.' 或 ')'。
+            let digits = t.bytes().take(3).take_while(u8::is_ascii_digit).count();
+            matches!(t.as_bytes().get(digits), Some(b'.' | b')'))
+        }
+        _ => false,
     }
 }
 
@@ -418,6 +427,25 @@ mod tests {
             merge(&lines),
             "The quick brown fox jumps over the extremely lazy dog.\n\nNew paragraph here."
         );
+    }
+
+    #[test]
+    fn recognized_hyphens_only_join_before_unicode_lowercase() {
+        for (first, next, expected) in [
+            ("  ré-\u{3000}", "\técrire", "réécrire"),
+            ("co-", "e\u{301}dition", "coe\u{301}dition"),
+            ("pre-", "École", "pre- École"),
+            ("a-", "\u{301}b", "a- \u{301}b"),
+            ("a-", "中文", "a- 中文"),
+            ("a－", "bc", "a－ bc"),
+            ("a‐", "bc", "a‐ bc"),
+            ("a−", "bc", "a− bc"),
+            ("🙂", "abc", "🙂 abc"),
+        ] {
+            let lines = vec![l(first, 0.90, 0.8), l(next, 0.84, 0.8)];
+            assert_eq!(merge_recognized(lines.clone()), expected);
+            assert_eq!(merge_subtitle(lines), expected);
+        }
     }
 
     #[test]
@@ -675,6 +703,32 @@ mod tests {
         lines[1].text = format!("1234) {}", "word ".repeat(1024));
         let expected = format!("Short {}", lines[1].text.trim());
         assert_eq!(merge_recognized(lines), expected);
+    }
+
+    #[test]
+    fn short_line_breaks_use_the_trimmed_boundary_characters() {
+        for (suffix, separator) in [
+            (".", "\n"),
+            ("!", "\n"),
+            ("?", "\n"),
+            (":", "\n"),
+            ("\"", "\n"),
+            ("”", "\n"),
+            ("。", " "),
+            ("：", " "),
+            ("’", " "),
+            (".\u{301}", " "),
+            ("", " "),
+        ] {
+            let title = format!("Title{suffix}");
+            let expected = format!("{title}{separator}next");
+            let lines = vec![
+                l(&format!("{title}\u{a0}"), 0.90, 0.3),
+                l("next", 0.84, 0.8),
+            ];
+            assert_eq!(merge_recognized(lines.clone()), expected);
+            assert_eq!(merge_subtitle(lines), expected);
+        }
     }
 
     #[test]
