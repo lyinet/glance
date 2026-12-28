@@ -121,32 +121,38 @@ fn has_clean_edges(text: &str) -> bool {
 }
 
 /// 消费 Vision 结果。单行选区直接复用识别字符串，包含全空白行。
-pub fn merge_recognized(mut lines: Vec<Line>) -> String {
-    if lines.len() > 1 {
-        return merge(&lines);
-    }
-    let Some(Line { mut text, .. }) = lines.pop() else {
-        return String::new();
-    };
-    if has_clean_edges(&text) {
-        return text;
-    }
-    text.truncate(text.trim_end().len());
-    let start = text.len() - text.trim_start().len();
-    if start != 0 {
-        text.drain(..start);
-    }
-    text
+pub fn merge_recognized(lines: Vec<Line>) -> String {
+    merge_owned(lines, merge)
 }
 
 /// 字幕段落直接写一个换行。行已修剪，剩余的双换行只可能来自行内。
 pub fn merge_subtitle(lines: Vec<Line>) -> String {
-    let text = if lines.len() > 1 {
-        merge_with_break(&lines, "\n")
-    } else {
-        merge_recognized(lines)
-    };
+    let text = merge_owned(lines, |lines| merge_with_break(lines, "\n"));
     collapse_subtitle_breaks(text)
+}
+
+// 两个入口都直接取出单行。把 Unicode 修剪留在独立函数里，避免在两处展开。
+#[inline(always)]
+fn merge_owned(mut lines: Vec<Line>, merge_many: impl FnOnce(&[Line]) -> String) -> String {
+    if lines.len() > 1 {
+        return merge_many(&lines);
+    }
+    let Some(Line { mut text, .. }) = lines.pop() else {
+        return String::new();
+    };
+    if !has_clean_edges(&text) {
+        trim_single(&mut text);
+    }
+    text
+}
+
+#[inline(never)]
+fn trim_single(text: &mut String) {
+    text.truncate(text.trim_end().len());
+    let start = text.len() - text.trim_start().len();
+    if start != 0 {
+        text.replace_range(..start, "");
+    }
 }
 
 // 找第一对相邻 LF。按小端读入，低位对应较早的字节。每块前进 15 字节，
@@ -173,7 +179,9 @@ fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
         .map(|i| len - bytes.len() + i)
 }
 
-fn collapse_subtitle_breaks(mut text: String) -> String {
+// 常见的零或单个 LF 直接返回，不进入双换行的扫描与复制逻辑。
+#[inline(always)]
+fn collapse_subtitle_breaks(text: String) -> String {
     let mut breaks = text.match_indices('\n');
     let Some((mut start, _)) = breaks.next() else {
         return text;
@@ -193,8 +201,12 @@ fn collapse_subtitle_breaks(mut text: String) -> String {
         }
         start = next;
     }
+    collapse_pairs_in_range(text, start, last + 1)
+}
+
+#[inline(never)]
+fn collapse_pairs_in_range(mut text: String, mut start: usize, end: usize) -> String {
     // 每次越过整对，只删除第二个 LF，保留与 replace("\n\n", "\n") 相同的非重叠语义。
-    let end = last + 1;
     let mut removals = std::iter::from_fn(|| {
         start += find_break_pair(&text.as_bytes()[start..end])? + 2;
         Some(start - 1)
@@ -227,28 +239,36 @@ pub fn merge(lines: &[Line]) -> String {
 }
 
 fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
-    let first_h = match lines {
+    let (med_h, max_w, capacity) = match lines {
         [] => return String::new(),
         [only] => return only.text.trim().to_owned(),
-        [first, ..] => first.h,
-    };
-    let mut same_height = true;
-    let mut max_w = 1e-6_f64;
-    let mut capacity = 0;
-    for line in lines {
-        same_height &= line.h == first_h;
-        max_w = max_w.max(line.w);
-        capacity += line.text.len() + 2; // 最长分隔符为两个换行
-    }
-    // 等高行无需临时数组。偶数行仍取上中位数，不改变分段阈值。
-    let med_h = if same_height {
-        first_h
-    } else if lines.len() == 2 {
-        first_h.max(lines[1].h)
-    } else {
-        let mut heights: Vec<_> = lines.iter().map(|l| l.h).collect();
-        let (_, median, _) = heights.select_nth_unstable_by(lines.len() / 2, f64::total_cmp);
-        *median
+        // 两行只有一个分隔位置，上中位数就是较大的行高。分段规则仍与多行共用。
+        [a, b] => (
+            a.h.max(b.h),
+            1e-6_f64.max(a.w).max(b.w),
+            a.text.len() + b.text.len() + paragraph.len(),
+        ),
+        [first, ..] => {
+            let first_h = first.h;
+            let mut same_height = true;
+            let mut max_w = 1e-6_f64;
+            let mut capacity = 0;
+            for line in lines {
+                same_height &= line.h == first_h;
+                max_w = max_w.max(line.w);
+                capacity += line.text.len() + 2; // 最长分隔符为两个换行
+            }
+            // 等高行无需临时数组。偶数行仍取上中位数。
+            let med_h = if same_height {
+                first_h
+            } else {
+                let mut heights: Vec<_> = lines.iter().map(|l| l.h).collect();
+                let (_, median, _) =
+                    heights.select_nth_unstable_by(lines.len() / 2, f64::total_cmp);
+                *median
+            };
+            (med_h, max_w, capacity)
+        }
     };
     let paragraph_gap = med_h.max(1e-6) * 0.9;
 
@@ -679,6 +699,42 @@ mod tests {
             let text = merge_recognized(vec![line]);
             assert_eq!(text, raw.trim());
             assert_eq!(text.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn subtitle_reuses_single_observation_after_trimming() {
+        assert!(merge_subtitle(vec![]).is_empty());
+        for raw in [
+            "\u{3000}\t ",
+            "Single subtitle",
+            "  \u{a0}字幕\nsecond line\u{3000}",
+            "\r\n繁體\r\n中文\t",
+            "\u{2003}🙂\n\nend  ",
+        ] {
+            let line = l(raw, 0.9, 0.8);
+            let allocation = line.text.as_ptr();
+            let text = merge_subtitle(vec![line]);
+            assert_eq!(text, raw.trim().replace("\n\n", "\n"));
+            assert_eq!(text.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn two_observations_share_width_and_upper_median_rules() {
+        let mut lines = vec![l("  inter- ", 0.875, 0.25), l("\tnational", 0.71875, 0.75)];
+        lines[0].h = 0.125;
+        lines[1].h = 0.0625;
+        lines[0].x = 0.0;
+        lines[1].x = 0.1875;
+        // 水平偏移刚好是最大宽度的四分之一，行距在两种高度的阈值之间。
+        assert_eq!(merge_recognized(lines.clone()), "international");
+        assert_eq!(merge_subtitle(lines.clone()), "international");
+        for (x, y) in [(0.2, 0.71875), (0.1875, 0.6875)] {
+            lines[1].x = x;
+            lines[1].y = y;
+            assert_eq!(merge_recognized(lines.clone()), "inter-\n\nnational");
+            assert_eq!(merge_subtitle(lines.clone()), "inter-\nnational");
         }
     }
 

@@ -168,6 +168,25 @@ fn main() {
     prose[0].w = 0.3;
     prose[1].text = "words without a list marker ".repeat(16);
     assert!(current::merge_recognized(prose.clone()).starts_with("A short opening words"));
+    // Keep the two-line cases separate from the longer wrapping benchmark.
+    let pair = column(&["A clear", "second line"]);
+    let hyphen = column(&["  inter- ", "\tnational edition "]);
+    let mut gap = column(&["Title", "New paragraph"]);
+    gap[0].h = 0.12;
+    gap[1].h = 0.08;
+    assert_eq!(
+        current::merge_recognized(pair.clone()),
+        "A clear second line"
+    );
+    assert_eq!(
+        current::merge_recognized(hyphen.clone()),
+        "international edition"
+    );
+    assert_eq!(
+        current::merge_recognized(gap.clone()),
+        "Title\n\nNew paragraph"
+    );
+    assert_eq!(current::merge_subtitle(gap.clone()), "Title\nNew paragraph");
     let wrapped = column(
         &[
             "This paragraph",
@@ -206,6 +225,8 @@ fn main() {
     // Vary newline density independently of the number of Vision observations.
     let subtitles = [
         ("lens/ascii", "Single subtitle".into()),
+        ("lens/trim", "\u{3000}  A short subtitle\t ".into()),
+        ("lens/one-lf", "First line\nSecond line".into()),
         ("lens/late", "繁體字幕 with text ".repeat(80) + "\nend"),
         ("lens/sparse", ("x".repeat(256) + "\n").repeat(8) + "end"),
         ("lens/dense", "a\n\n文\n\n".repeat(64) + "end"),
@@ -215,7 +236,7 @@ fn main() {
         let lines = column(&[&raw]);
         assert_eq!(
             current::merge_subtitle(lines.clone()),
-            raw.replace("\n\n", "\n")
+            raw.trim().replace("\n\n", "\n")
         );
         (name, lines)
     });
@@ -230,6 +251,8 @@ fn main() {
     for round in 1..=3 {
         measure(round, "capture/1", fixture(1, 0), false);
         measure(round, "capture/2", fixture(2, 0), false);
+        measure(round, "capture/pair", pair.clone(), false);
+        measure(round, "capture/hyphen", hyphen.clone(), false);
         measure(round, "capture/32", fixture(32, 0), false);
         measure(round, "varied/256", fixture(256, 7), false);
         measure(round, "capture/prose", prose.clone(), false);
@@ -237,6 +260,7 @@ fn main() {
         measure(round, "capture/cjk", cjk.clone(), false);
         measure(round, "lens/1", fixture(1, 4), true);
         measure(round, "lens/2", fixture(2, 4), true);
+        measure(round, "lens/gap", gap.clone(), true);
         measure(round, "lens/paragraph", paragraph.clone(), true);
         measure(round, "lens/short", short.clone(), true);
         measure(round, "lens/pairs", pairs.clone(), true);
