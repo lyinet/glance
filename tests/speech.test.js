@@ -378,6 +378,36 @@ test('the 220-unit lookahead distinguishes CJK runs, soft breaks and decimal poi
   assert.deepEqual((await read(prefix + ' End.')).map(u => u.text), [prefix, 'End.']);
 });
 
+test('soft breaks use the last separator through unit 220, never the lookahead', async () => {
+  const { read } = reader();
+  for (const [position, separator] of [
+    [12, ','], [211, '、'], [212, '；'], [213, '：'], [214, '，'], [219, '\u00a0'], [220, ' '],
+  ]) {
+    const first = 'Ref ' + '湖'.repeat(position - 5) + separator;
+    const rest = '文'.repeat(220 - position) + '，尾';
+    const text = first + rest;
+    for (let pass = 0; pass < 2; pass++) {
+      assert.deepEqual((await read(text)).map(u => u.text), [first.trim(), rest]);
+    }
+  }
+  const solid = 'a'.repeat(220);
+  assert.deepEqual((await read(solid + '；尾')).map(u => u.text), [solid, '；尾']);
+  const tail = 'b'.repeat(212) + ',A;B，C、D尾';
+  assert.deepEqual((await read(tail)).map(u => u.text), [tail.slice(0, 219), 'D尾']);
+});
+
+test('fullwidth soft punctuation keeps graphemes on both sides of a noninitial cut', async () => {
+  const { read } = reader();
+  const prefix = '湖'.repeat(219);
+  for (const mark of ['，', '；', '：']) {
+    for (const cluster of [mark + '\u0301', '\u0600' + mark]) {
+      const text = '开头。' + prefix + cluster + '尾巴';
+      const parts = await read(text);
+      assert.deepEqual(parts.map(u => u.text), ['开头。', prefix, cluster + '尾巴']);
+    }
+  }
+});
+
 test('long runs still respect combining kana, Hangul clusters and adjacent separators', async () => {
   const { read } = reader();
   const prefix = '湖'.repeat(219);

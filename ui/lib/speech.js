@@ -9,11 +9,19 @@
   // From Hiragana up to the surrogate range, no code unit can match a
   // sentence or soft break. nextPart still checks the grapheme at the cut.
   const unbroken = /^[\u3040-\ud7ff]+$/;
-  const softBreak = /[\s,;，、；：]/u;
+  const softBreak = /[\s,;，、；：]/g;
   // Adjacent ordinary letters, syllables and punctuation cannot share a grapheme.
-  const simple = /[\n -~、。「」『』“”‘’（）ぁ-ゖァ-ヺ一-鿿가-힣！？]/u;
+  const simplePair = /[\n -~，；：、。「」『』“”‘’（）ぁ-ゖァ-ヺ一-鿿가-힣！？]{2}/y;
   const tick = Promise.resolve();
   let segmenter;
+
+  function lastSoftBreak(sample, from) {
+    softBreak.lastIndex = from;
+    let cut = 0;
+    // The extra code unit is lookahead only, even when it's a separator.
+    while (softBreak.test(sample) && softBreak.lastIndex <= CHUNK) cut = softBreak.lastIndex;
+    return cut;
+  }
 
   function nextEnd(text, start) {
     // Look one character ahead so the end of the sample isn't a false full stop.
@@ -25,12 +33,15 @@
       return start + sentenceEnd.lastIndex;
     }
     if (sample.length <= CHUNK) return text.length;
-    if (softBreak.test(sample)) {
-      for (let cut = CHUNK; cut > 0; cut--) {
-        if (softBreak.test(sample[cut - 1])) return start + cut;
-      }
-    }
-    return start + CHUNK;
+    if (sample.charCodeAt(CHUNK - 1) === 32) return start + CHUNK; // ASCII space
+    // Most words end near the cut. Only scan the full window if the tail misses.
+    return start + (lastSoftBreak(sample, CHUNK - 8) || lastSoftBreak(sample, 0) || CHUNK);
+  }
+
+  function isSimpleBoundary(text, end) {
+    // Sticky matching must check this exact pair, never a later pair.
+    simplePair.lastIndex = end - 1;
+    return simplePair.test(text);
   }
 
   function segmentLanguage(saved, chunk, guessLanguage) {
@@ -53,7 +64,7 @@
       let part = saved?.[job.index];
       if (!part) {
         let end = nextEnd(text, start);
-        if (end < text.length && !(simple.test(text[end - 1]) && simple.test(text[end]))) {
+        if (end < text.length && !isSimpleBoundary(text, end)) {
           if (typeof Intl.Segmenter === 'function') {
             segmenter ??= new Intl.Segmenter('en', { granularity: 'grapheme' });
             job.graphemes ??= segmenter.segment(text);
@@ -167,7 +178,9 @@
         stop();
         const job = {
           synth: host.speechSynthesis, current: null, channel, voice: targetVoice(targetLang),
-          text, saved: cachedParts(text), start: 0, index: 0, advance: () => advance(job),
+          // Keep the job shape stable while leaving grapheme indexing lazy.
+          text, saved: cachedParts(text), graphemes: undefined, start: 0, index: 0,
+          advance: () => advance(job),
         };
         active = job;
         onChange(channel);

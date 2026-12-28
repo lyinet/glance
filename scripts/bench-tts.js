@@ -22,13 +22,24 @@ const mixedCJK = varied.map(([s, lang], i) => {
   const kana = i % 3 === 2;
   return [s.slice(0, -2) + (kana ? '한あ' : '한字'), kana ? 'ja-JP' : 'ko-KR'];
 });
-const cases = [
+// Every two adjacent clauses exceed 220 units. Their separators sit well before the cut.
+const clauses = Array.from({ length: 36 }, (_, i) =>
+  ['湖'.repeat(112 + 17 * (i % 6)) + '，；：、,;'[i % 6], 'zh-CN']);
+// A space at 215 fits in the tail window. The next word crosses the limit.
+const prose = Array.from({ length: 36 }, (_, i) =>
+  [((i % 2 ? 'Bright' : 'Golden') + ' clouds drift over the distant hills ').repeat(5).trim(), 'en-US']);
+// The space after the long word falls at 221 and must not hide the one after Ref.
+const labels = Array(32).fill([['Ref', 'en-US'], ['x'.repeat(216), 'en-US']]).flat();
+const queueCases = [
   ['Short / 短句 / 短句', 'Hello!', [['Hello!', 'en-US']]],
   ['Mixed / 混合 / 混合', mixed.map(([s]) => s).join(' ').concat('\n').repeat(16).trim(), Array(16).fill(mixed).flat()],
   ['Quotes / 引号 / 引號', quotes.map(([s]) => s).join(' ').concat(' ').repeat(16).trim(), Array(16).fill(quotes).flat()],
   ['CJK / 长文 / 長文', '湖'.repeat(8000), cjk, { coldGuesses: 2 }],
   ['Varied CJK / 尾字变化 / 尾字變化', varied.map(([s]) => s).join(''), varied],
   ['Mixed CJK / 中日韩长文 / 中日韓長文', mixedCJK.map(([s]) => s).join(''), mixedCJK],
+  ['Clauses / 分句 / 分句', clauses.map(([s]) => s).join(''), clauses],
+  ['Prose / 英文段落 / 英文段落', prose.map(([s]) => s).join(' '), prose],
+  ['Long words / 长词 / 長詞', labels.map(([s]) => s).join(' ') + ' ', labels],
 ];
 
 function version(base) {
@@ -70,7 +81,7 @@ async function resultCard(text, targetLang, { scripts, host }) {
   return { clear: () => page.window.dispatchEvent({ type: 'pagehide' }), button };
 }
 
-async function sample(text, expected, cold, runner) {
+async function sample(text, expected, cold, runner, coldGuesses) {
   const { queue, sent, card } = runner;
   if (cold) (card || queue).clear();
   sent.length = 0;
@@ -89,8 +100,9 @@ async function sample(text, expected, cold, runner) {
   if (!card) {
     // A compatible baseline may predate reuse and classify every segment.
     if (!cold) assert.equal(runner.guesses, 0);
-    else if (runner.scripts) assert.ok(runner.guesses === expected.length || runner.guesses === runner.coldGuesses);
-    else assert.equal(runner.guesses, runner.coldGuesses);
+    else if (runner.scripts && revision !== '--self') {
+      assert.ok(runner.guesses === expected.length || runner.guesses === coldGuesses);
+    } else assert.equal(runner.guesses, coldGuesses);
   }
   for (const [i, [chunk, lang]] of expected.entries()) {
     assert.equal(sent[i].text, chunk);
@@ -106,41 +118,57 @@ function stats(samples, field) {
   return [0.50, 0.95].map(p => sorted[Math.ceil(sorted.length * p) - 1].toFixed(2)).join('/');
 }
 
-async function run() {
-  const ja = Array(16).fill([
-    ['東京駅。', 'ja-JP'], ['2026!', 'ja-JP'], ['Next train.', 'en-US'], ['안녕!', 'ko-KR'],
-  ]).flat();
-  cases.push(
-    ['Result JA / 日语译文 / 日語譯文', ja.map(([s]) => s).join(' '), ja, { targetLang: 'ja' }],
-    ['Result TW / 繁中译文 / 繁中譯文', '湖'.repeat(8000),
-      cjk.map(([s]) => [s, 'zh-TW']), { targetLang: 'zh-TW' }],
-  );
-  console.log('TTS · mock / 模拟 / 模擬 ·', warmup, '+', pairs, 'pairs · µs p50/p95 · cold → replay / 首读 → 重播 / 首讀 → 重播');
-  const runners = dir ? [version(dir), version()] : [version()];
-  if (dir) console.log('A', revision, '· B worktree / 工作区 / 工作區');
-  for (const [name, text, expected, { targetLang, coldGuesses = expected.length } = {}] of cases) {
-    for (const runner of runners) {
-      runner.card = targetLang && await resultCard(text, targetLang, runner);
-      runner.coldGuesses = coldGuesses;
-      runner.cold = [];
-      runner.replay = [];
-    }
-    const reverse = [...runners].reverse();
-    for (let i = 0; i < warmup + pairs; i++) {
-      // Balance version order independently of cold/replay order.
-      for (const runner of (i & 2 ? reverse : runners)) {
-        for (const miss of (i % 2 ? [false, true] : [true, false])) {
-          const times = await sample(text, expected, miss, runner);
-          if (i >= warmup) (miss ? runner.cold : runner.replay).push(times);
+async function runGroup(cases, runners) {
+  const results = cases.map(() => runners.map(() => ({ cold: [], replay: [] })));
+  const order = runners.map((_, index) => index);
+  const reverse = [...order].reverse();
+  // Rotate cases in two-pair blocks so a phase of VM warmup can't dominate one case.
+  // Each block starts cold, keeping both replays on the same cached text.
+  for (let block = 0; block < warmup + pairs; block += 2) {
+    for (const [k, [, text, expected, { coldGuesses = expected.length } = {}]] of cases.entries()) {
+      const end = Math.min(block + 2, warmup + pairs);
+      for (let i = block; i < end; i++) {
+        for (const index of (block & 2 ? reverse : order)) {
+          const { cold, replay } = results[k][index];
+          for (const miss of (i % 2 ? [false, true] : [true, false])) {
+            const times = await sample(text, expected, miss, runners[index], coldGuesses);
+            if (i >= warmup) (miss ? cold : replay).push(times);
+          }
         }
       }
     }
-    for (const [index, { cold, replay }] of runners.entries()) {
+  }
+  for (const [k, [name, , expected, { targetLang } = {}]] of cases.entries()) {
+    for (const [index, { cold, replay }] of results[k].entries()) {
+      assert.equal(cold.length, pairs);
+      assert.equal(replay.length, pairs);
       const pair = field => stats(cold, field) + ' → ' + stats(replay, field);
       const label = dir ? (index ? 'B ' : 'A ') : '';
       const guesses = targetLang ? '' : ' guess/判断/判斷 ' + cold[0].guesses + ' → ' + replay[0].guesses;
       console.log(label + name, '(' + expected.length + ')', 'first/首段', pair('first'), 'total/全程', pair('total') + guesses);
     }
+  }
+}
+
+async function run() {
+  const ja = Array(16).fill([
+    ['東京駅。', 'ja-JP'], ['2026!', 'ja-JP'], ['Next train.', 'en-US'], ['안녕!', 'ko-KR'],
+  ]).flat();
+  const buttonCases = [
+    ['Result JA / 日语译文 / 日語譯文', ja.map(([s]) => s).join(' '), ja, { targetLang: 'ja' }],
+    ['Result TW / 繁中译文 / 繁中譯文', '湖'.repeat(8000),
+      cjk.map(([s]) => [s, 'zh-TW']), { targetLang: 'zh-TW' }],
+  ];
+  console.log('TTS · mock / 模拟 / 模擬 ·', warmup, '+', pairs, 'pairs · µs p50/p95 · cold → replay / 首读 → 重播 / 首讀 → 重播');
+  const runners = dir ? [version(dir), version()] : [version()];
+  const worktree = 'worktree / 工作区 / 工作區';
+  if (dir) console.log('A', revision === '--self' ? worktree : revision, '· B', worktree);
+  await runGroup(queueCases, runners);
+  // Each result card has its own VM and queue.
+  for (const item of buttonCases) {
+    const [, text, , { targetLang }] = item;
+    for (const runner of runners) runner.card = await resultCard(text, targetLang, runner);
+    await runGroup([item], runners);
   }
 }
 
