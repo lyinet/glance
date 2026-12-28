@@ -1,6 +1,7 @@
 // Replay the same synthetic pointer events in both selectors. No real displays or IPC.
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
+const { runInContext } = require('node:vm');
 const { start, flush } = require('../tests/ui-harness.js');
 const [geometry, selector] = readFileSync(0, 'utf8').split('\0');
 const before = { 'lib/selection.js': geometry, 'selector.js': selector };
@@ -14,16 +15,19 @@ const cases = [
   { name: 'Tab 1×', moves: 4, screen: { width: 1920, height: 1080, scale: 1 } },
   { name: 'Tab 1.5×', moves: 8, screen: { width: 1920, height: 1080, scale: 1.5 }, zoom: 1.5 },
   { name: 'Tab 2× ↘', moves: 8, screen: { width: 1280, height: 720, scale: 2 }, clip: true },
-  { name: 'Tab 1.5× · 微移', moves: 8, screen: { width: 1920, height: 1080, scale: 1.5 }, zoom: 1.5, micro: true },
+  { name: 'Tab 1.5× · Δ<1', moves: 8, screen: { width: 1920, height: 1080, scale: 1.5 },
+    zoom: 1.5, micro: true, lang: 'zh-CN' },
+  { name: 'Tab 1× · ↔', moves: 4, screen: { width: 1920, height: 1080, scale: 1 },
+    horizontal: true, lang: 'zh-TW' },
 ];
 
 function pointer(type, clientX, clientY) {
   return { type, clientX, clientY, button: 0, pointerId: 1 };
 }
 
-async function fixture({ screen, zoom = 1 }, scripts) {
+async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
   const sent = [];
-  const ui = await start('selector', {}, {
+  const ui = await start('selector', { ui_lang: lang }, {
     lens_selector_meta: () => primary,
     lens_selector_next_monitor: ({ revision }) => {
       assert.equal(revision, 1);
@@ -31,6 +35,9 @@ async function fixture({ screen, zoom = 1 }, scripts) {
     },
     lens_region_selected: r => { sent.push({ ...r }); return true; },
   }, undefined, scripts);
+  // vm contexts charge extra for global property lookups. Run a second pair
+  // with identical lexical bindings on both sides to isolate that effect.
+  if (control) runInContext('const Math = globalThis.Math, Number = globalThis.Number;', ui.window);
   const fire = ui.window.dispatchEvent;
   if (screen !== primary) {
     fire({ type: 'keydown', key: 'Tab', preventDefault() {} });
@@ -40,6 +47,7 @@ async function fixture({ screen, zoom = 1 }, scripts) {
     ui.renderFrame();
     await flush();
   }
+  assert.equal(ui.locale(), lang);
   fire(pointer('pointerdown', 500, 300));
   const size = ui.id('size'), box = ui.id('box');
   return {
@@ -73,17 +81,34 @@ async function fixture({ screen, zoom = 1 }, scripts) {
   };
 }
 
-async function compare(config) {
-  const { name, moves, clip } = config;
-  const events = Array.from({ length: frames }, (_, i) =>
+// Instrument only the replay. The timed events above use plain numeric fields.
+function countReads() {
+  let reads = 0;
+  return {
+    track: ({ clientX, clientY, ...event }) => ({
+      ...event,
+      get clientX() { reads++; return clientX; },
+      get clientY() { reads++; return clientY; },
+    }),
+    total: () => reads,
+  };
+}
+
+function trajectory(config) {
+  const { moves, clip } = config;
+  return Array.from({ length: frames }, (_, i) =>
     Array.from({ length: moves }, (_, j) => {
       const t = i + (j + 1) / moves;
       return clip ? pointer('pointermove', 1300 + t, 740 + t)
         : config.micro ? pointer('pointermove', 500 + t / 100, 300 + t / 100)
+        : config.horizontal ? pointer('pointermove', 340 + t * 20, 240)
         : pointer('pointermove', 450 - t * 20, 280 - t * 5);
     }));
-  const old = await fixture(config, before);
-  const current = await fixture(config);
+}
+
+async function compare(config, events, control) {
+  const old = await fixture(config, before, control);
+  const current = await fixture(config, undefined, control);
   const a = [], b = [];
   function time(page, results, i) {
     const t = process.hrtime.bigint();
@@ -98,26 +123,37 @@ async function compare(config) {
   }
   // Count writes only on the untimed replay, with the clipped edge already reached.
   const was = old.countLabels(), now = current.countLabels();
+  const oldReads = countReads(), newReads = countReads();
   for (const group of events) {
-    old.frame(group);
-    current.frame(group);
+    old.frame(group.map(oldReads.track));
+    current.frame(group.map(newReads.track));
     assert.deepEqual(current.snapshot(), old.snapshot());
   }
-  assert.equal(now(), clip || config.micro ? 0 : frames);
+  assert.equal(newReads.total(), 2 * config.moves * frames);
+  assert.equal(now(), config.clip || config.micro ? 0 : frames);
   const writes = was() + ' → ' + now();
+  const reads = oldReads.total() + ' → ' + newReads.total();
   assert.deepEqual(current.release(), old.release());
   const stats = times => {
     times.sort((x, y) => x - y);
     return [0.5, 0.95].map(p => times[Math.ceil(samples * p) - 1].toFixed(2)).join('/');
   };
-  console.log(name, '|', moves, '|', stats(a), '|', stats(b), '|', writes);
+  return { times: [stats(a), stats(b)], writes, reads };
 }
 
 async function main() {
   assert.ok(geometry && selector);
   console.log(process.argv[2], '→ working tree / 工作区 / 工作區 |', process.version);
   console.log('51 × 16 · p50/p95 µs/frame / 每帧 / 每幀');
-  console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | Label writes / 标签写入 / 標籤寫入');
-  for (const config of cases) await compare(config);
+  console.log('* Math, Number bound locally / 局部绑定 / 區域綁定');
+  console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取');
+  for (const config of cases) {
+    const events = trajectory(config);
+    const raw = await compare(config, events, false);
+    const control = await compare(config, events, true);
+    assert.equal(raw.writes, control.writes);
+    assert.equal(raw.reads, control.reads);
+    console.log([config.name, config.moves, ...raw.times, ...control.times, raw.writes, raw.reads].join(' | '));
+  }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

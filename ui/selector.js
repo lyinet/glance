@@ -2,6 +2,7 @@ const { invoke } = window.__TAURI__.core;
 const box = document.getElementById('box'), size = document.getElementById('size'), dim = document.getElementById('dim');
 const hintSub = document.getElementById('hint-sub'), hintTitle = document.getElementById('hint-title');
 const { msg, followLanguage } = window.GlanceI18n;
+const { isFinite: finite } = Number;
 let meta, drag, busy = false, closed = false;
 
 function renderHint() {
@@ -59,28 +60,36 @@ loadScreen();
 window.addEventListener('pointerdown', e => {
   if (closed || busy || drag || e.button !== 0 || e.isPrimary === false) return;
   const view = { width: window.innerWidth, height: window.innerHeight };
-  const select = window.GlanceSelection.begin(e, view, meta);
+  const latest = { clientX: e.clientX, clientY: e.clientY };
+  const select = window.GlanceSelection.begin(latest, view, meta);
   if (!select) return;
-  drag = { pointerId: e.pointerId, view, select };
+  // Keep only coordinates between frames. A new drag gets its own callback
+  // even if the pointer ID is reused after Tab, cancellation or a quick retry.
+  const active = {
+    pointerId: e.pointerId, view, select, latest, pending: false,
+    preview() {
+      if (drag !== active) return;
+      active.pending = false;
+      draw(latest);
+    },
+  };
+  drag = active;
   document.body.setPointerCapture?.(e.pointerId);
   document.body.classList.add('dragging');
   dim.style.display = 'none';
-  draw(e);
+  draw(latest);
 });
 window.addEventListener('pointermove', e => {
   const active = drag;
   if (!active || e.pointerId !== active.pointerId) return;
-  if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return reset();
+  const { clientX, clientY } = e;
+  if (!finite(clientX) || !finite(clientY)) return reset();
+  active.latest.clientX = clientX;
+  active.latest.clientY = clientY;
   if (!active.pending) {
-    requestAnimationFrame(() => {
-      // A pointer ID can be reused after Tab, cancellation or a quick retry.
-      if (drag !== active) return;
-      const last = active.pending;
-      active.pending = null;
-      draw(last);
-    });
+    active.pending = true;
+    requestAnimationFrame(active.preview);
   }
-  active.pending = e;
 });
 window.addEventListener('pointerup', async e => {
   if (!drag || e.pointerId !== drag.pointerId) return;
@@ -114,6 +123,7 @@ function draw(e) {
   const selected = select(e);
   if (!selected) return reset();
   const previous = drag.region;
+  if (previous === selected.region) return selected;
   const { x, y, w, h } = selected.region;
   const resized = previous?.w !== w || previous?.h !== h;
   if (!resized && previous.x === x && previous.y === y) return selected;

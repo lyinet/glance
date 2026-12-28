@@ -134,6 +134,27 @@ test('one preview per frame uses the last matching pointer, release is synchrono
   assert.equal(id('size').textContent, '30 × 17 pt · 60 × 34 px');
 });
 
+test('moves snapshot coordinates once, and a bad sample cancels the pending preview', async () => {
+  const { fire, window, sent, id, renderFrame } = await selector();
+  fire('pointerdown', 10, 10);
+  const reads = [0, 0];
+  window.dispatchEvent({
+    type: 'pointermove', pointerId: 7,
+    get clientX() { reads[0]++; return 110; },
+    get clientY() { reads[1]++; return 60; },
+  });
+  renderFrame();
+  assert.deepEqual(reads, [1, 1]);
+  assert.equal(id('size').textContent, '100 × 50 pt · 200 × 100 px');
+  fire('pointermove', 240, 140);
+  fire('pointermove', NaN, 150);
+  fire('pointermove', 270, 160);
+  renderFrame();
+  fire('pointerup', 270, 160);
+  assert.equal(id('box').style.display, 'none');
+  assert.deepEqual(sent, []);
+});
+
 test('unchanged snapped bounds skip writes but release still checks the raw minimum', async () => {
   const { fire, sent, id, renderFrame, emit } = await selector();
   const writes = trackSize(id('size'));
@@ -296,6 +317,25 @@ test('reuses an unchanged rounded result while preserving the minimum boundary',
   const atMinimum = select(point(24, 12));
   assert.equal(atMinimum.valid, true);
   assert.notStrictEqual(atMinimum, below);
+});
+
+test('each axis retains its own raw minimum when the other moves or clips', () => {
+  const select = selection.begin(point(100, 80), { width: 960, height: 600 }, display);
+  const atLimit = select(point(116, 88));
+  assert.equal(atLimit.valid, true);
+  for (const [x, y, valid] of [
+    [115.99, 88, false], [115.99, 87.99, false], [116, 87.99, false], [116, 88, true],
+  ]) {
+    const next = select(point(x, y));
+    assert.deepEqual(next.region, { x: 150, y: 120, w: 24, h: 12 });
+    assert.equal(next.valid, valid);
+  }
+  const corner = select(point(1100, -100));
+  assert.strictEqual(select(point(960, 0)), corner);
+  assert.deepEqual(select(point(84, -10)).region, { x: 126, y: 0, w: 24, h: 120 });
+  assert.deepEqual(select(point(84, 100)).region, { x: 126, y: 120, w: 24, h: 30 });
+  assert.deepEqual(corner.region, { x: 150, y: 0, w: 1290, h: 120 });
+  assert.deepEqual(atLimit.box, { left: 100, top: 80, width: 16, height: 8 });
 });
 
 test('four drag directions agree at all edges across scales and viewport zoom', () => {

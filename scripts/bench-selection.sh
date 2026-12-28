@@ -2,18 +2,20 @@
 # Only synthetic screen coordinates. No desktop, capture process or user data.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# == 1 && $1 == --compare ]]; then
-  base=99883a54e8f9
+export GIT_NO_LAZY_FETCH=1
+if (( $# )); then
+  if (( $# > 2 )) || [[ $1 != --compare || ( $# == 2 && ! ${2-} =~ ^[0-9a-fA-F]{7,40}$ ) ]]; then
+    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [COMMIT]]' >&2
+    exit 2
+  fi
+  base=${2-7057d34ca140}
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   {
     git show "$base:ui/lib/selection.js"
     printf '\0'
     git show "$base:ui/selector.js"
   } | node --single-threaded scripts/bench-selection.js "$base"
   exit
-fi
-if (( $# != 0 )); then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare]' >&2
-  exit 2
 fi
 base=d68354f434c0
 mkdir -p src-tauri/target
