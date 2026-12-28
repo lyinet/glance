@@ -2,8 +2,8 @@
 # Exercise only the isolated decoder and simulated UI, without network or app state.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# )) && [[ $# != 1 || ( $1 != --compare && $1 != --chunks ) ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-updates.sh [--compare|--chunks]' >&2
+if (( $# )) && [[ $# != 1 || ( $1 != --compare && $1 != --chunks && $1 != --notes ) ]]; then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-updates.sh [--compare|--chunks|--notes]' >&2
   exit 2
 fi
 
@@ -14,6 +14,7 @@ if (( $# )); then
   case $1 in
     --compare) base=e617bc062d75 ;;
     --chunks) base=0dd29c801448 ;;
+    --notes) base=bd0b3d6e56da ;;
   esac
   git show "$base:src-tauri/src/updates.rs" > "$tmp/baseline.rs"
   echo "Baseline / 基线 / 基準: $base"
@@ -33,9 +34,11 @@ path = "main.rs"
 [features]
 compare = []
 chunks = []
+notes = ["chunks"]
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+memchr = "2"
 semver = "1"
 [profile.release]
 opt-level = "s"

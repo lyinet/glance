@@ -1,7 +1,7 @@
 //! Small, bounded decoder for the public GitHub Releases response. No app data or I/O.
 use semver::Version;
 use serde::{Deserialize, Serialize};
-use std::{borrow::Cow, cmp::Ordering, sync::Arc};
+use std::{borrow::Cow, cmp::Ordering, ops::Range, sync::Arc};
 
 pub const LATEST_RELEASE: &str = "https://api.github.com/repos/lyinet/glance/releases/latest";
 pub const RELEASES_PAGE: &str = "https://github.com/lyinet/glance/releases";
@@ -104,9 +104,11 @@ impl ReleaseCache {
 
     pub fn finish(
         &mut self,
-        body: ReleaseBody<'_>,
+        mut body: ReleaseBody<'_>,
         current: &'static str,
     ) -> Result<VersionCheck, CheckError> {
+        // Only shorten a complete response, after the stream size checks.
+        body.compact_notes();
         let result = body.compare(current)?;
         self.0 = body.download.etag.map(|tag| (tag, result.clone()));
         Ok(result)
@@ -154,6 +156,74 @@ pub struct ReleaseBody<'a> {
     bytes: Cow<'a, [u8]>,
 }
 
+// Check for raw JSON control bytes. Subtracting 0x20 sets the high bit of the
+// first byte below 0x20 (in word order). Any borrow already implies a match.
+fn has_raw_control(bytes: &[u8]) -> bool {
+    fn low(word: &[u8; 8]) -> u64 {
+        let n = u64::from_ne_bytes(*word);
+        n.wrapping_sub(0x2020_2020_2020_2020) & !n
+    }
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let (words, tail) = bytes.as_chunks::<8>();
+    let (groups, rest) = words.as_chunks::<4>();
+    groups
+        .iter()
+        .any(|[a, b, c, d]| (low(a) | low(b) | low(c) | low(d)) & HIGH != 0)
+        || rest.iter().any(|word| low(word) & HIGH != 0)
+        || tail.iter().any(|&b| b < 0x20)
+}
+
+// Only skip complete strings with sparse, simple escapes. Hand Unicode
+// escapes, invalid syntax and dense runs straight back to serde_json.
+fn notes_len(notes: &[u8]) -> Option<usize> {
+    let mut escaped = None;
+    for (count, pos) in memchr::memchr2_iter(b'"', b'\\', notes).enumerate() {
+        // Allow an initial cluster, then budget one match per 96 bytes.
+        if count > 8 + pos / 96 {
+            return None;
+        }
+        if escaped == Some(pos) {
+            continue;
+        }
+        if notes[pos] == b'"' {
+            return Some(pos);
+        }
+        match notes.get(pos + 1)? {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => escaped = Some(pos + 1),
+            _ => return None,
+        }
+    }
+    None
+}
+
+// Keep the key, both quotes and everything outside a long, ignored notes
+// string for serde_json. A literal "body" followed by a colon can only be a
+// member name in valid JSON. Never start at an escaped quote inside a string.
+fn notes_range(input: &[u8]) -> Option<Range<usize>> {
+    if input.len() < 4096 {
+        return None;
+    }
+    // Bound searches through unrelated metadata and leave at most a
+    // quarter of the response to copy when the first chunk is borrowed.
+    let key = br#""body""#;
+    let prefix = &input[..(input.len() / 4).min(8192)];
+    let pos = memchr::memmem::find(prefix, key)?;
+    if pos > 0 && input[pos - 1] == b'\\' {
+        return None;
+    }
+    let notes = input[pos + key.len()..]
+        .trim_ascii_start()
+        .strip_prefix(b":")?
+        .trim_ascii_start()
+        .strip_prefix(b"\"")?;
+    let end = notes_len(notes)?;
+    if end * 4 < input.len() * 3 || has_raw_control(&notes[..end]) {
+        return None;
+    }
+    let start = input.len() - notes.len();
+    Some(start..start + end)
+}
+
 impl ReleaseBody<'_> {
     pub fn append(&mut self, bytes: &[u8]) -> Result<(), CheckError> {
         if bytes.len() > MAX_BYTES - self.bytes.len() {
@@ -171,6 +241,20 @@ impl ReleaseBody<'_> {
             }
         }
         Ok(())
+    }
+
+    fn compact_notes(&mut self) {
+        let Some(range) = notes_range(&self.bytes) else {
+            return;
+        };
+        match &mut self.bytes {
+            Cow::Borrowed(first) => {
+                self.bytes = Cow::Owned([&first[..range.start], &first[range.end..]].concat());
+            }
+            Cow::Owned(buffer) => {
+                buffer.drain(range);
+            }
+        }
     }
 
     fn compare(&self, current: &'static str) -> Result<VersionCheck, CheckError> {
@@ -482,6 +566,117 @@ mod tests {
             let result = body.compare("0.99.0").unwrap();
             assert_eq!(&*result.latest, "0.99.2");
             assert_eq!(result.status, Status::Available);
+        }
+    }
+
+    #[test]
+    fn control_scan_matches_the_byte_rule_in_groups_words_and_tail() {
+        let mut bytes = [0xff; 63];
+        for pos in 0..bytes.len() {
+            for byte in 0..=u8::MAX {
+                bytes[pos] = byte;
+                assert_eq!(has_raw_control(&bytes), byte < 32);
+            }
+        }
+        for len in 0..=bytes.len() {
+            bytes.fill(b' ');
+            assert!(!has_raw_control(&bytes[..len]));
+            bytes.fill(0x1f);
+            assert_eq!(has_raw_control(&bytes[..len]), len != 0);
+        }
+    }
+
+    #[test]
+    fn compact_only_notes_and_reuse_the_chunk_buffer() {
+        let prefix = r#"{"draft":false,"body" : ""#;
+        let suffix = r#"","tag_name":"\u00760.99.2","prerelease":false}"#;
+        let notes =
+            "更新說明 · 更新说明 · Release notes ".repeat(150) + r#"\n\r\t\b\f\/\\\"draft\":true"#;
+        let input = format!("{prefix}{notes}{suffix}");
+        let bytes = input.as_bytes();
+        for cut in [
+            bytes.len(),
+            0,
+            prefix.len() + 1,
+            bytes.len() - suffix.len() - 1,
+        ] {
+            let mut body = ReleaseDownload::new(200, None)
+                .unwrap()
+                .start(&bytes[..cut])
+                .unwrap();
+            body.append(&bytes[cut..]).unwrap();
+            let expected = body.compare("0.99.0").unwrap();
+            let original = body.bytes.as_ptr();
+            body.compact_notes();
+            assert_eq!(body.bytes.as_ref(), format!("{prefix}{suffix}").as_bytes());
+            assert_eq!(body.bytes.as_ptr() == original, cut < bytes.len());
+            assert_eq!(body.compare("0.99.0").unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn small_or_ambiguous_notes_use_the_original_decoder() {
+        for (size, skip) in [(4095, false), (4096, true)] {
+            let input = format!(r#"{{"body":"{}"}}"#, "x".repeat(size - 11));
+            assert_eq!(input.len(), size);
+            assert_eq!(notes_range(input.as_bytes()).is_some(), skip);
+        }
+        for (size, skip) in [(3071, false), (3072, true)] {
+            let input = format!(r#"{{"body":"{}"}}"#, "x".repeat(size));
+            let padded = format!("{input:4096}");
+            assert_eq!(notes_range(padded.as_bytes()).is_some(), skip);
+        }
+        let long = "x".repeat(5000);
+        for input in [
+            format!(r#"{{"body":"short","assets":["{long}"]}}"#),
+            format!(r#"{{"body":"{long}\u66f4"}}"#),
+            format!(r#"{{"body":"{}{long}"}}"#, r#"\r\n"#.repeat(50)),
+            format!(r#"{{"body":{{"text":"{long}"}}}}"#),
+            format!(r#"{{"name":"\"body":"{long}"}}"#),
+            format!(r#"{{"body":"{long}\"#),
+            format!(r#"{{"body":"{long}\q"}}"#),
+            format!("{{\"body\":\"{long}\n\"}}"),
+        ] {
+            assert!(notes_range(input.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn full_validation_and_revalidation_still_apply_after_long_notes() {
+        let tag = Some(r#""notes""#);
+        let mut cache = ReleaseCache::default();
+        let mut finish = |input: &[u8]| {
+            let ReleaseResponse::Download(d) = cache.begin(200, Some(1), tag, true).unwrap() else {
+                panic!("expected a response body")
+            };
+            let mut body = d.start(&input[..1]).unwrap();
+            body.append(&input[1..])?;
+            let expected = body.compare("0.99.0");
+            let result = cache.finish(body, "0.99.0");
+            assert_eq!(result, expected);
+            assert_eq!(cache.validator(), if result.is_ok() { tag } else { None });
+            assert_eq!(cache.begin(304, None, tag, true).is_ok(), result.is_ok());
+            result
+        };
+        let prefix = r#"{"tag_name":"v0.99.2","body":""#;
+        let suffix = r#"","draft":false,"prerelease":false}"#;
+        let notes = "x".repeat(MAX_BYTES - prefix.len() - suffix.len());
+        let full = format!("{prefix}{notes}{suffix}");
+        assert_eq!(finish(full.as_bytes()).unwrap().status, Status::Available);
+        assert_eq!(
+            finish(format!("{full} ").as_bytes()),
+            Err(CheckError::Invalid)
+        );
+        let notes = &notes[..5000];
+        for bad in [
+            format!("{prefix}{notes}{suffix}{{}}"),
+            format!(r#"{prefix}{notes}","tag_name":"v0.99.3{suffix}"#),
+            format!(r#"{prefix}{notes}","draft":true,"prerelease":false}}"#),
+            format!(r#"{prefix}{notes}","draft":false,"prerelease":true}}"#),
+            format!(r#"{prefix}{notes}\z{suffix}"#),
+            format!("{prefix}{notes}\0{suffix}"),
+        ] {
+            assert_eq!(finish(bad.as_bytes()), Err(CheckError::Invalid));
         }
     }
 
