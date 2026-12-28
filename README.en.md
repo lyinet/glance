@@ -151,7 +151,7 @@ The window shares one in-memory cache for the eight most recent source and resul
 
 ### Manage history in batches
 
-Press ⌘4 to open **History**. Search or filter first, then choose **Select**. Click entries or use ↑, ↓ and Space. **Select all matches** covers only the current results. Pin, unpin, export the selection to CSV or delete it. The deletion prompt shows how many entries you selected and how many are pinned. Escape cancels the prompt. Press it again to leave selection mode. Changing the search, filter or tab clears the selection.
+Press ⌘4 to open **History**. Search or filter first, then choose **Select**. Focus returns to the current entry. Use ↑ and ↓ to move, Home and End to jump to the first or last entry, and Enter, Space or a click to toggle selection. **Select all matches** covers only the current results. Pin, unpin, export the selection to CSV or delete it. The deletion prompt shows how many entries you selected and how many are pinned. Escape cancels the prompt. Press it again to leave selection mode. Changing the search, filter or tab clears the selection.
 
 **Clear unpinned** applies to the entire history, including hidden matches. If unpinning would trigger the history limit, Glance asks first and blocks any operation that would remove an unselected entry. If history changes in the background, review the refreshed list and select again.
 
@@ -297,6 +297,7 @@ Run `./scripts/bench-retry.sh` with Bash, Git, Node.js and local revision `98f48
 Run `node --single-threaded --test --test-isolation=none --test-concurrency=1 tests/i18n.test.js` to audit English defaults, Simplified and Traditional Chinese, placeholders and accessible labels in the main window, Subtitle Lens and area selector. English is the first-launch default. A saved choice takes precedence. Run `./scripts/bench-i18n.sh` with Bash, Git, Node.js and local revision `5da9674e106f` to compare plain messages, interpolation and language changes across the three pages offline. The simulated DOM excludes native rendering.
 
 Run `./scripts/bench-navigation.sh` with Bash, Git and Node.js for an offline comparison with commit `7386dd3f478f` (required locally). It reports time per arrow key and full-list queries for 40 and 400 synthetic history entries. Timing covers the key handlers and a simulated DOM, excluding layout, paint and screen reader output.
+Run `./scripts/bench-navigation.sh --compare` to compare with local commit `289f712a6752`. It reports p50 and p95 latency and the number of row buttons replaced when Enter starts selection and Escape cancels it. Each timed step is followed by checks for focus, selection state and available actions.
 
 Run `./scripts/bench-theme.sh` with Bash and Node.js for a short offline window theme benchmark. It measures manual switches, following the system, ignoring system changes in a fixed mode and changing preference without changing colors. It reports p50 / p95 of batch means in nanoseconds per event and counts writes to the root element and storage. It runs the real handlers with a mock DOM and in-memory storage. Disk I/O, layout and painting are excluded.
 

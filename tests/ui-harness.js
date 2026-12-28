@@ -37,13 +37,26 @@ function element(a = {}, text = '') {
       return this.parent?.closest(selector) ?? null;
     },
     contains(node) { return this === node || this.children.some(child => child.contains(node)); },
-    remove() { this.parent.children = this.parent.children.filter(n => n !== this); },
+    remove() {
+      if (!this.parent) return;
+      const { parent, previousElementSibling: prev, nextElementSibling: next } = this;
+      parent.children = parent.children.filter(n => n !== this);
+      if (prev) prev.nextElementSibling = next;
+      if (next) next.previousElementSibling = prev;
+      if (parent.lastChild === this) parent.lastChild = prev;
+      this.parent = this.previousElementSibling = this.nextElementSibling = null;
+    },
     getAttribute(key) { return this[key]; },
     setAttribute(key, value) { this[key] = value; },
+    removeAttribute(key) { delete this[key]; },
     classList: {
       add: key => classes.add(key), remove: (...keys) => keys.forEach(key => classes.delete(key)),
       contains: key => classes.has(key),
-      toggle: (key, on = !classes.has(key)) => on ? classes.add(key) : classes.delete(key),
+      toggle(key, on = !classes.has(key)) {
+        if (on) classes.add(key);
+        else classes.delete(key);
+        return !!on;
+      },
     },
     append(...items) {
       for (const x of items) {

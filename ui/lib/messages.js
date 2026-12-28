@@ -119,7 +119,7 @@
     histNone: ["Deselect all", "取消全选", "取消全選"],
     histCsv: ["Export selection", "导出所选", "匯出所選"],
     histCount: ["{count} of {total} selected", "已选 {count} 条，共匹配 {total} 条", "已選 {count} 筆，共符合 {total} 筆"],
-    histKeys: ["Use Up and Down to move, Space to select, and Escape to cancel.", "按上下键移动，空格选择，Esc 取消。", "按上下鍵移動，空白鍵選取，Esc 取消。"],
+    histKeys: ["Use Up and Down to move, Home and End to jump to the first or last entry, Enter or Space to toggle selection, and Escape to cancel.", "按上下方向键移动，Home 和 End 跳到首尾，回车或空格选中或取消选中，Esc 取消。", "按上下方向鍵移動，Home 和 End 跳到首尾，Enter 或空白鍵選取或取消選取，Esc 取消。"],
     histDeletePrompt: ["Delete the selection permanently? {count} selected, including {pinned} pinned.", "永久删除所选 {count} 条记录？其中 {pinned} 条已固定。", "永久刪除所選的 {count} 筆記錄？其中 {pinned} 筆已釘選。"],
     histLimitPrompt: ["Unpinning will remove the oldest unpinned entries to meet the history limit ({count} to remove). Continue?", "取消固定后会按历史上限删除最早的 {count} 条未固定记录。继续吗？", "取消釘選後會依歷史上限刪除最早的 {count} 筆未釘選記錄。要繼續嗎？"],
     histConfirm: ["Confirm", "确认", "確認"],

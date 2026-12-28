@@ -47,8 +47,83 @@ async function fixture(count, baseline) {
   };
 }
 
+// Time real keyboard transitions. Keep selection, reference checks and assertions
+// outside both intervals. Both versions use the same markup, messages and harness.
+async function selectionFixture(count, baseline) {
+  const entries = Array.from({ length: count }, (_, i) => ({
+    id: String(count - i), pinned: i < count / 5, source: 'item ' + i,
+    result: 'text ' + i, mode: 'translate', ts: 0,
+  }));
+  const page = await start('index', {}, {
+    lexicon_list: () => [], history_list: () => ({ revision: 1, entries, limit: count }),
+  }, undefined, baseline ? before : undefined);
+  await page.emit('open-lexicon');
+  await page.id('tab-history').click();
+  const list = page.id('lex-list'), select = page.id('hist-select');
+  const stats = page.id('lex-stats').textContent;
+  const times = { enter: [], cancel: [] };
+  const replaced = baseline ? count : 0;
+  function transition(name, key, record) {
+    const buttons = list.children.map(item => item.firstElementChild);
+    const t = process.hrtime.bigint();
+    page.keydown(key);
+    const elapsed = Number(process.hrtime.bigint() - t);
+    if (record) times[name].push(elapsed / 1000);
+
+    const picking = name === 'enter';
+    assert.equal(list.children.length, count);
+    assert.ok(page.document.activeElement === (picking ? list.firstElementChild.firstElementChild : select));
+    assert.equal(page.id('hist-batch').hidden, !picking);
+    assert.equal(page.id('lex-stats').textContent, picking ? '0 of ' + count + ' selected' : stats);
+    let changed = 0;
+    for (let i = 0; i < count; i++) {
+      const item = list.children[i], button = item.firstElementChild;
+      if (button !== buttons[i]) changed++;
+      assert.equal(item.entryKey, entries[i].id);
+      assert.equal(button.tabIndex, i ? -1 : 0);
+      assert.equal(button['aria-pressed'], picking ? 'false' : undefined);
+      assert.equal(button['aria-expanded'], picking ? undefined : 'false');
+      assert.equal(item.querySelectorAll('.h-act').length, picking ? 0 : 3);
+    }
+    assert.equal(changed, replaced);
+  }
+  return {
+    run(record) {
+      select.focus();
+      transition('enter', 'Enter', record);
+      page.keydown(' ');
+      assert.equal(list.firstElementChild.firstElementChild['aria-pressed'], 'true');
+      transition('cancel', 'Escape', record);
+    },
+    report() {
+      for (const [name, values] of Object.entries(times)) {
+        values.sort((a, b) => a - b);
+        const p = f => values[Math.ceil(values.length * f) - 1].toFixed(2);
+        console.log([count, name, baseline ? 'base' : 'current', p(.5), p(.95), replaced].join('\t'));
+      }
+    },
+  };
+}
+
+async function compareSelection() {
+  const warmup = 8, samples = 41;
+  console.log({ warmup, samples });
+  console.log('rows\taction\tvariant\tp50_us\tp95_us\tbuttons_replaced');
+  for (const count of [40, 400]) {
+    const a = await selectionFixture(count, true);
+    const b = await selectionFixture(count, false);
+    for (let i = 0; i < warmup + samples; i++) {
+      (i % 2 ? b : a).run(i >= warmup);
+      (i % 2 ? a : b).run(i >= warmup);
+    }
+    a.report();
+    b.report();
+  }
+}
+
 async function run() {
   assert.ok(before.length);
+  if (process.argv[2] === '--compare') return compareSelection();
   console.log({ warmup, samples, batch });
   console.log('rows\tvariant\tp50_ns\tp95_ns\tlist_queries/key');
   for (const count of [40, 400]) {

@@ -78,6 +78,119 @@ test('selecting rows uses keyboard, one focus stop, and reversible selection wit
   assert.equal(id('view-lexicon').hidden, false);
 });
 
+test('history selection keeps the current button, one Tab stop and localized pinned names across mode changes', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const { id, row, document, keydown, calls } = await history({}, lang);
+    const list = id('lex-list');
+    const buttons = entries.map((_, index) => row(index));
+    const actions = list.querySelectorAll('.h-act');
+    const stats = id('lex-stats').textContent;
+    const pinned = [messages.pinned[i], entries[0].source, entries[0].result].join(' · ');
+    assert.equal(id('hist-select')['aria-describedby'], 'hist-keys');
+    assert.equal(id('hist-keys').textContent, messages.histKeys[i]);
+    row(2).focus();
+    keydown('Enter');
+    assert.equal(row(2)['aria-expanded'], 'true');
+    for (const index of [2, 3]) {
+      id('hist-select').focus();
+      keydown('Enter');
+      assert.ok(document.activeElement === buttons[index]);
+      assert.equal(id('list-keys').textContent, messages.histKeys[i]);
+      assert.equal(list.querySelectorAll('.h-act').length, 0);
+      assert.equal(row(0)['aria-label'], pinned);
+      for (const [j, button] of buttons.entries()) {
+        assert.ok(row(j) === button);
+        assert.equal(button.tabIndex, j === index ? 0 : -1);
+        assert.equal(button['aria-pressed'], 'false');
+        assert.equal(button['aria-expanded'], undefined);
+      }
+      list.children[index].ondblclick?.({ target: buttons[index] });
+      assert.equal(id('view-lexicon').hidden, false);
+      keydown('End');
+      keydown(' ');
+      assert.equal(row(3)['aria-pressed'], 'true');
+      keydown('Escape');
+      assert.ok(document.activeElement === id('hist-select'));
+      assert.equal(id('list-keys').textContent, messages.listKeys[i]);
+      assert.equal(id('lex-stats').textContent, stats);
+      assert.equal(row(0)['aria-label'], pinned);
+      const restored = list.querySelectorAll('.h-act');
+      assert.equal(restored.length, actions.length);
+      assert.ok(restored.every((action, j) => action === actions[j]));
+      for (const [j, item] of list.children.entries()) {
+        const controls = item.querySelectorAll('.h-act');
+        assert.equal(controls.length, 3);
+        assert.ok(controls.every(action => action.tabIndex === (j === 3 ? 0 : -1)));
+      }
+      for (const [j, button] of buttons.entries()) {
+        assert.ok(row(j) === button);
+        assert.equal(button.tabIndex, j === 3 ? 0 : -1);
+        assert.equal(button['aria-expanded'], 'false');
+        assert.equal(button['aria-pressed'], undefined);
+      }
+    }
+    assert.equal(calls.length, 0);
+    actions[9].focus();
+    keydown('Enter');
+    assert.equal(id('translation').textContent, entries[3].result);
+  }
+});
+
+test('changing selection from a confirmation keeps focus on the row and cancels the pending deletion', async () => {
+  const { id, click, row, calls, document, keydown } = await history();
+  click('select');
+  keydown(' ');
+  click('delete');
+  assert.ok(document.activeElement === id('hist-dismiss'));
+  keydown('ArrowDown');
+  keydown('Enter');
+  assert.ok(document.activeElement === row(0));
+  assert.equal(id('hist-confirm').hidden, true);
+  assert.equal(id('hist-delete').disabled, true);
+  assert.equal(id('lex-stats').textContent, '0 of 4 selected');
+  await click('apply');
+  assert.equal(calls.length, 0);
+});
+
+test('the live region announces one count per change without repeating it for confirmations', async () => {
+  const { id, click, keydown } = await history();
+  const stats = id('lex-stats');
+  const writes = [stats.textContent];
+  Object.defineProperty(stats, 'textContent', {
+    get: () => writes.at(-1),
+    set: value => writes.push(value),
+  });
+  click('select');
+  keydown(' ');
+  click('delete');
+  keydown('Escape');
+  keydown('Escape');
+  assert.deepEqual(writes.slice(1), ['0 of 4 selected', '1 of 4 selected', writes[0]]);
+});
+
+test('search during selection restores actions for the filtered rows and handles an empty result', async () => {
+  const { id, click, row, search, calls, document, keydown } = await history();
+  click('select');
+  click('all');
+  search('different');
+  const match = row(0);
+  assert.equal(match['aria-pressed'], 'false');
+  assert.equal(id('lex-list').querySelectorAll('.h-act').length, 0);
+  click('done');
+  assert.ok(match === row(0));
+  const actions = id('lex-list').querySelectorAll('.h-act');
+  assert.equal(actions.length, 3);
+  actions[1].focus();
+  await actions[1].click();
+  assert.deepEqual(calls, [{ action: 'pin', selection: { revision: 5, ids: ['2'] } }]);
+  click('select');
+  search('no match');
+  keydown('Escape');
+  assert.equal(id('hist-select').disabled, true);
+  assert.ok(document.activeElement === id('lex-search'));
+  assert.equal(id('lex-list').children.length, 0);
+});
+
 test('filtered select all never includes hidden rows, and pin and unpin set explicit states in one call', async () => {
   const { id, row, click, filter, calls, document } = await history();
   filter('dict');
@@ -210,7 +323,9 @@ test('in-flight operations reject repeated actions and late replies cannot repla
   assert.equal(id('hist-delete').disabled, true);
   await click('pin');
   assert.equal(writes, 1);
+  assert.equal(id('lex-list')['aria-busy'], 'true');
   await id('tab-words').click();
+  assert.equal(id('lex-list')['aria-busy'], 'false');
   await id('tab-history').click();
   resolve({ snapshot: { revision: 6, entries: [] }, changed: 3 });
   await pending;

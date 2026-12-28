@@ -1278,8 +1278,7 @@ function disarmHistClear() {
 function resetHistSelection() {
   histSelected.clear();
   histSelectedPins = 0;
-  histPending = null;
-  histConfirm.hidden = true;
+  clearHistConfirmation();
   disarmHistClear();
 }
 
@@ -1288,6 +1287,7 @@ function resetHistory() {
   histSnapshot = null;
   histRows = [];
   histBusy = histPicking = false;
+  el.lexList.setAttribute('aria-busy', 'false');
   resetHistSelection();
   $('#list-keys').textContent = msg('listKeys');
 }
@@ -1306,11 +1306,16 @@ async function loadHistory() {
 }
 
 function setHistPicking(enabled) {
-  if (histBusy || !histSnapshot) return;
+  if (histBusy || !histSnapshot || enabled === histPicking || (enabled && !histRows.length)) return;
   resetHistSelection();
   histPicking = enabled;
-  renderHistory();
-  if (enabled) el.lexList.firstElementChild?.firstElementChild.focus();
+  // The snapshot and filter are unchanged. Keep the active row, scroll and buttons.
+  for (let item = el.lexList.firstElementChild; item; item = item.nextElementSibling) {
+    setHistoryRowMode(item, histRows[item.entryIndex]);
+  }
+  if (!enabled) showHistoryStats();
+  updateHistTools();
+  if (enabled) currentEntry.firstElementChild.focus();
   else (histSelect.disabled ? el.lexSearch : histSelect).focus();
 }
 
@@ -1322,7 +1327,9 @@ function updateHistTools() {
   histSelect.hidden = el.histClear.hidden = el.histExport.hidden = histPicking;
   histDone.hidden = !histPicking || !!histPending;
   $('#hist-batch').hidden = !histPicking || !!histPending;
-  $('#list-keys').textContent = histPicking ? msg('histKeys') : msg('listKeys');
+  const keys = $('#list-keys');
+  const hint = msg(histPicking ? 'histKeys' : 'listKeys');
+  if (keys.textContent !== hint) keys.textContent = hint;
   histDone.disabled = histBusy;
   histSelect.disabled = histAll.disabled = locked || !total;
   el.histClear.disabled = histPicking || locked || !histSnapshot?.entries.some(h => !h.pinned);
@@ -1332,7 +1339,10 @@ function updateHistTools() {
   histUnpin.disabled = locked || !histSelectedPins;
   histDelete.disabled = histCsv.disabled = locked || !count;
   el.lexList.setAttribute('aria-busy', String(histBusy));
-  if (histPicking) sayLex(msg('histCount', { count, total }));
+  if (histPicking) {
+    const status = msg('histCount', { count, total });
+    if (el.lexStats.textContent !== status) sayLex(status);
+  }
 }
 
 histSelect.onclick = () => setHistPicking(true);
@@ -1349,10 +1359,14 @@ histAll.onclick = () => {
   updateHistTools();
 };
 
-function dismissHistAction() {
-  const origin = histPending?.origin;
+function clearHistConfirmation() {
   histPending = null;
   histConfirm.hidden = true;
+}
+
+function dismissHistAction() {
+  const origin = histPending?.origin;
+  clearHistConfirmation();
   updateHistTools();
   origin?.focus();
 }
@@ -1462,17 +1476,72 @@ el.histExport.onclick = () => {
   if (!histPicking) return runHistory('export', histRows, el.histExport);
 };
 
-function renderHistory() {
-  if (lexTab !== 'history') return;
-  el.lexPages.hidden = true;
+function showHistoryStats() {
   const entries = histSnapshot?.entries || [];
-  histRows = filterHistory(entries, { query: el.lexSearch.value, filter: histFilter });
-  el.lexEmpty.hidden = true;
-  const focus = resetEntries(histRows, h => h.id);
   const pinnedN = entries.filter(h => h.pinned).length;
   sayLex(!histSnapshot ? msg('historyReadFailed') : !entries.length ? msg('noHistory') : !histRows.length ? msg('noMatches')
     : joinStatus(msg('historyStats', { count: entries.length }),
       pinnedN ? msg('pinnedCount', { count: pinnedN }) : null));
+}
+
+function openHistory(h) {
+  showView('main');
+  restoreResult({
+    text: h.source, app: h.app, tr: h.result, mode: h.mode === 'subtitle' ? 'translate' : h.mode,
+  }, () => ago(h.ts));
+}
+
+function historyActions(h, onfocus) {
+  const acts = elem('span', 'h-acts');
+  const openBtn = elem('button', 'h-act', msg('openRecord'));
+  const pinBtn = elem('button', 'h-act', h.pinned ? msg('unpin') : msg('pinEntry'));
+  const delBtn = elem('button', 'h-act', msg('delete'));
+  pinBtn.setAttribute('aria-label', h.pinned ? msg('unpinRecord') : msg('pinRecord'));
+  delBtn.setAttribute('aria-label', msg('deleteRecord'));
+  openBtn.onclick = ev => { ev.stopPropagation(); openHistory(h); };
+  pinBtn.onclick = ev => {
+    ev.stopPropagation();
+    return runHistory(h.pinned ? 'unpin' : 'pin', [h], pinBtn);
+  };
+  delBtn.onclick = ev => {
+    ev.stopPropagation();
+    return runHistory('delete', [h], delBtn);
+  };
+  acts.append(openBtn, pinBtn, delBtn);
+  for (const action of acts.children) action.onfocus = onfocus;
+  return acts;
+}
+
+function setHistoryRowMode(item, h) {
+  const toggle = item.firstElementChild;
+  item.classList.toggle('picking', histPicking);
+  if (histPicking) {
+    item.classList.remove('open');
+    toggle.removeAttribute('aria-expanded');
+    toggle.setAttribute('aria-pressed', String(histSelected.has(h)));
+    // Detached actions stay out of both the Tab order and the accessibility tree.
+    item.historyActions?.remove();
+    item.stops.length = 1;
+  } else {
+    toggle.removeAttribute('aria-pressed');
+    toggle.setAttribute('aria-expanded', 'false');
+    // A new search while picking may have created rows without actions.
+    const acts = item.historyActions ??= historyActions(h, toggle.onfocus);
+    for (const action of acts.children) {
+      if (action.tabIndex !== toggle.tabIndex) action.tabIndex = toggle.tabIndex;
+      item.stops.push(action);
+    }
+    item.lastElementChild.append(acts);
+  }
+}
+
+function renderHistory() {
+  if (lexTab !== 'history') return;
+  el.lexPages.hidden = true;
+  histRows = filterHistory(histSnapshot?.entries || [], { query: el.lexSearch.value, filter: histFilter });
+  el.lexEmpty.hidden = true;
+  const focus = resetEntries(histRows, h => h.id);
+  if (!histPicking) showHistoryStats();
   updateHistTools();
   for (const h of histRows) {
     const item = document.createElement('div');
@@ -1483,54 +1552,24 @@ function renderHistory() {
     const metaTxt = elem('span', 'txt', joinStatus(h.pinned ? msg('pinned') : null, modeLabel(h.mode), h.app, ago(h.ts)));
     meta.append(metaTxt);
     item.append(toggle, meta);
-    if (histPicking) {
-      item.classList.add('picking');
-      if (h.pinned) toggle.setAttribute('aria-label', joinStatus(msg('pinned'), h.source, h.result));
-      toggle.setAttribute('aria-pressed', String(histSelected.has(h)));
-      item.onclick = () => {
-        if (histBusy) return;
-        if (histPending) dismissHistAction();
-        selectEntry(item);
-        const select = !histSelected.delete(h);
-        if (select) histSelected.add(h);
-        if (h.pinned) histSelectedPins += select ? 1 : -1;
-        toggle.setAttribute('aria-pressed', String(select));
-        updateHistTools();
-      };
-      appendEntry(item, h.id, []);
-      continue;
-    }
-    toggle.setAttribute('aria-expanded', 'false');
-    const acts = elem('span', 'h-acts');
-    const pinBtn = elem('button', 'h-act', h.pinned ? msg('unpin') : msg('pinEntry'));
-    pinBtn.setAttribute('aria-label', h.pinned ? msg('unpinRecord') : msg('pinRecord'));
-    pinBtn.onclick = (ev) => {
-      ev.stopPropagation();
-      return runHistory(h.pinned ? 'unpin' : 'pin', [h], pinBtn);
-    };
-    const delBtn = elem('button', 'h-act', msg('delete'));
-    delBtn.setAttribute('aria-label', msg('deleteRecord'));
-    delBtn.onclick = (ev) => {
-      ev.stopPropagation();
-      return runHistory('delete', [h], delBtn);
-    };
-    const open = () => {
-      showView('main');
-      restoreResult({
-        text: h.source, app: h.app, tr: h.result, mode: h.mode === 'subtitle' ? 'translate' : h.mode,
-      }, () => ago(h.ts));
-    };
-    const openBtn = elem('button', 'h-act', msg('openRecord'));
-    openBtn.onclick = ev => { ev.stopPropagation(); open(); };
-    acts.append(openBtn, pinBtn, delBtn);
-    meta.append(acts);
+    if (h.pinned) toggle.setAttribute('aria-label', joinStatus(msg('pinned'), h.source, h.result));
     item.onclick = () => {
+      if (histPicking && histBusy) return;
       selectEntry(item);
-      item.classList.toggle('open');
-      toggle.setAttribute('aria-expanded', String(item.classList.contains('open')));
+      if (!histPicking) {
+        toggle.setAttribute('aria-expanded', String(item.classList.toggle('open')));
+        return;
+      }
+      if (histPending) clearHistConfirmation();
+      const select = !histSelected.delete(h);
+      if (select) histSelected.add(h);
+      if (h.pinned) histSelectedPins += select ? 1 : -1;
+      toggle.setAttribute('aria-pressed', String(select));
+      updateHistTools();
     };
-    item.ondblclick = ev => { if (!ev?.target.closest('.h-acts')) open(); };
-    appendEntry(item, h.id, [openBtn, pinBtn, delBtn]);
+    item.ondblclick = ev => { if (!histPicking && !ev?.target.closest('.h-acts')) openHistory(h); };
+    appendEntry(item, h.id, []);
+    setHistoryRowMode(item, h);
   }
   if (focus !== null) el.lexList.children[focus].firstElementChild.focus();
 }
