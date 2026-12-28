@@ -157,6 +157,9 @@ if [[ $# -eq 1 ]]; then
   if grep -q 'pub fn cache_tag(' "$tmp/baseline/translation_request.rs"; then
     flags+=(--cfg tagged_baseline)
   fi
+  if grep -q '^pub struct TranslationCache ' "$tmp/baseline/translation_request.rs"; then
+    flags+=(--cfg prefix_baseline)
+  fi
 fi
 rustc "${flags[@]}" --test "$tmp/bench.rs" -o "$tmp/tests"
 "$tmp/tests" --test-threads=1 --quiet

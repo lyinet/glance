@@ -3,12 +3,12 @@
 mod cache;
 #[cfg_attr(not(test), allow(dead_code))]
 mod translation_request;
-use cache::Cache;
 use config::Config;
 use std::collections::VecDeque;
 use std::hint::black_box;
+use std::sync::Arc;
 use std::time::Instant;
-use translation_request::Mode;
+use translation_request::{Mode, TranslationCache};
 
 mod config {
     #[derive(Default, Clone)]
@@ -39,14 +39,23 @@ impl<T> Store<T> {
 }
 
 struct AppState {
-    cache: Store<Cache>,
+    cache: Store<TranslationCache>,
     history: Store<History>,
 }
 
 include!("lookup.rs");
 
 const COUNT: usize = 1000;
-fn fixture() -> (Config, AppState, Vec<String>) {
+const SECOND_MODEL: usize = COUNT - 3;
+
+fn other_model(cfg: &Config) -> Arc<Config> {
+    Arc::new(Config {
+        model: "other-model".into(),
+        ..cfg.clone()
+    })
+}
+
+fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
     let cfg = Config {
         active_profile_id: "default".into(),
         base_url: "https://example.invalid/v1".into(),
@@ -58,12 +67,19 @@ fn fixture() -> (Config, AppState, Vec<String>) {
     let mut texts: Vec<_> = (0..=COUNT)
         .map(|n| format!("Example sentence {n:04}."))
         .collect();
+    let other = other_model(&cfg);
+    texts[SECOND_MODEL] = texts[0].clone();
     texts[COUNT - 1] = "例文. ".repeat(512);
+    texts[COUNT - 2] = format!("{}例文! ", "例文. ".repeat(511));
     let items = texts[..COUNT]
         .iter()
         .enumerate()
         .map(|(i, source)| Record {
-            cache_tag: Some(Mode::Translate.cache_tag(&cfg, "en", source)),
+            cache_tag: Some(Mode::Translate.cache_tag(
+                if i == SECOND_MODEL { &other } else { &cfg },
+                "en",
+                source,
+            )),
             source: source.clone(),
             mode: "translate".into(),
             result: response(i),
@@ -75,17 +91,16 @@ fn fixture() -> (Config, AppState, Vec<String>) {
     };
     history.index_translations();
     let state = AppState {
-        cache: Store(std::sync::Mutex::new(Cache::new(CACHE_CAP))),
+        cache: Store(std::sync::Mutex::new(TranslationCache::new(CACHE_CAP))),
         history: Store(std::sync::Mutex::new(history)),
     };
-    (cfg, state, texts)
+    (Arc::new(cfg), state, texts)
 }
 
 #[test]
 fn cold_replay_promotes_without_writing_history_and_clear_drops_hot_entry() {
     let (cfg, state, texts) = fixture();
-    let tag = Mode::Translate.cache_tag(&cfg, "en", &texts[0]);
-    let lookup = || state.cached_translation(tag, &texts[0], "translate");
+    let lookup = || state.lookup(&cfg, &texts[0]);
     assert_eq!(lookup(), Some((response(0), true)));
     assert_eq!(lookup(), Some((response(0), false)));
     assert_eq!(state.history.lock().items.len(), COUNT);
@@ -102,8 +117,8 @@ fn cold_replay_promotes_without_writing_history_and_clear_drops_hot_entry() {
 fn no_replay_with_wrong_source_mode_target_context_or_missing_metadata() {
     let (mut cfg, state, texts) = fixture();
     let source = &texts[0];
-    let lookup = |cfg: &Config, mode: Mode, target: &str, source: &str, name: &str| {
-        state.cached_translation(mode.cache_tag(cfg, target, source), source, name)
+    let lookup = |cfg: &Arc<Config>, mode: Mode, target: &'static str, source: &str, name: &str| {
+        state.cached_translation(cfg, &mode, target, source, name).1
     };
     assert_eq!(
         lookup(&cfg, Mode::Translate, "en", &texts[COUNT], "translate"),
@@ -126,12 +141,12 @@ fn no_replay_with_wrong_source_mode_target_context_or_missing_metadata() {
         ),
         None
     );
-    cfg.active_profile_id.push('x');
+    Arc::make_mut(&mut cfg).active_profile_id.push('x');
     assert_eq!(
         lookup(&cfg, Mode::Translate, "en", source, "translate"),
         None
     );
-    cfg.active_profile_id.pop();
+    Arc::make_mut(&mut cfg).active_profile_id.pop();
     {
         let mut history = state.history.lock();
         history.items[0].cache_tag = None;
@@ -141,7 +156,7 @@ fn no_replay_with_wrong_source_mode_target_context_or_missing_metadata() {
         lookup(&cfg, Mode::Translate, "en", source, "translate"),
         None
     );
-    assert_eq!(state.cache.lock().len(), 0);
+    assert!(state.cache.lock().is_empty());
 }
 
 fn response(i: usize) -> String {
@@ -151,9 +166,9 @@ fn response(i: usize) -> String {
 type Hit = Option<(String, bool)>;
 
 impl AppState {
-    fn lookup(&self, cfg: &Config, text: &str) -> Hit {
-        let tag = Mode::Translate.cache_tag(cfg, "en", text);
-        self.cached_translation(tag, text, "translate")
+    fn lookup(&self, cfg: &Arc<Config>, text: &str) -> Hit {
+        self.cached_translation(cfg, &Mode::Translate, "en", text, "translate")
+            .1
     }
 }
 
@@ -161,15 +176,20 @@ impl AppState {
 // builds a String key, so its adapter must do that work inside the timed loop.
 #[cfg(compare)]
 mod baseline {
-    use super::{Config, Hit, Record, Store, VecDeque};
+    use super::{Arc, Config, Hit, Record, Store, VecDeque};
     mod cache;
     #[allow(dead_code)]
     mod translation_request;
+    #[cfg(not(prefix_baseline))]
     use cache::Cache;
+    #[cfg(not(prefix_baseline))]
+    type TranslationCache = Cache;
     use translation_request::Mode;
+    #[cfg(prefix_baseline)]
+    use translation_request::TranslationCache;
 
     pub(super) struct AppState {
-        cache: Store<Cache>,
+        cache: Store<TranslationCache>,
         history: Store<History>,
     }
 
@@ -190,7 +210,7 @@ mod baseline {
                 h
             };
             Self {
-                cache: Store(std::sync::Mutex::new(Cache::new(CACHE_CAP))),
+                cache: Store(std::sync::Mutex::new(TranslationCache::new(CACHE_CAP))),
                 history: Store(std::sync::Mutex::new(history)),
             }
         }
@@ -200,12 +220,19 @@ mod baseline {
             assert_eq!(self.cache.lock().len(), 0);
         }
 
-        pub(super) fn lookup(&self, cfg: &Config, text: &str) -> Hit {
+        #[cfg(not(prefix_baseline))]
+        pub(super) fn lookup(&self, cfg: &Arc<Config>, text: &str) -> Hit {
             #[cfg(not(tagged_baseline))]
             let key = &Mode::Translate.cache_key(cfg, "en", text);
             #[cfg(tagged_baseline)]
             let key = Mode::Translate.cache_tag(cfg, "en", text);
             self.cached_translation(key, text, "translate")
+        }
+
+        #[cfg(prefix_baseline)]
+        pub(super) fn lookup(&self, cfg: &Arc<Config>, text: &str) -> Hit {
+            self.cached_translation(cfg, &Mode::Translate, "en", text, "translate")
+                .1
         }
     }
 }
@@ -238,24 +265,29 @@ fn batch(trace: &[usize], lookup: impl Fn(usize) -> Hit) -> f64 {
 
 fn main() {
     let (cfg, state, texts) = fixture();
+    let other = other_model(&cfg);
+    let settings = |i| if i == SECOND_MODEL { &other } else { &cfg };
     #[cfg(compare)]
     let old = baseline::AppState::new(state.history.lock().items.clone());
-    let lookup = |i: usize| state.lookup(black_box(&cfg), black_box(&texts[i]));
+    let lookup = |i: usize| state.lookup(black_box(settings(i)), black_box(&texts[i]));
     #[cfg(compare)]
-    let baseline = |i: usize| old.lookup(black_box(&cfg), black_box(&texts[i]));
+    let baseline = |i: usize| old.lookup(black_box(settings(i)), black_box(&texts[i]));
 
     println!("{COUNT} rows / 条 / 筆 | {WARMUP} warmups / 预热 / 預熱 + {SAMPLES} × {COUNT} | p50/p95 ns/op (batch means / 批均值 / 批次平均)");
     println!("memory / 内存 / 記憶體 · history / 历史 / 歷史 · miss / 未命中 / 未命中");
+    println!("# pair · alternate texts / 交替原文 / 交替原文 | switch · alternate models / 交替模型 / 交替模型");
     #[cfg(compare)]
     println!("path                 A p50     A p95     B p50     B p95    p50    p95");
-    for (name, width, first, tier) in [
-        ("memory", 1, 0, Some(false)),
-        ("memory-256", 256, 0, Some(false)),
-        ("memory-4KiB", 1, COUNT - 1, Some(false)),
-        ("history", COUNT, 0, Some(true)),
-        ("miss", 1, COUNT, None),
+    for (name, width, first, stride, tier) in [
+        ("memory", 1, 0, 1, Some(false)),
+        ("memory-256", 256, 0, 1, Some(false)),
+        ("memory-4KiB", 1, COUNT - 1, 1, Some(false)),
+        ("memory-4KiB-pair", 2, COUNT - 2, 1, Some(false)),
+        ("memory-switch", 2, 0, SECOND_MODEL, Some(false)),
+        ("history", COUNT, 0, 1, Some(true)),
+        ("miss", 1, COUNT, 1, None),
     ] {
-        let trace: Vec<_> = (0..COUNT).map(|n| first + n % width).collect();
+        let trace: Vec<_> = (0..COUNT).map(|n| first + n % width * stride).collect();
         state.invalidate_translations();
         #[cfg(compare)]
         old.reset();

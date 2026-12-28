@@ -33,7 +33,6 @@ mod e2e_tests;
 #[cfg(test)]
 mod panic_audit;
 
-use cache::Cache;
 use config::Config;
 use parking_lot::Mutex;
 use serde::Serialize;
@@ -45,6 +44,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewWindow, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as _;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use translation_request::{Mode, TranslationCache};
 use window_policy::{CaptureStart, WindowPolicy};
 
 const CACHE_CAP: usize = 512;
@@ -61,13 +61,15 @@ struct TrayItems {
 }
 
 pub struct AppState {
-    pub config: Mutex<Config>,
+    // A translation holds an immutable snapshot. Edits detach the old snapshot
+    // and its cached prefix, even when no request is currently in flight.
+    pub config: Mutex<Arc<Config>>,
     /// 每次新请求 +1，旧的流式请求看到编号变了就自动停止
     generation: AtomicU64,
     window_policy: WindowPolicy,
     capture_bench: Option<Mutex<capture_bench::Bench>>,
     hotkey_bench: Option<Mutex<hotkey_bench::Bench>>,
-    pub cache: Mutex<Cache>,
+    pub cache: Mutex<TranslationCache>,
     update_cache: tokio::sync::Mutex<updates::ReleaseCache>,
     dictionary: tokio::sync::Mutex<Option<Arc<dictionary::Loaded>>>,
     pub lexicon: Mutex<lexicon::Lexicon>,
@@ -225,21 +227,31 @@ impl AppState {
     /// cold hit while history is locked so a concurrent clear also removes it.
     fn cached_translation(
         &self,
-        tag: u64,
+        cfg: &Arc<Config>,
+        request: &Mode,
+        target: &'static str,
         text: &str,
         mode: &str,
-    ) -> Option<(String, bool)> {
-        if let Some(hit) = self.cache.lock().get(tag, text) {
-            return Some((hit, false));
+    ) -> (u64, Option<(String, bool)>) {
+        let (tag, cached) = if matches!(request, Mode::Translate) {
+            self.cache.lock().lookup_translation(cfg, target, text)
+        } else {
+            let tag = request.cache_tag(cfg, target, text);
+            (tag, self.cache.lock().get(tag, text))
+        };
+        if let Some(hit) = cached {
+            return (tag, Some((hit, false)));
         }
         let history = self.history.lock();
-        let hit = history.cached(text, mode, tag)?;
+        let Some(hit) = history.cached(text, mode, tag) else {
+            return (tag, None);
+        };
         self.cache.lock().put(tag, text.to_owned(), hit.clone());
-        Some((hit, true))
+        (tag, Some((hit, true)))
     }
 
     fn invalidate_translations(&self) {
-        *self.cache.lock() = Cache::new(CACHE_CAP);
+        *self.cache.lock() = TranslationCache::new(CACHE_CAP);
     }
 }
 
@@ -313,7 +325,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
         if stale() {
             return;
         }
-        let cfg = state.config.lock().clone();
+        let cfg = Arc::clone(&state.config.lock());
         let started = Instant::now();
         // 只记模式与长度，原文和用户隐私文本不进日志
         log::info!("翻译开始 mode={mode} 字符数={}", text.chars().count());
@@ -381,9 +393,9 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
             "explain" => translate::Mode::Explain,
             _ => translate::Mode::Translate,
         };
-        let tag = tmode.cache_tag(&cfg, target_lang, &text);
         // 在发送事件、写历史和访问剪贴板之前释放缓存锁。
-        if let Some((hit, from_history)) = state.cached_translation(tag, &text, mode) {
+        let (tag, cached) = state.cached_translation(&cfg, &tmode, target_lang, &text, mode);
+        if let Some((hit, from_history)) = cached {
             if stale() {
                 return;
             }
@@ -764,7 +776,7 @@ fn window_startup_status(state: State<AppState>) -> WindowStartupStatus {
 
 #[tauri::command]
 fn get_config(state: State<AppState>) -> Config {
-    state.config.lock().clone()
+    state.config.lock().as_ref().clone()
 }
 
 // Child windows only need the interface language.
@@ -826,7 +838,7 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
         config.save().map_err(|e| e.to_string())?;
         let changed = current.ui_lang != config.ui_lang;
         state.window_policy.set_hide_on_blur(config.hide_on_blur);
-        *current = config;
+        *current = Arc::new(config);
         Ok(changed)
     })?;
     apply_autostart(&app, autostart);
@@ -839,7 +851,7 @@ fn save_config(app: AppHandle, state: State<AppState>, mut config: Config) -> Re
 
 #[tauri::command]
 fn export_settings(state: State<AppState>) -> Result<String, String> {
-    let prefs = settings::Preferences::from(&*state.config.lock());
+    let prefs = settings::Preferences::from(state.config.lock().as_ref());
     let requested = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(std::path::PathBuf::from)
@@ -864,7 +876,7 @@ fn preview_settings(
     json_content: String,
 ) -> Result<settings::Preview, String> {
     let incoming = settings::Preferences::decode(&json_content)?;
-    let current = settings::Preferences::from(&*state.config.lock());
+    let current = settings::Preferences::from(state.config.lock().as_ref());
     Ok(settings::Preview { current, incoming })
 }
 
@@ -883,7 +895,7 @@ fn import_settings(
         let mut cfg = state.config.lock();
         let old_lang = cfg.ui_lang.clone();
         let mut old = cfg.lens_prefs();
-        preview.apply(&mut cfg)?;
+        preview.apply(Arc::make_mut(&mut cfg))?;
         state.window_policy.set_hide_on_blur(cfg.hide_on_blur);
         let prefs = cfg.lens_prefs();
         old.interval_ms = prefs.interval_ms;
@@ -905,24 +917,24 @@ fn import_settings(
 #[tauri::command]
 fn switch_profile(state: State<AppState>, id: String) -> Result<Config, String> {
     let mut cfg = state.config.lock();
-    if !cfg.switch_active(&id) {
+    if !Arc::make_mut(&mut cfg).switch_active(&id) {
         return Err("找不到这个模型方案".into());
     }
     cfg.save().map_err(|e| e.to_string())?;
     logging::register_secret(&cfg.api_key);
     log::info!("已切换模型方案 profile={}", cfg.active_profile_id);
-    Ok(cfg.clone())
+    Ok(cfg.as_ref().clone())
 }
 
 /// 删除模型方案：最后一个方案不可删；返回删除后的完整配置视图
 #[tauri::command]
 fn delete_profile(state: State<AppState>, id: String) -> Result<Config, String> {
     let mut cfg = state.config.lock();
-    let removed = cfg.remove_profile(&id)?;
+    let removed = Arc::make_mut(&mut cfg).remove_profile(&id)?;
     config::delete_profile_key(&removed);
     cfg.save().map_err(|e| e.to_string())?;
     log::info!("已删除模型方案 profile={removed}，当前激活 {}", cfg.active_profile_id);
-    Ok(cfg.clone())
+    Ok(cfg.as_ref().clone())
 }
 
 #[tauri::command]
@@ -1168,7 +1180,7 @@ async fn import_wordbook(
 /// 全量备份：遇见本 + 历史 + 递归剥离密钥后的设置，原子写进下载目录
 #[tauri::command]
 fn export_backup(state: State<AppState>) -> Result<String, String> {
-    let mut settings_safe = serde_json::to_value(&*state.config.lock()).map_err(|e| e.to_string())?;
+    let mut settings_safe = serde_json::to_value(state.config.lock().as_ref()).map_err(|e| e.to_string())?;
     lexicon::strip_secrets(&mut settings_safe);
     let bundle = lexicon::BackupBundle {
         app: "Glance".into(),
@@ -1598,7 +1610,7 @@ fn lens_save_prefs(
     prefs: config::LensPrefs,
 ) -> Result<config::LensPrefs, String> {
     Ok(settings::save_appearance(
-        &mut state.config.lock(),
+        Arc::make_mut(&mut state.config.lock()),
         expected,
         prefs,
     )?)
@@ -1656,14 +1668,14 @@ fn main() {
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(AppState {
-            config: Mutex::new(config.clone()),
+            config: Mutex::new(Arc::new(config.clone())),
             generation: AtomicU64::new(0),
             window_policy: WindowPolicy::new(config.hide_on_blur),
             capture_bench: (capture_mode.as_deref() == Some("1"))
                 .then(|| Mutex::new(capture_bench::Bench::default())),
             hotkey_bench: (capture_mode.as_deref() == Some("hotkey"))
                 .then(|| Mutex::new(hotkey_bench::Bench::default())),
-            cache: Mutex::new(Cache::new(CACHE_CAP)),
+            cache: Mutex::new(TranslationCache::new(CACHE_CAP)),
             update_cache: tokio::sync::Mutex::default(),
             dictionary: tokio::sync::Mutex::new(None),
             lexicon: Mutex::new(lexicon::Lexicon::load()),

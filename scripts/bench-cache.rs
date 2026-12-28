@@ -99,6 +99,17 @@ fn compare(name: &str, keys: &[Key], index: impl FnMut(usize) -> usize) {
 }
 
 fn main() {
+    // The two recent-slot probes must never search other slots on a collision.
+    let mut recent = current::Cache::new(3);
+    recent.put(7, "a".into(), "first".into());
+    recent.put(7, "b".into(), "second".into());
+    recent.put(11, "b".into(), "third".into());
+    assert_eq!(recent.get_latest(7, "b"), None);
+    assert_eq!(recent.get_previous(7, "a"), None);
+    assert_eq!(recent.get_previous(11, "b"), None);
+    assert_eq!(recent.get_previous(7, "b").as_deref(), Some("second"));
+    assert_eq!(recent.get_previous(11, "b").as_deref(), Some("third"));
+
     let keys: Vec<_> = (0..2 * CAP)
         .map(|i| {
             // Sequential tags would place exactly one entry in every bucket.

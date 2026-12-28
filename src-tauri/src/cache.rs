@@ -76,6 +76,13 @@ struct Slot {
     next: usize,
 }
 
+impl Slot {
+    #[inline]
+    fn matches(&self, tag: u64, source: &str) -> bool {
+        self.tag == tag && self.source == source
+    }
+}
+
 impl Cache {
     pub fn new(cap: usize) -> Self {
         Self {
@@ -87,15 +94,32 @@ impl Cache {
     }
 
     fn find(&self, tag: u64, source: &str) -> Option<usize> {
-        self.index.candidates(tag).find(|&i| {
-            let slot = &self.slots[i];
-            slot.tag == tag && slot.source == source
-        })
+        self.index
+            .candidates(tag)
+            .find(|&i| self.slots[i].matches(tag, source))
+    }
+
+    /// A hit here never changes which slot is newest.
+    pub(crate) fn get_latest(&self, tag: u64, source: &str) -> Option<String> {
+        let last = self.slots.get(self.newest)?;
+        last.matches(tag, source).then(|| last.value.clone())
+    }
+
+    /// Probe only the immediate predecessor. Another slot sharing the tag
+    /// does not establish that this source produced it for the same request.
+    pub(crate) fn get_previous(&mut self, tag: u64, source: &str) -> Option<String> {
+        let i = self.slots.get(self.newest)?.prev;
+        let slot = &self.slots[i];
+        if !slot.matches(tag, source) {
+            return None;
+        }
+        self.touch(i);
+        Some(self.slots[i].value.clone())
     }
 
     pub fn get(&mut self, tag: u64, source: &str) -> Option<String> {
         let last = self.slots.get(self.newest)?;
-        if last.tag == tag && last.source == source {
+        if last.matches(tag, source) {
             return Some(last.value.clone());
         }
         let i = self.find(tag, source)?;
