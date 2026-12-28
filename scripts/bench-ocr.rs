@@ -82,6 +82,42 @@ fn pair(label: &str, mut before: impl FnMut() -> f64, mut after: impl FnMut() ->
     println!("{label}  {} → {}", stats(old), stats(new));
 }
 
+// Unlike plan(), include the release of each request. Rotate through every
+// ordered combination, including duplicates, without timing input construction.
+#[cfg(compare)]
+fn pair_cycle() {
+    let tags = language::AUTO_VISION_LANGUAGES;
+    let mut configs = Vec::new();
+    for a in tags {
+        for b in tags {
+            let config = [a.to_owned(), b.to_owned()];
+            let both = [a, b];
+            let expected = if a == b { &both[..1] } else { &both[..] };
+            let before = old::Languages::resolve(&config);
+            let after = Languages::resolve(&config);
+            assert_eq!(before.plan(|| unreachable!()), (expected, false));
+            assert_eq!(after.plan(|| unreachable!()), (expected, false));
+            configs.push(config);
+        }
+    }
+    let batch: Vec<_> = configs.iter().cycle().take(BATCH).collect();
+    macro_rules! measure {
+        ($resolve:path) => {{
+            let start = Instant::now();
+            for &config in &batch {
+                let request = $resolve(black_box(config.as_slice()));
+                black_box(request.plan(|| unreachable!()));
+            }
+            start.elapsed().as_nanos() as f64 / BATCH as f64
+        }};
+    }
+    pair(
+        "Pairs incl. drop / 双选含释放 / 雙選含釋放",
+        || measure!(old::Languages::resolve),
+        || measure!(Languages::resolve),
+    );
+}
+
 // Steady-state subtitle frames. Both sides include the exact configuration
 // checks before and after OCR, request setup and release of the worker snapshot.
 #[cfg(compare)]
@@ -172,6 +208,15 @@ fn main() {
             &["zh-Hant", "zh-Hans"],
             false,
         );
+        plan("ja+ja", &["ja-JP", "ja-JP"], &["ja-JP"], false);
+        plan(
+            "ja+unknown / 日文与未知项 / 日文與未知項",
+            &["ja-JP", "xx"],
+            &["ja-JP"],
+            false,
+        );
+        let triple = ["ja-JP", "en-US", "ko-KR"];
+        plan("ja+en+ko", &triple, &triple, false);
         plan(
             "8",
             &language::AUTO_VISION_LANGUAGES,
@@ -190,10 +235,12 @@ fn main() {
             &old::AUTO_VISION_LANGUAGES,
             true,
         );
+        pair_cycle();
         println!("Subtitle frames / 字幕帧 / 字幕幀");
         frame("auto", &["auto"]);
         frame("ja", &["ja-JP"]);
         frame("ja+en", &["ja-JP", "en-US"]);
+        frame("ja+en+ko", &triple);
         frame("8", &language::AUTO_VISION_LANGUAGES);
     }
     println!("Simulated model / 模拟模型 / 模擬模型");

@@ -10,6 +10,7 @@ pub enum Languages {
     #[default]
     Auto,
     Single(&'static str),
+    Pair([&'static str; 2]),
     Manual(Arc<[&'static str]>),
 }
 
@@ -30,6 +31,34 @@ fn language_index(code: &str) -> Option<usize> {
     }
 }
 
+enum Hint {
+    Auto,
+    Unknown,
+    Known(usize),
+}
+
+// Keep canonical lookups in the pair and list paths even with opt-level=s.
+#[inline(always)]
+fn hint(item: &str) -> Hint {
+    if let Some(i) = language_index(item) {
+        return Hint::Known(i);
+    }
+    legacy_hint(item)
+}
+
+// Only called after an exact match failed. An unknown value is ignored,
+// whereas an explicit auto setting overrides every other hint.
+fn legacy_hint(item: &str) -> Hint {
+    let code = item.trim();
+    if code.eq_ignore_ascii_case("auto") {
+        return Hint::Auto;
+    }
+    if code.len() == item.len() {
+        return Hint::Unknown;
+    }
+    language_index(code).map_or(Hint::Unknown, Hint::Known)
+}
+
 impl Languages {
     // Snapshot the setting before handing the request to the blocking worker.
     pub fn resolve(configured: &[String]) -> Self {
@@ -41,33 +70,37 @@ impl Languages {
             let index = language_index(code).or_else(|| language_index(code.trim()));
             return index.map_or(Self::Auto, |i| Self::Single(AUTO_VISION_LANGUAGES[i]));
         }
+        if let [a, b] = configured {
+            // A pair fits in the snapshot without a heap allocation or atomic clone.
+            use Hint::{Auto, Known, Unknown};
+            return match (hint(a), hint(b)) {
+                (Auto, _) | (_, Auto) | (Unknown, Unknown) => Self::Auto,
+                (Known(i), Known(j)) if i != j => {
+                    Self::Pair([AUTO_VISION_LANGUAGES[i], AUTO_VISION_LANGUAGES[j]])
+                }
+                (Known(i), _) | (_, Known(i)) => Self::Single(AUTO_VISION_LANGUAGES[i]),
+            };
+        }
         // Only the first occurrence of each supported code can occupy a slot.
         let mut codes = [""; AUTO_VISION_LANGUAGES.len()];
         let mut len = 0;
         let mut seen = [false; AUTO_VISION_LANGUAGES.len()];
         for item in configured {
-            // Settings are normally canonical. Keep normalization for legacy values.
-            let mut index = language_index(item);
-            if index.is_none() {
-                let code = item.trim();
-                if code.eq_ignore_ascii_case("auto") {
-                    return Self::Auto;
-                }
-                if code.len() != item.len() {
-                    index = language_index(code);
-                }
-            }
-            if let Some(index) = index {
-                if !seen[index] {
-                    seen[index] = true;
-                    codes[len] = AUTO_VISION_LANGUAGES[index];
-                    len += 1;
-                }
+            let index = match hint(item) {
+                Hint::Auto => return Self::Auto,
+                Hint::Unknown => continue,
+                Hint::Known(index) => index,
+            };
+            if !seen[index] {
+                seen[index] = true;
+                codes[len] = AUTO_VISION_LANGUAGES[index];
+                len += 1;
             }
         }
         match &codes[..len] {
             [] => Self::Auto,
             &[only] => Self::Single(only),
+            &[a, b] => Self::Pair([a, b]),
             list => Self::Manual(Arc::from(list)),
         }
     }
@@ -83,6 +116,7 @@ impl Languages {
                 (&support.hints, support.detect)
             }
             Self::Single(code) => (std::slice::from_ref(code), false),
+            Self::Pair(codes) => (codes, false),
             Self::Manual(codes) => (codes, false),
         }
     }
@@ -315,6 +349,49 @@ mod tests {
     }
 
     #[test]
+    fn ordered_pairs_are_inline_even_after_normalization() {
+        for a in AUTO_VISION_LANGUAGES {
+            for b in AUTO_VISION_LANGUAGES {
+                let request = Languages::resolve(&strings(&[a, b]));
+                let legacy = strings(&["unknown", &format!(" {a}\t"), a, b, b]);
+                assert_eq!(Languages::resolve(&legacy), request);
+                let (hints, detect) = request.plan(|| panic!("manual pair queried Vision"));
+                assert!(!detect);
+                if a == b {
+                    assert_eq!(request, Languages::Single(a));
+                    assert_eq!(hints, [a]);
+                } else {
+                    assert_eq!(request, Languages::Pair([a, b]));
+                    assert_eq!(hints, [a, b]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_settings_still_honor_auto_and_filter_unknown_codes() {
+        assert!(Languages::resolve(&strings(&["unknown", " ja-jp "])).automatic());
+        for other in ["auto", " AuTo\n", "\u{3000}AUTO"] {
+            for pair in [[other, "ja-JP"], ["ja-JP", other]] {
+                assert!(Languages::resolve(&strings(&pair)).automatic());
+            }
+        }
+        for other in ["", "en-us", "en-USx", "日本語"] {
+            for pair in [[other, "ja-JP"], ["ja-JP", other]] {
+                assert_eq!(
+                    Languages::resolve(&strings(&pair)),
+                    Languages::Single("ja-JP")
+                );
+            }
+        }
+        let padded = strings(&[" zh-Hant", "zh-Hans\u{3000}"]);
+        assert_eq!(
+            Languages::resolve(&padded),
+            Languages::Pair(["zh-Hant", "zh-Hans"])
+        );
+    }
+
+    #[test]
     fn full_manual_list_still_honors_late_auto() {
         let mut config = strings(&AUTO_VISION_LANGUAGES);
         config.reverse();
@@ -365,6 +442,32 @@ mod tests {
         let before = frames.snapshot();
         assert!(frames.refresh(&strings(&["en-US", "en-US"])));
         assert_eq!(frames.snapshot(), before);
+    }
+
+    #[test]
+    fn switching_between_inline_and_shared_snapshots_preserves_pending_requests() {
+        let mut frames = FrameLanguages::default();
+        let pair = strings(&["fr-FR", "en-US"]);
+        let triple = strings(&["fr-FR", "en-US", "es-ES"]);
+        assert!(frames.refresh(&pair));
+        let pending_pair = frames.snapshot();
+        assert!(frames.refresh(&triple));
+        let pending_triple = frames.snapshot();
+        assert!(!frames.refresh(&triple));
+        assert!(matches!(
+            (&pending_triple, frames.snapshot()),
+            (Languages::Manual(first), Languages::Manual(next)) if Arc::ptr_eq(first, &next)
+        ));
+        assert!(frames.refresh(&strings(&["fr-FR", "en-US", "fr-FR"])));
+        assert!(!frames.matches(&pair));
+        assert_eq!(frames.snapshot(), pending_pair);
+        assert!(frames.refresh(&pair));
+        assert!(frames.refresh(&strings(&["auto"])));
+        assert!(frames.snapshot().automatic());
+        assert_eq!(pending_pair, Languages::Pair(["fr-FR", "en-US"]));
+        let (tags, detect) = pending_triple.plan(|| panic!("manual request queried Vision"));
+        assert_eq!(tags, ["fr-FR", "en-US", "es-ES"]);
+        assert!(!detect);
     }
 
     #[test]
