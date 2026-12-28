@@ -97,7 +97,7 @@
   // Match native identifiers and headings before localization. Provider details
   // are plain text and must never select a permission or settings action.
   function errorInfo(error) {
-    const text = String(error);
+    const text = typeof error === 'string' ? error : String(error);
     switch (text) {
       case 'dictionaryMiss': return { text: msg('dictionaryMiss'), action: 'edit' };
       case 'dictionaryMissing': return { text: msg('dictionaryMissing'), action: 'settings' };

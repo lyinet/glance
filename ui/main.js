@@ -84,11 +84,16 @@ function updateOcrLabel(ms = ocrMs) {
   ocrLabel = ms ? msg('ocrTime', { time: ms + ' ms' }) : '';
 }
 const withOcr = label => ocrLabel ? ocrLabel + ' · ' + label : label;
+// Keep the formatter across hits, but read the current locale and capture on each render.
+const dictionaryStatus = () => withOcr(msg('offlineDictionary'));
+const historyStatus = () => withOcr(msg('fromHistory'));
+const cachedStatus = () => withOcr(msg('cached'));
 
 // A language change can happen while the result is still on screen.
 let statusLabel = null;
 let statusNotice = '';
 let statusFromDictionary = false;
+let statusTitle = el.status.title;
 let lastError = '';
 let hiddenErrorText = false;
 let collectedCount = null;
@@ -96,7 +101,8 @@ const renderStatus = () => {
   el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel?.() ?? '';
   const title = statusFromDictionary ? 'dictionary.tsv'
     : profileName && model ? profileName + ' · ' + model : profileName || model || '';
-  if (el.status.title !== title) el.status.title = title;
+  // Only this renderer owns the tooltip. Don't read it back for every status change.
+  if (statusTitle !== title) el.status.title = statusTitle = title;
 };
 const setStatus = (label = null, fromDictionary = false) => {
   statusNotice = '';
@@ -336,14 +342,17 @@ function setMode(m) {
   el.tr.classList.toggle('explain', m === 'explain');
 }
 
-function setResultActions(text, targetLang, partial = false) {
+const setResultActions = (text, targetLang, partial = false) => {
   if (speech.channel === 'translation') speech.stop();
   const trimmed = text?.trim() || '';
   // A snapshot taken mid-stream can still be copied when returning from a lookup.
   completedResult = text == null || partial ? null : { text: trimmed, targetLang };
   el.speakTranslation.disabled = !completedResult?.text;
   el.copy.disabled = !trimmed;
-}
+};
+
+// Only a stream or a restored partial result still needs the visible text.
+const resultText = () => completedResult?.text ?? el.tr.textContent.trim();
 
 function clearTranslation() {
   el.tr.textContent = '';
@@ -407,29 +416,36 @@ const setHidden = (node, hidden) => {
   if (node.hidden !== hidden) node.hidden = hidden;
 };
 
-const renderError = () => {
+// Capture, settings and edit share one slot. Reset hides the group but leaves
+// its selected child in place, including across a manual retry.
+let selectedRecoveryButton = null;
+const renderError = (editorHidden = el.src.hidden) => {
   const { text, action } = i18n.errorInfo(lastError);
   el.err.textContent = action === 'clipboard' ? text + ' ' + msg('clipboardHint') : text;
   const capture = action === 'capture' || action === 'noText';
   const settings = action === 'settings';
-  const hasSource = activeRequest && el.src.hidden;
+  const hasSource = activeRequest && editorHidden;
   const canSubmit = hasSource && sourceHasText;
   const corrected = action === 'edit' && canSubmit && sourceText !== activeRequest.text;
   const edit = hasSource && action === 'edit' && !corrected;
   const retry = canSubmit && (action == null || settings || corrected);
   setHidden(el.permissionActions, action !== 'permission' && action !== 'noText');
-  setHidden(el.recapture, !capture);
-  setHidden(el.fixSettings, !settings);
-  setHidden(el.editSource, !edit);
+  const button = capture ? el.recapture : settings ? el.fixSettings : edit ? el.editSource : null;
+  if (button !== selectedRecoveryButton) {
+    if (selectedRecoveryButton) selectedRecoveryButton.hidden = true;
+    if (button) button.hidden = false;
+    selectedRecoveryButton = button;
+  }
   setHidden(el.retry, !retry);
-  setHidden(el.errorActions, !(retry || edit || settings || capture));
+  setHidden(el.errorActions, !retry && !button);
 };
 
-function showError(error) {
+const showError = error => {
   lastError = typeof error === 'string' ? error : String(error);
   hiddenErrorText = false;
   pending = '';
-  if (el.src.hidden) el.result.scrollTop = 0;
+  const editorHidden = el.src.hidden;
+  if (editorHidden) el.result.scrollTop = 0;
   const waiting = !el.skeleton.hidden;
   if (completedResult || restoredResult) clearTranslation();
   else if (!waiting) {
@@ -439,10 +455,11 @@ function showError(error) {
   el.tr.setAttribute('aria-busy', 'false');
   if (waiting) el.skeleton.hidden = true;
   el.err.hidden = false;
-  setHidden(el.sourceBox, !activeRequest);
-  renderError();
+  // A source request already revealed the box in resetResult.
+  if (!activeRequest) setHidden(el.sourceBox, true);
+  renderError(editorHidden);
   setStatus();
-}
+};
 
 // Clipboard and capture can fail before a source event. Never offer an
 // earlier sentence (or an open editor) as the input for that failure.
@@ -509,7 +526,7 @@ listen('glance', ({ payload: e }) => {
         setStatus(() => ocrLabel);
         requestAnimationFrame(() => {
           if (current === e.id && curView === 'main' && !document.hidden && !el.result.hidden
-              && !el.srcView.hidden && sourceText === e.text && sourceText.trim()) {
+              && !el.srcView.hidden && sourceText === e.text && sourceHasText) {
             invoke('capture_source_frame', { id: e.id });
           }
         });
@@ -565,10 +582,9 @@ listen('glance', ({ payload: e }) => {
       const { cached, fromDictionary, fromHistory, ms } = e;
       if (cached) el.tr.classList.add('fade');
       setResultActions(e.localText ?? el.tr.textContent, e.targetLang);
-      el.explain.disabled = mode === 'explain' || !sourceText.trim();
-      setStatus(() => withOcr(fromDictionary ? msg('offlineDictionary')
-        : fromHistory ? msg('fromHistory')
-        : cached ? msg('cached') : modeLabel(mode) + ' ' + ms + ' ms'), fromDictionary);
+      el.explain.disabled = mode === 'explain' || !sourceHasText;
+      setStatus(fromDictionary ? dictionaryStatus : fromHistory ? historyStatus
+        : cached ? cachedStatus : () => withOcr(modeLabel(mode) + ' ' + ms + ' ms'), fromDictionary);
       break;
     }
     case 'error':
@@ -658,7 +674,7 @@ function restoreResult(b, status) {
   el.tr.textContent = b.tr; el.tr.classList.add('fade');
   if (b.hits) renderHits(b.hits);
   setResultActions(b.tr, b.targetLang, b.partial);
-  el.explain.disabled = b.mode === 'explain' || !b.text.trim();
+  el.explain.disabled = b.mode === 'explain' || !sourceHasText;
   if (b.failure) {
     activeRequest = b.failure.request;
     showError(b.failure.message);
@@ -805,7 +821,7 @@ el.collect.onclick = async () => {
   try {
     const e = await invoke('lexicon_add_manual', {
       word,
-      gloss: el.tr.textContent.trim(),
+      gloss: resultText(),
       sentence: sourceText.trim(),
       app: sourceApp,
     });
@@ -857,7 +873,7 @@ $('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('ma
 $('#btn-settings').onclick = () => (el.settings.hidden ? openSettings() : showView('main'));
 el.retry.onclick = retryRequest;
 el.editSource.onclick = () => toggleEdit(true);
-el.copy.onclick = () => copyText(el.tr.textContent.trim(), el.copy);
+el.copy.onclick = () => copyText(resultText(), el.copy);
 el.explain.onclick = () => {
   if (!backState) backState = snapshot();
   el.back.hidden = false;
@@ -1021,7 +1037,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'c') {
     // 没有选中文字时，⌘C 直接复制整段译文
     const sel = window.getSelection()?.toString();
-    if (!sel && !el.copy.disabled) { e.preventDefault(); copyText(el.tr.textContent.trim(), el.copy); }
+    if (!sel && !el.copy.disabled) { e.preventDefault(); copyText(resultText(), el.copy); }
   } else if (k === 'f' && curView === 'lexicon') { e.preventDefault(); el.lexSearch.focus(); }
 });
 

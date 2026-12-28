@@ -3,10 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} == --offline && $# -eq 1 ]]; then
-  # Both revisions deliver local hits in a single done event.
+  # Pair each main window with its own error classification and localization.
   export GIT_NO_LAZY_FETCH=1
-  base=4513a6f31175
-  git show "$base:ui/main.js" | node --single-threaded scripts/bench-offline.js "$base"
+  base=20f6659c2da9
+  {
+    git show "$base:ui/main.js"
+    printf '\0'
+    git show "$base:ui/lib/i18n.js"
+  } | node --single-threaded scripts/bench-offline.js "$base"
   exit
 fi
 if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then

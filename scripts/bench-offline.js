@@ -7,8 +7,9 @@ const messages = require('../ui/lib/messages.js');
 
 const baseline = process.argv[2];
 if (!baseline) throw new Error('./scripts/bench-translation.sh --offline');
-const previous = fs.readFileSync(0, 'utf8');
-assert.ok(previous);
+const [main, i18n] = fs.readFileSync(0, 'utf8').split('\0');
+assert.ok(main && i18n);
+const previous = { 'main.js': main, 'lib/i18n.js': i18n };
 const clock = process.hrtime.bigint;
 const cases = [
   ['memory', 'cached', '  Translated text.\n'],
@@ -20,11 +21,21 @@ const cases = [
   ['missing', 'dictionaryMissing'],
   ['invalid', 'dictionaryInvalid'],
   ['ocr-history', 'fromHistory', 'Saved text.', 17],
+  ['retry-dictionary', 'offlineDictionary', '東京\nTokyo'],
+  ['retry-invalid', 'dictionaryInvalid'],
 ];
 
 async function open(column, before) {
+  const profile = { id: 'local', name: 'Local', model: 'example', base_url: 'http://localhost' };
+  let request = 0;
   const { id, emit, renderFrame, document } = await start('index',
-    { ui_lang: locales[column] }, {}, undefined, before ? previous : undefined);
+    { ...profile, ui_lang: locales[column], profiles: [profile], active_profile_id: profile.id },
+    { retranslate(args) {
+      assert.deepEqual({ ...args }, { text: 'Tokyo', mode: 'dict', context: null });
+      // The native command announces the new request before returning its id.
+      emit('glance', { kind: 'retranslating', id: ++request });
+      return request;
+    } }, undefined, before ? previous : undefined);
   // Avoid charging either version for a linear scan of the mock HTML on ID lookup.
   const query = document.querySelector.bind(document);
   const buttons = new Map(['#btn-settings', '#btn-book'].map(key => [key, query(key)]));
@@ -34,13 +45,26 @@ async function open(column, before) {
   const error = id('error'), retry = id('btn-err-retry'), skeleton = id('skeleton');
   const edit = id('btn-err-edit'), settings = id('btn-err-settings'), explain = id('btn-explain');
   const actions = id('error-actions'), capture = id('btn-err-capture'), permissions = id('error-perm-actions');
-  let request = 0;
-  return ([name, label, text, ocrMs = null]) => {
-    const id = ++request;
+  return async ([name, label, text, ocrMs = null]) => {
+    let id = ++request;
     const dict = label === 'offlineDictionary' || label.startsWith('dictionary');
     const mode = dict ? 'dict' : 'translate';
     const input = dict ? 'Tokyo' : 'Original sentence.';
-    emit('glance', { kind: 'source', id, mode, text: input, ocrMs });
+    const retrying = name.startsWith('retry-');
+    emit('glance', { kind: 'source', id, mode, text: input, ocrMs: retrying ? 17 : ocrMs });
+    if (retrying) {
+      emit('glance', { kind: 'error', id, message: 'dictionaryMissing' });
+      assert.equal(error.textContent, messages.dictionaryMissing[column]);
+      assert.equal(settings.hidden, false);
+      assert.equal(retry.hidden, false);
+      await retry.click();
+      assert.equal(request, id + 1);
+      id = request;
+      assert.equal(error.hidden, true);
+      assert.equal(actions.hidden, true);
+      assert.equal(retry.hidden, true);
+      assert.equal(tr['aria-busy'], 'true');
+    }
     if (name === 'interrupted') {
       emit('glance', { kind: 'delta', id, text: 'partial' });
       emit('glance', { kind: 'delta', id, text: ' pending' });
@@ -67,7 +91,7 @@ async function open(column, before) {
     assert.equal(retry.hidden, !failed || name === 'miss');
     if (failed) {
       assert.equal(edit.hidden, name !== 'miss');
-      assert.equal(settings.hidden, name !== 'missing' && name !== 'invalid');
+      assert.equal(settings.hidden, label !== 'dictionaryMissing' && label !== 'dictionaryInvalid');
       assert.equal(capture.hidden, true);
       assert.equal(permissions.hidden, true);
       assert.equal(status.textContent, '');
@@ -75,7 +99,7 @@ async function open(column, before) {
     assert.equal(copy.disabled, failed);
     assert.equal(speech.disabled, failed);
     assert.equal(explain.disabled, failed);
-    assert.equal(status.title === 'dictionary.tsv', name === 'dictionary');
+    assert.equal(status.title, label === 'offlineDictionary' ? 'dictionary.tsv' : 'Local · example');
     const prefix = ocrMs ? messages.ocrTime[column].replace('{time}', ocrMs + ' ms') + ' · ' : '';
     assert.equal((failed ? error : status).textContent, prefix + messages[label][column]);
     return ns;
@@ -92,7 +116,7 @@ async function run() {
     for (const [scenario, samples] of results) {
       for (const version of [i & 1, 1 - (i & 1)]) {
         let ns = 0;
-        for (const pair of pages) ns += pair[version](scenario);
+        for (const pair of pages) ns += await pair[version](scenario);
         if (i >= 0) samples[version].push(ns / (1000 * pages.length));
       }
     }

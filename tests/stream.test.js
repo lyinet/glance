@@ -37,15 +37,75 @@ test('a local completion publishes the exact text, source and actions in one eve
   }
 });
 
+test('copy, shortcut and collection reuse the trimmed local result in every locale', async () => {
+  for (const ui_lang of locales) {
+    const copies = [], glosses = [];
+    const { id, emit, keydown, window } = await start('index', { ui_lang }, {
+      copy: ({ text }) => copies.push(text),
+      lexicon_add_manual: ({ word, gloss }) => {
+        glosses.push(gloss);
+        return { word, isNew: true };
+      },
+    });
+    window.getSelection = () => null;
+    const expected = '東京\n' + '語'.repeat(4097) + ' 🌿';
+    emit('glance', { kind: 'source', id: 1, mode: 'dict', text: 'Tokyo' });
+    emit('glance', { kind: 'done', id: 1, fromDictionary: true, localText: '  ' + expected + '\n' });
+    Object.defineProperty(id('translation'), 'textContent', {
+      get() { assert.fail('read back a complete result'); },
+    });
+    await id('btn-copy').click();
+    assert.equal(keydown('c', { metaKey: true }), true);
+    await id('btn-collect').click();
+    assert.deepEqual(copies, [expected, expected]);
+    assert.deepEqual(glosses, [expected]);
+  }
+});
+
+for (const state of ['partial', 'completed']) {
+  test(`returning from a local lookup restores the ${state} stream including its queued tail`, async () => {
+    const copies = [], glosses = [];
+    const { id, emit, renderFrame, window } = await start('index', {}, {
+      copy: ({ text }) => copies.push(text),
+      retranslate: () => 2,
+      lexicon_add_manual: ({ word, gloss }) => {
+        glosses.push(gloss);
+        return { word, isNew: true };
+      },
+    });
+    window.getSelection = () => null;
+    emit('glance', { kind: 'source', id: 1, mode: 'translate', text: 'Tokyo station' });
+    emit('glance', { kind: 'delta', id: 1, text: '  東京' });
+    emit('glance', { kind: 'delta', id: 1, text: '駅\n' });
+    assert.equal(id('translation').textContent, '  東京');
+    if (state === 'completed') {
+      emit('glance', { kind: 'done', id: 1, text: '', targetLang: 'ja' });
+      await id('btn-copy').click();
+      assert.deepEqual(copies, ['東京駅']);
+    }
+    id('source-view').querySelector('.w').click();
+    emit('glance', { kind: 'retranslating', id: 2 });
+    emit('glance', { kind: 'done', id: 2, fromDictionary: true, localText: '東京' });
+    await id('btn-copy').click();
+    id('btn-back').click();
+    renderFrame();
+    assert.equal(id('translation').textContent, '  東京駅\n');
+    assert.equal(id('btn-speak-translation').disabled, state === 'partial');
+    await id('btn-copy').click();
+    await id('btn-collect').click();
+    assert.deepEqual(copies.slice(-2), ['東京', '東京駅']);
+    assert.deepEqual(glosses, ['東京駅']);
+  });
+}
+
 test('a direct local hit skips stream cleanup, but a visible partial reply and its tail are replaced', async () => {
   const { main, emit, tr } = await setup();
   const status = main.id('status');
   const remove = tr.classList.remove;
-  const title = status.title;
   const removed = [];
   tr.classList.remove = (...names) => { removed.push(...names); remove(...names); };
   Object.defineProperty(status, 'title', {
-    get: () => title, set: () => assert.fail('unchanged service title'),
+    get: () => assert.fail('read service title'), set: () => assert.fail('unchanged service title'),
   });
   const local = id => main.emit('glance', { kind: 'done', id, cached: true, localText: 'Complete' });
   local(1);

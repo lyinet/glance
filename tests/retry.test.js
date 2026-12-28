@@ -138,13 +138,113 @@ test('an early failure and retry do not rewrite the translation or mode labels',
 test('a connection failure leaves unrelated recovery controls untouched', async () => {
   const { source, fail, id, retry } = await setup();
   source();
-  for (const name of ['btn-err-edit', 'btn-err-settings', 'btn-err-capture', 'error-perm-actions', 'source-box']) {
-    const hidden = id(name).hidden;
-    Object.defineProperty(id(name), 'hidden', { get: () => hidden, set: () => assert.fail(name) });
+  for (const name of ['btn-err-edit', 'btn-err-settings', 'btn-err-capture', 'source-box']) {
+    Object.defineProperty(id(name), 'hidden', { get: () => assert.fail(name), set: () => assert.fail(name) });
   }
+  Object.defineProperty(id('error-perm-actions'), 'hidden', {
+    get: () => true, set: () => assert.fail('permission actions'),
+  });
   fail('translationUnavailable');
   assert.equal(retry.hidden, false);
   assert.equal(id('error-actions').hidden, false);
+});
+
+test('retry, recapture and editing never reveal a previous recovery button in any locale', async () => {
+  for (const [i, lang] of locales.entries()) {
+    const { id, source, fail, retry, event } = await setup(lang);
+    const actions = (primary, canRetry, permission = false) => {
+      for (const name of ['settings', 'capture', 'edit']) {
+        assert.equal(id('btn-err-' + name).hidden, primary !== name, name);
+      }
+      assert.equal(id('error-perm-actions').hidden, !permission);
+      assert.equal(retry.hidden, !canRetry);
+      assert.equal(id('error-actions').hidden, !primary && !canRetry);
+    };
+    source('Tokyo', 'dict');
+    fail('dictionaryMissing');
+    actions('settings', true);
+    await retry.click();
+    fail('dictionaryInvalid', 2);
+    actions('settings', true);
+    assert.equal(id('error').textContent, messages.dictionaryInvalid[i]);
+    event('recognizing', 3);
+    fail('没有识别到文字', 3);
+    actions('capture', false, true);
+    assert.equal(id('source-box').hidden, true);
+    source('Tokyo', 'dict', 4);
+    fail('dictionaryMiss', 4);
+    assert.equal(id('source-box').hidden, false);
+    actions('edit', false);
+    id('btn-err-edit').click();
+    actions(null, false);
+    id('source').value = 'Tokyo station';
+    id('btn-edit').click();
+    actions(null, true);
+    assert.equal(id('error').textContent, messages.dictionaryMiss[i]);
+  }
+});
+
+test('dictionary retries can fail and then succeed before their command replies in each locale', async () => {
+  for (const [i, lang] of locales.entries()) {
+    let acknowledge;
+    const { id, source, fail, retry, event } = await setup(lang, {
+      retranslate: () => new Promise(resolve => { acknowledge = resolve; }),
+    });
+    source('Tokyo', 'dict');
+    fail('dictionaryMissing');
+    const first = retry.click();
+    event('retranslating', 2);
+    fail('dictionaryInvalid', 2);
+    assert.equal(id('error').textContent, messages.dictionaryInvalid[i]);
+    assert.equal(id('btn-err-settings').hidden, false);
+    assert.equal(retry.hidden, false);
+    const acknowledgeFirst = acknowledge;
+    const second = retry.click();
+    event('retranslating', 3);
+    event('done', 3, { fromDictionary: true, localText: '東京', targetLang: 'ja' });
+    acknowledge(3);
+    await second;
+    acknowledgeFirst(2);
+    await first;
+    fail('dictionaryInvalid', 2);
+    assert.equal(id('error').hidden, true);
+    assert.equal(id('error').textContent, '');
+    assert.equal(id('error-actions').hidden, true);
+    assert.equal(id('status').textContent, messages.offlineDictionary[i]);
+    assert.equal(id('status').title, 'dictionary.tsv');
+    assert.equal(id('translation').textContent, '東京');
+    assert.equal(id('btn-copy').disabled, false);
+    assert.equal(id('btn-speak-translation').disabled, false);
+  }
+});
+
+test('status titles and OCR labels follow local hits, locale changes and failures', async () => {
+  const profile = { id: 'default', name: 'Default profile', model: 'example', base_url: 'http://localhost', temperature: 0 };
+  const { id, emit, save, locale } = await start('index', { ...profile, profiles: [profile], active_profile_id: profile.id });
+  let request = 0;
+  for (const [i, lang] of locales.entries()) {
+    emit('glance', { kind: 'source', id: ++request, text: 'Tokyo', mode: 'translate', ocrMs: 7 });
+    emit('glance', { kind: 'done', id: request, cached: true, fromHistory: true, localText: '東京' });
+    await emit('open-settings');
+    id('ui-lang').value = lang;
+    await save();
+    assert.equal(locale(), lang);
+    const title = messages.defaultProfile[i] + ' · example';
+    assert.equal(id('status').title, title);
+    assert.equal(id('status').textContent, messages.ocrTime[i].replace('{time}', '7 ms') + ' · ' + messages.fromHistory[i]);
+    emit('glance', { kind: 'source', id: ++request, text: 'Tokyo', mode: 'dict' });
+    emit('glance', { kind: 'done', id: request, fromDictionary: true, localText: '東京' });
+    assert.equal(id('status').title, 'dictionary.tsv');
+    emit('glance', { kind: 'source', id: ++request, text: '   ', mode: 'translate' });
+    emit('glance', { kind: 'done', id: request, cached: true, localText: 'Saved' });
+    assert.equal(id('btn-explain').disabled, true);
+    assert.equal(id('status').textContent, messages.cached[i]);
+    assert.equal(id('status').title, title);
+    emit('glance', { kind: 'source', id: ++request, text: 'Next', mode: 'translate' });
+    emit('glance', { kind: 'error', id: request, message: 'translationUnavailable' });
+    assert.equal(id('status').textContent, '');
+    assert.equal(id('status').title, title);
+  }
 });
 
 test('strict dictionary failures switch recovery actions without resending in each locale', async () => {
