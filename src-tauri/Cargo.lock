@@ -1346,6 +1346,7 @@ dependencies = [
  "base64 0.22.1",
  "futures-util",
  "log",
+ "memchr",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",

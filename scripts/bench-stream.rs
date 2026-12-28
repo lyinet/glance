@@ -23,12 +23,13 @@ struct Case {
     expected: String,
 }
 
-fn fixture(name: &'static str, chunk_size: usize, first: &str, tail: usize) -> Case {
-    let prelude = concat!(
-        ": heartbeat\r\n\r\n",
-        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
-        "data: {\"choices\":[{\"delta\":{\"content\":\" \"}}]}\n\n",
-    );
+const PRELUDE: &str = concat!(
+    ": heartbeat\r\n\r\n",
+    "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\r\n\r\n",
+    "data: {\"choices\":[{\"delta\":{\"content\":\" \"}}]}\n\n",
+);
+
+fn fixture(name: &'static str, chunk_size: usize, prelude: &str, first: &str, tail: usize) -> Case {
     let rest = "data: {\"choices\":[{\"delta\":{\"content\":\"文\"}}]}\n\n".repeat(tail);
     let mut bytes = format!("{prelude}data: {first}\n\n{rest}data: [DONE]").into_bytes();
     if chunk_size != 1 {
@@ -38,7 +39,11 @@ fn fixture(name: &'static str, chunk_size: usize, first: &str, tail: usize) -> C
         name,
         bytes,
         chunk_size,
-        expected: format!(" 译{}", "文".repeat(tail)),
+        expected: format!(
+            "{}译{}",
+            if prelude.is_empty() { "" } else { " " },
+            "文".repeat(tail)
+        ),
     }
 }
 
@@ -94,26 +99,40 @@ fn main() {
     const SAMPLES: usize = 501;
     let short = r#"{"choices":[{"delta":{"content":"译"}}]}"#;
     let escaped = r#"{"choices":[{"delta":{"content":"\u8bd1"}}]}"#;
-    let metadata = concat!(
-        r#"{"id":"sample","object":"chat.completion.chunk","created":1700000000,"#,
-        r#""model":"demo","choices":[{"index":0,"delta":{"content":"译"},"#,
-        r#""logprobs":null,"finish_reason":null}],"usage":null}"#
-    );
+    let with_metadata = |delta: &str| {
+        [
+            r#"{"id":"sample","object":"chat.completion.chunk","created":1700000000,"#,
+            r#""model":"demo","choices":[{"index":0,"delta":"#,
+            delta,
+            r#","logprobs":null,"finish_reason":null}],"usage":null}"#,
+        ]
+        .concat()
+    };
+    let metadata = with_metadata(r#"{"content":"译"}"#);
     let padded = serde_json::json!({
         "choices": [{"delta": {"content": "译"}}], "meta": "x".repeat(4096)
     })
     .to_string();
+    // Exercise metadata on every frame, including the role and space before text.
+    let repeated = format!(
+        "data: {}\r\n\r\ndata: {}\r\n\r\n",
+        with_metadata(r#"{"role":"assistant"}"#),
+        with_metadata(r#"{"content":" "}"#)
+    );
     println!(
         "{} -> worktree | sse_first_nonblank_ns | n={SAMPLES} | p50/p95",
         std::env::args().nth(1).unwrap()
     );
     for case in [
-        fixture("short", 512, short, 1),
-        fixture("metadata", 512, metadata, 1),
-        fixture("escaped", 512, escaped, 1),
-        fixture("byte split", 1, short, 1),
-        fixture("4 KiB / 16 B", 16, &padded, 1),
-        fixture("burst", 65536, short, 512),
+        fixture("short", 512, PRELUDE, short, 1),
+        fixture("metadata", 512, PRELUDE, &metadata, 1),
+        fixture("escaped", 512, PRELUDE, escaped, 1),
+        fixture("byte split", 1, PRELUDE, short, 1),
+        fixture("4 KiB / 16 B", 16, PRELUDE, &padded, 1),
+        fixture("burst", 65536, PRELUDE, short, 512),
+        fixture("direct", 512, "", short, 1),
+        fixture("all metadata", 1024, &repeated, &metadata, 1),
+        fixture("4 KiB whole", 8192, PRELUDE, &padded, 1),
     ] {
         let mut old = Vec::with_capacity(SAMPLES);
         let mut new = Vec::with_capacity(SAMPLES);
