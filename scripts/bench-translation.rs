@@ -48,8 +48,10 @@ include!("lookup.rs");
 const COUNT: usize = 1000;
 const LONG_START: usize = COUNT - 8;
 const INNER_START: usize = LONG_START - 8;
-const SECOND_LONG: usize = INNER_START - 1;
+const OVERFLOW: usize = INNER_START - 1;
+const SECOND_LONG: usize = OVERFLOW - 1;
 const SECOND_MODEL: usize = SECOND_LONG - 1;
+const LONG_MISS: usize = COUNT + 1;
 
 fn uses_other_model(i: usize) -> bool {
     matches!(i, SECOND_MODEL | SECOND_LONG)
@@ -71,7 +73,7 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         translation_style: "balanced".into(),
         ..Config::default()
     };
-    let mut texts: Vec<_> = (0..=COUNT)
+    let mut texts: Vec<_> = (0..=LONG_MISS)
         .map(|n| format!("Example sentence {n:04}."))
         .collect();
     let other = other_model(&cfg);
@@ -90,6 +92,9 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         text.replace_range(offset..offset + 1, "?");
         assert_eq!(text.len(), 4096);
     }
+    texts[OVERFLOW] = format!("{common}例文# ");
+    // An absent source with the same length, middle and suffix as the inner set.
+    texts[LONG_MISS] = format!("{}例文? 例文. ", "例文. ".repeat(510));
     texts[SECOND_LONG] = texts[COUNT - 1].clone();
     let items = texts[..COUNT]
         .iter()
@@ -302,7 +307,10 @@ fn percentiles(mut samples: Vec<f64>) -> (f64, f64) {
 // Validate the complete response and tier outside the timed region.
 fn verify(trace: &[usize], from_history: Option<bool>, lookup: impl Fn(usize) -> Hit) {
     for &i in trace {
-        assert_eq!(lookup(i), from_history.map(|tier| (response(i), tier)));
+        let expected = from_history
+            .filter(|_| i < COUNT)
+            .map(|tier| (response(i), tier));
+        assert_eq!(lookup(i), expected, "record {i}");
     }
 }
 
@@ -326,41 +334,79 @@ fn main() {
 
     println!("{COUNT} rows / 条 / 筆 | {WARMUP} warmups / 预热 / 預熱 + {SAMPLES} × {COUNT} | p50/p95 ns/op (batch means / 批均值 / 批次平均)");
     println!("memory / 内存 / 記憶體 · history / 历史 / 歷史 · miss / 未命中 / 未命中");
-    println!("# pair, 4, 8, 16 · cycle texts / 轮换原文 / 輪替原文 | switch · alternate models / 交替模型 / 交替模型");
+    println!("# pair, 4, 8, 16, 17 · cycle texts / 轮换原文 / 輪替原文 | switch · alternate models / 交替模型 / 交替模型");
     println!("# inner · 8 edits outside samples / 8 段采样区外改动 / 8 段取樣區外改動");
+    println!("# random · 16 in random order / 16 段乱序 / 16 段亂序 | mixed · 16 long + 2 short / 16 长 2 短 / 16 長 2 短");
+    println!("# gap · 8 inner hits + 1 miss / 8 段命中后 1 次未命中 / 8 段命中後 1 次未命中");
     #[cfg(compare)]
     println!("path                   A p50     A p95     B p50     B p95    p50    p95");
-    for (name, width, first, stride, tier) in [
-        ("memory", 1, 0, 1, Some(false)),
-        ("memory-pair", 2, 0, 1, Some(false)),
-        ("memory-256", 256, 0, 1, Some(false)),
-        ("memory-4KiB", 1, COUNT - 1, 1, Some(false)),
-        ("memory-4KiB-pair", 2, COUNT - 2, 1, Some(false)),
-        ("memory-4KiB-4", 4, COUNT - 4, 1, Some(false)),
-        ("memory-4KiB-8", 8, LONG_START, 1, Some(false)),
-        ("memory-4KiB-inner", 8, INNER_START, 1, Some(false)),
-        ("memory-4KiB-16", 16, INNER_START, 1, Some(false)),
+    let cycle = |first, width| {
+        (first..first + width)
+            .cycle()
+            .take(COUNT)
+            .collect::<Vec<usize>>()
+    };
+    let pair = |a, b| [a, b].into_iter().cycle().take(COUNT).collect::<Vec<_>>();
+    let mut seed = 42u32;
+    let random = (0..COUNT)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            INNER_START + (seed >> 28) as usize
+        })
+        .collect();
+    let mixed = (INNER_START..COUNT)
+        .flat_map(|i| [i, i % 2])
+        .cycle()
+        .take(COUNT)
+        .collect();
+    let gap = (INNER_START..LONG_START)
+        .chain([LONG_MISS])
+        .cycle()
+        .take(COUNT)
+        .collect();
+    for (name, trace, tier) in [
+        ("memory", cycle(0, 1), Some(false)),
+        ("memory-pair", cycle(0, 2), Some(false)),
+        ("memory-256", cycle(0, 256), Some(false)),
+        ("memory-4KiB", cycle(COUNT - 1, 1), Some(false)),
+        ("memory-4KiB-pair", cycle(COUNT - 2, 2), Some(false)),
+        ("memory-4KiB-4", cycle(COUNT - 4, 4), Some(false)),
+        ("memory-4KiB-8", cycle(LONG_START, 8), Some(false)),
+        ("memory-4KiB-inner", cycle(INNER_START, 8), Some(false)),
+        ("memory-4KiB-16", cycle(INNER_START, 16), Some(false)),
+        ("memory-4KiB-random", random, Some(false)),
+        ("memory-mixed", mixed, Some(false)),
+        ("memory-4KiB-17", cycle(OVERFLOW, 17), Some(false)),
+        ("memory-4KiB-gap", gap, Some(false)),
         (
             "memory-4KiB-switch",
-            2,
-            SECOND_LONG,
-            COUNT - 1 - SECOND_LONG,
+            pair(SECOND_LONG, COUNT - 1),
             Some(false),
         ),
-        ("memory-switch", 2, 0, SECOND_MODEL, Some(false)),
-        ("history", COUNT, 0, 1, Some(true)),
-        ("miss", 1, COUNT, 1, None),
+        ("memory-switch", pair(0, SECOND_MODEL), Some(false)),
+        ("history", cycle(0, COUNT), Some(true)),
+        ("miss", cycle(COUNT, 1), None),
+        ("miss-4KiB", cycle(LONG_MISS, 1), None),
     ] {
-        let trace: Vec<_> = (0..COUNT).map(|n| first + n % width * stride).collect();
         state.invalidate_translations();
         #[cfg(compare)]
         old.reset();
         // A miss should probe a populated memory cache, not the empty fast path.
         if tier.is_none() {
-            for i in 0..CACHE_CAP {
+            let long = trace[0] == LONG_MISS;
+            let first = if long { COUNT - CACHE_CAP } else { 0 };
+            for i in first..first + CACHE_CAP {
                 assert_eq!(lookup(i), Some((response(i), true)));
                 #[cfg(compare)]
                 assert_eq!(baseline(i), Some((response(i), true)));
+            }
+            // Writes invalidate hints. Prime them with reads before a long miss.
+            if long {
+                for i in INNER_START..COUNT {
+                    assert_eq!(lookup(i), Some((response(i), false)));
+                    #[cfg(compare)]
+                    assert_eq!(baseline(i), Some((response(i), false)));
+                }
             }
         }
         let mut after = Vec::new();

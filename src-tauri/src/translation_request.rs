@@ -53,37 +53,104 @@ fn finish_tag(mut prefix: DefaultHasher, text: &str) -> u64 {
     prefix.finish()
 }
 
-const LONG_SLOTS: usize = 8;
+const LONG_SLOTS: usize = 16;
+
+// Hints contain only previously verified slot numbers and tags. Slot order
+// here never determines which entry the main LRU will evict.
+#[derive(Default)]
+struct LongHits {
+    slots: [HitSlot; LONG_SLOTS],
+    count: usize,
+    probe: usize,
+    after_miss: bool,
+}
+
+impl LongHits {
+    fn clear(&mut self) {
+        self.count = 0;
+        self.probe = 0;
+        self.after_miss = false;
+    }
+
+    #[inline]
+    fn advance(&mut self, i: usize) {
+        self.probe = if i + 1 == self.count { 0 } else { i + 1 };
+        self.after_miss = false;
+    }
+
+    #[inline(always)]
+    fn get(&mut self, entries: &mut Cache, text: &str) -> Option<(u64, String)> {
+        // Try the next passage first, then the previous hit (a repeat).
+        // Walk backwards through the remaining valid hints at most once.
+        let mut i = self.probe;
+        // After a long miss, try just the prediction until the next hit.
+        // This bounds repeated scans without dropping the warm working set.
+        let limit = if self.after_miss {
+            self.count.min(1)
+        } else {
+            self.count
+        };
+        for _ in 0..limit {
+            let slot = self.slots[i];
+            if let Some(hit) = entries.get_at(slot, text) {
+                self.advance(i);
+                return Some((slot.tag(), hit));
+            }
+            i = if i == 0 { self.count - 1 } else { i - 1 };
+        }
+        None
+    }
+
+    fn remember(&mut self, slot: HitSlot) {
+        // A shortened scan may have skipped this exact slot. Don't insert
+        // it twice or let a different source with the same tag stand in.
+        if self.after_miss {
+            if let Some(i) = self.slots[..self.count].iter().position(|&s| s == slot) {
+                self.advance(i);
+                return;
+            }
+        }
+        let i = if self.count < LONG_SLOTS {
+            self.count += 1;
+            self.count - 1
+        } else {
+            // FIFO can miss on every lookup when cycling through 17 texts.
+            // Spread replacements by tag, excluding the previous hit.
+            let offset = slot.tag() as usize % (LONG_SLOTS - 1);
+            (self.probe + offset) % LONG_SLOTS
+        };
+        self.slots[i] = slot;
+        self.advance(i);
+    }
+}
 
 #[derive(Default)]
 struct TranslationPrefix {
     config: Weak<Config>,
     target: &'static str,
     hash: DefaultHasher,
-    // Only recent[..count] is valid. New full-tag hits replace slots in
-    // rotation, independently of the 512-entry cache's eviction order.
-    recent: [HitSlot; LONG_SLOTS],
-    count: usize,
-    next: usize,
+    // Short requests shouldn't evict long hits or scan all their slots.
+    short: [HitSlot; 2],
+    short_count: usize,
+    long: LongHits,
 }
 
 impl TranslationPrefix {
     fn matches(&self, cfg: &Arc<Config>, target: &str) -> bool {
         // Weak keeps the allocation identity unique without keeping old
         // settings alive. Arc::make_mut detaches it even on a sole owner.
-        std::ptr::eq(self.config.as_ptr(), Arc::as_ptr(cfg)) && self.target == target
+        std::ptr::eq(self.config.as_ptr(), Arc::as_ptr(cfg))
+            && (std::ptr::eq(self.target, target) || self.target == target)
     }
 
     fn clear_hits(&mut self) {
-        self.count = 0;
-        self.next = 0;
+        self.short_count = 0;
+        self.long.clear();
     }
 
-    // Only long inputs justify probing more than two slots. Both paths
-    // reuse the same storage and never copy source text into a hint.
     #[inline(always)]
-    fn lookup<const N: usize>(&mut self, entries: &mut Cache, text: &str) -> (u64, Option<String>) {
-        for &slot in &self.recent[..self.count.min(N)] {
+    fn lookup_short(&mut self, entries: &mut Cache, text: &str) -> (u64, Option<String>) {
+        for &slot in &self.short[..self.short_count] {
             if let Some(hit) = entries.get_at(slot, text) {
                 return (slot.tag(), Some(hit));
             }
@@ -92,10 +159,21 @@ impl TranslationPrefix {
         let Some((slot, hit)) = entries.get_with_slot(tag, text) else {
             return (tag, None);
         };
-        let i = self.next % N;
-        self.recent[i] = slot;
-        self.next = i + 1;
-        self.count = self.count.max(self.next);
+        self.short = [slot, self.short[0]];
+        self.short_count = (self.short_count + 1).min(2);
+        (tag, Some(hit))
+    }
+
+    fn lookup_long(&mut self, entries: &mut Cache, text: &str) -> (u64, Option<String>) {
+        if let Some((tag, hit)) = self.long.get(entries, text) {
+            return (tag, Some(hit));
+        }
+        let tag = finish_tag(self.hash.clone(), text);
+        let Some((slot, hit)) = entries.get_with_slot(tag, text) else {
+            self.long.after_miss = true;
+            return (tag, None);
+        };
+        self.long.remember(slot);
         (tag, Some(hit))
     }
 }
@@ -140,9 +218,9 @@ impl TranslationCache {
         }
         let prefix = &mut self.prefixes[self.active];
         if text.len() < HitSlot::LONG_TEXT_BYTES {
-            prefix.lookup::<2>(&mut self.entries, text)
+            prefix.lookup_short(&mut self.entries, text)
         } else {
-            prefix.lookup::<LONG_SLOTS>(&mut self.entries, text)
+            prefix.lookup_long(&mut self.entries, text)
         }
     }
 
@@ -304,7 +382,7 @@ mod tests {
         let cfg = Arc::new(Config::default());
         let mut cache = TranslationCache::new(LONG_SLOTS);
         // The suffix starts inside a UTF-8 character. Both ends are identical.
-        let text = |n| format!("{}{}{}", "a".repeat(31), n, "貓".repeat(32));
+        let text = |n| format!("{}{n:02}{}", "a".repeat(30), "貓".repeat(32));
         let tag = |n| Mode::Translate.cache_tag(&cfg, "en", &text(n));
         for i in 0..LONG_SLOTS {
             cache.put(tag(i), text(i), i.to_string());
@@ -316,12 +394,79 @@ mod tests {
             );
         }
         assert_eq!(
-            cache.lookup_translation(&cfg, "en", &text(8)),
-            (tag(8), None)
+            cache.lookup_translation(&cfg, "en", &text(LONG_SLOTS)),
+            (tag(LONG_SLOTS), None)
         );
-        cache.put(tag(8), text(8), "eight".into());
+        cache.put(tag(LONG_SLOTS), text(LONG_SLOTS), "new".into());
         assert_eq!(cache.get(tag(1), &text(1)), None);
         assert_eq!(cache.get(tag(0), &text(0)).as_deref(), Some("0"));
+    }
+
+    #[test]
+    fn long_misses_keep_the_short_pair_and_restore_skipped_hints_without_duplicates() {
+        let cfg = Arc::new(Config::default());
+        let mut cache = TranslationCache::new(LONG_SLOTS + 2);
+        let long = |i| format!("{i:02}{}", "猫".repeat(42));
+        let short = |i| format!("{i}{}", "猫".repeat(42));
+        let tag = |s: &str| Mode::Translate.cache_tag(&cfg, "en", s);
+        for s in (0..LONG_SLOTS).map(long).chain((0..2).map(short)) {
+            cache.put(tag(&s), s.clone(), s);
+        }
+        let read = |cache: &mut TranslationCache, s: String| {
+            assert_eq!(cache.lookup_translation(&cfg, "en", &s), (tag(&s), Some(s)));
+        };
+        // Interleave 128-byte and 127-byte sources right at the boundary.
+        for i in 0..LONG_SLOTS {
+            read(&mut cache, long(i));
+            read(&mut cache, short(i % 2));
+        }
+        let prefix = &cache.prefixes[cache.active];
+        assert_eq!((prefix.short_count, prefix.long.count), (2, LONG_SLOTS));
+        let slots = prefix.long.slots;
+        let miss = long(LONG_SLOTS);
+        for _ in 0..3 {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", &miss),
+                (tag(&miss), None)
+            );
+        }
+        read(&mut cache, short(0));
+        assert!(cache.prefixes[cache.active].long.after_miss);
+        // The prediction is slot 0. A full-tag hit at slot 7 must not evict
+        // another hint, and the next lookup should start at slot 8.
+        read(&mut cache, long(7));
+        let hits = &cache.prefixes[cache.active].long;
+        assert!(!hits.after_miss);
+        assert_eq!(hits.probe, 8);
+        assert!(hits.slots == slots);
+    }
+
+    #[test]
+    fn overflowing_long_hints_preserves_full_tags_and_lru_order() {
+        let cfg = Arc::new(Config::default());
+        let cap = LONG_SLOTS + 1;
+        let mut cache = TranslationCache::new(cap);
+        let texts: Vec<_> = (0..=cap)
+            .map(|i| format!("{}{i:02}{}", "a".repeat(200), "界".repeat(20)))
+            .collect();
+        let tag = |i: usize| Mode::Translate.cache_tag(&cfg, "en", &texts[i]);
+        for (i, text) in texts.iter().take(cap).enumerate() {
+            cache.put(tag(i), text.clone(), i.to_string());
+        }
+        for i in (0..cap).cycle().take(8 * cap).chain([0, 2, 0]) {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", &texts[i]),
+                (tag(i), Some(i.to_string()))
+            );
+        }
+        // Only the main LRU decides which source is displaced by a write.
+        cache.put(tag(cap), texts[cap].clone(), cap.to_string());
+        for (i, text) in texts.iter().enumerate() {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", text),
+                (tag(i), (i != 1).then(|| i.to_string()))
+            );
+        }
     }
 
     #[test]

@@ -78,7 +78,7 @@ struct Slot {
 
 /// Identifies an exact hit until the next write. Never follow a tag into
 /// another slot: different sources can have the same tag.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct HitSlot {
     index: usize,
     tag: u64,
@@ -151,10 +151,11 @@ impl Cache {
         if slot.source != source {
             return None;
         }
+        let value = slot.value.clone();
         if self.newest != hit.index {
             self.touch(hit.index);
         }
-        Some(self.slots[hit.index].value.clone())
+        Some(value)
     }
 
     pub fn get(&mut self, tag: u64, source: &str) -> Option<String> {
