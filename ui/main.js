@@ -2,7 +2,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (s) => document.querySelector(s);
 const {
-  wordTokens, isKnownWord, sentenceAt, wordRangeIn, cloze: clozeOf,
+  WORD_RE, isKnownWord, sentenceAt, wordRangeIn, cloze: clozeOf,
   ago, todayStr, joinStatus, parseTemperature, escapeHtml, validateSettings,
   isValidOcrLanguage, normalizeOcrLanguages, normalizeTargetLang,
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
@@ -137,10 +137,13 @@ async function refreshWindow() {
 const DEFER_WORDS_AT = 512;
 const isKnown = word => known.size > 0 && (known.has(word.toLowerCase()) || isKnownWord(word, known));
 let pendingWords = null;
-// 只为当前原文保留索引。词表变化时不替换文本节点，保留选区与阅读位置。
-const wordGroups = new Map();
+// 当前原文和唯一的返回目标可共享同一组节点。查词时，离屏原文只标记待刷新。
+let sourceWords = null;
 function refreshHighlights() {
-  for (const [word, group] of wordGroups) {
+  if (backState?.words && backState.words !== sourceWords) backState.words.dirty = true;
+  if (!sourceWords) return;
+  sourceWords.dirty = false;
+  for (const [word, group] of sourceWords.groups) {
     const match = isKnown(word);
     if (match === group.match) continue;
     group.match = match;
@@ -155,18 +158,17 @@ function rememberWord(word) {
 }
 
 // 原文渲染为可点击的单词
-let sourceStop = null;
 function renderSource(capture = false) {
-  wordGroups.clear();
-  sourceStop = null;
-  el.srcView.tabIndex = sourceText ? 0 : -1;
+  sourceWords = null;
   if (!/[A-Za-z]/.test(sourceText)) {
+    el.srcView.tabIndex = sourceText ? 0 : -1;
     el.srcView.textContent = sourceText;
     return;
   }
   const long = sourceText.length >= DEFER_WORDS_AT;
   // rAF 在绘制前执行。长截图先显示完整纯文本，隔一帧再建逐词节点。
   if (capture && long) {
+    el.srcView.tabIndex = 0;
     el.srcView.textContent = sourceText;
     const ticket = pendingWords = {};
     requestAnimationFrame(() => {
@@ -193,9 +195,9 @@ function onSourceWord() {
 }
 
 function focusWord() {
-  if (sourceStop === this) return;
-  if (sourceStop) sourceStop.tabIndex = -1;
-  sourceStop = this;
+  if (sourceWords.stop === this) return;
+  sourceWords.stop.tabIndex = -1;
+  sourceWords.stop = this;
   this.tabIndex = 0;
 }
 
@@ -217,31 +219,44 @@ function wordKey(e, word) {
 }
 
 function renderWords() {
-  const nodes = wordTokens(sourceText);
+  // 沿用 wordTokens 的词形规则，直接生成节点和间隔文本，避免再分配逐段对象。
+  const pattern = new RegExp(WORD_RE);
+  const nodes = [];
+  const groups = new Map();
   const makeSpan = document.createElement.bind(document, 'span');
-  let index = 0;
-  for (let i = 0; i < nodes.length; i++) {
-    const t = nodes[i];
-    if (!t.word) { nodes[i] = t.text; continue; }
-    let group = wordGroups.get(t.text);
+  let stop = null, index = 0, last = 0, match;
+  while ((match = pattern.exec(sourceText))) {
+    if (match.index > last) nodes.push(sourceText.slice(last, match.index));
+    last = pattern.lastIndex;
+    const word = match[0];
+    let group = groups.get(word);
     if (!group) {
-      group = { match: isKnown(t.text), spans: [] };
-      wordGroups.set(t.text, group);
+      group = { match: isKnown(word), spans: [] };
+      groups.set(word, group);
     }
     const span = makeSpan();
     span.className = group.match ? 'w known' : 'w';
-    span.textContent = t.text;
-    span.wordStart = t.start;
+    span.textContent = word;
+    span.wordStart = match.index;
     span.wordIndex = index++;
     span.setAttribute('role', 'button');
-    span.tabIndex = sourceStop ? -1 : 0;
-    sourceStop ??= span;
+    span.tabIndex = stop ? -1 : 0;
+    stop ??= span;
     span.onfocus = focusWord;
     span.onclick = onSourceWord;
     group.spans.push(span);
-    nodes[i] = span;
+    nodes.push(span);
   }
-  if (sourceStop) el.srcView.tabIndex = -1;
+  if (last < sourceText.length) nodes.push(sourceText.slice(last));
+  mountWords({ nodes, groups, stop, dirty: false });
+}
+
+function mountWords(words) {
+  if (sourceWords === words) return;
+  sourceWords = words;
+  if (words.dirty) refreshHighlights();
+  el.srcView.tabIndex = -1;
+  const { nodes } = words;
   // 常见长度只跨一次 DOM 边界。超长粘贴分批放入片段，避免超出参数数量限制。
   const batch = 4096;
   if (nodes.length <= batch) {
@@ -260,7 +275,7 @@ function renderSourceLanguage() {
   label.hidden = !name;
 }
 
-function setSource(text, app, capture = false, language = null) {
+function setSource(text, app, { capture = false, language = null, words = null } = {}) {
   speech.stop();
   pendingWords = null;
   sourceText = text; sourceApp = app ?? sourceApp;
@@ -269,7 +284,8 @@ function setSource(text, app, capture = false, language = null) {
   el.src.value = text;
   el.srcApp.textContent = sourceApp || '';
   el.srcApp.hidden = !sourceApp;
-  renderSource(capture);
+  if (words) mountWords(words);
+  else renderSource(capture);
 }
 
 function setMode(m) {
@@ -368,9 +384,7 @@ function beginInput(id) {
   current = id;
   backState = null;
   el.back.hidden = el.chip.hidden = true;
-  el.src.hidden = el.retr.hidden = true;
-  el.srcView.hidden = false;
-  el.edit.textContent = msg('edit');
+  setEditing(false);
   resetResult();
 }
 
@@ -419,7 +433,9 @@ listen('glance', ({ payload: e }) => {
       showView('main');
       beginInput(e.id);
       ocrMs = e.ocrMs ?? 0;
-      setSource(e.text, e.app, e.ocrMs != null, e.ocrMs != null ? e.detectedLanguage : null);
+      setSource(e.text, e.app, {
+        capture: e.ocrMs != null, language: e.ocrMs != null ? e.detectedLanguage : null,
+      });
       setMode(e.mode);
       if (e.captureBench) {
         el.tr.setAttribute('aria-busy', 'false');
@@ -532,7 +548,7 @@ function snapshot() {
   return {
     wordIndex: active?.wordIndex, hitIndex: active?.hitIndex,
     fromExplain: active === el.explain,
-    text: sourceText, app: sourceApp, language: sourceLanguage, mode,
+    text: sourceText, app: sourceApp, language: sourceLanguage, words: sourceWords, mode,
     failure: el.err.hidden ? null : { message: lastError, request: activeRequest },
     tr: el.tr.textContent + pending, hits: el.hits.hidden ? null : lastHits,
     partial: !completedResult, targetLang: completedResult?.targetLang,
@@ -555,7 +571,8 @@ function restoreResult(b, status) {
   el.back.hidden = true;
   invoke('cancel');
   resetResult({ restored: true });
-  setSource(b.text, b.app, false, b.language);
+  if (!el.src.hidden) setEditing(false);
+  setSource(b.text, b.app, { language: b.language, words: b.words });
   setMode(b.mode);
   el.tr.textContent = b.tr; el.tr.classList.add('fade');
   if (b.hits) renderHits(b.hits);
@@ -594,12 +611,19 @@ function copyText(text, btn) {
   });
 }
 
-function toggleEdit(on = el.src.hidden) {
-  el.src.hidden = !on; el.srcView.hidden = on; el.retr.hidden = !on;
+function setEditing(on) {
+  el.src.hidden = el.retr.hidden = !on;
+  el.srcView.hidden = on;
   el.edit.textContent = on ? msg('done') : msg('edit');
+}
+
+function toggleEdit(on = el.src.hidden) {
+  setEditing(on);
   if (on) el.src.focus();
   else {
-    setSource(el.src.value, undefined, false, el.src.value === sourceText ? sourceLanguage : null);
+    // 未修改时保留已挂载的原文，长截图也沿用原来的延迟分词任务。
+    if (el.src.value === sourceText) speech.stop();
+    else setSource(el.src.value);
     el.edit.focus();
   }
   if (!el.err.hidden) renderError();

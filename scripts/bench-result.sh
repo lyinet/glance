@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if [[ $# != 0 && ( $# != 2 || $1 != --html || -z $2 ) ]]; then
-  echo 'Usage / 用法 / 用法   ./scripts/bench-result.sh [--html FILE]' >&2
+base=471d80c95376
+scenario=initial
+if [[ ${1-} == --compare ]]; then
+  base=403e8ab3f8a3
+  scenario=returns
+  shift
+fi
+if [[ $# != 0 && ( $# != 2 || $1 != --html || -z $2 || $2 == -* ) ]]; then
+  echo 'Usage / 用法 / 用法   ./scripts/bench-result.sh [--compare] [--html FILE]' >&2
   exit 2
 fi
-base=471d80c95376
+export GIT_NO_LAZY_FETCH=1
 {
   git show "$base:ui/main.js"
   printf '\0'
   git show "$base:ui/style.css"
-} | node --single-threaded scripts/bench-result.js "$@"
+} | node --single-threaded scripts/bench-result.js "$base" "$scenario" "${2-}"

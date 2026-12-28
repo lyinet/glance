@@ -4,8 +4,10 @@ const { start, read } = require('../tests/ui-harness.js');
 const [js, css] = readFileSync(0, 'utf8').split('\0');
 if (!js || !css) throw new Error('./scripts/bench-result.sh');
 const old = file => file === 'main.js' ? js : css;
+const [base, scenario, outputFile] = process.argv.slice(2);
+const compare = scenario === 'returns' ? compareReturns : compareInitial;
 
-async function compare(before, after, label, warmup, samples) {
+async function compareInitial(before, after, label, warmup, samples) {
   const source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
   const chunk = 'A line of text. 一行译文。這是譯文。\n'.repeat(2);
   const check = (ok, step) => { if (!ok) throw new Error('Mismatch / 校验失败 / 驗證失敗 · ' + step); };
@@ -63,18 +65,98 @@ async function compare(before, after, label, warmup, samples) {
       if (i > warmup) rows[side].push(row);
     }
   }
+  return report(label, warmup, samples, rows, {
+    build: 'Build / 首建 / 首次建立', refresh: 'Refresh / 刷新 / 重新整理',
+    stream: 'Stream + scroll / 流式滚动 / 串流捲動',
+  }, {
+    replaced: 'Replaced words / 替换词节点 / 替換詞節點', nodes: 'Text nodes / 译文节点 / 譯文節點',
+  });
+}
+
+async function compareReturns(before, after, label, warmup, samples) {
+  const source = 'Rivers run. We cross the bridge. 简体與繁體。\n'.repeat(80);
+  const translation = 'One line. 一行译文。這是譯文。\n'.repeat(60);
+  const check = (ok, step) => { if (!ok) throw new Error('Mismatch / 校验失败 / 驗證失敗 · ' + step); };
+  async function sample(app, round, current) {
+    const { view, result, tr, emit, layout, document } = app;
+    const back = document.getElementById('btn-back');
+    const explain = document.getElementById('btn-explain');
+    const edit = document.getElementById('btn-edit');
+    const row = {};
+    let id = 4 * round;
+    function time(action) {
+      const start = performance.now();
+      action();
+      layout();
+      return performance.now() - start;
+    }
+    row.build = time(() => emit({ kind: 'source', mode: 'translate', text: source, id }));
+    check(view.textContent === source && view.children.length === 480, 'build');
+    emit({ kind: 'delta', id, text: translation });
+    emit({ kind: 'done', id, ms: 1 });
+    let known = round % 2 === 0;
+    for (const step of ['lookup', 'changed', 'explain', 'edit']) {
+      const original = Array.from(view.children);
+      const button = step === 'edit' ? edit : step === 'explain' ? explain : original[11];
+      check(!button.disabled && original[0].className === (known ? 'w known' : 'w'), step);
+      button.focus({ preventScroll: true });
+      view.scrollTop = 48;
+      result.scrollTop = 96;
+      button.click();
+      if (step !== 'edit') {
+        emit({ kind: 'retranslating', id: ++id });
+        check(!back.hidden && view.textContent === (step === 'explain' ? source : 'bridge'), step);
+      }
+      if (step === 'changed') {
+        known = !known;
+        app.words = known ? ['river'] : [];
+        app.focus();
+        for (let i = 0; i < 3; i++) await Promise.resolve();
+      }
+      // Resolve the outgoing card's layout before timing only the return.
+      layout();
+      row[step] = time(() => (step === 'edit' ? edit : back).click());
+      check(view.textContent === source && view.children.length === original.length &&
+        tr.textContent === translation && back.hidden && !view.hidden, step);
+      if (step !== 'edit') {
+        check(Math.abs(view.scrollTop - 48) <= 1 && Math.abs(result.scrollTop - 96) <= 1, 'scroll');
+        check(document.activeElement === (step === 'explain' ? explain : view.children[11]), 'focus');
+      }
+      let replaced = 0;
+      const restored = Array.from(view.children);
+      for (let i = 0; i < restored.length; i++) {
+        if (restored[i] !== original[i]) replaced++;
+        check(restored[i].className === (known && i % 6 === 0 ? 'w known' : 'w'), 'highlight');
+      }
+      check(replaced === (current ? 0 : 480), 'nodes');
+      row.replaced = replaced;
+    }
+    return row;
+  }
+  const rows = [[], []];
+  for (let round = 1; round <= warmup + samples; round++) {
+    for (const side of round % 2 ? [0, 1] : [1, 0]) {
+      const row = await sample(side ? after : before, round, side);
+      if (round > warmup) rows[side].push(row);
+    }
+  }
+  return report(label, warmup, samples, rows, {
+    build: 'Build / 首建 / 首次建立',
+    lookup: 'Back from lookup / 查词返回 / 查詞返回',
+    changed: 'Back after word list change / 词表变化后返回 / 詞表變更後返回',
+    explain: 'Back from explanation / 讲解返回 / 講解返回',
+    edit: 'Close unchanged editor / 未改退出编辑 / 未修改結束編輯',
+  }, { replaced: 'Replaced words per return / 每次返回替换词节点 / 每次返回替換詞節點' });
+}
+
+function report(label, warmup, samples, rows, timings, counts) {
   const stats = (list, key) => {
     const data = list.map(r => r[key]).sort((a, b) => a - b);
     return [0.5, 0.95].map(p => (1000 * data[Math.ceil(p * data.length) - 1]).toFixed(2)).join('/');
   };
-  const names = {
-    build: 'Build / 首建 / 首次建立', refresh: 'Refresh / 刷新 / 重新整理',
-    stream: 'Stream + scroll / 流式滚动 / 串流捲動',
-    replaced: 'Replaced words / 替换词节点 / 替換詞節點', nodes: 'Text nodes / 译文节点 / 譯文節點',
-  };
   return [label + ' · ' + warmup + ' + ' + samples + ' · µs p50/p95 · baseline → current / 基线 → 当前 / 基線 → 目前',
-    ...['build', 'refresh', 'stream'].map(k => names[k] + '  ' + rows.map(r => stats(r, k)).join(' → ')),
-    ...['replaced', 'nodes'].map(k => names[k] + '  ' + rows.map(r => r[0][k]).join(' → ')),
+    ...Object.keys(timings).map(k => timings[k] + '  ' + rows.map(r => stats(r, k)).join(' → ')),
+    ...Object.keys(counts).map(k => counts[k] + '  ' + rows.map(r => r[0][k]).join(' → ')),
   ].join('\n');
 }
 
@@ -87,6 +169,8 @@ async function mock(script) {
   // Avoid charging every word for the test harness's unrelated form and event machinery.
   const create = main.document.createElement;
   class Word {
+    focus() { main.document.activeElement = this; this.onfocus(); }
+    click() { this.onclick(); }
     setAttribute(name, value) { this[name] = value; }
     get classList() { return this; }
     toggle(name, on) { this.className = on ? 'w ' + name : 'w'; }
@@ -97,7 +181,7 @@ async function mock(script) {
   let nodes = 0;
   tr.append = text => { nodes++; append(text); };
   return Object.assign(app, {
-    view: main.id('source-view'), result, tr,
+    document: main.document, view: main.id('source-view'), result, tr,
     emit(event) {
       if (event.kind === 'source') nodes = 0;
       main.emit('glance', event);
@@ -122,7 +206,7 @@ function installMock() {
   const result = document.getElementById('result');
   const tr = document.getElementById('translation');
   Object.assign(app, {
-    view: document.getElementById('source-view'), result, tr,
+    document, view: document.getElementById('source-view'), result, tr,
     emit: payload => handlers.glance({ payload }),
     frame: () => frames.splice(0).forEach(cb => cb()),
     focus: () => window.dispatchEvent(new Event('focus')),
@@ -142,7 +226,7 @@ async function browser(pages) {
     await loaded;
     apps.push(frame.contentWindow.bench);
   }
-  return compare(apps[0], apps[1], 'DOM + layout / 布局 / 佈局', 5, 31);
+  return compare(apps[0], apps[1], base + ' · DOM + layout / 布局 / 佈局', 5, 31);
 }
 
 function page(version) {
@@ -154,17 +238,18 @@ function page(version) {
 }
 
 async function run() {
-  if (process.argv[2] === '--html') {
+  if (outputFile) {
     const pages = JSON.stringify([page(old), page(read)]).replace(/</g, '\\u003c');
     const html = '<!doctype html><meta charset="utf-8"><title>Glance</title><pre id="stats"></pre>' +
-      '<script>const output = document.getElementById("stats");' + compare + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
+      '<script>const output = document.getElementById("stats");const base = ' + JSON.stringify(base) +
+      ';const compare = ' + compare + ';\n' + report + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
       'error => output.textContent = String(error))</script>';
-    writeFileSync(process.argv[3], html, { flag: 'wx' });
+    writeFileSync(outputFile, html, { flag: 'wx' });
     return;
   }
   const before = await mock(old('main.js'));
   const after = await mock(read('main.js'));
-  console.log(await compare(before, after, 'JS · mock DOM / 模拟 / 模擬', 20, 101));
+  console.log(await compare(before, after, base + ' · JS · mock DOM / 模拟 / 模擬', 20, 101));
 }
 
 run().catch(error => { console.error(error.message); process.exitCode = 1; });

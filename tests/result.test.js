@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { start, flush } = require('./ui-harness.js');
+const { wordTokens } = require('../ui/lib/helpers.js');
 
 async function setup(overrides = {}, ui_lang = 'en') {
   const main = await start('index', { ui_lang }, { retranslate: () => 2, ...overrides });
@@ -156,4 +157,139 @@ test('large mixed sources preserve word offsets across insertion batches', async
   source.children[2051].click();
   assert.equal(lookup.text, 'river');
   assert.equal(lookup.context, 'Final river’s bend.');
+});
+
+test('rendered word boundaries and offsets match the shared tokenizer before and after lookup', async () => {
+  const { emit, source, id } = await setup();
+  for (const [i, text] of [
+    '🌿你好。<plain> 繁體\nA12b, I’m here. Hello-world! abc--def\t\n',
+    "Don't change John's river’s edge. ’quoted’ --- --x123Y-éZ",
+    '...\n123🌏 English',
+  ].entries()) {
+    const expected = wordTokens(text).filter(t => t.word).map(t => [t.text, t.start]);
+    emit('source', text, i + 1);
+    const check = () => {
+      assert.equal(source.textContent, text);
+      assert.deepEqual(source.children.map(node => [node.textContent, node.wordStart]), expected);
+    };
+    check();
+    source.firstElementChild.click();
+    id('btn-back').click();
+    check();
+  }
+});
+
+test('return reuses word buttons and reconciles local and remote changes made during lookup', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    let words = ['river'];
+    const { emit, source, window, id, document, keydown } = await setup({
+      window_focus_snapshot: () => ({ revision: 1, words, due: 0 }),
+    }, locale);
+    emit('source', 'Rivers flow. Other rivers flow.');
+    const original = [...source.children];
+    const classes = () => source.children.map(node => node.className);
+    original[4].focus();
+    keydown('Enter');
+    emit('retranslating', '', 2);
+    emit('collected', '', 2, { word: 'flow', encounters: 1 });
+    assert.equal(source.firstElementChild.className, 'w known');
+    id('btn-back').click();
+    assert.ok(original.every((node, i) => source.children[i] === node));
+    assert.deepEqual(classes(), ['w known', 'w known', 'w', 'w known', 'w known']);
+    assert.ok(document.activeElement === original[4]);
+    keydown('ArrowLeft');
+    assert.ok(document.activeElement === original[3]);
+    assert.deepEqual(original.map(node => node.tabIndex), [-1, -1, -1, 0, -1]);
+    keydown('Enter');
+    words = ['other'];
+    window.dispatchEvent({ type: 'focus' });
+    await flush();
+    id('btn-back').click();
+    assert.deepEqual(classes(), ['w', 'w', 'w known', 'w', 'w']);
+    assert.ok(document.activeElement === original[3]);
+  }
+});
+
+test('explanation and an unchanged edit keep the source mounted, changed edits discard it', async () => {
+  const { emit, source, id, tr } = await setup();
+  const text = 'A line. Another line.\n'.repeat(48);
+  emit('source', text);
+  emit('delta', '译文');
+  emit('done');
+  const first = source.firstElementChild;
+  const replace = source.replaceChildren.bind(source);
+  let writes = 0;
+  source.replaceChildren = (...items) => { writes++; replace(...items); };
+  id('btn-edit').click();
+  id('btn-edit').click();
+  id('btn-explain').click();
+  emit('retranslating', '', 2);
+  emit('collected', '', 2, { word: 'line', encounters: 1 });
+  id('btn-back').click();
+  assert.equal(writes, 0);
+  assert.ok(first === source.firstElementChild);
+  assert.equal(source.children[1].className, 'w known');
+  assert.equal(tr.textContent, '译文');
+  id('btn-edit').click();
+  id('source').value = 'New line';
+  id('btn-edit').click();
+  assert.equal(writes, 1);
+  assert.equal(source.textContent, 'New line');
+  assert.ok(first !== source.firstElementChild);
+  assert.equal(source.children[1].className, 'w known');
+});
+
+test('back restores batched words across nested lookups and closes the lookup editor', async () => {
+  const { emit, source, id, document } = await setup();
+  const text = '🌏 tree. '.repeat(2050) + 'Final river’s bend.';
+  emit('source', text);
+  const last = source.lastElementChild;
+  last.focus();
+  last.click();
+  source.firstElementChild.click();
+  id('btn-edit').click();
+  id('source').value = 'Discard me';
+  id('btn-back').click();
+  assert.equal(source.hidden, false);
+  assert.equal(id('source').hidden, true);
+  assert.equal(id('btn-retranslate').hidden, true);
+  assert.equal(id('source').value, text);
+  assert.equal(source.textContent, text);
+  assert.equal(source.children.length, 2053);
+  assert.ok(source.lastElementChild === last && document.activeElement === last);
+  assert.equal(last.previousElementSibling.wordStart, text.lastIndexOf('river'));
+  emit('source', text, 3);
+  assert.ok(source.lastElementChild !== last);
+  assert.equal(source.firstElementChild.tabIndex, 0);
+});
+
+test('a pending captured source can be restored from a hit before either markup frame', async () => {
+  const { emit, source, id, renderFrame } = await setup();
+  const text = 'A river. '.repeat(90);
+  emit('source', text, 1, { ocrMs: 5 });
+  emit('hits', '', 1, { hits: [{ word: 'river', gloss: '河', encounters: 1 }] });
+  assert.equal(source.children.length, 0);
+  id('hits').querySelector('.hit').click();
+  id('btn-back').click();
+  assert.equal(source.textContent, text);
+  assert.equal(source.children.length, 180);
+  const first = source.firstElementChild;
+  renderFrame();
+  renderFrame();
+  assert.ok(first === source.firstElementChild);
+});
+
+test('leaving an unchanged capture editor preserves deferred markup and the language label', async () => {
+  const { emit, source, renderFrame, id, keydown } = await setup();
+  const text = 'One river. '.repeat(80);
+  emit('source', text, 1, { ocrMs: 0, detectedLanguage: 'en-US' });
+  renderFrame();
+  id('btn-edit').click();
+  keydown('Escape');
+  assert.equal(source.children.length, 0);
+  assert.equal(source.textContent, text);
+  assert.equal(id('src-language').textContent, 'Likely English');
+  renderFrame();
+  assert.equal(source.children.length, 160);
+  assert.equal(source.firstElementChild.tabIndex, 0);
 });
