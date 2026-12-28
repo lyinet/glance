@@ -364,6 +364,8 @@ Run `./scripts/bench-history.sh` for p50 / p95 times in microseconds across 101 
 
 Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deleting 8 of 200 synthetic entries individually and in one batch. The script needs local commit `40410fe28cd9` and cached Cargo dependencies. It alternates the two paths for 2 warm-up pairs and 21 measured pairs per action, reporting p50 / p95 in milliseconds per batch. Timings include atomic writes and exclude IPC and rendering. After each pair the script reloads both files and compares their bytes.
 
+Add `--compare` to compare batch operations against local commit `20baad62b1a5` and test pinning entries that are already pinned. The script compares snapshots, change counts and removal counts. It checks that a batch writes once if anything changed and skips the write otherwise. Each case reports total time in milliseconds and time outside `atomic_write` in microseconds, calculated per sample. The latter still includes serialization and snapshot creation.
+
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 
 This lower-level benchmark uses precomputed request tags and 48-byte sources. It fills 512 slots, then alternates both versions over identical reads. It reports p50 and p95 of **batch averages** in ns per read, with misses reported separately. It excludes tag generation, history, OCR, network requests and rendering. The cache index buckets low tag bits and still verifies the complete tag and source on a hit.

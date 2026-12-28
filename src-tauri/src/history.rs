@@ -1,28 +1,29 @@
 //! 最近的翻译记录（本机保存，默认最多 200 条，可在 50..=1000 间调）
 use crate::cache::TagIndex;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 /// 历史上限可调范围（与 config.rs 口径一致；默认 200 在 config.rs 里）
 pub const LIMIT_MIN: usize = 50;
 pub const LIMIT_MAX: usize = 1000;
 
+/// Owned in history and backups, borrowed while serializing a pending batch.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
-pub struct Record {
+pub struct Record<Text = String> {
     /// 稳定 id：固定/删除靠它定位（两条记录时间戳相同也互不混淆）。
     /// 旧版文件没有该字段，载入时单调补发。
     pub id: u64,
     /// 固定记录：清空与容量截断时永远保留，列表里排在最前
     pub pinned: bool,
-    pub source: String,
-    pub result: String,
-    pub mode: String,
+    pub source: Text,
+    pub result: Text,
+    pub mode: Text,
     /// Only locally completed requests can be replayed. Older files have no tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_tag: Option<u64>,
-    pub app: String,
+    pub app: Text,
     pub ts: u64,
 }
 
@@ -107,11 +108,35 @@ fn parse_history_bytes(raw: &[u8]) -> Result<VecDeque<Record>, serde_json::Error
     }
 }
 
-/// 落盘的 v1 信封（借用 items，不克隆）
+/// The queue and a pending batch share the same v1 disk schema.
 #[derive(Serialize)]
-struct HistoryEnvelope<'a> {
+struct HistoryEnvelope<T> {
     schema_version: u32,
+    items: T,
+}
+
+// One state per logical queue position. None removes the row, Some sets its pin.
+// Serialize borrowed text so even a failed write leaves the live queue untouched.
+struct BatchItems<'a> {
     items: &'a VecDeque<Record>,
+    pins: &'a [Option<bool>],
+}
+
+impl Serialize for BatchItems<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.items.iter().zip(self.pins).filter_map(|(row, &pin)| {
+            Some(Record {
+                id: row.id,
+                pinned: pin?,
+                source: row.source.as_str(),
+                result: row.result.as_str(),
+                mode: row.mode.as_str(),
+                cache_tag: row.cache_tag,
+                app: row.app.as_str(),
+                ts: row.ts,
+            })
+        }))
+    }
 }
 
 fn path() -> PathBuf {
@@ -178,7 +203,7 @@ impl History {
         self.save();
     }
 
-    fn write_items(&self, items: &VecDeque<Record>) -> std::io::Result<()> {
+    fn write_items(&self, items: impl Serialize) -> std::io::Result<()> {
         let data = HistoryEnvelope {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             items,
@@ -202,13 +227,15 @@ impl History {
         }
     }
 
-    fn records_changed(&mut self) {
+    fn records_changed(&mut self, reindex: bool) {
         self.revision = self.revision.wrapping_add(1);
-        self.index_translations();
+        if reindex {
+            self.index_translations();
+        }
     }
 
     fn save(&mut self) {
-        self.records_changed();
+        self.records_changed(true);
         let _ = self.write_items(&self.items);
     }
 
@@ -303,24 +330,29 @@ impl History {
 
     // Validate both identity and order under the same lock as the operation.
     // Empty means zero rows, never "all". Ambiguous duplicate IDs fail closed.
-    fn selected(&self, selection: &Selection) -> Result<HashSet<u64>, &'static str> {
+    fn selected(&self, selection: &Selection) -> Result<HashMap<u64, usize>, &'static str> {
         if selection.revision != self.revision || selection.ids.len() > self.items.len() {
             return Err("historyStale");
         }
-        let mut ids = HashSet::with_capacity(selection.ids.len());
-        for raw in &selection.ids {
+        let mut ids = HashMap::with_capacity(selection.ids.len());
+        for (rank, raw) in selection.ids.iter().enumerate() {
+            // parse::<u64> accepts a plus and leading zeros. Snapshot IDs never do.
+            if !matches!(raw.as_bytes().first(), Some(b'1'..=b'9')) {
+                return Err("historyStale");
+            }
             let id = raw.parse::<u64>().map_err(|_| "historyStale")?;
-            if id == 0 || !ids.insert(id) {
+            if ids.insert(id, rank).is_some() {
                 return Err("historyStale");
             }
         }
-        let mut expected = selection.ids.iter();
-        for row in self.ordered().filter(|r| ids.contains(&r.id)) {
-            if expected.next().map(String::as_str) != Some(row.id.to_string().as_str()) {
+        let mut matched = 0;
+        for &rank in self.ordered().filter_map(|row| ids.get(&row.id)) {
+            if rank != matched {
                 return Err("historyStale");
             }
+            matched += 1;
         }
-        if expected.next().is_some() {
+        if matched != ids.len() {
             return Err("historyStale");
         }
         Ok(ids)
@@ -332,40 +364,57 @@ impl History {
         action: Action,
     ) -> Result<BatchResult, &'static str> {
         let ids = self.selected(selection)?;
+        let target = match action {
+            Action::Pin => Some(true),
+            Action::Unpin => Some(false),
+            Action::Delete => None,
+        };
         let mut changed = 0;
-        let mut items = VecDeque::with_capacity(self.items.len());
+        let mut pins = Vec::with_capacity(self.items.len());
         for row in &self.items {
-            let selected = ids.contains(&row.id);
-            if selected && action == Action::Delete {
-                changed += 1;
-                continue;
+            if ids.contains_key(&row.id) {
+                changed += usize::from(target != Some(row.pinned));
+                pins.push(target);
+            } else {
+                pins.push(Some(row.pinned));
             }
-            let mut next = row.clone();
-            if selected && row.pinned != (action == Action::Pin) {
-                next.pinned = action == Action::Pin;
-                changed += 1;
-            }
-            items.push_back(next);
         }
-        if changed > 0 && action == Action::Unpin && items.len() > self.limit {
-            // Unpin can trigger capacity eviction. Never discard a hidden or
-            // otherwise unselected entry as a side effect of editing a subset.
-            let would_drop_others = items
-                .iter()
-                .rev()
-                .filter(|r| !r.pinned)
-                .take(items.len() - self.limit)
-                .any(|r| !ids.contains(&r.id));
-            if would_drop_others {
-                return Err("historyCapacity");
+        let mut removed = if action == Action::Delete { changed } else { 0 };
+        if changed > 0 && action == Action::Unpin && pins.len() > self.limit {
+            // Evict oldest unpinned rows first, including already unpinned
+            // selections. Never skip an unselected victim to force a batch through.
+            let excess = pins.len() - self.limit;
+            for (row, pin) in self.items.iter().zip(&mut pins).rev() {
+                if *pin != Some(false) {
+                    continue;
+                }
+                if !ids.contains_key(&row.id) {
+                    return Err("historyCapacity");
+                }
+                *pin = None;
+                removed += 1;
+                if removed == excess {
+                    break;
+                }
             }
-            Self::trim(&mut items, self.limit, 0);
         }
-        let removed = self.items.len() - items.len();
         if changed > 0 {
-            self.write_items(&items).map_err(|_| "historySaveFailed")?;
-            self.items = items;
-            self.records_changed();
+            self.write_items(BatchItems {
+                items: &self.items,
+                pins: &pins,
+            })
+            .map_err(|_| "historySaveFailed")?;
+            let mut pos = 0;
+            self.items.retain_mut(|row| {
+                let pin = pins[pos];
+                pos += 1;
+                if let Some(pinned) = pin {
+                    row.pinned = pinned;
+                }
+                pin.is_some()
+            });
+            // A pin only changes display order. Cache offsets follow the queue.
+            self.records_changed(removed > 0);
         }
         Ok(BatchResult {
             changed,
@@ -381,7 +430,7 @@ impl History {
         selection: &Selection,
     ) -> Result<PathBuf, &'static str> {
         let ids = self.selected(selection)?;
-        let records = self.ordered().filter(|r| ids.contains(&r.id));
+        let records = self.ordered().filter(|r| ids.contains_key(&r.id));
         let mut out = String::from("\u{feff}id,source,result,mode,app,timestamp,pinned\n");
         for r in records {
             out.push_str(&format!(
@@ -555,6 +604,98 @@ mod tests {
     }
 
     #[test]
+    fn batch_keeps_surviving_text_buffers_and_physical_order_across_wraparound() {
+        let mut h = mem_history();
+        h.items.reserve(6);
+        // Fill the deque, then rotate it so a batch crosses the allocation boundary.
+        let n = h.items.capacity() as u64;
+        for id in 1..=n {
+            h.items.push_back(Record {
+                id,
+                pinned: id % 2 == 0,
+                cache_tag: Some(71),
+                ..rec(&format!("row-{id}"), "dict", id)
+            });
+        }
+        h.items.rotate_left(1);
+        assert!(!h.items.as_slices().1.is_empty());
+        h.save();
+        let buffers: Vec<_> = h
+            .items
+            .iter()
+            .map(|r| (r.id, r.source.as_ptr(), r.result.as_ptr()))
+            .collect();
+        for (action, ids, changed, removed) in [
+            (Action::Pin, &[2, 3, 1][..], 2, 0),
+            (Action::Unpin, &[3, 4, 5][..], 2, 0),
+            (Action::Delete, &[2, 1, 4][..], 3, 3),
+        ] {
+            let revision = h.revision;
+            let report = h.batch(&h.selection(ids), action).unwrap();
+            assert_eq!((report.changed, report.removed), (changed, removed));
+            assert_eq!(report.snapshot.revision, revision + 1);
+            for row in &h.items {
+                assert!(buffers.contains(&(row.id, row.source.as_ptr(), row.result.as_ptr())));
+                assert_eq!(
+                    h.cached(&row.source, "dict", 71).as_ref(),
+                    Some(&row.result)
+                );
+            }
+            let reloaded = History::load_at(h.path.clone(), h.limit);
+            assert_eq!(
+                serde_json::to_vec(&h.items).unwrap(),
+                serde_json::to_vec(&reloaded.items).unwrap()
+            );
+        }
+        assert_eq!(
+            h.items.iter().map(|r| r.id).collect::<Vec<_>>(),
+            (3..=n).filter(|&id| id != 4).collect::<Vec<_>>()
+        );
+        assert_eq!(h.cached("row-4", "dict", 71), None);
+        let _ = std::fs::remove_file(h.path);
+    }
+
+    #[test]
+    fn unpin_over_limit_can_remove_a_selected_already_unpinned_row() {
+        let mut h = mem_history();
+        h.limit = 2;
+        for id in 1..=4 {
+            h.items.push_back(Record {
+                id,
+                pinned: id != 4,
+                cache_tag: Some(71),
+                ..rec(&id.to_string(), "dict", id)
+            });
+        }
+        h.save();
+        let selection = h.selection(&[1, 3, 4]);
+        let original = h.path.clone();
+        let before = std::fs::read(&original).unwrap();
+        h.path = original.join("blocked");
+        assert_eq!(
+            h.batch(&selection, Action::Unpin).err(),
+            Some("historySaveFailed")
+        );
+        assert_eq!(h.revision, selection.revision);
+        assert_eq!(h.items.len(), 4);
+        assert!(h.items[0].pinned && h.items[2].pinned);
+        assert_eq!(h.cached("4", "dict", 71).as_deref(), Some("译:4"));
+        assert_eq!(std::fs::read(&original).unwrap(), before);
+
+        h.path = original;
+        let report = h.batch(&selection, Action::Unpin).unwrap();
+        assert_eq!((report.changed, report.removed), (2, 2));
+        assert_eq!(report.snapshot.revision, selection.revision + 1);
+        assert_eq!(h.cached("4", "dict", 71), None);
+        let rows = &report.snapshot.entries;
+        assert_eq!((rows[0].id.as_str(), rows[1].id.as_str()), ("2", "1"));
+        let reloaded = History::load_at(h.path.clone(), h.limit);
+        assert_eq!(reloaded.items.len(), 2);
+        assert!(!reloaded.items[0].pinned && reloaded.items[1].pinned);
+        let _ = std::fs::remove_file(h.path);
+    }
+
+    #[test]
     fn unpin_cannot_evict_an_unselected_entry() {
         let mut h = mem_history();
         h.limit = 2;
@@ -586,6 +727,14 @@ mod tests {
         h.push(rec("two", "dict", 2));
         let before = std::fs::read(&h.path).unwrap();
         let csv = tmp();
+        for invalid in ["+2", "02", " 2", "2 ", "", "18446744073709551616"] {
+            let selection = Selection {
+                revision: h.revision,
+                ids: vec![invalid.into()],
+            };
+            assert_eq!(h.batch(&selection, Action::Pin).err(), Some("historyStale"));
+            assert_eq!(h.export_csv(&csv, &selection).err(), Some("historyStale"));
+        }
         for ids in [&[1, 2], &[2, 2], &[2, 9], &[2, 0]] {
             let selection = h.selection(ids);
             assert_eq!(

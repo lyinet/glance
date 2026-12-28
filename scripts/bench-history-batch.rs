@@ -2,13 +2,43 @@
 #![allow(dead_code)]
 mod baseline;
 mod cache;
+#[path = "storage.rs"]
+mod disk;
 mod history;
-mod storage;
+#[cfg(test)]
+mod translation_request;
+#[cfg(test)]
+include!("config_stub.rs");
 mod logging {
     pub fn record_corrupt_backup(_: &std::path::Path) {}
 }
 
-use history::{Action, History, Selection};
+// Both revisions call the same real writer. Count writes and time them inside
+// each sample so filesystem jitter need not hide changes to the rest of batch().
+mod storage {
+    pub use crate::disk::*;
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        pub static WRITES: Cell<(usize, Duration)> = const { Cell::new((0, Duration::ZERO)) };
+    }
+
+    pub fn atomic_write(
+        path: &std::path::Path,
+        bytes: &[u8],
+        private: bool,
+    ) -> std::io::Result<()> {
+        let start = Instant::now();
+        let result = crate::disk::atomic_write(path, bytes, private);
+        let elapsed = start.elapsed();
+        let (count, total) = WRITES.get();
+        WRITES.set((count + 1, total + elapsed));
+        result
+    }
+}
+
+use history::{Action, History};
 use std::path::Path;
 use std::time::Instant;
 
@@ -17,31 +47,75 @@ const SAMPLES: usize = 21;
 const ROWS: u64 = 200;
 const BATCH: u64 = 8;
 
-fn sample(path: &Path, initial: &[u8], action: Action, batch: bool) -> (f64, Vec<u8>) {
+struct Sample {
+    ms: f64,
+    outside_write_us: f64,
+    file: Vec<u8>,
+    report: Option<Vec<u8>>,
+}
+
+fn sample(path: &Path, initial: &[u8], action: Action, current: bool, unchanged: bool) -> Sample {
     std::fs::write(path, initial).unwrap();
-    let elapsed = if batch {
-        let mut h = History::load_at(path.into(), ROWS as usize);
-        let selected = Selection {
-            revision: 0,
-            ids: (1..=BATCH).map(|id| id.to_string()).collect(),
-        };
-        let start = Instant::now();
-        let report = h.batch(&selected, action).unwrap();
-        let elapsed = start.elapsed();
-        assert_eq!(report.changed, BATCH as usize);
-        elapsed
+    storage::WRITES.take();
+    // The two revisions define separate Rust types. Keep the timed calls identical.
+    macro_rules! batch {
+        ($module:ident) => {{
+            let mut h = $module::History::load_at(path.into(), ROWS as usize);
+            let selected = $module::Selection {
+                revision: 0,
+                ids: (1..=BATCH).map(|id| id.to_string()).collect(),
+            };
+            let op = match action {
+                Action::Pin => $module::Action::Pin,
+                Action::Unpin => $module::Action::Unpin,
+                Action::Delete => $module::Action::Delete,
+            };
+            let start = Instant::now();
+            let report = h.batch(&selected, op).unwrap();
+            let elapsed = start.elapsed();
+            assert_eq!(report.changed, if unchanged { 0 } else { BATCH as usize });
+            assert_eq!(
+                report.removed,
+                if action == Action::Delete {
+                    BATCH as usize
+                } else {
+                    0
+                }
+            );
+            (elapsed, Some(serde_json::to_vec(&report).unwrap()))
+        }};
+    }
+    let (elapsed, report) = if current {
+        batch!(history)
     } else {
-        let mut h = baseline::History::load_at(path.into(), ROWS as usize);
-        let start = Instant::now();
-        for id in 1..=BATCH {
-            match action {
-                Action::Delete => assert!(h.delete(id)),
-                Action::Pin => assert_eq!(h.toggle_pin(id), Some(true)),
-                Action::Unpin => assert_eq!(h.toggle_pin(id), Some(false)),
-            }
+        #[cfg(feature = "compare")]
+        {
+            batch!(baseline)
         }
-        start.elapsed()
+        #[cfg(not(feature = "compare"))]
+        {
+            let mut h = baseline::History::load_at(path.into(), ROWS as usize);
+            let start = Instant::now();
+            for id in 1..=BATCH {
+                match action {
+                    Action::Delete => assert!(h.delete(id)),
+                    Action::Pin => assert_eq!(h.toggle_pin(id), Some(true)),
+                    Action::Unpin => assert_eq!(h.toggle_pin(id), Some(false)),
+                }
+            }
+            (start.elapsed(), None)
+        }
     };
+    let (writes, write_time) = storage::WRITES.take();
+    let serial = !current && !cfg!(feature = "compare");
+    assert_eq!(
+        writes,
+        if serial {
+            BATCH as usize
+        } else {
+            usize::from(!unchanged)
+        }
+    );
     let list = History::load_at(path.into(), ROWS as usize).list();
     let deleted = if action == Action::Delete { BATCH } else { 0 };
     assert_eq!(list.len(), (ROWS - deleted) as usize);
@@ -49,17 +123,48 @@ fn sample(path: &Path, initial: &[u8], action: Action, batch: bool) -> (f64, Vec
         assert_eq!(row.id, index as u64 + 1 + deleted);
         assert_eq!(row.pinned, action == Action::Pin && row.id <= BATCH);
     }
-    (elapsed.as_secs_f64() * 1000.0, std::fs::read(path).unwrap())
+    let file = std::fs::read(path).unwrap();
+    if unchanged {
+        assert!(file == initial, "unchanged pin rewrote the file");
+    }
+    Sample {
+        ms: elapsed.as_secs_f64() * 1000.0,
+        outside_write_us: (elapsed - write_time).as_secs_f64() * 1_000_000.0,
+        file,
+        report,
+    }
+}
+
+fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
+    let [old, new] = times.map(|mut v| {
+        v.sort_by(f64::total_cmp);
+        (v[SAMPLES / 2], v[SAMPLES * 95 / 100])
+    });
+    println!(
+        "{label:6}  {before} {:.3}/{:.3}  batch {:.3}/{:.3}  p50 {:.2}x",
+        old.0,
+        old.1,
+        new.0,
+        new.1,
+        old.0 / new.0
+    );
 }
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
     let path = Path::new(&dir).join("fixture.json");
     println!("{ROWS} rows / {BATCH} selected | {WARM} warmups + {SAMPLES} pairs | p50/p95 ms");
-    for (label, action) in [
-        ("pin", Action::Pin),
-        ("unpin", Action::Unpin),
-        ("delete", Action::Delete),
+    let before = if cfg!(feature = "compare") {
+        "baseline"
+    } else {
+        "serial"
+    };
+    for (label, action, unchanged) in [
+        ("pin", Action::Pin, false),
+        ("unpin", Action::Unpin, false),
+        ("delete", Action::Delete, false),
+        #[cfg(feature = "compare")]
+        ("repin", Action::Pin, true),
     ] {
         let rows: Vec<_> = (1..=ROWS)
             .map(|id| history::Record {
@@ -70,33 +175,31 @@ fn main() {
                 app: "Example".into(),
                 mode: "dict".into(),
                 cache_tag: Some(42),
-                pinned: action == Action::Unpin && id <= BATCH,
+                pinned: (action == Action::Unpin || unchanged) && id <= BATCH,
             })
             .collect();
         let initial =
             serde_json::to_vec(&serde_json::json!({"schema_version": 1, "items": rows})).unwrap();
         let mut times = [Vec::new(), Vec::new()];
+        let mut outside = [Vec::new(), Vec::new()];
         for i in 0..WARM + SAMPLES {
             let first = i % 2 == 0;
-            let (a, left) = sample(&path, &initial, action, first);
-            let (b, right) = sample(&path, &initial, action, !first);
-            assert!(left == right, "serial and batch files differ");
+            let a = sample(&path, &initial, action, first, unchanged);
+            let b = sample(&path, &initial, action, !first, unchanged);
+            assert!(a.file == b.file, "history files differ");
+            if cfg!(feature = "compare") {
+                assert!(a.report == b.report, "batch reports differ");
+            }
             if i >= WARM {
-                times[first as usize].push(a);
-                times[!first as usize].push(b);
+                times[first as usize].push(a.ms);
+                times[!first as usize].push(b.ms);
+                outside[first as usize].push(a.outside_write_us);
+                outside[!first as usize].push(b.outside_write_us);
             }
         }
-        let [old, new] = times.map(|mut v| {
-            v.sort_by(f64::total_cmp);
-            (v[SAMPLES / 2], v[SAMPLES * 95 / 100])
-        });
-        println!(
-            "{label:6}  serial {:.3}/{:.3}  batch {:.3}/{:.3}  p50 {:.2}x",
-            old.0,
-            old.1,
-            new.0,
-            new.1,
-            old.0 / new.0
-        );
+        print_times(label, before, times);
+        if cfg!(feature = "compare") {
+            print_times("  excl. atomic_write (µs)", before, outside);
+        }
     }
 }

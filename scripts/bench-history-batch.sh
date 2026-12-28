@@ -1,22 +1,26 @@
 #!/usr/bin/env bash
-# Compare the previous one-write-per-row commands with the new durable batch.
+# Compare durable history operations on synthetic rows, one sample at a time.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# )); then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh' >&2
+export GIT_NO_LAZY_FETCH=1
+base=40410fe28cd9
+args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-history-batch)
+if [[ $# == 1 && $1 == --compare ]]; then
+  base=20baad62b1a5
+  args+=(--features compare)
+elif (( $# )); then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare]' >&2
   exit 2
 fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/history-batch.XXXXXXXX")
 trap 'rm -rf -- "${tmp:?}"' EXIT
-cp src-tauri/src/{cache,storage}.rs "$tmp/"
+cp src-tauri/src/{cache,storage,translation_request}.rs "$tmp/"
+sed -n '/^mod config {/,/^}/p' scripts/bench-translation.rs > "$tmp/config_stub.rs"
 cp scripts/bench-history-batch.rs "$tmp/main.rs"
-# Isolated crate, synthetic directory only. One test requires the full translation stack.
-sed -e 's/^    fn load_at(/    pub(crate) fn load_at(/' \
-    -e '/^    fn switching_target_preserves_/i\
-    #[cfg(any())]
-' src-tauri/src/history.rs > "$tmp/history.rs"
-git show 40410fe28cd9:src-tauri/src/history.rs | sed \
+# Only expose the path-taking loader. Run all current history tests.
+sed 's/^    fn load_at(/    pub(crate) fn load_at(/' src-tauri/src/history.rs > "$tmp/history.rs"
+git show "$base:src-tauri/src/history.rs" | sed \
   -e 's/^    fn load_at(/    pub(crate) fn load_at(/' \
   -e '/^mod tests {/,$d' > "$tmp/baseline.rs"
 echo 'mod tests {}' >> "$tmp/baseline.rs"
@@ -29,6 +33,8 @@ edition = "2021"
 [[bin]]
 name = "glance-history-batch"
 path = "main.rs"
+[features]
+compare = []
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -38,6 +44,11 @@ opt-level = "s"
 codegen-units = 1
 TOML
 export TMPDIR="$tmp"
-args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-history-batch --manifest-path "$tmp/Cargo.toml")
+args+=(--manifest-path "$tmp/Cargo.toml")
+echo "Baseline / 基线 / 基準 $base | $(rustc --version)"
 cargo test "${args[@]}" -- --test-threads=1
+echo 'serial / 逐条 / 逐筆  ·  batch / 批量 / 批次  ·  pin / 固定 / 釘選  ·  unpin / 取消固定 / 取消釘選  ·  delete / 删除 / 刪除'
+if [[ $# == 1 ]]; then
+  echo 'repin / 重复固定 / 重複釘選  ·  excl. atomic_write / 扣除原子写入 / 扣除原子寫入'
+fi
 cargo run "${args[@]}" -- "$tmp"
