@@ -8,7 +8,7 @@ mode=round
 if (( $# )); then
   if (( $# <= 2 )) && [[ $1 == --grade && -n ${2-HEAD} && ( ${2-HEAD} != -* || ${2-} == --self ) ]]; then
     mode=grade
-    base=${2-7ee5f62854d0}
+    base=${2-42fefc19a468}
   else
     echo 'Usage / 用法 / 用法  ./scripts/bench-review.sh [--grade [REV | --self]]' >&2
     exit 2

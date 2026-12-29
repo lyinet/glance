@@ -551,41 +551,100 @@ struct ReviewRows {
 }
 
 impl ReviewRows {
-    // Only field names and punctuation are fixed. serde_json still writes
-    // every value, including escaped strings, floats and nested sightings.
     fn write_entry(out: &mut Vec<u8>, entry: &Entry) -> serde_json::Result<()> {
-        macro_rules! fields {
-            ($first:ident, $($field:ident),+ $(,)?) => {
-                // Exhaustive so adding a field cannot silently omit it here.
-                let Entry { $first, $($field),+ } = entry;
-                out.extend_from_slice(concat!("{\"", stringify!($first), "\":").as_bytes());
-                serde_json::to_writer(&mut *out, $first)?;
-                $(
-                    out.extend_from_slice(concat!(",\"", stringify!($field), "\":").as_bytes());
-                    serde_json::to_writer(&mut *out, $field)?;
-                )+
-                out.push(b'}');
-            };
+        use serde_json::to_writer as json;
+
+        // JSON strings without control bytes, quotes or backslashes can be copied
+        // verbatim from &str. Leave all escaping to serde_json.
+        fn write_text(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
+            let (chunks, tail) = text.as_bytes().as_chunks::<8>();
+            let escape = chunks.iter().any(|chunk| {
+                let word = u64::from_ne_bytes(*chunk);
+                // A borrow across bytes already implies a match. All three
+                // comparisons are ASCII, so they share the high-bit mask.
+                let control = word.wrapping_sub(0x2020_2020_2020_2020);
+                let quote = (word ^ 0x2222_2222_2222_2222).wrapping_sub(0x0101_0101_0101_0101);
+                let backslash = (word ^ 0x5c5c_5c5c_5c5c_5c5c).wrapping_sub(0x0101_0101_0101_0101);
+                (control | quote | backslash) & !word & 0x8080_8080_8080_8080 != 0
+            }) || tail.iter().any(|&b| b < 0x20 || matches!(b, b'"' | b'\\'));
+            if escape {
+                return serde_json::to_writer(out, text);
+            }
+            out.push(b'"');
+            out.extend_from_slice(text.as_bytes());
+            out.push(b'"');
+            Ok(())
         }
+
+        fn write_uint<T: Copy + Into<u64>>(out: &mut Vec<u8>, n: &T) -> serde_json::Result<()> {
+            let n = (*n).into();
+            if n < 10 {
+                out.push(b'0' + n as u8);
+                Ok(())
+            } else {
+                json(out, &n)
+            }
+        }
+
+        // Exhaustive for both records so new fields cannot silently disappear.
+        macro_rules! fields {
+            ($out:ident, $value:ident, $ty:ident {
+                $first:ident: $head:ident, $($field:ident: $write:ident),+ $(,)?
+            }) => {{
+                let $ty { $first, $($field),+ } = $value;
+                $out.extend_from_slice(concat!("{\"", stringify!($first), "\":").as_bytes());
+                $head(&mut *$out, $first)?;
+                $(
+                    $out.extend_from_slice(concat!(",\"", stringify!($field), "\":").as_bytes());
+                    $write(&mut *$out, $field)?;
+                )+
+                $out.push(b'}');
+            }};
+        }
+
+        fn write_sightings(out: &mut Vec<u8>, items: &[Sighting]) -> serde_json::Result<()> {
+            out.push(b'[');
+            for (i, item) in items.iter().enumerate() {
+                if i != 0 {
+                    out.push(b',');
+                }
+                fields!(
+                    out,
+                    item,
+                    Sighting {
+                        sentence: write_text,
+                        app: write_text,
+                        ts: write_uint,
+                    }
+                );
+            }
+            out.push(b']');
+            Ok(())
+        }
+
         fields!(
-            word,
-            gloss,
-            definition,
-            encounters,
-            added,
-            last_seen,
-            sightings,
-            stage,
-            due,
-            reviews,
-            echoes,
-            note,
-            tags,
-            starred,
-            archived,
-            ease,
-            interval_days,
-            lapses,
+            out,
+            entry,
+            Entry {
+                word: write_text,
+                gloss: write_text,
+                definition: write_text,
+                encounters: write_uint,
+                added: write_uint,
+                last_seen: write_uint,
+                sightings: write_sightings,
+                stage: write_uint,
+                due: write_uint,
+                reviews: write_uint,
+                echoes: write_uint,
+                note: write_text,
+                tags: json,
+                starred: json,
+                archived: json,
+                ease: json,
+                interval_days: json,
+                lapses: write_uint,
+            }
         );
         Ok(())
     }
@@ -608,6 +667,7 @@ impl ReviewRows {
         json.extend_from_slice(prefix);
         let mut bytes = 0;
         let mut counts = ReviewCounts::empty(now());
+        let mut checked_sightings = false;
         for (i, (k, e)) in entries.iter().enumerate() {
             if i != 0 {
                 if i % REVIEW_BLOCK_ROWS == 0 {
@@ -623,10 +683,13 @@ impl ReviewRows {
             if bytes > budget {
                 return Ok(ReviewCache::Oversized);
             }
-            // A field rename or a change in serde's field order must fall
-            // back to the ordinary snapshot, even on the first rating.
-            if i == 0 && json[span.clone()] != serde_json::to_vec(e)? {
-                return Ok(ReviewCache::Cold);
+            // Check both record layouts against derive, even when the first
+            // row has no sightings. A mismatch falls back to a full snapshot.
+            if i == 0 || (!checked_sightings && !e.sightings.is_empty()) {
+                if json[span.clone()] != serde_json::to_vec(e)? {
+                    return Ok(ReviewCache::Cold);
+                }
+                checked_sightings = !e.sightings.is_empty();
             }
             positions.insert(k.clone(), i);
             spans.push(span);
@@ -2300,6 +2363,32 @@ mod tests {
     }
 
     #[test]
+    fn review_row_matches_serde_at_every_escape_position() {
+        let mut bytes = vec![b','];
+        for offset in 0..16 {
+            for ascii in 0..=127u8 {
+                // Put the same byte in a full word and at the end of a
+                // variable-length string. Neither contains any other escapes.
+                let text = format!("{}{}", "a".repeat(offset), char::from(ascii));
+                let entry = Entry {
+                    word: format!("{text}詞彙🦀"),
+                    note: text,
+                    stage: ascii,
+                    reviews: u32::from(ascii),
+                    due: u64::from(ascii),
+                    ..Entry::default()
+                };
+                bytes.truncate(1);
+                ReviewRows::write_entry(&mut bytes, &entry).unwrap();
+                assert!(
+                    bytes[1..] == serde_json::to_vec(&entry).unwrap(),
+                    "offset {offset}, byte {ascii}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn saved_counts_expire_on_ties_and_clock_rollback_and_refresh_daily_progress() {
         let mut book = lex();
         let midnight = 7 * DAY;
@@ -2450,6 +2539,17 @@ mod tests {
             );
         }
         let order: Vec<_> = book.entries.keys().cloned().collect();
+        // The first row has no sightings. The first populated row starts
+        // another block and is re-encoded by a later grade.
+        book.entries.get_mut(&order[n]).unwrap().sightings = [0, 9, 10, 99, 100, u64::MAX]
+            .into_iter()
+            .enumerate()
+            .map(|(i, ts)| Sighting {
+                sentence: format!("第{i}句 🐈\n\"quoted\" \\ \u{1f}"),
+                app: "閱讀器 Reader".into(),
+                ts,
+            })
+            .collect();
         book.grade_due(&order[1], ReviewGrade::Easy).unwrap();
         assert_full_save(&book);
         for i in [n - 1, n, 2 * n, 0, 2 * n - 1, n + 1] {
