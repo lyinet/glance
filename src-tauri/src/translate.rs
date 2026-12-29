@@ -783,7 +783,7 @@ impl SseParser {
         use serde_json::Value;
 
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
-        if raw.is_empty() {
+        if raw.is_empty() || (raw[0] == b':' && raw[1..].is_ascii()) {
             return Ok(Flow::Next);
         }
         // Validate only after reassembling the line. Lossy decoding could turn
@@ -972,6 +972,19 @@ mod tests {
     #[test]
     fn sse_invalid_utf8_cannot_be_repaired_by_a_terminal_frame() {
         assert_damaged_frame(b"{\"choices\":[{\"delta\":{\"content\":\"\xff\"}}]}");
+    }
+
+    #[test]
+    fn sse_ascii_comments_are_ignored_but_invalid_comment_bytes_are_damaged() {
+        assert_eq!(
+            parse(&[b": heartbeat\n\ndata: [DONE]\n"])
+                .unwrap(),
+            (String::new(), StreamEnd::Complete)
+        );
+        assert_eq!(
+            parse(&[b": \xff\ndata: [DONE]\n"]).unwrap(),
+            (String::new(), StreamEnd::Unconfirmed)
+        );
     }
 
     #[test]

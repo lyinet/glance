@@ -20,7 +20,7 @@ if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" 
   export GIT_NO_LAZY_FETCH=1
   base=self
   if [[ ${2:-} != --self ]]; then
-    base=$(git rev-parse --verify --end-of-options "${2:-939bd51c27ac}^{commit}")
+    base=$(git rev-parse --verify --end-of-options "${2:-d54620822ba9}^{commit}")
   fi
   stream_source() {
     if [[ $base == self ]]; then
