@@ -156,21 +156,47 @@ pub struct ReleaseBody<'a> {
     bytes: Cow<'a, [u8]>,
 }
 
-// Check for raw JSON control bytes. Subtracting 0x20 sets the high bit of the
-// first byte below 0x20 (in word order). Any borrow already implies a match.
+// Compare unsigned bytes so UTF-8 continuation bytes never look like controls.
+// Only pass complete blocks to the vector loads. Check the final 0–63 bytes directly.
 fn has_raw_control(bytes: &[u8]) -> bool {
-    fn low(word: &[u8; 8]) -> u64 {
-        let n = u64::from_ne_bytes(*word);
-        n.wrapping_sub(0x2020_2020_2020_2020) & !n
+    let (blocks, tail) = bytes.as_chunks::<64>();
+    blocks.iter().any(block_has_control) || tail.iter().any(|&b| b < 0x20)
+}
+
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+fn block_has_control(block: &[u8; 64]) -> bool {
+    use std::arch::x86_64::*;
+
+    // SAFETY: SSE2 is enabled and four unaligned 16-byte loads fit in the array.
+    unsafe {
+        let p = block.as_ptr().cast();
+        let lo = _mm_min_epu8(_mm_loadu_si128(p), _mm_loadu_si128(p.add(1)));
+        let hi = _mm_min_epu8(_mm_loadu_si128(p.add(2)), _mm_loadu_si128(p.add(3)));
+        // Saturating subtraction gives zero exactly for minima below 0x20.
+        let excess = _mm_subs_epu8(_mm_min_epu8(lo, hi), _mm_set1_epi8(0x1f));
+        _mm_movemask_epi8(_mm_cmpeq_epi8(excess, _mm_setzero_si128())) != 0
     }
-    const HIGH: u64 = 0x8080_8080_8080_8080;
-    let (words, tail) = bytes.as_chunks::<8>();
-    let (groups, rest) = words.as_chunks::<4>();
-    groups
-        .iter()
-        .any(|[a, b, c, d]| (low(a) | low(b) | low(c) | low(d)) & HIGH != 0)
-        || rest.iter().any(|word| low(word) & HIGH != 0)
-        || tail.iter().any(|&b| b < 0x20)
+}
+
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+fn block_has_control(block: &[u8; 64]) -> bool {
+    use std::arch::aarch64::*;
+
+    // SAFETY: NEON is enabled and these byte loads cover exactly the 64-byte array.
+    unsafe {
+        let p = block.as_ptr();
+        let lo = vminq_u8(vld1q_u8(p), vld1q_u8(p.add(16)));
+        let hi = vminq_u8(vld1q_u8(p.add(32)), vld1q_u8(p.add(48)));
+        vminvq_u8(vminq_u8(lo, hi)) < 0x20
+    }
+}
+
+#[cfg(not(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+)))]
+fn block_has_control(block: &[u8; 64]) -> bool {
+    block.iter().any(|&b| b < 0x20)
 }
 
 // Consume each simple escape as a pair, including escaped quotes and
@@ -195,12 +221,24 @@ fn notes_len(notes: &[u8]) -> Option<usize> {
     loop {
         rest = match rest {
             [b'"', ..] => return Some(notes.len() - rest.len()),
-            // CRLF and other adjacent escapes need just one loop iteration.
+            // Handle CRLF as a pair. Longer runs can check four more codes at
+            // a time without returning to the gap search between pairs.
             [b'\\', first, b'\\', second, tail @ ..] => {
                 if !(SIMPLE[*first as usize] && SIMPLE[*second as usize]) {
                     return None;
                 }
-                tail
+                rest = tail;
+                while let [b'\\', a, b'\\', b, b'\\', c, b'\\', d, next @ ..] = rest {
+                    if !(SIMPLE[*a as usize]
+                        & SIMPLE[*b as usize]
+                        & SIMPLE[*c as usize]
+                        & SIMPLE[*d as usize])
+                    {
+                        return None;
+                    }
+                    rest = next;
+                }
+                rest
             }
             [b'\\', code, tail @ ..] if SIMPLE[*code as usize] => tail,
             [b'\\', ..] => return None,
@@ -598,8 +636,8 @@ mod tests {
     }
 
     #[test]
-    fn control_scan_matches_the_byte_rule_in_groups_words_and_tail() {
-        let mut bytes = [0xff; 63];
+    fn control_scan_matches_the_byte_rule_for_every_byte_and_tail() {
+        let mut bytes = [0xff; 2 * 64 + 63];
         for pos in 0..bytes.len() {
             for byte in 0..=u8::MAX {
                 bytes[pos] = byte;
@@ -609,8 +647,28 @@ mod tests {
         for len in 0..=bytes.len() {
             bytes.fill(b' ');
             assert!(!has_raw_control(&bytes[..len]));
-            bytes.fill(0x1f);
-            assert_eq!(has_raw_control(&bytes[..len]), len != 0);
+            if len != 0 {
+                bytes[len - 1] = 0x1f;
+                assert!(has_raw_control(&bytes[..len]));
+            }
+        }
+    }
+
+    #[test]
+    fn control_scan_checks_both_sides_of_block_boundaries_before_compaction() {
+        let prefix = br#"{"body":""#;
+        let suffix = br#"","draft":false,"prerelease":false,"tag_name":"v0.99.2"}"#;
+        let len = 4097;
+        let mut input = [prefix.as_slice(), &vec![b' '; len], suffix].concat();
+        let range = prefix.len()..prefix.len() + len;
+        for offset in [0, 63, 64, 65, 4095, 4096] {
+            let index = range.start + offset;
+            for byte in 0..=0x1f {
+                input[index] = byte;
+                assert_eq!(notes_range(&input), None, "{offset} {byte}");
+            }
+            input[index] = b' ';
+            assert_eq!(notes_range(&input), Some(range.clone()));
         }
     }
 
@@ -695,6 +753,32 @@ mod tests {
             }
         }
         assert_eq!(notes_len(br"\r\n\"), None);
+    }
+
+    #[test]
+    fn escape_runs_handle_odd_tails_and_fall_back_at_invalid_pairs() {
+        // After the initial pair, every position of the next four escapes
+        // must reject bad codes, even when the other three are valid.
+        let mut run = *br#"\r\n\t\t\t\t""#;
+        for index in [5, 7, 9, 11] {
+            for code in 0..=u8::MAX {
+                run[index] = code;
+                let valid = br#""\/bfnrt"#.contains(&code);
+                assert_eq!(notes_len(&run), valid.then_some(12), "{index} {code}");
+            }
+            run[index] = b't';
+        }
+        for pairs in [1, 2, 15, 16, 17, 1024] {
+            let run = br"\r\n".repeat(pairs);
+            for extra in [b"".as_slice(), br#"\""#, br"\\"] {
+                let prefix = [run.as_slice(), extra].concat();
+                let valid = [prefix.as_slice(), br#"text","draft":true}"#].concat();
+                assert_eq!(notes_len(&valid), Some(prefix.len() + 4));
+                for bad in [br"\".as_slice(), br#"\q""#, br#"\u0061""#, br#"\t\z""#] {
+                    assert_eq!(notes_len(&[prefix.as_slice(), bad].concat()), None);
+                }
+            }
+        }
     }
 
     #[test]

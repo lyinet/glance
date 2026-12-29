@@ -11,8 +11,9 @@ case "$#:${1-}" in
   1:--escapes) base=3cb35f851fa3 ;;
   1:--round7) base=6f916f9 ;;
   1:--round8) base=d37068ec369a ;;
+  1:--round9) base=e4cff3b804ef ;;
   *)
-    echo 'Usage / 用法 / 用法  ./scripts/bench-updates.sh [--compare|--chunks|--notes|--escapes|--round7|--round8]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-updates.sh [--compare|--chunks|--notes|--escapes|--round7|--round8|--round9]' >&2
     exit 2 ;;
 esac
 
@@ -42,6 +43,7 @@ notes = ["chunks"]
 escapes = ["notes"]
 round7 = ["escapes"]
 round8 = ["round7"]
+round9 = ["round8"]
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

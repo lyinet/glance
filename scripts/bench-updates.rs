@@ -8,7 +8,13 @@ use std::{hint::black_box, time::Instant};
 use updates::ReleaseCache;
 
 const BATCH: usize = 16;
-const ROUNDS: usize = if cfg!(feature = "round8") { 8 } else { 1 };
+const ROUNDS: usize = if cfg!(feature = "round9") {
+    9
+} else if cfg!(feature = "round8") {
+    8
+} else {
+    1
+};
 const WARMUP: usize = 21;
 const TIMED: usize = 101;
 const ETAG: &str = "W/\"stable-release\"";
@@ -138,7 +144,7 @@ fn summarize(samples: &mut [f64]) -> (f64, f64) {
 }
 
 #[test]
-fn summarize_uses_the_middle_two_rounds_for_each_percentile() {
+fn summarize_takes_the_median_of_each_percentile_for_even_and_odd_rounds() {
     let mut samples = Vec::new();
     for offset in [700, 100, 500, 0, 600, 200, 400, 300] {
         // The four fastest rounds at p50 have the slowest tails.
@@ -149,6 +155,8 @@ fn summarize_uses_the_middle_two_rounds_for_each_percentile() {
     }
     assert_eq!(summarize(&mut samples[..TIMED]), (750.0, 795.0));
     assert_eq!(summarize(&mut samples), (400.0, 945.0));
+    samples.extend((0..TIMED).rev().map(|n| (n + 800) as f64));
+    assert_eq!(summarize(&mut samples), (450.0, 895.0));
 }
 
 fn main() {

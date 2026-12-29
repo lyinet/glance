@@ -4,7 +4,7 @@ const { start, flush } = require('../tests/ui-harness.js');
 const { locales } = require('../ui/lib/i18n.js');
 const messages = require('../ui/lib/messages.js');
 const batch = 16;
-const rounds = process.argv[2] === '--round8' ? 8 : 1;
+const rounds = process.argv[2] === '--round9' ? 9 : process.argv[2] === '--round8' ? 8 : 1;
 const warmup = 21, timed = 101;
 
 function median(values) {
