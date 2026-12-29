@@ -233,22 +233,29 @@ async function compare() {
     row.source = passage + (words[i] || '');
     row.result = translation + (terms[i] || '');
   }
-  for (const label of ['first-cjk', 'new-cjk', 'cjk-en×2']) {
+  // A common acronym in each translation forces a second search to visit
+  // fields a plain English query might have skipped. Keep prior cases intact.
+  const withAcronym = bilingual.map(row => ({ ...row, result: row.result + ' PDF' }));
+  for (const label of ['first-cjk', 'new-cjk', 'cjk-en×2', 'first-en', 'new-en', 'en-pdf×2']) {
+    const english = label === 'first-en' || label === 'new-en' || label === 'en-pdf×2';
+    const rows = english ? withAcronym : bilingual;
+    const queries = english ? words : terms;
     pairs(label + '/200', versions.map(create => {
-      const shared = label === 'new-cjk' ? create(bilingual) : null;
+      const shared = label.startsWith('new-') ? create(rows) : null;
       return i => {
         const n = i + warmup;
-        const expected = [bilingual[n]];
+        const expected = [rows[n]];
         let search;
         const start = shared || (opts => {
-          search = create(bilingual);
+          search = create(rows);
           return search(opts);
         });
-        const first = scan(start, { options: { query: terms[n] }, expected });
-        if (label !== 'cjk-en×2') return first;
-        return first + scan(search, { options: { query: words[n] }, expected });
+        const first = scan(start, { options: { query: queries[n] }, expected });
+        if (label === 'cjk-en×2') return first + scan(search, { options: { query: words[n] }, expected });
+        if (label === 'en-pdf×2') return first + scan(search, { options: { query: 'pdf' }, expected: rows });
+        return first;
       };
-    }), warmup, terms.length - warmup);
+    }), warmup, queries.length - warmup);
   }
 }
 

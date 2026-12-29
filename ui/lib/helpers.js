@@ -277,8 +277,12 @@
   // ASCII without capitals, CJK punctuation, kana and common Han characters
   // already have their lowercase form. Let JS handle every other script.
   const needsLower = /[^\x00-\x40\x5b-\x7f\u3000-\u30ff\u3400-\u9fff\uff01-\uff20]/;
-  function lower(value) {
+  function lower(value, check) {
     const text = historyText(value);
+    // A missing character rules out this query only. Leave the cache slot
+    // unset for future edits. Look anywhere: lowercase can expand İ to i + dot.
+    if (text.length >= 256 && check && check.raw && !text.includes(check.raw) &&
+        (!check.upper || !text.includes(check.upper))) return undefined;
     // Native lowercase is fast on ASCII. Only try the extra scan when
     // either end looks non-ASCII, and always verify the *whole* field.
     if ((text.charCodeAt(0) >= 128 || text.charCodeAt(text.length - 1) >= 128) &&
@@ -290,13 +294,39 @@
   // any character in the query. Even lowercase 'k' can come from 'K'.
   const literalHistoryQuery = /^[\x20-\x40\x5b-\x60\x7b-\x7e\u3000-\u30ff\u3400-\u9fff\uff01-\uff20]+$/;
 
-  function containsHistoryText(text, q, last) {
-    if (text.length < q.length) return false;
-    if (!last) return text.includes(q);
-    // No match can end before the first possible occurrence of its last
-    // code unit. Skip that prefix, then verify the entire literal as usual.
-    const end = text.indexOf(last, q.length - 1);
-    return end !== -1 && text.includes(q, end - q.length + 1);
+  function historyProbe(q, first) {
+    // Prefer numbered or punctuated endings. For English, try a letter
+    // outside the most common English letters and skip k (also from K).
+    let offset = -1;
+    if (q.length > 1 && first <= 0xff) {
+      offset = /[^a-z]$/.test(q) ? q.length - 1 : q.search(/[bcfgjmpqvwxyz]/);
+    }
+    const probe = offset < 0 ? '' : q[offset];
+
+    // On uncached fields, only reject on characters whose raw forms we
+    // know. Exclude i and k (also produced by İ and K). A literal pair
+    // narrows numbered searches more than a single digit.
+    let raw = '', upper = '';
+    if (first <= 0xff) {
+      const ch = probe || q[0];
+      if (/[a-hjl-z]/.test(ch)) {
+        raw = ch;
+        upper = ch.toUpperCase();
+      } else if (literalHistoryQuery.test(ch)) {
+        const tail = q.slice(-2);
+        raw = literalHistoryQuery.test(tail) ? tail : ch;
+      }
+    }
+    return { probe, offset, raw, upper };
+  }
+
+  function containsHistoryText(text, q, check) {
+    if (text === undefined || text.length < q.length) return false;
+    if (!check || !check.probe) return text.includes(q);
+    // A full match cannot start before the first possible probe minus
+    // its offset. Search the rest for the whole query, including overlaps.
+    const at = text.indexOf(check.probe, check.offset);
+    return at !== -1 && text.includes(q, at - check.offset);
   }
 
   // Cache each field separately by position in this immutable snapshot.
@@ -323,8 +353,6 @@
     function scan(q, f, from) {
       const rows = [];
       const matches = [];
-      // Keep the last-character shortcut for Latin-1 prefixes, including
-      // long runs of digits. A wider first character rules out one-byte text.
       const first = q.charCodeAt(0);
       const literal = first > 0xff && literalHistoryQuery.test(q);
       if (q && !literal && !source) {
@@ -332,10 +360,7 @@
         result = new Array(entries.length);
         app = new Array(entries.length);
       }
-      // Ordinary English endings are common in prose. Only probe for more
-      // distinctive endings (e.g. a number, punctuation or script change).
-      const last = q.length > 1 && first <= 0xff && /[^a-z]$/.test(q)
-        ? q[q.length - 1] : '';
+      const check = historyProbe(q, first);
       const count = from ? from.length : entries.length;
       for (let j = 0; j < count; j++) {
         const i = from ? from[j] : j;
@@ -350,8 +375,8 @@
               !historyText(h.result).includes(q) &&
               !historyText(h.app).includes(q)) continue;
         } else if (q) {
-          if (!containsHistoryText(source[i] ??= lower(h.source), q, last) &&
-              !containsHistoryText(result[i] ??= lower(h.result), q, last) &&
+          if (!containsHistoryText(source[i] ??= lower(h.source, check), q, check) &&
+              !containsHistoryText(result[i] ??= lower(h.result, check), q, check) &&
               !containsHistoryText(app[i] ??= lower(h.app), q)) continue;
         }
         matches.push(i);

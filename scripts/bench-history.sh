@@ -8,7 +8,7 @@ if (( $# > 2 )) || [[ $1 != --compare || ( $# == 2 && ! ${2-} =~ ^[0-9a-fA-F]{7,
   echo 'Usage / 用法 / 用法  ./scripts/bench-history.sh [--compare [COMMIT]]' >&2
   exit 2
 fi
-base=${2-864736549a6c}
+base=${2-60545cae1e4e}
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
 {
   git show "$base:ui/lib/helpers.js"

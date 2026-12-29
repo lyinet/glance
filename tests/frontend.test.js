@@ -905,6 +905,51 @@ test('history search verifies the whole term after early, overlapping and missin
   }
 });
 
+test('long history searches preserve case mappings and offsets before and after folding', () => {
+  for (const [query, match, miss] of [
+    ['ai\u0307b', 'AİB', 'AIB'], ['ai\u030712', 'Aİ12', 'Aİ21'],
+    ['kettle', 'KETTLE', 'KETT LE'], ['i', 'İ', 'ı'],
+    ['aς', 'AΣ', 'AΣΑ'], ['a𐐨', 'A𐐀', 'A𐐁'],
+    ['aaba', 'ABAAABA', 'ABAAB'], ['note-12', '12 NOTE-12', 'NOTE-21 12'],
+    ['wire', 'WIRE', 'WIDE'], ['the', 'THE', 'TEN'],
+    ['part。１', 'PART。１', 'part。1'], ['id11', '111ID111', 'ID1 11'],
+  ]) {
+    for (const field of ['source', 'result', 'app']) {
+      for (const size of [255, 256, 4096]) {
+        const rows = [miss, match].map(value => ({ [field]: value.padEnd(size, '。') }));
+        const search = H.createHistorySearch(rows);
+        assert.deepEqual(search({ query }), [rows[1]], query);
+        // Force a full lowercase pass, then change the filter to bypass
+        // the exact-result cache without changing the expected match.
+        assert.deepEqual(search({ query: '。a' }), []);
+        assert.deepEqual(search({ query, filter: 'translate' }), [rows[1]], query);
+      }
+    }
+  }
+});
+
+test('a skipped long field is still searchable after changes of term, field and filter', () => {
+  const pad = '摘要 '.repeat(128);
+  const rows = [
+    { source: pad + 'BIRD-12', result: pad + 'FOLD', mode: 'dict' },
+    { source: pad + 'bird-', result: '12' + pad + 'Bird-13', mode: 'subtitle', pinned: true },
+    { source: pad + 'Bird-13', result: pad + 'bird-12', app: 'Books' },
+    { source: pad + 'bird-', result: '12' + pad, app: 'BIRD-12', pinned: true },
+    { source: pad + 'bird-', result: '12' + pad, app: 'Mail' },
+  ].map(Object.freeze);
+  const search = H.createHistorySearch(rows);
+  for (const [query, ids, filter] of [
+    ['zip-99', ''], ['quiet', ''], ['BIRD-12', '023'], ['bird-13', '12'],
+    ['bird-1', '0123'], ['bird-12', '23', 'translate'], ['bird-12', '3', 'pinned'],
+    ['bird-', '01234'], ['bird-12', '023'], ['fold', '0'], ['books', '2'], ['mail', '4'],
+  ]) {
+    const result = search({ query, filter });
+    assert.equal(result.length, ids.length, query);
+    result.forEach((row, i) => assert.equal(row, rows[ids[i]], query));
+    result.length = 0;
+  }
+});
+
 test('history search keeps later fields eligible after incomplete matches and edits', () => {
   const prefix = 'take 1 note '.repeat(350);
   const rows = [
