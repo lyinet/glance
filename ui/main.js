@@ -39,6 +39,7 @@ const el = {
 };
 
 let current = 0;          // 当前请求编号
+let editing = !el.src.hidden;
 let activeRequest = null; // Only the displayed translation owns a retry, including its word context.
 let restoredResult = false; // 返回整句或打开历史后，不接收已离开的请求的尾帧
 let completedResult = null; // Trim once at completion, including any final buffered delta.
@@ -85,17 +86,20 @@ function updateOcrLabel(ms = ocrMs) {
   ocrLabel = ms ? msg('ocrTime', { time: ms + ' ms' }) : '';
 }
 const withOcr = label => ocrLabel ? ocrLabel + ' · ' + label : label;
-// Keep the formatter across hits, but read the current locale and capture on each render.
-const dictionaryStatus = () => withOcr(msg('offlineDictionary'));
-const historyStatus = () => withOcr(msg('fromHistory'));
-const cachedStatus = () => withOcr(msg('cached'));
+// Keep the formatters stable for a displayed result across language changes.
+const readLocalLabels = () => ({
+  dictionary: msg('offlineDictionary'), history: msg('fromHistory'), memory: msg('cached'),
+});
+let localLabels = readLocalLabels();
+const dictionaryStatus = () => withOcr(localLabels.dictionary);
+const historyStatus = () => withOcr(localLabels.history);
+const cachedStatus = () => withOcr(localLabels.memory);
 const timedStatus = ms => () => withOcr(modeLabel(mode) + ' ' + ms + ' ms');
 const requestStatus = () => busyLabel(mode);
 
 // A language change can happen while the result is still on screen.
 let statusLabel = null;
 let statusNotice = '';
-let statusFromDictionary = false;
 let statusTitle = el.status.title;
 let serviceTitle = '';
 let lastError = null; // An empty error is still a failure and blocks late replies.
@@ -103,14 +107,13 @@ let hiddenErrorText = false;
 let collectedCount = null;
 const renderStatus = () => {
   el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel?.() ?? '';
-  const title = statusFromDictionary ? 'dictionary.tsv' : serviceTitle;
+  const title = statusLabel === dictionaryStatus ? 'dictionary.tsv' : serviceTitle;
   // Only this renderer owns the tooltip. Don't read it back for every status change.
   if (statusTitle !== title) el.status.title = statusTitle = title;
 };
-const setStatus = (label = null, fromDictionary = false) => {
+const setStatus = (label = null) => {
   statusNotice = '';
   statusLabel = label;
-  statusFromDictionary = fromDictionary;
   renderStatus();
 };
 function renderCollected() {
@@ -334,7 +337,7 @@ function setSource(text, app, { capture = false, language = null, words = null }
   if (previous !== el.srcView) {
     previous.hidden = true;
     if (previous === lookupView) previous.textContent = '';
-    el.srcView.hidden = !el.src.hidden;
+    el.srcView.hidden = editing;
     if (previous === lookupView && !words) sentenceView.scrollTop = 0;
   }
 }
@@ -439,12 +442,12 @@ const setHidden = (node, hidden) => {
 // Capture, settings and edit share one slot. Reset hides the group but leaves
 // its selected child in place, including across a manual retry.
 let selectedRecoveryButton = null;
-const renderError = (editorHidden = el.src.hidden, first = false) => {
-  const { text, action } = i18n.errorInfo(lastError);
-  el.err.textContent = action === 'clipboard' ? text + ' ' + msg('clipboardHint') : text;
+let recoveryAction;
+const renderRecovery = (first = false) => {
+  const action = recoveryAction;
   const capture = action === 'capture' || action === 'noText';
   const settings = action === 'settings';
-  const hasSource = activeRequest && editorHidden;
+  const hasSource = activeRequest && !editing;
   const canSubmit = hasSource && sourceHasText;
   const corrected = action === 'edit' && canSubmit && sourceText !== activeRequest.text;
   const edit = hasSource && action === 'edit' && !corrected;
@@ -456,8 +459,8 @@ const renderError = (editorHidden = el.src.hidden, first = false) => {
     if (button) button.hidden = false;
     selectedRecoveryButton = button;
   }
-  // resetResult hides these three controls. Only subsequent edits, language
-  // changes or replacement errors need to reconcile existing visibility.
+  // resetResult hides these three controls. Only edits and changes of
+  // recovery action need to reconcile existing visibility.
   if (first) {
     if (permission) el.permissionActions.hidden = false;
     if (retry) el.retry.hidden = false;
@@ -469,13 +472,22 @@ const renderError = (editorHidden = el.src.hidden, first = false) => {
   }
 };
 
+// Reuse the live alert while editing. Refresh its text on a new error or language change.
+const renderError = (first = false) => {
+  const { text, action } = i18n.errorInfo(lastError);
+  el.err.textContent = action === 'clipboard' ? text + ' ' + msg('clipboardHint') : text;
+  if (first || recoveryAction !== action) {
+    recoveryAction = action;
+    renderRecovery(first);
+  }
+};
+
 const showError = error => {
   const first = lastError === null;
   lastError = typeof error === 'string' ? error : String(error);
   hiddenErrorText = false;
   pending = '';
-  const editorHidden = el.src.hidden;
-  if (editorHidden) el.result.scrollTop = 0;
+  if (!editing) el.result.scrollTop = 0;
   if (completedResult || restoredResult) clearTranslation();
   else if (first && !waitingForText) {
     el.tr.textContent = '';
@@ -488,8 +500,8 @@ const showError = error => {
   }
   // A source request already revealed the box in resetResult.
   if (!activeRequest) setHidden(el.sourceBox, true);
-  renderError(editorHidden, first);
-  setStatus();
+  renderError(first);
+  if (statusLabel || statusNotice) setStatus();
 };
 
 // Clipboard and capture can fail before a source event. Never offer an
@@ -600,7 +612,7 @@ listen('glance', ({ payload: e }) => {
         hiddenErrorText = false;
       }
       // A local hit is complete in one event. Only streams need the queued tail.
-      const { localText, cached, fromDictionary, fromHistory, ms, targetLang } = e;
+      const { localText, cached, fromDictionary, fromHistory, targetLang } = e;
       if (localText != null) {
         pending = '';
         el.tr.textContent = localText;
@@ -615,7 +627,7 @@ listen('glance', ({ payload: e }) => {
       setResultActions(localText ?? el.tr.textContent, targetLang);
       el.explain.disabled = mode === 'explain' || !sourceHasText;
       setStatus(fromDictionary ? dictionaryStatus : fromHistory ? historyStatus
-        : cached ? cachedStatus : timedStatus(ms), fromDictionary);
+        : cached ? cachedStatus : timedStatus(e.ms));
       break;
     }
     case 'error':
@@ -657,8 +669,8 @@ const request = async (text, forceMode, context = null, { retry = false } = {}) 
 };
 
 const retranslate = (forceMode) => {
-  const text = (el.src.hidden ? sourceText : el.src.value).trim();
-  if (!el.src.hidden) setSource(text);
+  const text = (editing ? el.src.value : sourceText).trim();
+  if (editing) setSource(text);
   const context = activeRequest?.mode === 'dict' && !forceMode && activeRequest.text === text
     ? activeRequest.context : null;
   return request(text, forceMode, context);
@@ -700,7 +712,7 @@ function restoreResult(b, status) {
   el.back.hidden = true;
   invoke('cancel');
   resetResult({ restored: true });
-  if (!el.src.hidden) setEditing(false);
+  if (editing) setEditing(false);
   setSource(b.text, b.app, { language: b.language, words: b.words });
   setMode(b.mode);
   el.tr.textContent = b.tr; el.tr.classList.add('fade');
@@ -759,12 +771,14 @@ async function copyText(text, btn) {
 }
 
 function setEditing(on) {
+  if (editing === on) return;
+  editing = on;
   el.src.hidden = el.retr.hidden = !on;
   el.srcView.hidden = on;
   setActionLabel(el.edit, on ? 'done' : 'edit');
 }
 
-function toggleEdit(on = el.src.hidden) {
+function toggleEdit(on = !editing) {
   setEditing(on);
   if (on) el.src.focus();
   else {
@@ -773,7 +787,7 @@ function toggleEdit(on = el.src.hidden) {
     else setSource(el.src.value);
     el.edit.focus();
   }
-  if (!el.err.hidden) renderError();
+  if (lastError !== null) renderRecovery();
 }
 
 // ---------- 朗读：macOS 原生 speechSynthesis ----------
@@ -814,7 +828,7 @@ function speak(channel) {
     showNotice('noSpeech');
     return;
   }
-  const text = translation ? completedResult.text : (el.src.hidden ? sourceText : el.src.value).trim();
+  const text = translation ? completedResult.text : (editing ? el.src.value : sourceText).trim();
   if (!text) { showNotice('noSource'); return; }
   if (statusNotice) showNotice('');
   speech.start(text, { channel, targetLang: translation ? completedResult.targetLang : undefined });
@@ -1023,7 +1037,7 @@ function handleViewKey(e, active, activeTag, meta) {
       return;
     }
     switch (resolveEscAction({
-      editorOpen: curView === 'main' && !el.src.hidden,
+      editorOpen: curView === 'main' && editing,
       modalOpen: curView === 'lexicon' && !el.restoreBar.hidden,
       view: curView,
       drilledDown: curView === 'main' && !!backState,
@@ -3102,6 +3116,7 @@ function applyLanguage(code) {
   $('#ui-lang').value = next;
   if (i18n.locale === next) return;
   i18n.apply(next);
+  localLabels = readLocalLabels();
   updateOcrLabel();
   // Imports can change language without closing Settings. Retire transient
   // notices from the old locale, but keep any active shortcut warning.

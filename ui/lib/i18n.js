@@ -100,17 +100,31 @@
   const namedStatus = /^(?:请求被拒绝|API Key 无效或权限不足|接口地址或模型不存在|服务端处理超时|请求太频繁或额度不足|服务端错误)（(\d{3})）/;
   const numericStatus = /^接口返回 (\d{3})(?=$|：| )/;
 
+  // Cache only exact, argument-free native failures. A shared entry must
+  // never retain a provider detail or let one caller change a later action.
+  const fixedErrors = locales.map(() => ({
+    dictionaryMiss: null, dictionaryMissing: null, dictionaryInvalid: null,
+    translationUnavailable: null, translationIncomplete: null, requestFailed: null,
+  }));
+
   // Match native identifiers and headings before localization. Provider details
   // are plain text and must never select a permission or settings action.
   function errorInfo(error) {
     const text = typeof error === 'string' ? error : String(error);
+    const fixed = fixedErrors[column];
     switch (text) {
-      case 'dictionaryMiss': return { text: msg('dictionaryMiss'), action: 'edit' };
-      case 'dictionaryMissing': return { text: msg('dictionaryMissing'), action: 'settings' };
-      case 'dictionaryInvalid': return { text: msg('dictionaryInvalid'), action: 'settings' };
-      case 'translationUnavailable': return { text: msg('translationUnavailable') };
-      case 'translationIncomplete': return { text: msg('translationIncomplete') };
-      case 'requestFailed': return { text: msg('requestFailed') };
+      case 'dictionaryMiss':
+        return fixed.dictionaryMiss ??= Object.freeze({ text: msg('dictionaryMiss'), action: 'edit' });
+      case 'dictionaryMissing':
+        return fixed.dictionaryMissing ??= Object.freeze({ text: msg('dictionaryMissing'), action: 'settings' });
+      case 'dictionaryInvalid':
+        return fixed.dictionaryInvalid ??= Object.freeze({ text: msg('dictionaryInvalid'), action: 'settings' });
+      case 'translationUnavailable':
+        return fixed.translationUnavailable ??= Object.freeze({ text: msg('translationUnavailable') });
+      case 'translationIncomplete':
+        return fixed.translationIncomplete ??= Object.freeze({ text: msg('translationIncomplete') });
+      case 'requestFailed':
+        return fixed.requestFailed ??= Object.freeze({ text: msg('requestFailed') });
       case '文本超过 50,000 字上限，请分段翻译': return { text: msg('sourceTooLong'), action: 'edit' };
       case '接口地址不是合法的 URL': return { text: msg('invalidUrl'), action: 'settings' };
     }

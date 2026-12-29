@@ -406,6 +406,70 @@ test('strict dictionary failures switch recovery actions without resending in ea
   }
 });
 
+test('editing a miss updates recovery without rewriting the live alert or losing the correction', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, source, fail, retry, calls } = await setup(lang);
+    source('Tokyo', 'dict');
+    fail('dictionaryMiss');
+    const alert = id('error');
+    const message = alert.textContent;
+    assert.equal(message, messages.dictionaryMiss[column]);
+    Object.defineProperty(alert, 'textContent', {
+      get: () => message, set() { assert.fail('rewrote the alert while editing'); },
+    });
+    id('btn-err-edit').click();
+    assert.equal(id('error-actions').hidden, true);
+    id('source').value = 'Kyoto';
+    id('btn-edit').click();
+    assert.equal(id('btn-err-edit').hidden, true);
+    assert.equal(retry.hidden, false);
+    assert.equal(id('source').value, 'Kyoto');
+    assert.equal(alert.textContent, message);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test('a language change during an offline edit relabels the error and keeps recovery in sync', async () => {
+  const { id, emit, source, fail, retry, save, calls } = await setup();
+  source('Tokyo', 'dict');
+  fail('dictionaryMiss');
+  id('btn-err-edit').click();
+  id('source').value = 'Kyoto';
+  for (const column of [1, 2, 0]) {
+    await emit('open-settings');
+    id('ui-lang').value = locales[column];
+    await save();
+    assert.equal(id('error').textContent, messages.dictionaryMiss[column]);
+    assert.equal(id('source').hidden, false);
+    assert.equal(id('source').value, 'Kyoto');
+    assert.equal(id('error-actions').hidden, true);
+    assert.equal(id('btn-edit').textContent, messages.done[column]);
+  }
+  id('btn-edit').click();
+  fail('dictionaryMiss');
+  assert.equal(retry.hidden, false);
+  await retry.click();
+  assert.deepEqual(calls, [{ text: 'Kyoto', mode: 'dict', context: null }]);
+});
+
+test('replacement errors with the same action update the alert without touching unchanged controls', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, source, fail } = await setup(lang);
+    source('Tokyo', 'dict');
+    fail('dictionaryMissing');
+    for (const name of ['error-perm-actions', 'error-actions', 'btn-err-settings', 'btn-err-retry']) {
+      Object.defineProperty(id(name), 'hidden', {
+        get() { assert.fail('read ' + name); }, set() { assert.fail('rewrote ' + name); },
+      });
+    }
+    Object.defineProperty(id('status'), 'textContent', {
+      get() { assert.fail('read empty status'); }, set() { assert.fail('cleared status twice'); },
+    });
+    fail('dictionaryInvalid');
+    assert.equal(id('error').textContent, messages.dictionaryInvalid[column]);
+  }
+});
+
 test('history completion uses the current OCR language and the next input clears the time', async () => {
   const { source, event, id, emit, save } = await setup('en');
   source();

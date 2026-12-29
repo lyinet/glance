@@ -8,7 +8,7 @@ fi
 if [[ ${1:-} == --offline && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then
   # Pair each main window with its own error classification and localization.
   export GIT_NO_LAZY_FETCH=1
-  base=$(git rev-parse --verify --end-of-options "${2:-9dedc1afcd74}^{commit}")
+  base=$(git rev-parse --verify --end-of-options "${2:-1b98e4cc1929}^{commit}")
   {
     git show "$base:ui/main.js"
     printf '\0'

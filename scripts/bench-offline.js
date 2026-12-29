@@ -31,6 +31,10 @@ const cases = [
   ['history-utf8', 'fromHistory', unicode],
   ['incomplete', 'translationIncomplete'],
   ['retry-history', 'fromHistory', 'word'.repeat(1024)],
+  ['ocr-dictionary', 'offlineDictionary', '東京\nTokyo', 17],
+  ['retry-memory', 'cached', 'Saved text.'],
+  ['edited-miss', 'dictionaryMiss'],
+  ['replace-invalid', 'dictionaryInvalid'],
 ];
 
 async function open(column, before) {
@@ -53,6 +57,7 @@ async function open(column, before) {
   const copy = id('btn-copy'), speech = id('btn-speak-translation');
   const error = id('error'), retry = id('btn-err-retry'), skeleton = id('skeleton');
   const edit = id('btn-err-edit'), settings = id('btn-err-settings'), explain = id('btn-explain');
+  const editor = id('btn-edit');
   const actions = id('error-actions'), capture = id('btn-err-capture'), permissions = id('error-perm-actions');
   return async ([name, label, text, ocrMs = null]) => {
     let id = ++request;
@@ -82,6 +87,18 @@ async function open(column, before) {
       emit('glance', { kind: 'delta', id, text: ' pending' });
       assert.equal(tr.textContent, 'partial');
     }
+    if (name === 'edited-miss') {
+      editor.click();
+      source.value = 'Kyoto';
+      editor.click();
+      assert.equal(source.hidden, true);
+    }
+    if (name === 'replace-invalid') {
+      emit('glance', { kind: 'error', id, message: 'dictionaryMissing' });
+      assert.equal(error.textContent, messages.dictionaryMissing[column]);
+      assert.equal(settings.hidden, false);
+      assert.equal(retry.hidden, false);
+    }
     const failed = text === undefined;
     const event = failed ? { kind: 'error', id, message: label }
       : { kind: 'done', id, localText: text, ms: 0, cached: !dict,
@@ -90,7 +107,7 @@ async function open(column, before) {
     emit('glance', event);
     const ns = Number(clock() - begin);
     renderFrame();
-    assert.equal(source.value, input);
+    assert.equal(source.value, name === 'edited-miss' ? 'Kyoto' : input);
     assert.equal(sourceBox.hidden, false);
     assert.equal(tr.textContent, text ?? '');
     assert.equal(tr['aria-busy'], 'false');

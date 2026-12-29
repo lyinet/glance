@@ -18,7 +18,8 @@ test('a local completion publishes the exact text, source and actions in one eve
       const send = (kind, fields) => emit('glance', { kind, id: request, ...fields });
       request++;
       send('source', { text: 'Tokyo', mode: flags.fromDictionary ? 'dict' : 'translate' });
-      send('done', { ...flags, targetLang: 'ja', localText: text });
+      emit('glance', { kind: 'done', id: request, ...flags, targetLang: 'ja', localText: text,
+        get ms() { assert.fail('local result read the service duration'); } });
       assert.equal(tr.textContent, text);
       assert.equal(tr['aria-busy'], 'false');
       assert.equal(tr.classList.contains('streaming'), false);

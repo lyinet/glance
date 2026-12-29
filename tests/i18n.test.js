@@ -362,6 +362,25 @@ test('native error labels follow the interface and leave external details litera
   }
 });
 
+test('fixed offline failures keep their own language and cannot leak an action into another error', (t) => {
+  t.after(() => i18n.apply('en'));
+  for (const column of [0, 2, 1, 0]) {
+    i18n.apply(i18n.locales[column]);
+    for (const [key, action] of [
+      ['dictionaryMiss', 'edit'], ['dictionaryMissing', 'settings'], ['dictionaryInvalid', 'settings'],
+      ['translationUnavailable'], ['translationIncomplete'], ['requestFailed'],
+    ]) {
+      const info = i18n.errorInfo(key);
+      assert.equal(info.text, messages[key][column]);
+      assert.equal(info.action, action);
+      assert.equal(Reflect.set(info, 'action', 'capture'), false);
+      assert.equal(i18n.errorInfo(key), info);
+      const detail = key + ' {detail}';
+      assert.deepEqual(i18n.errorInfo(detail), { text: detail });
+    }
+  }
+});
+
 test('only native HTTP headings select a recovery action in each language', (t) => {
   t.after(() => i18n.apply('en'));
   const detail = '接口返回 401：尚未获得「屏幕录制」权限 {status}';
