@@ -428,6 +428,41 @@ test('soft breaks use the last separator through unit 220, never the lookahead',
   assert.deepEqual((await read(tail)).map(u => u.text), [tail.slice(0, 219), 'D尾']);
 });
 
+test('earlier soft breaks keep the last eligible separator even when the lookahead is another break', async () => {
+  const { read } = reader();
+  for (const prefix of ['first;second', '湖、山，河\u2028岸\u2029桥', 'one two three '.repeat(14)]) {
+    for (const mark of [',', ';', '，', '、', '；', '：', '\t', '\u00a0', '\u2028', '\u2029', '\ufeff']) {
+      const first = prefix + mark;
+      const rest = 'a'.repeat(220 - first.length) + '，尾';
+      assert.deepEqual((await read(first + rest)).map(u => u.text), [first.trim(), rest]);
+    }
+  }
+  for (const second of [109, 110, 111]) {
+    const start = 'a,b'.padEnd(second - 1, 'x') + ';';
+    for (const position of [second, 211, 212, 213]) {
+      const first = position === second ? start : start.padEnd(position - 1, 'x') + '，';
+      const rest = 'y'.repeat(220 - position);
+      assert.deepEqual((await read(first + rest + '\nEnd.')).map(u => u.text), [first, rest, 'End.']);
+    }
+  }
+});
+
+test('dense separators preserve a combining mark through cancellation and translated replay', async () => {
+  const { queue, sent, read, guesses } = reader();
+  const prefix = '山、川，湖；岸'.repeat(24);
+  const tail = '：\u0301' + '桥'.repeat(100);
+  const text = prefix + tail;
+  queue.start(text);
+  assert.equal(sent[0].text, prefix);
+  queue.stop();
+  assert.deepEqual(guesses, [prefix]);
+  for (const [options, lang] of [[{ channel: 'translation', targetLang: 'zh-TW' }, 'zh-TW'], [{}, 'zh-CN']]) {
+    const parts = await read(text, options);
+    assert.deepEqual(parts.map(u => [u.text, u.lang]), [[prefix, lang], [tail, lang]]);
+    assert.deepEqual(guesses, [prefix, tail]);
+  }
+});
+
 test('fullwidth soft punctuation keeps graphemes on both sides of a noninitial cut', async () => {
   const { read } = reader();
   const prefix = '湖'.repeat(219);

@@ -12,6 +12,9 @@
   // sentence or soft break. nextPart still checks the grapheme at the cut.
   const unbrokenPrefix = /[\u3040-\ud7ff]+/y;
   const softBreak = /[\s,;，、；：]/g;
+  // A full window has one lookahead unit. Require it after the separator.
+  // Sticky matching gives the greedy scan a single starting point, even on a miss.
+  const finalSoftBreak = new RegExp('.*' + softBreak.source + '(?=.)', 'sy');
   // Adjacent ordinary letters, syllables and punctuation cannot share a grapheme.
   const simplePair = /[\n -~，；：、。「」『』“”‘’（）ぁ-ゖァ-ヺ一-鿿가-힣！？]{2}/y;
   const tick = Promise.resolve();
@@ -21,7 +24,16 @@
     softBreak.lastIndex = from;
     let cut = 0;
     // The extra code unit is lookahead only, even when it's a separator.
-    while (softBreak.test(sample) && softBreak.lastIndex <= CHUNK) cut = softBreak.lastIndex;
+    while (softBreak.test(sample) && softBreak.lastIndex <= CHUNK) {
+      const next = softBreak.lastIndex;
+      // Two breaks in the first half suggest many more. Find the last one
+      // in a single greedy match, keeping the second break on a miss.
+      if (cut && next <= CHUNK / 2) {
+        finalSoftBreak.lastIndex = next;
+        return finalSoftBreak.test(sample) ? finalSoftBreak.lastIndex : next;
+      }
+      cut = next;
+    }
     return cut;
   }
 

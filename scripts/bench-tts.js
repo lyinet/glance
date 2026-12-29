@@ -4,7 +4,7 @@ const { performance } = require('node:perf_hooks');
 const { readFileSync } = require('node:fs');
 const { start } = require('../tests/ui-harness.js');
 
-const [dir, revision] = process.argv.slice(2);
+const [dir, revision, loadOrder] = process.argv.slice(2);
 const warmup = 10, pairs = 101;
 const mixed = [
   ['A quiet morning by the lake.', 'en-US'], ['湖面很平静。', 'zh-CN'],
@@ -160,9 +160,14 @@ async function run() {
       cjk.map(([s]) => [s, 'zh-TW']), { targetLang: 'zh-TW' }],
   ];
   console.log('TTS · mock / 模拟 / 模擬 ·', warmup, '+', pairs, 'pairs · µs p50/p95 · cold → replay / 首读 → 重播 / 首讀 → 重播');
-  const runners = dir ? [version(dir), version()] : [version()];
+  const sources = dir ? [dir, undefined] : [undefined];
+  if (loadOrder === 'reverse') sources.reverse();
+  const runners = sources.map(version);
   const worktree = 'worktree / 工作区 / 工作區';
-  if (dir) console.log('A', revision === '--self' ? worktree : revision, '· B', worktree);
+  if (dir) {
+    const [a, b] = sources.map(base => base && revision !== '--self' ? revision : worktree);
+    console.log('A', a, '· B', b);
+  }
   await runGroup(queueCases, runners);
   // Keep the original rotation intact. Dot leaders before page numbers are not sentence ends.
   const contents = Array.from({ length: 16 }, (_, i) =>
@@ -174,6 +179,20 @@ async function run() {
   await runGroup([
     ['CRLF / 分行短句 / 分行短句', lines.map(([s]) => s).join('\r\n'), lines],
     ['LF list / 图标列表 / 圖示清單', bullets.map(([s]) => s).join('\n'), bullets],
+  ], runners);
+  // Many earlier separators, none in units 213–220. Vary the ending to keep language checks independent.
+  const technical = Array.from({ length: 36 }, (_, i) => [
+    'Internationalization helps readers use the same tools in their own language, from the way a date is ' +
+    'shown to the order of entries in a list, the names of the weekdays and the direction of text on the ' +
+    (i % 2 ? 'page' : 'screen'), 'en-US',
+  ]);
+  const landmarks = Array.from({ length: 36 }, (_, i) => [
+    '沿着湖畔的旧石板路向北走到木桥边，' + '山坡上的茶园、岸边的垂柳、渔船和渡口、白色的灯塔、远处的雪山、开满花的小路、'.repeat(5) +
+    (i % 2 ? '石桥；' : '风车，'), 'zh-CN',
+  ]);
+  await runGroup([
+    ['Technical English / 英文长句 / 英文長句', technical.map(([s]) => s).join(' '), technical],
+    ['Chinese lists / 中文列举 / 中文列舉', landmarks.map(([s]) => s).join(''), landmarks],
   ], runners);
   // Each result card has its own VM and queue.
   for (const item of buttonCases) {

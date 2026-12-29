@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+order=forward
+if [[ $# == 2 && $1 == --reverse && $2 != --self ]]; then
+  order=reverse
+  shift
+fi
 if (( $# > 1 )) || [[ $# == 1 && ( -z $1 || ( $1 == -* && $1 != --self ) ) ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-tts.sh [REV | --self]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-tts.sh [REV | --reverse REV | --self]' >&2
   exit 2
 fi
 if (( ! $# )); then
@@ -28,4 +33,4 @@ for file in main.js lib/speech.js lib/helpers.js; do
     git cat-file blob "$rev:ui/$file" > "$work/${file##*/}"
   fi
 done
-node --single-threaded scripts/bench-tts.js "$work" "${rev:0:12}"
+node --single-threaded scripts/bench-tts.js "$work" "${rev:0:12}" "$order"
