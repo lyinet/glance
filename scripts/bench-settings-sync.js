@@ -55,19 +55,35 @@ async function mainWindow(scripts, count, operation) {
     import_settings: args => { applied = args.preview; },
   }, undefined, scripts);
   indexIds(document);
-  await id('btn-settings').click();
+  const settings = id('btn-settings');
+  await settings.click();
   const file = id('settings-file'), apply = id('settings-apply'), discard = id('settings-discard');
   const menus = [id('profile-select'), id('profile-quick')];
-  const options = menus.map(menu => [...menu.children]);
   const labels = locales.map((_, lang) => profiles.map((_, j) =>
     j ? messages.profileNumber[lang].replace('{number}', j) : messages.defaultProfile[lang]));
   file.files = [{ size: 2, text: async () => '{}' }];
-  form.elements.model.value = 'draft';
-  // Number inputs also expose a string through HTMLInputElement.value.
-  form.elements.lens_interval_ms.value = String(defaults.lens_interval_ms);
+  function prepareForm() {
+    form.elements.model.value = 'draft';
+    // Number inputs also expose a string through HTMLInputElement.value.
+    form.elements.lens_interval_ms.value = String(current.lens_interval_ms);
+    return menus.map(menu => [...menu.children]);
+  }
+  let options = prepareForm();
   return async () => {
     const next = { ...current, ocr_languages: current.ocr_languages.slice() };
-    if (operation === 'language') next.ui_lang = locales[(locales.indexOf(current.ui_lang) + 1) % locales.length];
+    if (operation === 'reopen') {
+      // Loading Settings again replaces the profile objects and both menus.
+      // Time the first confirmation with this set of profiles, not the reload.
+      Object.assign(state, current);
+      await settings.click();
+      await settings.click();
+      for (const [i, menu] of menus.entries()) assert.notEqual(menu.firstElementChild, options[i][0]);
+      assert.equal(form.elements.ui_lang.value, current.ui_lang);
+      options = prepareForm();
+    }
+    if (operation === 'language' || operation === 'reopen') {
+      next.ui_lang = locales[(locales.indexOf(current.ui_lang) + 1) % locales.length];
+    }
     if (operation === 'one') next.auto_copy = !current.auto_copy;
     if (operation === 'options') {
       next.ui_lang = 'zh-TW';
@@ -118,6 +134,7 @@ async function mainWindow(scripts, count, operation) {
     assert.equal(form.elements.auto_copy.checked, next.auto_copy);
     assert.equal(form.elements.model.value, 'draft');
     assert.equal(locale(), next.ui_lang);
+    assert.equal(form.elements.ui_lang.value, next.ui_lang);
     const lang = locales.indexOf(next.ui_lang);
     assert.equal(id('settings-transfer-msg').textContent, messages.settingsApplied[lang]);
     assert.ok(document.activeElement === id('settings-import'));
@@ -128,7 +145,9 @@ async function mainWindow(scripts, count, operation) {
         const option = menu.children[j];
         assert.equal(option.value, profiles[j].id);
         assert.equal(option.textContent, labels[lang][j]);
-        if (!scripts) assert.ok(option === options[i][j]);
+        // Exercise the same identity check on both sides. Historical revisions
+        // may rebuild menus, while the worktree must reuse their options.
+        assert.ok(option === options[i][j] || scripts);
       }
     }
     current = next;
@@ -231,4 +250,5 @@ async function compare(label, fixture, ...args) {
   await compare('Lens size / 字幕字号 / 字幕字級', lensWindow, 'single');
   await compare('Lens revert / 改回原值 / 改回原值', lensWindow, 'revert');
   await compare('Preview + discard / 预览并取消 / 預覽並取消 ×4', mainWindow, 1, 'options');
+  await compare('Language after reopening / 重开后切换语言 / 重開後切換語言 ×12', mainWindow, 12, 'reopen');
 })();

@@ -13,7 +13,7 @@ if (( $# )); then
     --self)
       (( $# == 1 )) || usage
       exec "${bench[@]}" --self ;;
-    --compare) base=${2-3f1de79c8382} ;;
+    --compare) base=${2-bb61732cd668} ;;
     --font-size)
       bench+=(--font-size)
       base=${2-d61dfc72f5b8}

@@ -3349,7 +3349,7 @@ const transferControls = transferFields.flatMap(key => {
   const field = el.form.elements[key];
   return field ? [{ key, field, checkbox: field.type === 'checkbox' }] : [];
 });
-const transferOptions = new Map();
+const transferOptionLabels = new Map();
 // A preview has at most one row per portable field. Reuse the elements by
 // position, never the previous snapshot or its formatted values.
 const transferRows = [];
@@ -3365,7 +3365,8 @@ let applyingSettings = false;
 function transferStatus(text, error = false) {
   const { status } = transferUI;
   status.textContent = text;
-  status.className = error ? 'msg err' : 'msg ok';
+  const kind = error ? 'err' : 'ok';
+  if (!status.classList.contains(kind)) status.className = 'msg ' + kind;
 }
 
 function resetTransfer() {
@@ -3385,14 +3386,15 @@ function preferenceText(key, value) {
   if (key === 'lens_interval_ms') return value + ' ms';
   if (key === 'lens_font_size') return value + ' px';
   if (key === 'lens_opacity') return Number((value * 100).toFixed(3)) + '%';
-  // The four selects have fixed codes, but their option text follows the locale.
-  let options = transferOptions.get(key);
-  if (!options) {
-    options = new Map();
+  // Share one lookup per static select across both sides of every preview.
+  // Read live labels so a language change never leaves old text in the list.
+  let label = transferOptionLabels.get(key);
+  if (!label) {
+    const options = new Map();
     for (const option of el.form.elements[key]?.options || []) options.set(option.value, option);
-    transferOptions.set(key, options);
+    label = code => options.get(code)?.textContent || code;
+    transferOptionLabels.set(key, label);
   }
-  const label = code => options.get(code)?.textContent || code;
   return Array.isArray(value) ? value.map(label).join(', ') : label(value);
 }
 
@@ -3435,8 +3437,11 @@ function previewSettings(preview, reset = false) {
     transferUI.changes.append(item);
   }
   pendingSettings = { preview, reset, changes };
-  transferUI.review.textContent = reset ? msg('settingsResetReview') : msg('settingsReview');
-  transferUI.apply.textContent = reset ? msg('settingsResetConfirm') : msg('settingsApply');
+  // Most imports already have the correct localized labels from the page.
+  const review = reset ? msg('settingsResetReview') : msg('settingsReview');
+  const confirm = reset ? msg('settingsResetConfirm') : msg('settingsApply');
+  if (transferUI.review.textContent !== review) transferUI.review.textContent = review;
+  if (transferUI.apply.textContent !== confirm) transferUI.apply.textContent = confirm;
   transferUI.preview.hidden = false;
   transferUI.preview.focus();
 }

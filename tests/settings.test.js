@@ -315,6 +315,36 @@ test('language imports and reset keep both menus, the active profile and literal
   }
 });
 
+test('reopening settings picks up a renamed profile with the same ID in both menus', async () => {
+  const profile = { id: 'local', name: 'Profile 007' };
+  let current = prefs(), next;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    import_settings: ({ preview }) => {
+      current = preview.incoming;
+      Object.assign(main.state, current);
+    },
+  }, { profiles: [profile], active_profile_id: profile.id });
+  for (const [i, code] of locales.entries()) {
+    if (i) {
+      main.id('btn-cancel').click();
+      profile.name = i === 1 ? '方案 05' : 'Personal {number}';
+      await main.id('btn-settings').click();
+    }
+    next = prefs(locales[(i + 1) % locales.length]);
+    const label = lang => i === 2 ? profile.name :
+      messages.profileNumber[locales.indexOf(lang)].replace('{number}', i ? '05' : '007');
+    for (const id of ['profile-select', 'profile-quick']) {
+      assert.equal(main.id(id).firstElementChild.textContent, label(code));
+    }
+    await main.choose();
+    await main.id('settings-apply').click();
+    for (const id of ['profile-select', 'profile-quick']) {
+      assert.equal(main.id(id).firstElementChild.textContent, label(next.ui_lang));
+    }
+  }
+});
+
 test('a language import repairs incomplete or out-of-sync profile menus', async () => {
   for (const missing of [true, false]) {
     const main = await open(prefs());
@@ -354,6 +384,42 @@ test('export uses saved settings only, returns the actual unique path, and hides
       assert.equal(main.status(), expected);
     }
     assert.equal(main.state.target_lang, 'en');
+  }
+});
+
+test('transfer actions update changed labels and status styles only, including after an error', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const current = prefs(locale), next = { ...current, auto_copy: true };
+    const main = await open(current, {
+      preview_settings: () => ({ current, incoming: next }),
+      preview_settings_reset: () => ({ current, incoming: next }),
+      import_settings: () => {},
+    });
+    const writes = [];
+    for (const [id, prop] of [['settings-review', 'textContent'], ['settings-apply', 'textContent'],
+      ['settings-transfer-msg', 'className']]) {
+      const node = main.id(id);
+      const { get, set } = Object.getOwnPropertyDescriptor(node, prop);
+      Object.defineProperty(node, prop, {
+        get, set(value) { writes.push(value); set.call(this, value); },
+      });
+    }
+    for (let j = 0; j < 2; j++) {
+      await main.choose();
+      main.id('settings-discard').click();
+    }
+    assert.deepEqual(writes, []);
+    await main.id('settings-reset').click();
+    main.id('settings-discard').click();
+    await main.id('settings-reset').click();
+    assert.deepEqual(writes, [messages.settingsResetReview[i], messages.settingsResetConfirm[i]]);
+    writes.length = 0;
+    await main.choose({ size: 16385 });
+    assert.equal(main.status(), messages.settingsTooLarge[i]);
+    await main.choose();
+    await main.id('settings-apply').click();
+    assert.equal(main.status(), messages.settingsApplied[i]);
+    assert.deepEqual(writes, ['msg err', 'msg ok', messages.settingsReview[i], messages.settingsApply[i]]);
   }
 });
 
