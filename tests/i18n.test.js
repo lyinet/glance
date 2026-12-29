@@ -340,6 +340,25 @@ test('only native HTTP headings select a recovery action in each language', (t) 
   }
 });
 
+test('repeated HTTP failures reuse only catalog text across details and language changes', (t) => {
+  t.after(() => i18n.apply('en'));
+  const unused = { get status() { assert.fail('fixed label read status'); } };
+  for (const i of [0, 2, 1, 0, 1, 2]) {
+    i18n.apply(i18n.locales[i]);
+    for (const [code, key] of [['404', 'notFound'], ['429', 'rateLimit']]) {
+      assert.equal(i18n.msg(key, unused), messages[key][i]);
+      for (const detail of ['first', 'second']) {
+        const input = '接口返回 ' + code + '：' + detail;
+        assert.equal(i18n.errorText(input), i === 1 ? input : messages[key][i]);
+      }
+    }
+    for (const code of ['503', '502']) {
+      const input = '接口返回 ' + code;
+      assert.equal(i18n.errorText(input), i === 1 ? input : messages.serviceError[i].replace('{status}', code));
+    }
+  }
+});
+
 test('locale fallback, dynamic labels, validation and literal interpolation', (t) => {
   t.after(() => i18n.apply('en'));
   for (const code of [undefined, '', 'auto', 'zh-HK', 'toString', null, 3]) {

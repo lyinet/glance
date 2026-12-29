@@ -378,7 +378,7 @@ const setWaiting = waiting => {
   el.skeleton.hidden = !waiting;
 };
 
-function resetResult({ keepHits = false, restored = false, retry = false } = {}) {
+const resetResult = ({ keepHits = false, restored = false, retry = false } = {}) => {
   activeRequest = null;
   const failed = lastError !== null;
   lastError = null;
@@ -393,7 +393,7 @@ function resetResult({ keepHits = false, restored = false, retry = false } = {})
   el.tr.setAttribute('aria-busy', restored ? 'false' : 'true');
   pending = '';
   if (retry) {
-    // retryRequest already checked both the alert and Retry. The permission
+    // Only a failed request with Retry visible reaches this path. Permission
     // controls are mutually exclusive with Retry and the translation is empty.
     el.err.hidden = el.errorActions.hidden = el.retry.hidden = true;
     hiddenErrorText = true;
@@ -414,7 +414,7 @@ function resetResult({ keepHits = false, restored = false, retry = false } = {})
   el.result.hidden = false;
   el.sourceBox.hidden = false;
   clearTranslation(restored);
-}
+};
 
 function flush() {
   if (!pending) return;
@@ -479,7 +479,7 @@ const showError = error => {
   if (completedResult || restoredResult) clearTranslation();
   else if (first && !waitingForText) {
     el.tr.textContent = '';
-    el.tr.classList.remove('streaming');
+    el.tr.classList.toggle('streaming', false);
   }
   if (first) {
     el.tr.setAttribute('aria-busy', 'false');
@@ -620,7 +620,8 @@ listen('glance', ({ payload: e }) => {
     }
     case 'error':
       if (curView !== 'main') showView('main');
-      if (e.id !== current || el.result.hidden) {
+      // An active request already revealed the result in resetResult.
+      if (e.id !== current || (!activeRequest && el.result.hidden)) {
         beginInput(e.id);
         setSource('', '');
       }
@@ -637,10 +638,10 @@ listen('review-count', ({ payload }) => {
   if (payload !== dueCount) setDue(payload);
 });
 
-async function request(text, forceMode, context = null, { retry = false } = {}) {
+const request = async (text, forceMode, context = null, { retry = false } = {}) => {
   if (!text) return;
   resetResult({ keepHits: forceMode === 'explain', retry });
-  updateOcrLabel(0);
+  if (ocrMs) updateOcrLabel(0);
   if (forceMode && !retry) setMode(forceMode);
   setStatus(requestStatus);
   // Keep the same shape as a source request, with a fresh identity for late replies.
@@ -653,7 +654,7 @@ async function request(text, forceMode, context = null, { retry = false } = {}) 
   } catch {
     if (activeRequest === attempt && attempt.id === null) showError('requestFailed');
   }
-}
+};
 
 const retranslate = (forceMode) => {
   const text = (el.src.hidden ? sourceText : el.src.value).trim();
@@ -664,7 +665,7 @@ const retranslate = (forceMode) => {
 };
 
 function retryRequest() {
-  if (curView !== 'main' || el.err.hidden || el.retry.hidden || !activeRequest) return;
+  if (lastError === null || curView !== 'main' || !activeRequest || el.retry.hidden) return;
   const { text, mode, context } = activeRequest;
   const result = sourceText === text ? request(text, mode, context, { retry: true }) : retranslate();
   el.tr.focus({ preventScroll: true });

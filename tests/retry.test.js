@@ -58,7 +58,7 @@ test('manual retry clears a failed stream, ignores old frames and runs only once
   }
 });
 
-test('five manual retries keep the source position and discard failed output in every locale', async () => {
+test('six manual retries keep the source position and discard failed output in every locale', async () => {
   for (const [column, lang] of locales.entries()) {
     const { id, calls, source, event, fail, retry, renderFrame, keydown, document } = await setup(lang);
     const text = 'Read this sentence. '.repeat(40).trim();
@@ -67,12 +67,20 @@ test('five manual retries keep the source position and discard failed output in 
     const first = words.firstElementChild;
     words.scrollTop = 72;
     const rateLimit = '请求太频繁或额度不足（429），请稍后再试，或检查账户余额';
-    const failures = ['translationUnavailable', '服务端错误（503）', 'translationIncomplete', 'requestFailed', rateLimit];
+    const failures = [
+      'translationUnavailable', '服务端错误（503）', 'translationIncomplete',
+      'requestFailed', rateLimit, 'translationIncomplete',
+    ];
     for (const [index, message] of failures.entries()) {
       const current = index + 1;
       if (index === 1) event('delta', current, { text: '  ' });
-      if (index === 2) {
+      if (message === 'translationIncomplete') {
         event('delta', current, { text: 'partial' });
+        if (index === 5) {
+          event('delta', current, { text: ' visible' });
+          renderFrame();
+          assert.equal(translation.textContent, 'partial visible');
+        }
         event('delta', current, { text: ' queued' });
       }
       fail(message, current);
@@ -80,6 +88,10 @@ test('five manual retries keep the source position and discard failed output in 
       assert.equal(translation.textContent, '');
       assert.equal(translation['aria-busy'], 'false');
       assert.equal(retry.hidden, false);
+      if (message === 'translationIncomplete') {
+        assert.equal(id('error').textContent, messages.translationIncomplete[column]);
+        assert.equal(translation.classList.contains('streaming'), false);
+      }
       if (message === rateLimit) {
         assert.equal(id('error').textContent, lang === 'zh-CN' ? message : messages.rateLimit[column].replace('{status}', '429'));
         assert.equal(id('btn-err-settings').hidden, true);
@@ -105,15 +117,40 @@ test('five manual retries keep the source position and discard failed output in 
     }
     const finalId = failures.length + 1;
     event('delta', finalId, { text: 'fresh' });
+    event('delta', finalId, { text: ' result' });
     renderFrame();
     event('done', finalId);
-    assert.equal(translation.textContent, 'fresh');
+    assert.equal(translation.textContent, 'fresh result');
     assert.equal(id('error').textContent, '');
     assert.equal(calls.length, failures.length);
     assert.equal(id('btn-copy').disabled, false);
     source('New input', 'translate', finalId + 1);
     assert.equal(words.scrollTop, 0);
   }
+});
+
+test('an active request can fail and retry without querying the result or alert visibility', async () => {
+  const { source, event, fail, retry, calls, id } = await setup();
+  source();
+  const alertChanges = [];
+  Object.defineProperty(id('result'), 'hidden', {
+    get() { assert.fail('read result'); }, set() { assert.fail('changed result'); },
+  });
+  Object.defineProperty(id('error'), 'hidden', {
+    get() { assert.fail('read alert'); }, set(value) { alertChanges.push(value); },
+  });
+  event('delta', 1, { text: 'partial' });
+  fail('translationIncomplete');
+  const response = retry.click();
+  retry.click();
+  assert.equal(calls.length, 1);
+  await response;
+  fail('', 2);
+  await retry.click();
+  assert.equal(calls.length, 2);
+  event('done', 3, { localText: 'ok' });
+  assert.deepEqual(alertChanges, [false, true, false, true]);
+  assert.equal(id('translation').textContent, 'ok');
 });
 
 test('retry preserves word context, explanation mode and the original back target', async () => {

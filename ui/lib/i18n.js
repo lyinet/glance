@@ -22,7 +22,8 @@
     let parts = cache.get(key);
     if (!parts) {
       parts = lookup(key).split(/\{(\w+)\}/g);
-      if (parts.length === 1) return parts[0];
+      // A fixed label such as HTTP 404 or 429 can also receive arguments.
+      // Its one literal fragment is reusable just like a longer template.
       if (typeof key === 'string' && Object.hasOwn(messages, key)) cache.set(key, parts);
     }
     // Even slots are literals. Read each argument once per occurrence in display order.
