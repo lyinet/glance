@@ -141,6 +141,37 @@ test('case variants keep their own text, offsets and focus through hidden list r
   }
 });
 
+test('lookup and back reuse the mode labels until a language switch during lookup', async () => {
+  const messages = require('../ui/lib/messages.js');
+  const { emit, source, id, window } = await setup({}, 'en', {
+    'lib/i18n.js': read('lib/i18n.js') + `
+      window.modeReads = [];
+      const lookupMode = GlanceI18n.msg;
+      GlanceI18n.msg = (key, values) => {
+        if (['translate', 'dict', 'toSentence', 'toDictionary'].includes(key)) modeReads.push(key);
+        return lookupMode(key, values);
+      };
+    `,
+  });
+  const check = (index, chip, action) => {
+    assert.equal(id('chip').textContent, messages[chip][index]);
+    assert.equal(id('btn-mode').textContent, messages[action][index]);
+  };
+  assert.deepEqual([...window.modeReads], []);
+  emit('source', 'First word.');
+  source.firstElementChild.click();
+  for (const index of [0, 1, 2, 0]) {
+    window.applyLanguage(['en', 'zh-CN', 'zh-TW'][index]);
+    check(index, 'dict', 'toSentence');
+    id('btn-back').click();
+    check(index, 'translate', 'toDictionary');
+    source.firstElementChild.click();
+    check(index, 'dict', 'toSentence');
+    assert.deepEqual([...window.modeReads].sort(), ['dict', 'toDictionary', 'toSentence', 'translate']);
+    window.modeReads.length = 0;
+  }
+});
+
 test('lookup renders dictionary mode once and restores capture labels before the next input', async () => {
   for (const locale of ['en', 'zh-CN', 'zh-TW']) {
     const { emit, source, id } = await setup({}, locale);
@@ -347,6 +378,51 @@ test('large mixed sources preserve word offsets across insertion batches', async
   source.children[2051].click();
   assert.equal(lookup.text, 'river');
   assert.equal(lookup.context, 'Final river’s bend.');
+});
+
+test('only the visible source handles word clicks and roving focus, including offset zero', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    const requests = [];
+    const { emit, source, id, keydown, document } = await setup({
+      retranslate: ({ text, context }) => requests.push([text, context]),
+    }, locale);
+    const lookup = id('lookup-view');
+    emit('source', 'First word. Last word’s turn!');
+    const words = [...source.children];
+    const stops = () => words.map(word => word.tabIndex);
+    source.focus();
+    source.click();
+    assert.deepEqual(requests, []);
+    assert.deepEqual(stops(), [0, -1, -1, -1, -1]);
+    words[0].focus();
+    keydown('End');
+    keydown('ArrowLeft');
+    assert.deepEqual(stops(), [-1, -1, -1, 0, -1]);
+    keydown('Enter', { repeat: true });
+    keydown('Enter');
+    assert.deepEqual(requests, [['word', 'Last word’s turn!']]);
+    words[1].focus();
+    words[1].click();
+    lookup.click();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(stops(), [-1, -1, -1, 0, -1]);
+    const nested = lookup.firstElementChild;
+    nested.focus();
+    keydown(' ');
+    assert.deepEqual(requests[1], ['word', 'word']);
+    id('btn-back').click();
+    assert.equal(document.activeElement, words[3]);
+    assert.deepEqual(stops(), [-1, -1, -1, 0, -1]);
+    nested.click();
+    keydown('Home');
+    words[0].click();
+    assert.deepEqual(requests.slice(2), [['First', 'First word.']]);
+    id('btn-back').click();
+    id('btn-edit').click();
+    words[2].click();
+    assert.equal(requests.length, 3);
+    assert.ok([...words, nested].every(word => !word.onclick && !word.onfocus));
+  }
 });
 
 test('tail lookup uses the clicked occurrence and restores the card in every locale', async () => {

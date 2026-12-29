@@ -216,6 +216,11 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
         if (restored[i] !== original[i]) replaced++;
         check(restored[i].className === expected(i, known), 'highlight');
       }
+      if (tail && step === 'lookup') {
+        check(restored[index].tabIndex === 0 && restored[0].tabIndex === -1, 'tab stop');
+        row.handlers = restored.reduce((count, word) =>
+          count + Number(!!word.onclick) + Number(!!word.onfocus), 0);
+      }
       check(replaced === (current || measureLookup ? 0 : 480), 'nodes');
       if (measureLookup) check(lookup.hidden && !lookup.textContent, 'lookup cleared');
       row.replaced = replaced;
@@ -251,7 +256,10 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
     open: 'Open lookup / 进入查词 / 進入查詞',
     ...common,
     trip: 'Open + back / 查词往返 / 查詞往返',
-  }, { detached: 'Detached words / 移出原文词节点 / 移出原文詞節點' });
+  }, {
+    detached: 'Detached words / 移出原文词节点 / 移出原文詞節點',
+    ...(tail && { handlers: 'Word onclick + onfocus / 词按钮事件绑定 / 詞按鈕事件綁定' }),
+  });
   return report(label, warmup, samples, rows, {
     build, ...common,
     explain: 'Back from explanation / 讲解返回 / 講解返回',
@@ -282,13 +290,14 @@ async function mock(script) {
   }, undefined, script);
   // Avoid charging every word for the test harness's unrelated form and event machinery.
   const create = main.document.createElement;
+  // Dispatch both direct and delegated handlers through the same event path.
+  const { focus, click } = create('span');
   class Word {
-    focus() { main.document.activeElement = this; this.onfocus(); }
-    click() { this.onclick(); }
     setAttribute(name, value) { this[name] = value; }
     get classList() { return this; }
     toggle(name, on) { this.className = on ? 'w ' + name : 'w'; }
   }
+  Object.assign(Word.prototype, { focus, click });
   // Give both update paths a mock DOM call. Preserve the old scenarios' plain field.
   class RevisitWord extends Word {
     get className() { return this.classes; }

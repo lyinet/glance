@@ -89,6 +89,8 @@ const withOcr = label => ocrLabel ? ocrLabel + ' · ' + label : label;
 // Keep the formatters stable for a displayed result across language changes.
 const readLocalLabels = () => ({
   dictionary: msg('offlineDictionary'), history: msg('fromHistory'), memory: msg('cached'),
+  // The mode chip and action alternate on every lookup and return.
+  translate: null, dict: null, toSentence: null, toDictionary: null,
   // Resolve each pin action on first use, never on an unpinned startup.
   pinTip: null, unpinTip: null,
 });
@@ -227,15 +229,22 @@ function renderSource(capture = false) {
   renderWords();
 }
 
-function onSourceWord() {
-  lookupWord(this.textContent.replace(/[’']s$/, ''), sentenceAt(sourceText, this.wordStart));
+// 两个容器各绑定一次。只响应当前原文中的词，忽略空白处和隐藏的返回目标。
+for (const view of [sentenceView, lookupView]) {
+  view.onclick = onSourceWord;
+  view.addEventListener('focusin', focusWord);
 }
 
-function focusWord() {
-  if (sourceWords.stop === this) return;
+function onSourceWord({ target }) {
+  if (this !== el.srcView || this.hidden || target.wordStart == null) return;
+  lookupWord(target.textContent.replace(/[’']s$/, ''), sentenceAt(sourceText, target.wordStart));
+}
+
+function focusWord({ target }) {
+  if (sourceWords?.stop === target || target.wordStart == null || this !== el.srcView || this.hidden) return;
   sourceWords.stop.tabIndex = -1;
-  sourceWords.stop = this;
-  this.tabIndex = 0;
+  sourceWords.stop = target;
+  target.tabIndex = 0;
 }
 
 function wordKey(e, word) {
@@ -264,8 +273,6 @@ function renderWords() {
   // 拼写索引只在建卡时使用。大小写变体共享高亮，按钮仍保留原文。
   const spellings = new Map();
   const makeSpan = document.createElement.bind(document, 'span');
-  // 每张卡片只解析一次共享事件处理函数，避免在逐词循环中反复查找全局名称。
-  const onFocus = focusWord, onClick = onSourceWord;
   let stop = null, last = 0, match;
   while ((match = pattern.exec(text))) {
     const word = match[0];
@@ -285,8 +292,6 @@ function renderWords() {
     span.setAttribute('role', 'button');
     span.tabIndex = stop ? -1 : 0;
     stop ??= span;
-    span.onfocus = onFocus;
-    span.onclick = onClick;
     if (match.index > last) nodes.push(text.slice(last, match.index), span);
     else nodes.push(span);
     last = pattern.lastIndex;
@@ -347,9 +352,12 @@ function setSource(text, app, { capture = false, language = null, words = null }
 function setMode(m) {
   mode = m;
   el.chip.hidden = false;
-  el.chip.textContent = modeLabel(m);
+  el.chip.textContent = m === 'translate' || m === 'dict'
+    ? (localLabels[m] ??= modeLabel(m)) : modeLabel(m);
   el.chip.classList.toggle('dict', m !== 'translate');
-  el.mode.textContent = m === 'dict' ? msg('toSentence') : msg('toDictionary');
+  el.mode.textContent = m === 'dict'
+    ? (localLabels.toSentence ??= msg('toSentence'))
+    : (localLabels.toDictionary ??= msg('toDictionary'));
   el.tr.classList.toggle('explain', m === 'explain');
 }
 

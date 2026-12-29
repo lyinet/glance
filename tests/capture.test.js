@@ -34,7 +34,7 @@ test('long captures show full text before markup and use the latest known words'
   assert.equal(main.words.length, 4 * 24);
   assert.equal(main.words[3].className, 'w known');
   assert.equal(main.words[0].className, 'w');
-  main.words[3].onclick();
+  main.words[3].click();
   assert.deepEqual(main.lookups, [{ text: 'river', mode: 'dict', context: 'We followed the river.' }]);
   assert.deepEqual(main.frames, []);
 });
@@ -128,7 +128,7 @@ test('word lookup hides the estimate, returning restores it and editing clears i
   const main = await setup();
   const label = main.id('src-language');
   main.source(1, 'Hello world', { detectedLanguage: 'en-US' });
-  main.words[0].onclick();
+  main.words[0].click();
   assert.equal(label.hidden, true);
   main.id('btn-back').onclick();
   assert.equal(label.textContent, 'Likely English');

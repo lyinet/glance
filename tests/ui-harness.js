@@ -33,7 +33,10 @@ function element(a = {}, text = '') {
       this.children = [];
       this.lastChild = null;
     },
-    style: { setProperty() {} }, focus() {}, addEventListener() {},
+    style: { setProperty() {} }, focus() {},
+    addEventListener(type, handler) {
+      if (type === 'focusin') (this.focusListeners ??= []).push(handler);
+    },
     scrollIntoView() {},
     select() { this.selectionStart = 0; this.selectionEnd = this.value.length; },
     click() {
@@ -160,6 +163,10 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
     document.activeElement?.onblur?.();
     document.activeElement = this;
     this.onfocus?.();
+    for (let node = this; node; node = node.parent) {
+      if (!node.focusListeners) continue;
+      for (const handler of node.focusListeners) handler.call(node, { target: this });
+    }
   }
   for (const node of nodes) node.focus = focus;
   const form = nodes.find(node => node.tagName === 'FORM');
