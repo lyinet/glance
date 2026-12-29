@@ -293,8 +293,15 @@
   // Search raw fields only when lowercasing can neither create nor change
   // any character in the query. Even lowercase 'k' can come from 'K'.
   const literalHistoryQuery = /^[\x20-\x40\x5b-\x60\x7b-\x7e\u3000-\u30ff\u3400-\u9fff\uff01-\uff20]+$/;
+  const numberedHistoryEnd = /[0-9]{2}$/;
 
   function historyProbe(q, first) {
+    // Both digits survive folding. Use the pair on raw fields and the
+    // final digit to bound the full search in a cached lowercase field.
+    if (first <= 0xff && numberedHistoryEnd.test(q)) {
+      const offset = q.length - 1;
+      return { probe: q[offset], offset, raw: q.slice(-2), upper: '' };
+    }
     // Prefer numbered or punctuated endings. For English, try a letter
     // outside the most common English letters and skip k (also from K).
     let offset = -1;
@@ -379,8 +386,17 @@
           // undefined = untried, null = too broad, [] = definitely empty.
           next.parent = hit.parent;
           next.candidates = hit.candidates;
-          if (next.candidates === undefined) return collect(next, 'candidates', prefix);
-          return;
+          if (next.candidates !== undefined) return;
+          // On 00 → 01, try the wider prefix first if even ten groups
+          // the size of the previous result would fit. A complete parent
+          // covers both this edit and the first change of tens digit.
+          if (next.parent === undefined && q.length >= 5 &&
+              hit.matches.length * 10 <= candidateLimit &&
+              numberedHistoryEnd.test(q) && numberedHistoryEnd.test(hit.query)) {
+            const partial = collect(next, 'parent', q.slice(0, -2));
+            if (partial) return partial;
+          }
+          return collect(next, 'candidates', prefix);
         }
         // Estimate ten possible digits before trying a wider prefix.
         if (sibling || q.length < 5) continue;
@@ -390,9 +406,12 @@
       }
       // For word-509 → word-511, only a scan of "word-5" can cover
       // the new tens digit. The positions for "word-50" would miss it.
-      if (!sibling || !/[0-9]{2}$/.test(q) || !/[0-9]{2}$/.test(sibling.query)) return;
+      if (!sibling || !numberedHistoryEnd.test(q) || !numberedHistoryEnd.test(sibling.query)) return;
       next.parent = sibling.parent;
       if (next.parent === undefined) return collect(next, 'parent', q.slice(0, -2));
+      // A rejected parent says nothing about the new tens group. Collect
+      // that group now so the following edit need not scan the snapshot.
+      if (next.parent === null && sibling.candidates !== null) return collect(next, 'candidates', prefix);
     }
 
     function collect(next, key, prefix) {

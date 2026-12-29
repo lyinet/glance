@@ -5,24 +5,48 @@ if (( $# == 0 )); then
   exec node --single-threaded scripts/bench-history.js
 fi
 usage() {
-  echo 'Usage / 用法 / 用法  ./scripts/bench-history.sh [--compare [COMMIT | --reverse [COMMIT] | --self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-history.sh [--compare|--nine [COMMIT | --reverse [COMMIT] | --self]]' >&2
   exit 2
 }
-[[ $1 == --compare ]] || usage
+case $1 in
+  --compare) default=f8efd8d57512 ;;
+  --nine) default=8ed7cbc27f86 ;;
+  *) usage ;;
+esac
+mode=$1
 shift
-if [[ ${1-} == --self && $# == 1 ]]; then
-  exec node --single-threaded scripts/bench-history.js --self
-fi
 order=forward
-if [[ ${1-} == --reverse ]]; then
-  order=reverse
-  shift
+if [[ ${1-} == --self && $# == 1 ]]; then
+  base=--self
+else
+  if [[ ${1-} == --reverse ]]; then
+    order=reverse
+    shift
+  fi
+  base=${1-$default}
+  [[ $# -le 1 && $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
+  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
 fi
-base=${1-f8efd8d57512}
-[[ $# -le 1 && $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
-git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
-{
-  git show "$base:ui/lib/helpers.js"
-  printf '\0'
-  git show "$base:ui/main.js"
-} | node --single-threaded scripts/bench-history.js "$base" "$order"
+bench=(node --single-threaded scripts/bench-history.js)
+measure() {
+  if [[ $base == --self ]]; then
+    "${bench[@]}" "$base" "$order" "$mode"
+  else
+    {
+      git show "$base:ui/lib/helpers.js"
+      printf '\0'
+      git show "$base:ui/main.js"
+    } | "${bench[@]}" "$base" "$order" "$mode"
+  fi
+}
+if [[ $mode == --compare ]]; then
+  measure
+else
+  # Use a fresh Node process per round, just like separate --compare runs.
+  samples=()
+  for ((round=0; round<9; round++)); do
+    sample=$(measure)
+    samples+=("$sample")
+  done
+  printf '%s\n' "${samples[@]}" | "${bench[@]}" --summary
+fi

@@ -6,11 +6,43 @@ const { compileFunction } = require('node:vm');
 const { performance } = require('node:perf_hooks');
 
 const BASE = process.argv[2];
+const nine = process.argv[4] === '--nine';
 const WARMUP = 20, SAMPLES = 101;
+const cases = {};
 
 function stats(values) {
   const sorted = values.slice().sort((a, b) => a - b);
-  return [0.5, 0.95].map(p => sorted[Math.ceil(sorted.length * p) - 1].toFixed(2)).join('/');
+  return [0.5, 0.95].map(p => sorted[Math.ceil(sorted.length * p) - 1]);
+}
+
+function format(pair) {
+  return pair.map(value => value.toFixed(2)).join('/');
+}
+
+function report(label, values) {
+  assert.ok(!Object.hasOwn(cases, label));
+  cases[label] = values;
+  if (!nine) console.log([label, ...values.map(format)].join('\t'));
+}
+
+function summarize() {
+  const rounds = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(rounds.length, 9);
+  const { labels, cases: first } = rounds[0];
+  const names = Object.keys(first);
+  assert.equal(names.length, 39);
+  for (const round of rounds) {
+    assert.deepEqual(round.labels, labels);
+    assert.deepEqual(Object.keys(round.cases), names);
+  }
+  console.log(['µs p50/p95', ...labels, 'B<A ×9'].join('\t'));
+  for (const name of names) {
+    const values = rounds.map(round => round.cases[name]);
+    // Compare unrounded percentiles. A and B follow the printed column order.
+    const medians = [0, 1].map(v => [0, 1].map(p => stats(values.map(pair => pair[v][p]))[0]));
+    const wins = [0, 1].map(p => values.filter(([a, b]) => b[p] < a[p]).length);
+    console.log([name, ...medians.map(format), wins.join('/')].join('\t'));
+  }
 }
 
 function makeEntries(size) {
@@ -63,7 +95,7 @@ function standalone() {
         const us = scan(search, workload(entries, i));
         if (i >= 0) times.push(us);
       }
-      console.log(`${workload.name}/${size} | p50/p95 ${stats(times)} µs`);
+      console.log(`${workload.name}/${size} | p50/p95 ${format(stats(times))} µs`);
     }
   }
 }
@@ -78,7 +110,7 @@ function pairs(label, run, warmup = WARMUP, samples = SAMPLES) {
       if (i >= 0) times[v].push(us);
     }
   }
-  console.log([label, ...times.map(stats)].join('\t'));
+  report(label, times.map(stats));
   return times;
 }
 
@@ -91,8 +123,17 @@ function changingTerms(label, entries, versions, index) {
   }));
   for (const [parity, kind] of ['miss', 'hit'].entries()) {
     const split = changing.map(times => stats(times.filter((_, i) => index(i) % 2 === parity)));
-    console.log([label + '-' + kind + '/1000', ...split].join('\t'));
+    report(label + '-' + kind + '/1000', split);
   }
+}
+
+// Sum only the six search calls, including the first digit edit. Check
+// the identity and order of results between calls, outside the timers.
+function sequence(create, entries, steps) {
+  const search = create(entries);
+  let us = 0;
+  for (const step of steps) us += scan(search, step);
+  return us;
 }
 
 async function fixture(entries, scripts, reuse = true) {
@@ -153,7 +194,7 @@ async function compare() {
   }
   const builds = inputs.map(load);
   const versions = builds.map(build => build.create);
-  console.log(['µs p50/p95', ...labels].join('\t'));
+  if (!nine) console.log(['µs p50/p95', ...labels].join('\t'));
   for (const size of [1000, 5000, 20000]) {
     const entries = makeEntries(size);
     pairs('mixed/' + size, versions.map(create => {
@@ -311,16 +352,32 @@ async function compare() {
     const extra = count - steps.length;
     for (let i = shelves.length - extra; i < shelves.length; i++) shelves[i].source = 'Shelf 99';
     const label = count === 6 ? 'sparse' : 'overflow';
-    for (const end of [2, 4]) {
-      const stage = end === 2 ? 'first' : 'next';
+    const stages = [['first', 2], ['next', 4]];
+    if (nine) stages.push(['edit', 1]);
+    for (const [stage, end] of stages) {
       pairs(label + '-tens-' + stage + '/200', versions.map(create => () => {
         const search = create(shelves);
         for (let j = 0; j < end; j++) scan(search, steps[j]);
         return scan(search, steps[end]);
       }), warmup, 31);
     }
+    if (nine) pairs(label + '-tens-sequence/200', versions.map(create =>
+      () => sequence(create, shelves, steps)), warmup, 31);
+  }
+  if (nine) {
+    for (const [field, prefix] of [['source', 'end-'], ['result', '譯文-']]) {
+      pairs(field + '-sequence/200', versions.map(create => i => {
+        const first = 108 + ((i + warmup) % 9) * 10;
+        const steps = Array.from({ length: 6 }, (_, j) => ({
+          options: { query: prefix + (first + j) }, expected: [long[first + j]],
+        }));
+        return sequence(create, long, steps);
+      }), warmup, 31);
+    }
+    console.log(JSON.stringify({ labels, cases }));
   }
 }
 
-if (BASE) compare().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (BASE === '--summary') summarize();
+else if (BASE) compare().catch(error => { console.error(error.message); process.exitCode = 1; });
 else standalone();

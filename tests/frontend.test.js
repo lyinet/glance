@@ -1053,6 +1053,55 @@ test('history uses already folded prefixes and verifies each complete term withi
   }
 });
 
+test('the first change of tens uses the complete parent from the preceding digit edit', () => {
+  const entries = Array.from({ length: 160 }, () => ({ source: 'other' }));
+  entries[0] = { source: 'Shelf 00' };
+  entries[1] = { app: 'Shelf 01' };
+  entries[2] = { source: 'Shelf ', result: '10' };
+  entries[3] = { source: 'İ'.repeat(256) + 'SHELF 10' };
+  entries[159] = { result: 'Shelf 11', app: 'Shelf 10' };
+  const { search, visits } = trackedHistory(entries);
+  assert.deepEqual(search({ query: 'Shelf 00' }), [entries[0]]);
+  const rows = search({ query: 'Shelf 01' });
+  assert.deepEqual(rows, [entries[1]]);
+  rows.length = 0;
+  visits.length = 0;
+  const result = search({ query: ' SHELF 10 ' });
+  assert.deepEqual(visits, [0, 1, 2, 3, 159]);
+  assert.deepEqual(result, [entries[3], entries[159]]);
+  assert.equal(result[1], entries[159]);
+});
+
+test('a rejected numbered parent still allows a complete new tens group after the cutoff', () => {
+  for (const cutoff of [10, 39, 40, 78]) {
+    const entries = Array.from({ length: 80 }, () => ({ source: 'other' }));
+    for (let i = 0; i < 10; i++) entries[i].source = i === 0 ? 'ID-00' : 'ID-90';
+    entries[cutoff].result = 'ID-10';
+    entries[79].app = 'ID-11';
+    const { search, visits } = trackedHistory(entries);
+    for (const query of ['id-00', 'id-01']) search({ query });
+    assert.deepEqual(search({ query: 'id-10' }), [entries[cutoff]]);
+    visits.length = 0;
+    assert.deepEqual(search({ query: 'id-11' }), [entries[79]]);
+    assert.deepEqual(visits, [cutoff, 79]);
+  }
+});
+
+test('history only widens matching ASCII digit pairs of sufficient length and the same filter', () => {
+  for (const [a, b, c, filter] of [
+    ['id00', 'id01', 'id10'], ['id-0X', 'id-01', 'id-10'],
+    ['id-００', 'id-０１', 'id-１０'], ['id-00', 'id-01', 'id-10', 'dict'],
+  ]) {
+    const entries = Array.from({ length: 80 }, () => ({ source: 'other', mode: 'dict' }));
+    entries[79] = { result: c, mode: 'subtitle' };
+    const { search, visits } = trackedHistory(entries);
+    for (const query of [a, b]) search({ query, filter });
+    visits.length = 0;
+    assert.deepEqual(search({ query: c }), [entries[79]]);
+    assert.deepEqual(visits.slice(0, entries.length), Array.from(entries.keys()));
+  }
+});
+
 test('history reuses a numbered prefix across tens and narrows it within a single field', () => {
   const entries = Array.from({ length: 160 }, () => ({ source: 'routeX' }));
   entries[0] = { source: 'Route 00' };
@@ -1098,7 +1147,10 @@ test('history bounds both numbered prefixes together and abandons overfull lists
     assert.equal(visits.length, total === 10 ? 10 : 1);
     visits.length = 0;
     assert.deepEqual(search({ query: 'id-31' }), []);
-    if (total === 11) assert.equal(visits.length, entries.length);
+    if (total === 11) {
+      // The parent overflowed. Scan once for id-3 and verify those nine positions.
+      assert.deepEqual(visits, [...entries.keys(), 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    }
   }
 });
 
@@ -1118,18 +1170,20 @@ test('history isolates empty numbered prefixes by filter and expires them after 
 });
 
 test('a late prefix overflow keeps matches before, at and beyond the cutoff in order', () => {
-  for (const numbered of [false, true]) {
+  // Exercise a single edit, a delayed parent after a non-digit, and an early parent.
+  for (const prior of [['Gate 1X'], ['Gate 0X', 'Gate 01'], ['Gate 11']]) {
+    const numbered = prior[0] !== 'Gate 1X';
     const entries = Array.from({ length: 80 }, () => ({ source: 'other', mode: 'translate' }));
     const positions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 56];
     for (const i of positions) entries[i].source = numbered ? 'Gate 99' : 'Gate 19';
-    if (numbered) entries[0].source = 'Gate 00';
+    if (numbered) entries[0].source = prior[0];
     entries[4].result = 'GATE 10';
     entries[56].app = 'Gate 10';
     entries[57] = { source: 'Gate 10', mode: 'dict' };
     entries[79] = { source: 'gate 10', mode: 'subtitle' };
     const { search, visits } = trackedHistory(entries);
     const run = query => search({ query, filter: 'translate' });
-    for (const query of numbered ? ['Gate 00', 'Gate 01'] : ['Gate 1X']) run(query);
+    for (const query of prior) run(query);
     visits.length = 0;
     const rows = run('Gate 10');
     const expected = [entries[4], entries[56], entries[79]];

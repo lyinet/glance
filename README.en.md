@@ -866,7 +866,7 @@ At 1,000 words, multiline build p50 fell 28.1% and 32.3% in the two orders. At 5
 
 Run `./scripts/bench-lexicon.sh [REV]` with Bash, Git and `rustc` for a short offline wordbook and Echo benchmark. It compares `6bb20c368392` by default with the working tree on 1,000, 5,000 and 20,000 synthetic entries. It times the full list in most-recently-seen order and the earliest 30 reviews with either many or only 10 entries due. Each case warms up for 5 pairs, alternates order for 101 measured pairs, checks every field and result order, and reports p50 / p95 in µs. Timings cover Rust in-memory queries only and exclude disk I/O, IPC and rendering.
 
-History searches the source, translation and source app separately, ignoring case. As you type, Glance narrows the search within compatible results. When you backspace or switch filters, it can reuse matches from the last four scans of the current list. When you repeatedly edit the last digit of a search term under the same filter, Glance can reuse a small set of records containing the shared prefix. It checks each candidate against the full query. Clear the query to restore the list under the active filter. Searches stay on this Mac.
+History searches the source, translation and source app separately, ignoring case. As you type, Glance narrows the search within compatible results. When you backspace or switch filters, it can reuse matches from the last four scans of the current list. When you change the units or tens digit under the same filter, Glance can reuse a small set of records with a shared prefix. It checks each candidate against the full query. Clear the query to restore the list under the active filter. Searches stay on this Mac.
 
 Run `./scripts/bench-history.sh` for p50 / p95 times in microseconds for repeated and changing queries. Node.js takes 101 samples per workload on 1,000, 5,000 and 20,000 synthetic records. The larger two sets are stress tests.
 
@@ -895,6 +895,33 @@ In round eight we ran `./scripts/bench-history.sh --compare`, `./scripts/bench-h
 | `overflow-tens-next/200` | 13.365/15.910 → 13.670/14.040 | 13.400/17.155 → 13.570/14.340 |
 
 For consecutive numbers in 1,000 short records, p95 was below the baseline in every run in both orders. Median latency rose for hits and fell for misses. Replacing the last letter for the first time got faster with both sparse and broad prefixes. In the 200-row tests, changing the tens digit for the first time costs more. The next change benefits when six rows share the prefix. With 26 rows, the last row exceeds the 25-position limit and the list is discarded. For long sources, p95 rose by about 3% in both orders. For long sources and translations, the p50 differences reversed with load order and also appeared when comparing two copies of the same code.
+
+For round nine we ran `./scripts/bench-history.sh --nine`, `./scripts/bench-history.sh --nine --reverse` and `./scripts/bench-history.sh --nine --self` in sequence on CPU 2 with Linux x86_64 and Node.js 24.22.1. The default baseline is local revision `8ed7cbc27f86`. Append a compatible commit hash to either of the first two commands to change it. Each command runs 39 cases in nine separate Node processes, one at a time. The last column counts rounds where the second version had a strictly lower p50 or p95, using unrounded times. The table shows selected medians of the nine readings for each percentile in microseconds, with the baseline first in both columns.
+
+When `Shelf 00` changes to `Shelf 01`, a small previous result can prompt a search for the prefix without the last two digits. The search for `Shelf 10` can reuse those candidates. The `edit`, `first` and `next` cases time just the change to `01`, `10` and `20` respectively. Each `sequence` sample sums all six queries on one snapshot, `00 → 01 → 10 → 11 → 20 → 21`, including the cost of collecting candidates early. Six rows share the sparse prefix. In the overflow case the last row takes the count to 26, above the limit of 25. Long source and translation sequences use six consecutive numbers starting with a number ending in 8.
+
+| Case | Forward p50/p95 | Reversed order p50/p95 |
+|---|---|---|
+| `new/1000` | 4.86/41.21 → 3.20/23.12 | 3.46/40.40 → 3.22/24.98 |
+| `new-hit/1000` | 5.66/77.14 → 3.36/23.12 | 3.58/76.83 → 5.23/24.98 |
+| `new-miss/1000` | 2.53/41.21 → 2.77/40.62 | 3.07/40.40 → 2.19/39.83 |
+| `jump/1000` | 46.97/64.60 → 56.25/66.84 | 47.89/69.20 → 55.65/70.13 |
+| `sparse-tens-edit/200` | 13.82/15.84 → 13.76/16.05 | 13.67/17.06 → 13.75/17.89 |
+| `sparse-tens-first/200` | 14.65/17.14 → 2.11/2.25 | 14.53/20.46 → 2.07/2.19 |
+| `sparse-tens-next/200` | 3.32/3.80 → 2.01/2.52 | 3.27/3.87 → 2.00/2.50 |
+| `sparse-tens-sequence/200` | 85.92/100.11 → 73.77/85.14 | 89.05/102.29 → 68.91/81.87 |
+| `overflow-tens-edit/200` | 13.59/24.97 → 14.54/22.19 | 13.56/21.51 → 14.57/28.85 |
+| `overflow-tens-first/200` | 15.24/18.79 → 14.94/18.15 | 15.15/20.62 → 14.86/17.86 |
+| `overflow-tens-next/200` | 13.58/13.96 → 13.74/14.11 | 13.49/22.32 → 13.63/13.95 |
+| `overflow-tens-sequence/200` | 121.18/134.13 → 97.25/109.87 | 124.73/164.65 → 93.30/130.62 |
+| `new-source/200` | 5.00/113.31 → 6.62/122.01 | 5.10/117.54 → 5.61/129.66 |
+| `source-sequence/200` | 288.52/326.95 → 239.86/300.51 | 287.64/378.20 → 238.59/299.47 |
+| `first-result/200` | 29.55/62.41 → 29.17/65.18 | 28.77/55.81 → 28.73/66.81 |
+| `new-result/200` | 4.37/34.77 → 3.34/34.61 | 2.56/33.10 → 3.83/36.99 |
+| `result-sequence/200` | 97.70/127.31 → 76.48/100.12 | 95.05/130.34 → 75.41/96.24 |
+| `first-cjk/200` | 18.33/187.30 → 18.23/307.01 | 18.19/198.98 → 18.16/307.07 |
+
+For the sparse prefix, p50 fell by 85.6%–85.8% on the first change of tens digit. Across the four six-query sequences, p50 fell by 14.1%–25.2%. Two copies of the same version differed by at most 1.3% on those sequences. For hits on consecutive numbers, p95 fell by 67.5%–70.0% while the p50 difference changed sign with load order. Both the first digit edit in the overflow case and jumps between numbers took longer at p50. Changing numbers in long sources raised p50 by 10.0%–32.4% and p95 by 7.7%–10.3%. The first Chinese or Japanese search also took longer at p95. Of the 39 cases, 18 had a lower p50 in both orders, six had a higher p50 in both, and 15 tied or changed direction. These short runs cover synthetic data and a simulated DOM.
 
 Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deleting 8 of 200 synthetic entries individually and in one batch. The script needs local commit `40410fe28cd9` and cached Cargo dependencies. It alternates the two paths for 2 warm-up pairs and 21 measured pairs per action, reporting p50 / p95 in milliseconds per batch. Timings include atomic writes and exclude IPC and rendering. After each pair the script reloads both files and compares their bytes.
 
