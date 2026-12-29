@@ -1000,6 +1000,42 @@ On macOS, quit any running instance, run `./scripts/bench-capture.sh --live` and
 
 Run `./scripts/bench-ocr.sh` with Bash, Git and Rust for a short offline OCR language benchmark. It alternates automatic and manual request setup against `4f7b9b35dabd` and separately checks language estimates on synthetic text. Each case warms up for 10 batches and measures 101 batches of 128 calls. Results are p50 / p95 of batch averages in nanoseconds. Capabilities and model candidates are simulated. Timings exclude capture, Vision OCR and system model inference.
 
+Run `./scripts/bench-ocr.sh --nine` with Bash, Git, Rust and awk to compare against OCR language round eight at `806ac8f657b0`. Append a compatible local commit to change the baseline. Round nine measures text detection with a simulated model. Each leading common Han character, kana character or supported punctuation mark takes three UTF-8 bytes. Scanning resumes one scalar at a time at the first other character. Punctuation still uses a slot in the 512-scalar sample. The model receives the same original text.
+
+On Linux x86_64 with Rust 1.99.1 pinned to one CPU, each layout was compiled once. Each round started five processes in sequence for forward, reverse, same-source and two separate builds. Even rounds reversed the order. Each case used 10 warm-up batches and 101 timed batches of 128 calls. Checks after timing covered the result, model invocation and input slice. Times are the nine-round medians of the separate builds’ p50 and p95 batch means in ns per call. Ratios divide round-eight p50 by round-nine p50, restoring the original order for reverse runs. Same-source ratios divide the left working-tree result by the right. The command’s last column counts rounds where the right side was strictly faster for p50 and p95 respectively.
+
+| Case | Round 8 p50 / p95 | Round 9 p50 / p95 | Separate | Forward | Reverse | Same source |
+|---|---:|---:|---:|---:|---:|---:|
+| `ja` | 34.73/35.84 | 26.13/26.38 | 1.33× | 1.26× | 1.37× | 0.98× |
+| `ko` | 28.01/28.09 | 26.99/27.08 | 1.04× | 1.03× | 1.04× | 1.00× |
+| `fr` | 50.23/51.95 | 50.30/52.42 | 1.00× | 0.99× | 0.98× | 1.00× |
+| `ASCII-8k` | 59.93/61.88 | 58.61/60.16 | 1.02× | 0.99× | 0.94× | 1.01× |
+| `0–9` | 45.61/45.93 | 44.76/45.07 | 1.02× | 0.96× | 1.07× | 1.02× |
+| `ASCII-late` | 119.87/131.05 | 117.67/149.84 | 1.02× | 1.00× | 1.04× | 1.01× |
+| `zh` | 65.88/69.02 | 58.76/59.78 | 1.12× | 1.12× | 1.13× | 1.00× |
+| `es` | 66.90/67.76 | 64.94/65.80 | 1.03× | 1.01× | 1.02× | 1.00× |
+| `zh+ASCII` | 1129.98/1364.70 | 1014.88/1396.55 | 1.11× | 0.85× | 0.87× | 1.12× |
+| `ja-long` | 1529.40/1854.89 | 975.21/1230.28 | 1.57× | 1.43× | 1.61× | 0.97× |
+| `ko-long` | 1062.45/1237.33 | 895.71/1211.50 | 1.19× | 1.13× | 1.18× | 1.06× |
+| `ja+ASCII` | 1334.34/1618.68 | 1148.75/1534.48 | 1.16× | 0.94× | 1.11× | 1.07× |
+| `zh+quotes` | 1777.82/1921.40 | 1410.23/2273.72 | 1.26× | 1.08× | 1.11× | 1.04× |
+| `ja+ko@512` | 1680.02/1908.09 | 1120.74/1512.58 | 1.50× | 1.18× | 1.51× | 0.98× |
+| `UTF-8` | 1408.83/1603.41 | 1349.60/1600.52 | 1.04× | 0.99× | 1.02× | 1.01× |
+| `de+ASCII` | 822.95/1077.79 | 762.70/1069.88 | 1.08× | 1.05× | 1.09× | 1.00× |
+| `es-long` | 1143.43/1371.82 | 1088.35/1776.33 | 1.05× | 0.93× | 1.06× | 1.00× |
+| `zh+fr` | 996.02/1180.05 | 927.25/1189.20 | 1.07× | 0.90× | 0.91× | 1.09× |
+| `fr@512` | 2830.64/3471.61 | 2592.56/3220.84 | 1.09× | 1.10× | 1.10× | 1.04× |
+| `ja+ko@513` | 2380.20/2990.88 | 1359.23/1688.70 | 1.75× | 1.82× | 1.85× | 1.00× |
+| `ASCII+ja` | 1638.08/2265.42 | 1394.91/1969.82 | 1.17× | 0.94× | 1.18× | 1.05× |
+| `ja+U3007` | 48.59/48.91 | 44.37/44.68 | 1.10× | 1.10× | 1.10× | 0.98× |
+| `zh+UTF-8@512` | 1050.33/1387.39 | 916.45/1342.48 | 1.15× | 1.21× | 1.16× | 1.02× |
+| `mixed` | 19.17/19.25 | 17.68/17.77 | 1.08× | 1.05× | 1.05× | 1.00× |
+| `8k` | 1025.52/1325.27 | 888.21/1088.04 | 1.15× | 1.41× | 1.16× | 1.00× |
+
+With separate builds, p50 fell 36.2% for long Japanese text (`ja-long`) and 33.3% for Hangul at position 512 (`ja+ko@512`). Both were faster in all nine rounds. Hangul at position 512 can still veto a direct Japanese result. Position 513 is outside the sample. For Japanese with quotes and digits (`ja+ASCII`), p50 fell 13.9% in separate builds, rose 6.7% in the forward build and fell 9.9% in reverse.
+
+For Chinese with digits (`zh+ASCII`) and mixed Chinese and French (`zh+fr`), p50 fell 10.2% and 6.9% in separate builds. Both paired layouts showed increases of 15.4%–17.2% and 9.8%–10.7% respectively. The same-source columns for Chinese with digits differed by 10.9% at p50. Separate-build p95 rose 29.5% for long Spanish text (`es-long`), 18.3% for the Chinese notice (`zh+quotes`) and 14.3% for `ASCII-late`. These short runs cannot establish Vision accuracy or end-to-end latency.
+
 Run `./scripts/bench-ocr.sh --compare` against OCR language round seven at `42ecb504ba3a`. Use `--reverse` to swap both modules and columns or `--self` to use the working tree on both sides. For separate builds of the text detector, run `./scripts/bench-ocr.sh --text 42ecb504ba3a` and `./scripts/bench-ocr.sh --text`. Both `--compare` and `--reverse` also accept a compatible local commit.
 
 Round eight used one pinned CPU on Linux x86_64 with Rust 1.99.1. The five commands ran sequentially in each of eight rounds, in reverse order on even rounds. Times are the medians of the per-run p50 and p95 batch averages in ns per call, measured in separate builds. Ratios divide the round seven median p50 by round eight's after restoring column order. The self comparison divides left by right.

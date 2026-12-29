@@ -25,7 +25,12 @@ fn timed<T>(mut run: impl FnMut() -> T, check: impl Fn(&T) -> bool) -> f64 {
 
 fn stats(mut times: Vec<f64>) -> String {
     times.sort_by(f64::total_cmp);
-    format!("{:.2}/{:.2}", times[50], times[95])
+    // Preserve the exact 1/128 ns batch means until the nine-run summary.
+    if cfg!(nine) {
+        format!("{:.7}/{:.7}", times[50], times[95])
+    } else {
+        format!("{:.2}/{:.2}", times[50], times[95])
+    }
 }
 
 #[cfg(not(text_only))]
@@ -274,8 +279,10 @@ fn plans() {
 
 fn main() {
     #[cfg(not(text_only))]
-    plans();
-    #[cfg(text_only)]
+    if !cfg!(nine) {
+        plans();
+    }
+    #[cfg(any(text_only, nine))]
     println!("p50/p95 ns · {SAMPLES} × {BATCH}");
     println!("Simulated model / 模拟模型 / 模擬模型");
     sample("ja", "今日の天気は晴れです。", None, Some("ja-JP"));
@@ -370,6 +377,30 @@ fn main() {
             &format!("abc{}œ漢", "×÷".repeat(254)),
             Some(("fr", 0.90)),
             Some("fr-FR"),
+        );
+    }
+    #[cfg(nine)]
+    {
+        // Punctuation consumes slots too. The conflicting syllable is out of range.
+        sample(
+            "ja+ko@513",
+            &format!("{}한", "「カナ」".repeat(128)),
+            None,
+            Some("ja-JP"),
+        );
+        sample(
+            "ASCII+ja",
+            &"1. 「ひらがな」とカタカナの説明です。\n".repeat(30),
+            None,
+            Some("ja-JP"),
+        );
+        // U+3007 is alphabetic, bringing Japanese evidence below 70%.
+        sample("ja+U3007", "かな漢字漢字漢〇abc", None, None);
+        sample(
+            "zh+UTF-8@512",
+            &format!("{}🌐한", "漢".repeat(511)),
+            Some(("zh-Hant", 0.92)),
+            Some("zh-Hant"),
         );
     }
     sample("mixed", "你好 hi", None, None);

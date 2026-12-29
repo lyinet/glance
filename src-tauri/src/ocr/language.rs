@@ -219,6 +219,37 @@ fn has_four_ascii_letters(prefix: &[u8]) -> bool {
         .is_some()
 }
 
+/// Number of consumed scalars (three bytes each), Han and kana counts.
+fn cjk_prefix(text: &str) -> (usize, i32, i32) {
+    let mut han = 0;
+    let mut kana = 0;
+    // In a valid str, E3..E9 always starts a three-byte scalar. Consume
+    // only the common Han/kana prefix, stopping BEFORE the first other scalar.
+    // For E3 the last two bytes sort in code point order, even across rows.
+    let mut remaining = text.as_bytes();
+    let mut count = 0;
+    while let [first, second, third, tail @ ..] = remaining {
+        if count == SAMPLE_LIMIT {
+            break;
+        }
+        match first {
+            0xe3 => match u16::from_be_bytes([*second, *third]) {
+                // U+3041..3096 and U+30A1..30FA
+                0x8181..=0x8296 | 0x82a1..=0x83ba => kana += 1,
+                // U+3001, U+3002 and U+3008..301F still occupy sample slots.
+                0x8081 | 0x8082 | 0x8088..=0x809f => {}
+                _ => break,
+            },
+            // U+4E00 (E4 B8 80) through U+9FFF (E9 BF BF).
+            0xe4..=0xe9 if *first != 0xe4 || *second >= 0xb8 => han += 1,
+            _ => break,
+        }
+        remaining = tail;
+        count += 1;
+    }
+    (count, han, kana)
+}
+
 /// Limit work on a large capture. Never infer English from digits, an empty
 /// string or just the fact that a string contains Latin letters.
 pub fn detect(
@@ -233,15 +264,14 @@ pub fn detect(
         }
         return candidate(model(&text[..prefix.len()]));
     }
-    let mut han = 0;
-    let mut kana = 0;
+    let (count, mut han, mut kana) = cjk_prefix(text);
     let mut hangul = 0;
     let mut other = 0;
-    // Keep the byte boundary for the model without rescanning the UTF-8 prefix.
-    let mut chars = text.char_indices();
-    for _ in 0..SAMPLE_LIMIT {
-        let Some((_, c)) = chars.next() else { break };
-        // Check the common script blocks before the rarer ranges and Unicode tables.
+    // Resume at a known character boundary and retain the unconsumed suffix
+    // so the model can borrow the exact sample without a second scan.
+    let mut chars = text[count * 3..].chars();
+    for _ in count..SAMPLE_LIMIT {
+        let Some(c) = chars.next() else { break };
         if ('\u{4e00}'..='\u{9fff}').contains(&c) {
             han += 1;
             continue;
@@ -250,8 +280,12 @@ pub fn detect(
             hangul += 1;
             continue;
         }
-        if ('\u{3041}'..='\u{3096}').contains(&c) {
-            kana += 1;
+        if ('\u{3001}'..='\u{30fa}').contains(&c) {
+            match c {
+                '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}' => kana += 1,
+                '、' | '。' | '\u{3008}'..='\u{301f}' => {}
+                _ => other += i32::from(c.is_alphabetic()),
+            }
             continue;
         }
         if c.is_ascii() {
@@ -260,13 +294,11 @@ pub fn detect(
         }
         match c {
             '\u{3400}'..='\u{4dbf}' | '\u{f900}'..='\u{faff}' => han += 1,
-            '\u{30a1}'..='\u{30fa}' | '\u{31f0}'..='\u{31ff}' | '\u{ff66}'..='\u{ff9d}' => {
-                kana += 1
-            }
+            '\u{31f0}'..='\u{31ff}' | '\u{ff66}'..='\u{ff9d}' => kana += 1,
             '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' => hangul += 1,
             // Skip CJK punctuation and the only two non-letters in the Latin
             // range below. Match × and ÷ before counting U+00C0 through U+024F.
-            '\u{3008}'..='\u{301f}' | '。' | '、' | '，' | '！' | '？' | '×' | '÷' => {}
+            '，' | '！' | '？' | '×' | '÷' => {}
             '\u{00c0}'..='\u{024f}' => other += 1,
             _ if c.is_alphabetic() => other += 1,
             _ => {}
@@ -286,7 +318,7 @@ pub fn detect(
     if (total < 4 && other == total) || (other.max(han + kana).max(hangul) * 10 < total * 7) {
         return None;
     }
-    candidate(model(&text[..chars.offset()]))
+    candidate(model(&text[..text.len() - chars.as_str().len()]))
 }
 
 fn candidate(result: Option<(String, f64)>) -> Option<&'static str> {
@@ -705,6 +737,60 @@ mod tests {
                 expected,
                 "{text}"
             );
+        }
+    }
+
+    #[test]
+    fn three_byte_prefix_agrees_with_the_scalar_path() {
+        // A leading ASCII space forces the scalar path without adding evidence.
+        // Probe the entire E3..E9 range, including gaps and the adjacent blocks.
+        let classify = |text: &str| {
+            detect(text, |sample| {
+                assert_eq!(sample, text);
+                Some(("fr".into(), 0.9))
+            })
+        };
+        for c in '\u{2fff}'..='\u{a000}' {
+            for tail in ["あ", "字", "abc"] {
+                let text = format!("{c}{tail}");
+                assert_eq!(
+                    classify(&text),
+                    classify(&format!(" {text}")),
+                    "{c:?} {tail}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_width_fallback_preserves_every_prefix_length() {
+        for n in 0..SAMPLE_LIMIT {
+            let han = "漢".repeat(n);
+            let rest = "字".repeat(SAMPLE_LIMIT - n - 1);
+            for mark in ["A", "œ", "〇", "한", "🌐"] {
+                let prefix = format!("{han}{mark}{rest}");
+                let text = format!("{prefix}あい");
+                let found = detect(&text, |sample| {
+                    assert_eq!(sample.as_ptr(), text.as_ptr());
+                    assert_eq!(sample, prefix);
+                    Some(("zh-Hant".into(), 0.70))
+                });
+                assert_eq!(found, Some("zh-Hant"));
+            }
+        }
+    }
+
+    #[test]
+    fn punctuation_in_the_fast_prefix_uses_the_same_budget() {
+        let prefix = format!("「あ」{}", "。".repeat(SAMPLE_LIMIT - 4));
+        assert_eq!(
+            cjk_prefix(&format!("{prefix}한あ")),
+            (SAMPLE_LIMIT - 1, 0, 1)
+        );
+        assert_eq!(cjk_prefix(&format!("{prefix}漢あ")), (SAMPLE_LIMIT, 1, 1));
+        for (last, expected) in [("、", None), ("ヺ", Some("ja-JP"))] {
+            let text = format!("{prefix}{last}あ");
+            assert_eq!(detect(&text, |_| panic!("unexpected model call")), expected);
         }
     }
 
