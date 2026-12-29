@@ -1,4 +1,4 @@
-// Offline only. Round six compares catalog representations as well as i18n.js.
+// Offline only. Multi-round audits load each revision's catalog and i18n.js.
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,19 +6,21 @@ const vm = require('node:vm');
 const { read, start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const locales = ['en', 'zh-CN', 'zh-TW'];
-const six = process.argv[3] === '--audit6';
-const warmup = six ? 48 : 20;
+const mode = process.argv[3];
+const rounds = mode === '--audit7' ? 7 : mode === '--audit6' ? 6 : 1;
+const warmup = rounds > 1 ? 48 : 20;
 const current = [read('lib/messages.js'), read('lib/i18n.js')];
 const input = fs.readFileSync(0, 'utf8');
-const original = six ? (process.argv[4] === '--self' ? current : input.split('\0')) : [current[0], input];
+const original = rounds === 1 ? [current[0], input]
+  : process.argv[4] === '--self' ? current : input.split('\0');
 assert.equal(original.length, 2);
 const sources = [original, current];
 
 function load([catalogSource, source]) {
-  const context = six ? {} : { GlanceMessages: messages };
+  const context = rounds > 1 ? {} : { GlanceMessages: messages };
   // Keep each module's state separate, but run in the same realm as its inputs.
   // Crossing a VM context for built-ins can dominate short interpolations.
-  if (six) {
+  if (rounds > 1) {
     vm.compileFunction(catalogSource, ['globalThis', 'module'])(context);
     const rows = context.GlanceMessages;
     assert.ok(rows && rows !== messages, 'expected an independent catalog');
@@ -33,11 +35,12 @@ const catalog = Object.entries(messages).map(([key, row]) => ({
 }));
 
 // Alternate numbers with literal user text. A cached first result must fail validation.
-function examples(rows, partial) {
+function examples(rows, scenario) {
   const items = [];
   for (let j = 0; j < 8; j++) {
     for (const { key, row, names } of rows) {
-      const provided = partial ? names.filter(name => name !== names[j % names.length]) : names;
+      const provided = scenario === 'empty' ? []
+        : scenario === 'partial' ? names.filter(field => field !== names[j % names.length]) : names;
       const args = Object.fromEntries(provided.map((name, i) => [name, j % 2 ? name + ' $& {count} ' + j : j + i]));
       const expected = row.map(text => text.replace(/\{(\w+)\}/g,
         (match, name) => Object.hasOwn(args, name) ? args[name] : match));
@@ -72,14 +75,15 @@ function measure(versions, round, name, count, run, verify, prepare = () => {}) 
 function summarize() {
   const pair = list => list.map(n => n.toFixed(2)).join('/');
   for (const [name, runs] of reports) {
-    assert.equal(runs.length, six ? 6 : 1);
+    assert.equal(runs.length, rounds);
     const [before, after] = [0, 1].map(v => [0, 1].map(p => {
       const sorted = runs.map(run => run[v][p]).sort((a, b) => a - b);
-      return six ? (sorted[2] + sorted[3]) / 2 : sorted[0];
+      const mid = Math.floor(rounds / 2);
+      return rounds % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
     }));
     const lower = [0, 1].map(p => runs.filter(([a, b]) => b[p] < a[p]).length);
     console.log(name, 'p50/p95 ns', pair(before), '->', pair(after), 'p50',
-      (before[0] / after[0]).toFixed(2) + 'x', ...(six ? ['lower', lower.join('/')] : []));
+      (before[0] / after[0]).toFixed(2) + 'x', ...(rounds > 1 ? ['lower', lower.join('/')] : []));
   }
 }
 
@@ -110,16 +114,17 @@ async function runRound(round) {
   assert.ok(size > 0);
   assert.equal(size, pages[1].bindings.length);
   if (!round) console.log(process.argv[2] || 'stdin', '-> workspace |', catalog.length, 'keys |', size,
-    'bindings |', (six ? '6 rounds | ' : '') + warmup, '+ 101 pairs');
+    'bindings |', (rounds > 1 ? rounds + ' rounds | ' : '') + warmup, '+ 101 pairs');
   const cases = ['plain', 'formatted'];
-  if (six || process.argv[3] === '--audit5') cases.push('partial');
+  if (rounds > 1 || mode === '--audit5') cases.push('partial');
+  if (mode === '--audit7') cases.push('empty');
   for (const name of cases) {
     const formatted = name !== 'plain';
     const partial = name === 'partial';
     const rows = catalog.filter(({ names }) =>
       partial ? new Set(names).size > 1 : Boolean(names.length) === formatted);
     assert.ok(rows.length > 0);
-    const items = examples(rows, partial);
+    const items = examples(rows, name);
     const results = new Array(items.length);
     measure(versions, round, name + ' (' + rows.length + ')', results.length, api => {
       let index = 0;
@@ -139,7 +144,7 @@ async function runRound(round) {
   };
   measure(versions, round, 'apply (3 pages)', 1, apply, verify);
   measure(versions, round, 'reapply (3 pages)', 1, apply, verify, apply);
-  if (!six) return;
+  if (rounds === 1) return;
 
   // Change live markers after applying the same locale. The cached nodes must
   // pick up new actions even when the document language doesn't change.
@@ -170,7 +175,7 @@ async function runRound(round) {
 }
 
 async function main() {
-  for (let round = 0; round < (six ? 6 : 1); round++) await runRound(round);
+  for (let round = 0; round < rounds; round++) await runRound(round);
   summarize();
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

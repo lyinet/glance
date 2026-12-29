@@ -156,6 +156,34 @@ test('warm catalog lookups keep each language, missing fields and literal templa
   }
 });
 
+test('missing slots keep adjacent literals and read only supplied values in display order', (t) => {
+  t.after(() => i18n.apply('en'));
+  const reads = [];
+  const args = Object.create({ get b() { throw new Error('inherited value'); } });
+  Object.defineProperties(args, {
+    a: { get() { reads.push('a'); return reads.length; } },
+    c: { get() { reads.push('c'); return '$&{b}'; } },
+  });
+  assert.equal(i18n.msg('{b}{a}:{b} / {c}{a}{b}!', args), '{b}1:{b} / $&{b}3{b}!');
+  assert.deepEqual(reads, ['a', 'c', 'a']);
+  for (const i of [0, 1, 2, 0]) {
+    i18n.apply(i18n.locales[i]);
+    for (const [key, row] of Object.entries(messages)) {
+      const names = [...new Set(params(row[i]))];
+      if (!names.length) continue;
+      for (let mask = 0; mask < 2 ** names.length; mask++) {
+        const values = Object.create(null);
+        names.forEach((name, j) => {
+          if (mask & (1 << j)) values[name] = '$&{' + name + '}' + mask;
+        });
+        const expected = row[i].replace(/\{(\w+)\}/g,
+          (slot, name) => Object.hasOwn(values, name) ? values[name] : slot);
+        assert.equal(i18n.msg(key, values), expected, key);
+      }
+    }
+  }
+});
+
 test('cached page bindings re-read changed text and attribute keys on each document', (t) => {
   t.after(() => i18n.apply('en'));
   function page() {
@@ -205,15 +233,22 @@ test('cached page bindings re-read changed text and attribute keys on each docum
   assert.equal(first.node.title, messages.cancel[0]);
 });
 
+function* argumentTokens(source, start) {
+  const tokens = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|\?\?|\?\.|./gy;
+  tokens.lastIndex = start;
+  for (const match of source.matchAll(tokens)) {
+    const part = match[0];
+    if (!part.trim() || part.startsWith('//') || part.startsWith('/*')) continue;
+    yield match;
+  }
+}
+
 // Inspect the top-level fields of inline objects. Commas inside strings, calls
 // or nested literals don't start a field. Leave dynamic objects to runtime tests.
 function literalFields(source, start) {
-  const tokens = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|./gy;
-  tokens.lastIndex = start;
   const fields = new Set();
   let depth = 0, field = false;
-  for (const [part] of source.matchAll(tokens)) {
-    if (!part.trim() || part.startsWith('//') || part.startsWith('/*')) continue;
+  for (const [part] of argumentTokens(source, start)) {
     if (!depth && part !== '{') return [')', 'null', 'undefined'].includes(part) ? fields : null;
     if (depth === 1 && field && part !== '}') {
       if (part === '.' || part === '[') return null; // spread or computed property
@@ -229,22 +264,55 @@ function literalFields(source, start) {
   assert.fail('unterminated message arguments');
 }
 
-// Check direct literal calls independently of whether another call uses the same key.
-function auditCalls(source, used = new Set()) {
-  for (const match of source.matchAll(/\bmsg\s*\(\s*(['"`])([^'"`\r\n]*)\1\s*([,)])/g)) {
-    const [call, , key, end] = match;
-    assert.ok(Object.hasOwn(messages, key), 'unknown message ' + key);
-    const names = params(messages[key][0]);
-    if (end === ')') assert.deepEqual(names, [], key + ' missing arguments');
-    else if (names.length) {
-      const start = match.index + call.length;
-      const fields = literalFields(source, start);
-      // The selector deliberately reads the unfilled size template once per language.
-      if (fields && !(key === 'selectionSize' && /^\s*\{\s*\}/.test(source.slice(start)))) {
-        for (const name of names) assert.ok(fields.has(name), key + ' missing field ' + name);
-      }
+// Only a standalone string or a parenthesized expression can supply a
+// literal key. A string in the condition before '?' is not an outcome.
+function keyOutcomes(parts) {
+  const keys = [];
+  let start = 0;
+  for (let i = 0; i <= parts.length; i++) {
+    if (i < parts.length && parts[i] !== '?' && parts[i] !== ':') continue;
+    if (parts[i] !== '?' && i === start + 1) {
+      const item = parts[start];
+      if (Array.isArray(item)) keys.push(...keyOutcomes(item));
+      else if (item && /^['"`]/.test(item) && !/^`.*\$\{/s.test(item)) keys.push(item.slice(1, -1));
     }
-    used.add(key);
+    start = i + 1;
+  }
+  return keys;
+}
+
+function literalKeys(source, start) {
+  const groups = [[]];
+  for (const token of argumentTokens(source, start)) {
+    const part = token[0];
+    if (groups.length === 1 && (part === ',' || part === ')')) {
+      return { keys: keyOutcomes(groups[0]), end: part, offset: token.index + 1 };
+    }
+    if (part === '{' || part === '[' || part === '(') groups.push([]);
+    else if (part === '}' || part === ']' || part === ')') {
+      const group = groups.pop();
+      groups.at(-1).push(part === ')' ? group : null);
+    } else groups.at(-1).push(part);
+  }
+  assert.fail('unterminated message key');
+}
+
+function auditCalls(source, used = new Set()) {
+  for (const match of source.matchAll(/\bmsg\s*\(/g)) {
+    const { keys, end, offset } = literalKeys(source, match.index + match[0].length);
+    for (const key of keys) {
+      assert.ok(Object.hasOwn(messages, key), 'unknown message ' + key);
+      const names = params(messages[key][0]);
+      if (end === ')') assert.deepEqual(names, [], key + ' missing arguments');
+      else if (names.length) {
+        const fields = literalFields(source, offset);
+        // The selector deliberately reads the unfilled size template once per language.
+        if (fields && !(key === 'selectionSize' && /^\s*\{\s*\}/.test(source.slice(offset)))) {
+          for (const name of names) assert.ok(fields.has(name), key + ' missing field ' + name);
+        }
+      }
+      used.add(key);
+    }
   }
 }
 
@@ -253,6 +321,25 @@ test('direct message calls require known keys and arguments for parameterized la
     assert.throws(() => auditCalls(call), assert.AssertionError);
   }
   auditCalls("msg('show'); msg('histCount', { count, total }); msg(selectedKey);");
+});
+
+test('conditional message keys check each literal outcome and its required fields', () => {
+  for (const call of [
+    "msg(ok ? 'show' : 'unknownKey')",
+    "msg(ok ? 'histCount' : 'show')",
+    "msg(first ? 'show' : second ? 'switched' : key, { count })",
+    "msg(ready(a, b) ? key : 'histCount', { count })",
+    "msg(ok ? 'switched' : 'histCount', { name, count })",
+    "msg((ok ? 'show' : (ready ? 'cancel' : 'badKey')))",
+    "msg(visible ? ('histCount') : ('hide'), { total })",
+  ]) assert.throws(() => auditCalls(call), assert.AssertionError, call);
+  const used = new Set();
+  auditCalls('msg(enabled ? `dynamic${id}` : selected);', used);
+  auditCalls(`msg(item?.id === 'status' ? 'show' : urgent ? "hide" : key);
+    msg(active(a, { b: 'foo' }) ? 'switched' : 'histCount', { name, count, total });
+    msg(ok ? another('notAKey') : /* action */ 'cancel');
+    msg((chosen ? 'a' : 'b') === 'a' ? ('show') : mapping['fallback']);`, used);
+  assert.deepEqual([...used].sort(), ['cancel', 'hide', 'histCount', 'show', 'switched']);
 });
 
 test('literal arguments supply every named field, including after nested expressions', () => {
@@ -281,17 +368,15 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     for (const file of scripts.slice(1)) files.add(file);
     auditPage(html, name, used);
   }
-  // Indirect choices include status callbacks, native error identifiers and
-  // conditional msg() calls. Give each a name so deleting its row also fails.
+  // Give status callbacks, native error identifiers and other indirect
+  // choices a name so deleting a row also fails.
   const indirect = [
     'permissionStillDenied', 'checkFailed', 'permOpened', 'resume', 'resumeLens', 'done', 'unpinTip',
-    'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable', 'duplicateShortcut', 'shortcutFailed',
-    'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed', 'settingsExportFailed',
-    'settingsFontSize', 'settingsSource', 'settingsOn', 'settingsOff', 'hide',
-    'dict', 'translating', 'lookingUp', 'explaining', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed', 'copied',
+    'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable',
+    'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed',
+    'settingsFontSize', 'settingsSource', 'hide',
+    'dict', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed', 'copied',
     'reviewLoading', 'reviewLoadFailed', 'reviewChanged', 'reviewSaveFailed', 'reviewGoalFailed',
-    'practiceFinish',
-    'imageSaved', 'imageNotCopied', 'merged', 'replaced',
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',
     'badRequest', 'authError', 'notFound', 'rateLimit', 'serviceError', 'canceled',
     'visionFailed', 'providerError', 'captureFailed', 'clipboardFailed',

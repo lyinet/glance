@@ -18,24 +18,28 @@
   const formats = locales.map(() => new Map());
   function formatParts(key) {
     const cache = formats[column];
-    let parts = cache.get(key);
-    if (!parts) {
-      parts = lookup(key).split(/\{(\w+)\}/g);
-      // A fixed label such as HTTP 404 or 429 can also receive arguments.
-      // Its one literal fragment is reusable just like a longer template.
-      if (typeof key === 'string' && Object.hasOwn(messages, key)) cache.set(key, parts);
-    }
+    return cache.get(key) ?? compileParts(key, cache);
+  }
+
+  function compileParts(key, cache) {
+    // After the prefix, each triple contains the unfilled slot with its
+    // trailing literal, the field name, and the trailing literal alone.
+    const parts = lookup(key).split(/(\{(\w+)\})/g);
+    for (let i = 1; i < parts.length; i += 3) parts[i] += parts[i + 2];
+    if (typeof key === 'string' && Object.hasOwn(messages, key)) cache.set(key, parts);
     return parts;
   }
 
   function msg(key, values) {
     if (!values) return lookup(key);
     const parts = formatParts(key);
-    // Even slots are literals. Read each argument once per occurrence in display order.
     let output = parts[0];
-    for (let i = 1; i < parts.length; i += 2) {
-      const name = parts[i];
-      output += (Object.hasOwn(values, name) ? String(values[name]) : '{' + name + '}') + parts[i + 1];
+    for (let i = 1; i < parts.length; i += 3) {
+      const name = parts[i + 1];
+      if (Object.hasOwn(values, name)) {
+        output += String(values[name]);
+        output += parts[i + 2];
+      } else output += parts[i];
     }
     return output;
   }
@@ -62,14 +66,14 @@
     const text = bindings.text;
     for (let i = 0; i < text.length; i++) {
       const node = text[i];
-      const value = msg(node.dataset.i18n);
+      const value = lookup(node.dataset.i18n);
       if (!sameLanguage || node.textContent !== value) node.textContent = value;
     }
     // Marker names are static, but controls can change the bound key at runtime.
     for (const { attr, marker, nodes } of bindings.attrs) {
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
-        const value = msg(node.getAttribute(marker));
+        const value = lookup(node.getAttribute(marker));
         if (!sameLanguage || node.getAttribute(attr) !== value) node.setAttribute(attr, value);
       }
     }
@@ -111,7 +115,7 @@
     const parts = formatParts(key);
     if (parts.length === 1) return parts[0];
     // Native headings provide exactly three digits. Reuse only catalog fragments.
-    if (parts.length === 3 && parts[1] === 'status') return parts[0] + code + parts[2];
+    if (parts.length === 4 && parts[2] === 'status') return parts[0] + code + parts[3];
     return msg(key, { status: code });
   }
 
