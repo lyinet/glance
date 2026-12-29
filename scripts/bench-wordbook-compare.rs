@@ -139,6 +139,9 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
     }
     let simple = two_columns(|n| format!("Word {n}"));
     let unicode = two_columns(|n| format!("日本語 {n}"));
+    let mixed_case = two_columns(|n| format!("日本語 ABC{n}"));
+    let spaces = two_columns(|n| format!("  日本語\u{3000}  ABC{n}\u{a0}"));
+    let cased = two_columns(|n| format!("漢字 ΟΣ İ{n}"));
     let mixed = two_columns(|n| {
         if n % 2 == 0 {
             format!("group{n} fresh")
@@ -187,6 +190,9 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         ("CSV-6 long", &long, "", 0, false, None),
         ("CSV-2", &simple, "", 0, false, None),
         ("CSV-2 Unicode", &unicode, "", 0, false, None),
+        ("CSV-2 mixed", &mixed_case, "", 0, false, None),
+        ("CSV-2 spaces", &spaces, "", 0, false, None),
+        ("CSV-2 case", &cased, "", 0, false, None),
         (
             "JSON-90% local",
             json,
@@ -212,7 +218,7 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
                     let (key, gloss) = row.split_once(',').unwrap();
                     assert_eq!(gloss, format!("词{n}"));
                     Expected {
-                        word: key.to_lowercase(),
+                        word: crate::lexicon::key(key),
                         gloss: gloss.to_owned(),
                         details: None,
                     }

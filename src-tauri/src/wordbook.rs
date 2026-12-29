@@ -1,6 +1,6 @@
 //! Standalone wordbook exchange. No history, preferences or daily review totals.
 use super::{
-    csv_needs_prefix, interval, key, normalize_tags, now, Entry, Lexicon, Sighting, DEFAULT_EASE,
+    csv_needs_prefix, interval, normalize_tags, now, Entry, Lexicon, Sighting, DEFAULT_EASE,
     IMPORT_APP_MAX, IMPORT_DEF_MAX, IMPORT_GLOSS_MAX, IMPORT_NOTE_MAX, IMPORT_SENTENCE_MAX,
     IMPORT_WORD_MAX, INTERVALS, MAX_BACKUP_BYTES, MAX_IMPORT_ENTRIES, MAX_SIGHTINGS, MAX_TAGS,
     MAX_TAG_LEN,
@@ -169,15 +169,7 @@ impl Batch {
             return Err(Error::Limit);
         }
         for e in &mut entries {
-            match validate(e)? {
-                WordShape::Ascii => e.word.make_ascii_lowercase(),
-                WordShape::Unicode => e.word = e.word.to_lowercase(),
-                WordShape::FoldSpaces => e.word = key(&e.word),
-            }
-            // Unicode lowercasing can expand one scalar into several.
-            if !fits_length(&e.word, IMPORT_WORD_MAX) {
-                return Err(Error::Invalid);
-            }
+            validate(e)?.normalize(&mut e.word)?;
             if json {
                 // Validation already bounded the count and scalar lengths.
                 // Keep the owned tag strings from native exports when possible.
@@ -260,7 +252,7 @@ fn tags_are_normalized(tags: &[String]) -> bool {
                 if c.is_ascii() {
                     !c.is_ascii_uppercase()
                 } else {
-                    c.to_lowercase().eq([c])
+                    is_uncased_cjk(c) || c.to_lowercase().eq([c])
                 }
             })
             && !tags[..i].contains(tag)
@@ -287,19 +279,56 @@ fn deduplicate(entries: &mut Vec<Entry>) {
     }
 }
 
-enum WordShape {
-    Ascii,
-    Unicode,
-    FoldSpaces,
+// These blocks need no case conversion, whitespace folding or control checks.
+fn is_uncased_cjk(c: char) -> bool {
+    matches!(
+        c,
+        '\u{3040}'..='\u{30ff}' // Hiragana and Katakana
+        | '\u{3400}'..='\u{4dbf}' // CJK Extension A
+        | '\u{4e00}'..='\u{9fff}' // CJK Unified Ideographs
+        | '\u{ac00}'..='\u{d7a3}' // Hangul syllables
+    )
 }
 
-// Classify spacing while checking controls. With single interior ASCII spaces,
-// key()'s split and join would just reconstruct the input, even for Unicode.
+struct WordShape {
+    fold_spaces: bool,
+    // Non-ASCII text outside these blocks may require whole-string casing.
+    unicode_case: bool,
+}
+
+impl WordShape {
+    fn normalize(self, word: &mut String) -> Result<(), Error> {
+        if self.fold_spaces {
+            // Match key() without collecting a Vec. Each gap needs at most one byte.
+            let mut folded = String::with_capacity(word.len());
+            for part in word.split_whitespace() {
+                if !folded.is_empty() {
+                    folded.push(' ');
+                }
+                folded.push_str(part);
+            }
+            *word = folded;
+        }
+        if self.unicode_case {
+            // Keep whole-string context (e.g. final sigma) and check expansions.
+            *word = word.to_lowercase();
+            if !fits_length(word, IMPORT_WORD_MAX) {
+                return Err(Error::Invalid);
+            }
+        } else {
+            // Neither folding whitespace nor ASCII casing can increase the length.
+            word.make_ascii_lowercase();
+        }
+        Ok(())
+    }
+}
+
+// Classify case and spacing while checking for control characters.
 fn word_shape(word: &str) -> Result<WordShape, Error> {
     let mut previous_space = true;
     let mut fold = false;
-    let ascii = word.is_ascii();
-    if ascii {
+    let mut unicode_case = false;
+    if word.is_ascii() {
         for b in word.bytes() {
             if b.is_ascii_control() {
                 return Err(Error::Invalid);
@@ -310,10 +339,15 @@ fn word_shape(word: &str) -> Result<WordShape, Error> {
         }
     } else {
         for c in word.chars() {
+            if is_uncased_cjk(c) {
+                previous_space = false;
+                continue;
+            }
             if c.is_control() {
                 return Err(Error::Invalid);
             }
             let space = c.is_whitespace();
+            unicode_case |= !space && !c.is_ascii();
             fold |= space && (previous_space || c != ' ');
             previous_space = space;
         }
@@ -321,12 +355,9 @@ fn word_shape(word: &str) -> Result<WordShape, Error> {
     if previous_space && word.trim().is_empty() {
         return Err(Error::Invalid);
     }
-    Ok(if fold || previous_space {
-        WordShape::FoldSpaces
-    } else if ascii {
-        WordShape::Ascii
-    } else {
-        WordShape::Unicode
+    Ok(WordShape {
+        fold_spaces: fold || previous_space,
+        unicode_case,
     })
 }
 
@@ -482,6 +513,7 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::key;
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -634,6 +666,59 @@ mod tests {
         }
         let invalid = package(r#"{"word":"a"},{"word":"b"},{"word":"b","tags":["\u0000"]}"#);
         assert!(matches!(Batch::decode(&invalid), Err(Error::Limit)));
+    }
+
+    #[test]
+    fn uncased_cjk_ranges_match_unicode_properties() {
+        for c in ('\0'..=char::MAX).filter(|&c| is_uncased_cjk(c)) {
+            assert!(!c.is_control() && !c.is_whitespace(), "{c:?}");
+            assert!(c.to_lowercase().eq([c]), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn mixed_cjk_keys_and_tags_match_full_normalization() {
+        for word in [
+            "㐀字 ABC",
+            "あア Test",
+            "한글 TEST",
+            "  字\u{3000} A\u{a0}B ",
+        ] {
+            assert!(!word_shape(word).unwrap().unicode_case);
+            let csv = format!("word,meaning\n{word},first\n{},second", key(word));
+            let batch = Batch::decode(&csv).unwrap();
+            assert_eq!((batch.total, batch.entries.len()), (2, 1));
+            assert_eq!(batch.entries[0].word, key(word));
+            assert_eq!(batch.entries[0].gloss, "first");
+        }
+        for word in ["字 ΟΣ", "한글\u{3000}ΟΣΑ", " あ İ ", "Éカ", "Ａ中", "𠀀A"] {
+            let tags = vec!["日本語".to_owned(), word.to_owned(), key(word)];
+            let row = serde_json::json!({"word": word, "tags": tags});
+            let batch = Batch::decode(&package(&row.to_string())).unwrap();
+            assert_eq!(batch.entries[0].word, key(word));
+            assert_eq!(batch.entries[0].tags, normalize_tags(&tags));
+        }
+    }
+
+    #[test]
+    fn mixed_cjk_keys_preserve_length_and_control_errors() {
+        let limit = format!("字 {}", "İ".repeat((IMPORT_WORD_MAX - 2) / 2));
+        let csv = format!("word,meaning\n {limit} ,ok");
+        assert_eq!(
+            Batch::decode(&csv).unwrap().entries[0].word.chars().count(),
+            IMPORT_WORD_MAX
+        );
+        for bad in [format!("{limit}A"), "字\u{85}A".into(), "字\0".into()] {
+            assert!(matches!(
+                Batch::decode(&format!("{csv}\n{bad},bad")),
+                Err(Error::Invalid)
+            ));
+        }
+        let too_long = format!("{} ", "字".repeat(IMPORT_WORD_MAX));
+        assert!(matches!(
+            Batch::decode(&format!("{csv}\n{too_long},bad")),
+            Err(Error::Limit)
+        ));
     }
 
     #[test]

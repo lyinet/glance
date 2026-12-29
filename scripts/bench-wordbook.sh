@@ -47,13 +47,16 @@ export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-wordbook --manifest-path "$tmp/Cargo.toml")
 if (( $# )); then
   export GIT_NO_LAZY_FETCH=1
-  base=1b98e4cc1929
+  base=8f48dcf83e56
   if [[ $1 == --self ]]; then base=working-tree; fi
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
   printf '%s\n' \
     'CSV-6 plain  · unquoted / 无引号 / 無引號' \
     'CSV-6 quotes · frequent escaped quotes / 密集转义引号 / 密集跳脫引號' \
-    'CSV-6 long   · long definitions / 长释义 / 長釋義'
+    'CSV-6 long   · long definitions / 长释义 / 長釋義' \
+    'CSV-2 mixed  · Japanese and ASCII capitals / 日文与大写英文字母 / 日文與大寫英文字母' \
+    'CSV-2 spaces · mixed whitespace / 混合空白 / 混合空白' \
+    'CSV-2 case   · Unicode lowercase mappings / Unicode 小写映射 / Unicode 小寫映射'
   if [[ $1 == --self ]]; then
     echo 'pub(crate) use self::wordbook as prior;' >> "$tmp/lexicon.rs"
   else
