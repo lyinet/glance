@@ -701,9 +701,20 @@ We compared the worktree with `88932f1c37bd` five times on Linux x86_64 with Nod
 
 Run `./scripts/bench-dictionary.sh` offline with Bash and `rustc`. The default short terms cover exact hits, normalized hits, missing words in a supported target language and a target language absent from the pack. Use `--long` for the first three cases with longer terms and phrases across all five targets, mixing East Asian scripts and English. Use `--skew` to prepend one 8 KiB comment to the short pack. This keeps entries and queries identical so you can check how the header affects index allocation.
 
-All three modes use 1,000, 20,000 and 100,000 synthetic entries. After one warm-up, 21 loads measure reading a cached file, validation and indexing in µs. Each lookup pass warms up for five batches and times 101 batches of 128 queries. Lookup percentiles use the mean ns per query in each batch. The script reports p50/p95, verifies results outside timing and excludes IPC, rendering and network requests.
+These three modes use 1,000, 20,000 and 100,000 synthetic entries. The `--gloss` mode adds 344 bytes of mixed Chinese and English text to each short term’s definition. It runs at 1,000 and 20,000 entries to stay within the 16 MiB limit. After one warm-up, 21 loads measure reading a cached file, validation and indexing in µs. Each lookup pass warms up for five batches and times 101 batches of 128 queries. Lookup percentiles use the mean ns per query in each batch. The script reports p50/p95, verifies results outside timing and excludes IPC, rendering and network requests.
 
-Choose the input and comparison with `./scripts/bench-dictionary.sh [--long | --skew] [REV | --self]`. For example, `./scripts/bench-dictionary.sh --long d953bd9c2f46` compares round seven (A) with the working tree (B). You can substitute another trusted, compatible local commit. Use `--self` to measure variation with identical working tree sources. Both versions use identical files and queries in one process, alternating which runs first on every load and query batch. Two lookup passes load the packs in opposite orders and pool 202 timed batches per version. Omit the comparison argument to run one pass on the working tree without Git.
+Run `./scripts/bench-dictionary.sh [--long | --skew | --gloss] [REV | --reverse REV | --self]`. For example, `./scripts/bench-dictionary.sh --gloss ee146135b3bc` compares the last dictionary change from round eight (A) with the working tree (B). Round nine kept the same code. Use `--gloss --reverse ee146135b3bc` to swap A and B. Choose a trusted, compatible local commit for REV. Use `--self` to measure variation with identical working tree sources. Both versions use identical files and queries in one process, alternating which runs first on every load and query batch. Two lookup passes load the packs in opposite orders and pool 202 timed batches per version. Omit the comparison argument to run one pass on the working tree without Git.
+
+Round ten scans eight bytes at a time after a tab or a valid C2 prefix. Blocks that may contain a delimiter or control byte still get individual checks. The table shows warm load times in µs for 20,000 entries on one pinned CPU core under Linux x86_64 (rustc 1.99.1). Each percentile is the median of three runs per order, shown as round eight → round ten in both orders.
+
+| Pack | Forward p50 | Forward p95 | Reversed p50 | Reversed p95 |
+|---|---:|---:|---:|---:|
+| Short terms | 3,263.76 → 3,156.79 | 3,525.27 → 3,335.42 | 3,254.98 → 3,133.05 | 3,492.84 → 3,322.00 |
+| Long terms | 3,616.91 → 3,285.27 | 4,952.78 → 4,658.37 | 3,608.06 → 3,165.18 | 5,469.46 → 5,483.48 |
+| 8 KiB comment | 3,235.79 → 3,141.31 | 3,887.18 → 3,383.80 | 3,272.42 → 3,208.25 | 3,702.02 → 3,448.92 |
+| Long definitions | 14,708.95 → 10,602.15 | 15,838.57 → 10,898.30 | 15,141.17 → 10,783.71 | 28,798.01 → 18,273.65 |
+
+For long definitions, warm load p50 fell by 27.9% and 28.8% in the two orders. The same-source comparison differed by 0.5%. Query times varied. With the comment header, exact-hit p50 rose by 15.5% and 1.5% respectively. The measurements do not establish a consistent lookup speedup.
 
 Round eight ran on one pinned CPU core under Linux x86_64 (rustc 1.99.1). The table shows the median p50 across three runs with 20,000 entries (round seven → round eight). For missing words in a language present in the pack, p50 fell in all 27 comparisons across three pack types and three sizes.
 

@@ -209,6 +209,28 @@ const TSV_SPECIAL: [bool; 256] = {
     table
 };
 
+// Skip whole blocks only when no byte needs the TSV_SPECIAL checks below.
+// Subtracting a repeated limit sets the high bit of a byte below that
+// limit. Mask out bytes that already had a high bit. A borrow can flag a
+// neighbor too, so use only the block-wide result, never individual bits.
+#[inline]
+fn plain_prefix_len(bytes: &[u8]) -> usize {
+    const ONES: u64 = u64::from_ne_bytes([1; 8]);
+    let below = |word: u64, limit| word.wrapping_sub(ONES * limit) & !word;
+    let mut i = 0;
+    while let Some(chunk) = bytes[i..].first_chunk::<8>() {
+        let word = u64::from_ne_bytes(*chunk);
+        // XOR turns DEL and the UTF-8 lead byte for C1 into zero bytes.
+        let flags =
+            below(word, 32) | below(word ^ (ONES * 0x7f), 1) | below(word ^ (ONES * 0xc2), 1);
+        if flags & (ONES * 0x80) != 0 {
+            break;
+        }
+        i += 8;
+    }
+    i
+}
+
 // Read one data row. Find its end and both tabs during the control scan.
 // LF and CRLF terminate a row, but a lone CR (even at EOF) is invalid.
 // All slice boundaries are ASCII delimiters or the end of the input.
@@ -217,8 +239,12 @@ fn fields<'a>(remaining: &mut &'a str) -> Option<(&'a str, &'a str, &'a str)> {
     let mut end = line.len();
     let mut tabs = [0; 2];
     let mut count = 0;
-    for (i, b) in line.bytes().enumerate() {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
         if !TSV_SPECIAL[b as usize] {
+            i += 1;
             continue;
         }
         match b {
@@ -231,15 +257,19 @@ fn fields<'a>(remaining: &mut &'a str) -> Option<(&'a str, &'a str, &'a str)> {
                 *remaining = &line[i + 1..];
                 break;
             }
-            b'\r' if line.as_bytes().get(i + 1) == Some(&b'\n') => {
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => {
                 end = i;
                 *remaining = &line[i + 2..];
                 break;
             }
             // UTF-8 encodes C1 controls as C2 80..9F.
-            0xc2 if !matches!(line.as_bytes().get(i + 1), Some(0x80..=0x9f)) => {}
+            0xc2 if !matches!(bytes.get(i + 1), Some(0x80..=0x9f)) => {}
             _ => return None,
         }
+        // After a tab or a valid C2 prefix, scan the next run as bytes.
+        // A block can end inside UTF-8. Only slice the str at delimiters.
+        i += 1;
+        i += plain_prefix_len(&bytes[i..]);
     }
     if count != 2 {
         return None;
@@ -559,6 +589,40 @@ mod tests {
                 (18_000..=22_000).contains(&hint),
                 "width={width}, hint={hint}"
             );
+        }
+    }
+
+    #[test]
+    fn block_scan_matches_the_scalar_table_in_every_lane() {
+        for lane in 0..8 {
+            for byte in 0..=u8::MAX {
+                // Spaces and '~' also exercise borrows between adjacent bytes.
+                let mut bytes = *b"ordinary ~ ~ ~ ~trailing!";
+                bytes[8 + lane] = byte;
+                let expected = if TSV_SPECIAL[byte as usize] { 8 } else { 24 };
+                assert_eq!(plain_prefix_len(&bytes), expected, "{lane} {byte}");
+            }
+        }
+    }
+
+    #[test]
+    fn block_scan_preserves_utf8_and_rejects_late_controls_on_their_row() {
+        for n in 8..16 {
+            let pad = "a".repeat(n);
+            let term = format!("{pad}字🦀");
+            let gloss = format!("{pad}¡{pad}釋義");
+            let prefix = format!("# header\nen\tword\tfirst\r\nja\t{term}\t{gloss}");
+            let text = format!("{prefix}\r\nko\tlast\t끝");
+            let pack = Pack::parse(&text).unwrap();
+            assert_eq!(
+                pack.lookup("ja", &term),
+                Some(format!("{term}\n{gloss}").as_str())
+            );
+            assert_eq!(pack.lookup("ko", "last"), Some("last\n끝"));
+            for bad in ["\0", "\t", "\r", "\x7f", "\u{80}", "\u{9f}"] {
+                let text = format!("{prefix}{pad}{bad}suffix\nko\tlast\t끝");
+                assert_eq!(Pack::parse(&text).unwrap_err(), LoadError::Invalid(3));
+            }
         }
     }
 

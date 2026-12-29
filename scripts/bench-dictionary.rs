@@ -14,6 +14,11 @@ use std::time::Instant;
 const LOADS: usize = 21;
 const BATCH: usize = 128;
 const BATCHES: usize = 101;
+#[cfg(not(long_gloss))]
+const SIZES: &[usize] = &[1_000, 20_000, 100_000];
+// 100,000 of these rows would exceed the production 16 MiB limit.
+#[cfg(long_gloss)]
+const SIZES: &[usize] = &[1_000, 20_000];
 // (target, term prefix, gloss). Keep the original short corpus reproducible.
 #[cfg(not(long_terms))]
 const ROWS: &[(&str, &str, &str)] = &[
@@ -45,7 +50,14 @@ fn term(mut n: usize) -> String {
 
 fn definition(n: usize) -> String {
     let gloss = ROWS[n % ROWS.len()].2;
-    format!("n. {gloss} {n}")
+    if cfg!(long_gloss) {
+        format!(
+            "n. {gloss} {n}{}",
+            " 例句 See usage notes. 詞語，釋義。".repeat(8)
+        )
+    } else {
+        format!("n. {gloss} {n}")
+    }
 }
 
 fn fixture(path: &Path, size: usize) {
@@ -202,6 +214,8 @@ fn main() {
     println!("Long terms / 长词 / 長詞");
     #[cfg(skewed_header)]
     println!("Comment header / 注释头 / 註解標頭 (8 KiB)");
+    #[cfg(long_gloss)]
+    println!("Long definitions / 长释义 / 長釋義");
     println!("p50/p95 | warm load/热加载/熱載入 µs × {LOADS} | lookup/查询/查詢 ns × {VERSIONS} × {BATCHES} × {BATCH}");
     print!("entries/条目/條目 | load/加载/載入 | exact/精确/精確 | normalized/归一化/正規化 | miss/未命中");
     #[cfg(not(long_terms))]
@@ -214,7 +228,7 @@ fn main() {
         #[cfg(not(long_terms))]
         Case::AbsentTarget,
     ];
-    for size in [1_000, 20_000, 100_000] {
+    for &size in SIZES {
         fixture(path, size);
         let mut load = loads(path, size);
         let mut measurements = cases.map(|_| Samples::default());

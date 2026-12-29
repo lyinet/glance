@@ -6,10 +6,17 @@ flags=(--edition=2021 -C opt-level=s -C codegen-units=1 -C panic=abort)
 case ${1:-} in
   --long) flags+=(--cfg long_terms); shift ;;
   --skew) flags+=(--cfg skewed_header); shift ;;
+  --gloss) flags+=(--cfg long_gloss); shift ;;
 esac
+reverse=false
+if [[ ${1:-} == --reverse ]]; then
+  reverse=true
+  shift
+fi
 rev=${1-}
-if (( $# > 1 )) || [[ $# == 1 && -z $rev ]] || [[ $rev == -* && $rev != --self ]]; then
-  echo "Usage / 用法 / 用法  $0 [--long | --skew] [REV | --self]" >&2
+if (( $# > 1 )) || [[ $# == 1 && -z $rev ]] || [[ $rev == -* && $rev != --self ]] ||
+    [[ $reverse == true && ( -z $rev || $rev == --self ) ]]; then
+  echo "Usage / 用法 / 用法  $0 [--long | --skew | --gloss] [REV | --reverse REV | --self]" >&2
   exit 2
 fi
 if [[ -n $rev && $rev != --self ]]; then
@@ -24,11 +31,16 @@ tmp=$(mktemp -d ./src-tauri/target/dictionary.XXXXXXXX)
 trap 'rm -f "$tmp"/{bench,bench.rs,baseline.rs,dictionary.rs,synthetic.tsv}; rmdir "$tmp"' EXIT
 src=scripts/bench-dictionary.rs
 if [[ -n $rev ]]; then
-  cp src-tauri/src/dictionary.rs "$tmp/dictionary.rs"
-  if [[ $rev == --self ]]; then
+  if [[ $reverse == true ]]; then
+    cp src-tauri/src/dictionary.rs "$tmp/baseline.rs"
+    git show "$base:src-tauri/src/dictionary.rs" > "$tmp/dictionary.rs"
+    printf 'A = working tree / 工作区 / 工作區 | B = %.12s\n' "$base"
+  elif [[ $rev == --self ]]; then
+    cp src-tauri/src/dictionary.rs "$tmp/dictionary.rs"
     cp "$tmp/dictionary.rs" "$tmp/baseline.rs"
     printf 'A = B = working tree / 工作区 / 工作區\n'
   else
+    cp src-tauri/src/dictionary.rs "$tmp/dictionary.rs"
     git show "$base:src-tauri/src/dictionary.rs" > "$tmp/baseline.rs"
     printf 'A = %.12s | B = working tree / 工作区 / 工作區\n' "$base"
   fi
