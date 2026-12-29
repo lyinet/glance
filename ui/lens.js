@@ -30,19 +30,25 @@ try {
   for (const key of ['lens-size', 'lens-src', 'lens-op']) lensCache[key] = localStorage.getItem(key);
 } catch {}
 function cachePreference(key, value) {
-  if (lensCache[key] === value) return;
+  // Startup values are strings. Remember confirmed numbers so a font change
+  // doesn't have to format the unchanged opacity again. Retry failed writes.
+  const cached = lensCache[key];
+  if (cached === value) return;
+  const text = `${value}`;
   try {
-    localStorage.setItem(key, value);
+    if (cached !== text) localStorage.setItem(key, text);
     lensCache[key] = value;
   } catch {}
 }
 
 const rootStyle = document.documentElement.style;
+// Normalized integer sizes bound this per-window cache to 23 strings (14–36 px).
+const fontPixels = [];
 const shown = {};
 const preview = {
   font_size(value) {
     shown.font_size = value;
-    rootStyle.setProperty('--size', value + 'px');
+    rootStyle.setProperty('--size', fontPixels[value] ??= value + 'px');
   },
   show_src(value) {
     shown.show_src = value;
@@ -92,9 +98,9 @@ function acceptPrefs(p, submitted) {
     level = normalizeLensOpacity(level);
     applyPrefs({ font_size: font, show_src: source, opacity: level, ...edits });
   }
-  cachePreference('lens-size', String(font));
+  cachePreference('lens-size', font);
   cachePreference('lens-src', source ? '1' : '0');
-  cachePreference('lens-op', String(level));
+  cachePreference('lens-op', level);
 }
 
 // An import may have superseded the reply. Compare with the current snapshot

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 if (( $# )); then
   bench=(node --single-threaded scripts/bench-settings-sync.js)
   usage() {
-    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | --font-size [COMMIT | --self]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | --font-size [COMMIT | --reverse [COMMIT] | --self]]' >&2
     exit 2
   }
   mode=$1
@@ -14,19 +14,19 @@ if (( $# )); then
     --self)
       (( $# == 0 )) || usage
       exec "${bench[@]}" --self ;;
-    --compare)
-      if [[ ${1-} == --reverse ]]; then
-        bench+=(--reverse)
-        shift
-      fi
-      base=${1-8e7fc62926f6} ;;
+    --compare) default=8e7fc62926f6 ;;
     --font-size)
       bench+=(--font-size)
-      base=${1-a921be8b2785} ;;
+      if [[ ${1-} == --self && $# == 1 ]]; then exec "${bench[@]}" --self; fi
+      default=9a90b7d86453 ;;
     *) usage ;;
   esac
+  if [[ ${1-} == --reverse ]]; then
+    bench+=(--reverse)
+    shift
+  fi
   (( $# <= 1 )) || usage
-  if [[ $mode == --font-size && $base == --self ]]; then exec "${bench[@]}" --self; fi
+  base=${1-$default}
   [[ $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
   export GIT_NO_LAZY_FETCH=1
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2

@@ -5,12 +5,14 @@ const { start, flush, read } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
 const fontOnly = process.argv[2] === '--font-size';
-const reverse = process.argv[2] === '--reverse';
-const base = process.argv[fontOnly || reverse ? 3 : 2];
+const modeIndex = fontOnly ? 3 : 2;
+const reverse = process.argv[modeIndex] === '--reverse';
+const baseIndex = reverse ? modeIndex + 1 : modeIndex;
+const base = process.argv[baseIndex];
 const self = base === '--self';
-if (process.argv.length !== (fontOnly || reverse ? 4 : 3) ||
+if (process.argv.length !== baseIndex + 1 ||
     (self ? reverse : !/^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | --font-size [COMMIT | --self]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | --font-size [COMMIT | --reverse [COMMIT] | --self]]');
   process.exit(2);
 }
 let before;
@@ -199,7 +201,12 @@ async function lensWindow(scripts, action) {
     now = due;
     return fn();
   }
-  window.localStorage.setItem = () => { writes++; };
+  // Check the exact key and canonical string, including while a newer preview is visible.
+  const expectedSizes = [String(startSize + 2 * steps), String(startSize)];
+  window.localStorage.setItem = (key, value) => {
+    if (fontOnly && (key !== 'lens-size' || value !== expectedSizes[writes % 2])) invalidSaves++;
+    writes++;
+  };
   document.documentElement.style.setProperty = (key, value) => {
     if (key === '--size') { styles++; lastSize = value; }
   };

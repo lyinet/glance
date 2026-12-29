@@ -1437,6 +1437,36 @@ test('Lens font bursts preview each step, cancel clean reversals and keep other 
   }
 });
 
+test('Lens previews every size on repeated round trips and cancels the final reversal', async () => {
+  const sizes = [], writes = [];
+  const lens = await start('lens', {}, {
+    lens_get_prefs: () => ({ ...initial, font_size: 14 }),
+    lens_save_prefs: ({ prefs }) => { writes.push(prefs); return prefs; },
+  });
+  const clock = fontTimers(lens);
+  lens.document.documentElement.style.setProperty = (key, value) => {
+    if (key === '--size') sizes.push(value);
+  };
+  for (const [low, high] of [[14, 36], [15, 35]]) {
+    lens.emit('lens-prefs', { ...initial, font_size: low });
+    for (let trip = 0; trip < 2; trip++) {
+      sizes.length = 0;
+      const expected = [];
+      for (let size = low + 2; size <= high; size += 2) {
+        lens.id('b-bigger').click();
+        expected.push(size + 'px');
+      }
+      for (let size = high - 2; size >= low; size -= 2) {
+        lens.id('b-smaller').click();
+        expected.push(size + 'px');
+      }
+      assert.deepEqual(sizes, expected);
+      assert.equal(clock.pending.size, 0);
+    }
+  }
+  assert.deepEqual(writes, []);
+});
+
 test('Lens clamps odd imported sizes without postponing a pending save at either limit', async () => {
   const writes = [], styles = [];
   const lens = await start('lens', {}, {
@@ -1598,6 +1628,45 @@ test('Lens compares reversals against the completed write and works without a st
     await flush();
     assert.deepEqual(writes, fail ? [[true, false]] : [[true, false], [false, true]]);
     assert.ok(!lens.id('src').classList.contains('hidden'));
+  }
+});
+
+test('Lens font saves retry failed cache writes and keep canonical storage strings', async () => {
+  for (const ui_lang of locales) {
+    const cached = { 'lens-size': '35', 'lens-src': '0', 'lens-op': '0.60' };
+    const attempts = [];
+    let confirmed = { ...imported, font_size: 35 };
+    let failingKey = 'lens-op';
+    const lens = await start('lens', { ui_lang }, {
+      lens_get_prefs: () => confirmed,
+      lens_save_prefs: ({ prefs }) => { confirmed = prefs; return prefs; },
+    }, undefined, undefined, { localStorage: {
+      getItem: key => cached[key],
+      setItem(key, value) {
+        attempts.push([key, value]);
+        if (key === failingKey) throw Error('unavailable');
+        cached[key] = value;
+      },
+    } });
+    const clock = fontTimers(lens);
+    assert.deepEqual(attempts.splice(0), [['lens-op', '0.6']]);
+    assert.equal(cached['lens-op'], '0.60');
+    failingKey = 'lens-size';
+    lens.id('b-bigger').click();
+    assert.deepEqual(attempts, []);
+    await clock.tick();
+    assert.equal(confirmed.font_size, 36);
+    assert.deepEqual(attempts.splice(0), [['lens-size', '36'], ['lens-op', '0.6']]);
+    assert.equal(cached['lens-size'], '35');
+
+    failingKey = null;
+    lens.emit('lens-prefs', confirmed);
+    lens.emit('lens-prefs', confirmed);
+    assert.deepEqual(attempts.splice(0), [['lens-size', '36']]);
+    lens.id('b-smaller').click();
+    await clock.tick();
+    assert.deepEqual(attempts, [['lens-size', '34']]);
+    assert.deepEqual(cached, { 'lens-size': '34', 'lens-src': '0', 'lens-op': '0.6' });
   }
 });
 
