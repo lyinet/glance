@@ -6,13 +6,20 @@ const vm = require('node:vm');
 const { read, start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const locales = ['en', 'zh-CN', 'zh-TW'];
-const mode = process.argv[3];
-const rounds = mode === '--audit7' ? 7 : mode === '--audit6' ? 6 : 1;
+const [, , revision, mode, option] = process.argv;
+const rounds = Number(/^--audit([678])$/.exec(mode)?.[1] ?? 1);
+const self = revision === 'workspace' && rounds > 1 && option === '--self';
+const compare = (revision === undefined || /^[a-f0-9]{12}$/.test(revision)) && option === undefined &&
+  (rounds > 1 || [undefined, '--compare', '--audit4', '--audit5'].includes(mode));
+if ((!self && !compare) || process.argv.length > 5) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]]');
+  process.exit(2);
+}
 const warmup = rounds > 1 ? 48 : 20;
 const current = [read('lib/messages.js'), read('lib/i18n.js')];
-const input = fs.readFileSync(0, 'utf8');
+const input = self ? '' : fs.readFileSync(0, 'utf8');
 const original = rounds === 1 ? [current[0], input]
-  : process.argv[4] === '--self' ? current : input.split('\0');
+  : self ? current : input.split('\0');
 assert.equal(original.length, 2);
 const sources = [original, current];
 
@@ -33,15 +40,21 @@ function load([catalogSource, source]) {
 const catalog = Object.entries(messages).map(([key, row]) => ({
   key, row, names: [...row[0].matchAll(/\{(\w+)\}/g)].map(m => m[1]),
 }));
+const inherited = Object.create(null);
+for (const name of new Set(catalog.flatMap(row => row.names))) {
+  Object.defineProperty(inherited, name, { get() { assert.fail('read inherited field ' + name); } });
+}
 
 // Alternate numbers with literal user text. A cached first result must fail validation.
 function examples(rows, scenario) {
   const items = [];
+  const omitOne = scenario === 'partial' || scenario === 'inherited';
   for (let j = 0; j < 8; j++) {
     for (const { key, row, names } of rows) {
       const provided = scenario === 'empty' ? []
-        : scenario === 'partial' ? names.filter(field => field !== names[j % names.length]) : names;
+        : omitOne ? names.filter(field => field !== names[j % names.length]) : names;
       const args = Object.fromEntries(provided.map((name, i) => [name, j % 2 ? name + ' $& {count} ' + j : j + i]));
+      if (scenario === 'inherited') Object.setPrototypeOf(args, inherited);
       const expected = row.map(text => text.replace(/\{(\w+)\}/g,
         (match, name) => Object.hasOwn(args, name) ? args[name] : match));
       items.push({ key, args, expected });
@@ -113,11 +126,12 @@ async function runRound(round) {
   const size = pages[0].bindings.length;
   assert.ok(size > 0);
   assert.equal(size, pages[1].bindings.length);
-  if (!round) console.log(process.argv[2] || 'stdin', '-> workspace |', catalog.length, 'keys |', size,
+  if (!round) console.log(revision || 'stdin', '-> workspace |', catalog.length, 'keys |', size,
     'bindings |', (rounds > 1 ? rounds + ' rounds | ' : '') + warmup, '+ 101 pairs');
   const cases = ['plain', 'formatted'];
   if (rounds > 1 || mode === '--audit5') cases.push('partial');
-  if (mode === '--audit7') cases.push('empty');
+  if (rounds >= 7) cases.push('empty');
+  if (rounds >= 8) cases.push('inherited');
   for (const name of cases) {
     const formatted = name !== 'plain';
     const partial = name === 'partial';
@@ -171,6 +185,17 @@ async function runRound(round) {
       else binding.node.setAttribute(binding.marker, key);
       binding.row = messages[key];
     }
+  });
+  if (rounds < 8) return;
+
+  // Give English nodes a fresh document identity so that the
+  // timed apply includes querying and building the bindings on every pass.
+  let fresh;
+  measure(versions, round, 'bind (3 pages)', 1, (api, column) => {
+    for (const doc of fresh) api.apply(locales[column], doc);
+  }, verify, (api, column, v) => {
+    apply(api, 0, v);
+    fresh = pages[v].docs.map(doc => Object.create(doc));
   });
 }
 

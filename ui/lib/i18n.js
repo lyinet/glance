@@ -23,10 +23,14 @@
   }
 
   function compileParts(key, cache) {
-    // After the prefix, each triple contains the unfilled slot with its
-    // trailing literal, the field name, and the trailing literal alone.
-    const parts = lookup(key).split(/(\{(\w+)\})/g);
-    for (let i = 1; i < parts.length; i += 3) parts[i] += parts[i + 2];
+    const template = lookup(key);
+    const parts = template.split(/(\{(\w+)\})/g);
+    // Each triple stores the missing-field text, name and suffix. With one
+    // slot we can reuse the entire template, including the prefix.
+    if (parts.length === 4) parts[1] = template;
+    else {
+      for (let i = 1; i < parts.length; i += 3) parts[i] += parts[i + 2];
+    }
     if (typeof key === 'string' && hasOwn(messages, key)) cache.set(key, parts);
     return parts;
   }
@@ -34,6 +38,11 @@
   function msg(key, values) {
     if (!values) return lookup(key);
     const parts = formatParts(key);
+    if (parts.length === 4) {
+      const name = parts[2];
+      if (!hasOwn(values, name)) return parts[1];
+      return parts[0] + String(values[name]) + parts[3];
+    }
     let output = parts[0];
     for (let i = 1; i < parts.length; i += 3) {
       const name = parts[i + 1];
@@ -46,6 +55,27 @@
     return output;
   }
 
+  function collectBindings(doc, marker) {
+    const nodes = doc.querySelectorAll('[' + marker + ']');
+    const entries = new Array(nodes.length);
+    for (let i = 0; i < entries.length; i++) entries[i] = { node: nodes[i], key: null, row: null };
+    return entries;
+  }
+
+  // Read the marker on every pass. Only retain known catalog keys and rows,
+  // never an unknown marker or the rendered value of a live control.
+  function boundText(binding, key) {
+    let row = binding.row;
+    if (key !== binding.key || !row) {
+      row = messages[key];
+      if (row && typeof key === 'string') {
+        binding.key = key;
+        binding.row = row;
+      }
+    }
+    return row?.[column] ?? row?.[0] ?? key;
+  }
+
   function apply(code, doc = root.document) {
     column = locales.indexOf(normalize(code));
     if (!doc) return;
@@ -55,10 +85,10 @@
     let bindings = bindingCache.get(doc);
     if (!bindings) {
       bindings = {
-        text: [...doc.querySelectorAll('[data-i18n]')],
+        text: collectBindings(doc, 'data-i18n'),
         attrs: ['title', 'aria-label', 'placeholder', 'alt'].map(attr => {
           const marker = 'data-i18n-' + attr;
-          return { attr, marker, nodes: [...doc.querySelectorAll('[' + marker + ']')] };
+          return { attr, marker, entries: collectBindings(doc, marker) };
         }),
       };
       bindingCache.set(doc, bindings);
@@ -67,15 +97,17 @@
     // value on that path only, so changing languages doesn't add a DOM read per label.
     const text = bindings.text;
     for (let i = 0; i < text.length; i++) {
-      const node = text[i];
-      const value = lookup(node.dataset.i18n);
+      const binding = text[i];
+      const { node } = binding;
+      const value = boundText(binding, node.dataset.i18n);
       if (!sameLanguage || node.textContent !== value) node.textContent = value;
     }
     // Marker names are static, but controls can change the bound key at runtime.
-    for (const { attr, marker, nodes } of bindings.attrs) {
-      for (let i = 0; i < nodes.length; i++) {
-        const node = nodes[i];
-        const value = lookup(node.getAttribute(marker));
+    for (const { attr, marker, entries } of bindings.attrs) {
+      for (let i = 0; i < entries.length; i++) {
+        const binding = entries[i];
+        const { node } = binding;
+        const value = boundText(binding, node.getAttribute(marker));
         if (!sameLanguage || node.getAttribute(attr) !== value) node.setAttribute(attr, value);
       }
     }

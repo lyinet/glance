@@ -184,6 +184,25 @@ test('missing slots keep adjacent literals and read only supplied values in disp
   }
 });
 
+test('one-slot messages preserve the template and only read a supplied field once', (t) => {
+  t.after(() => i18n.apply('en'));
+  const args = Object.create({ get name() { assert.fail('inherited name'); } });
+  let reads = 0;
+  for (const column of [0, 1, 2, 0]) {
+    i18n.apply(i18n.locales[column]);
+    const template = messages.switched[column];
+    assert.equal(i18n.msg('switched', args), template);
+    for (const value of [0, false, '', null, undefined, Symbol('name'), '$&{name}']) {
+      const before = reads;
+      Object.defineProperty(args, 'name', { configurable: true, get() { reads++; return value; } });
+      assert.equal(i18n.msg('switched', args), template.replace('{name}', () => String(value)));
+      assert.equal(reads, before + 1);
+    }
+    delete args.name;
+    assert.equal(i18n.msg('switched', args), template);
+  }
+});
+
 test('cached page bindings re-read changed text and attribute keys on each document', (t) => {
   t.after(() => i18n.apply('en'));
   function page() {
@@ -231,10 +250,23 @@ test('cached page bindings re-read changed text and attribute keys on each docum
   assert.equal(first.writes, writes + 2);
   assert.equal(first.node.textContent, messages.show[0]);
   assert.equal(first.node.title, messages.cancel[0]);
+
+  // An unknown or removed marker must never reuse the preceding translation.
+  for (const key of ['unknown', 'constructor', '__proto__', null, 'show', 'hide', 'show']) {
+    first.node.dataset.i18n = key ?? undefined;
+    first.node['data-i18n-title'] = key;
+    for (const code of ['zh-TW', 'zh-TW', 'zh-CN', 'unknown']) {
+      i18n.apply(code, first.doc);
+      assert.equal(first.node.textContent, i18n.msg(key ?? undefined));
+      assert.equal(first.node.title, i18n.msg(key));
+      assert.equal(second.node.title, messages.show[0]);
+    }
+  }
+  assert.equal(first.queries.length, markers.length + 1);
 });
 
 function* argumentTokens(source, start) {
-  const tokens = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|\?\?|\?\.|./gy;
+  const tokens = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|\?\?|\?\.|\|\||&&|./gy;
   tokens.lastIndex = start;
   for (const match of source.matchAll(tokens)) {
     const part = match[0];
@@ -264,18 +296,28 @@ function literalFields(source, start) {
   assert.fail('unterminated message arguments');
 }
 
-// Only a standalone string or a parenthesized expression can supply a
-// literal key. A string in the condition before '?' is not an outcome.
+// Inspect each possible result of || or ??. For && only the final
+// operand can supply a nonempty message key.
+function addFallbackKeys(parts, keys) {
+  let start = 0;
+  for (let i = 0; i <= parts.length; i++) {
+    if (i < parts.length && !['||', '??', '&&'].includes(parts[i])) continue;
+    if (parts[i] !== '&&' && i === start + 1) {
+      const item = parts[start];
+      if (Array.isArray(item)) keys.push(...keyOutcomes(item));
+      else if (item && /^['"`]/.test(item) && !/^`.*\$\{/s.test(item)) keys.push(item.slice(1, -1));
+    }
+    start = i + 1;
+  }
+}
+
+// A complete expression before '?' is a condition, including any fallbacks.
 function keyOutcomes(parts) {
   const keys = [];
   let start = 0;
   for (let i = 0; i <= parts.length; i++) {
     if (i < parts.length && parts[i] !== '?' && parts[i] !== ':') continue;
-    if (parts[i] !== '?' && i === start + 1) {
-      const item = parts[start];
-      if (Array.isArray(item)) keys.push(...keyOutcomes(item));
-      else if (item && /^['"`]/.test(item) && !/^`.*\$\{/s.test(item)) keys.push(item.slice(1, -1));
-    }
+    if (parts[i] !== '?') addFallbackKeys(parts.slice(start, i), keys);
     start = i + 1;
   }
   return keys;
@@ -340,6 +382,23 @@ test('conditional message keys check each literal outcome and its required field
     msg(ok ? another('notAKey') : /* action */ 'cancel');
     msg((chosen ? 'a' : 'b') === 'a' ? ('show') : mapping['fallback']);`, used);
   assert.deepEqual([...used].sort(), ['cancel', 'hide', 'histCount', 'show', 'switched']);
+});
+
+test('fallback keys require valid messages and all fields without counting conditions as keys', () => {
+  for (const call of [
+    "msg(key ?? 'unknownKey')",
+    "msg(preferred || fallback || 'histCount', { count })",
+    "msg(ok ? (selected ?? 'switched') : 'show', {})",
+    "msg((ok ? 'badKey' : selected) || 'cancel')",
+    "msg(ready && 'histCount' || 'hide')",
+  ]) assert.throws(() => auditCalls(call), assert.AssertionError, call);
+  const used = new Set();
+  auditCalls(`msg(item?.label ?? 'show');
+    msg((ready && 'hide') || (key ?? 'cancel'));
+    msg(kind === 'state' || item?.id === 'status' ? key || 'show' : 'hide');
+    msg((key ?? 'condition') ? 'show' : call('notAKey') || 'cancel');
+    msg(key ?? 'histCount', { count, total });`, used);
+  assert.deepEqual([...used].sort(), ['cancel', 'hide', 'histCount', 'show']);
 });
 
 test('literal arguments supply every named field, including after nested expressions', () => {
