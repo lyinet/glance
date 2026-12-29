@@ -53,7 +53,9 @@ const SECOND_LONG: usize = OVERFLOW - 1;
 const SECOND_MODEL: usize = SECOND_LONG - 1;
 const SHORT_INNER: usize = SECOND_MODEL - 8;
 const SHORT_WORDS: usize = SHORT_INNER - 8;
+const SHORT_EDGE: usize = SHORT_WORDS - 8;
 const LONG_MISS: usize = COUNT + 1;
+const SHORT_MISS: usize = COUNT + 2;
 
 fn uses_other_model(i: usize) -> bool {
     matches!(i, SECOND_MODEL | SECOND_LONG)
@@ -75,7 +77,7 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         translation_style: "balanced".into(),
         ..Config::default()
     };
-    let mut texts: Vec<_> = (0..=LONG_MISS)
+    let mut texts: Vec<_> = (0..=SHORT_MISS)
         .map(|n| format!("Example sentence {n:04}."))
         .collect();
     let other = other_model(&cfg);
@@ -87,10 +89,22 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         *text = format!("第{ch}");
         assert_eq!(text.len(), 6);
     }
-    // Keep the beginning, middle, end and byte length identical.
-    for (i, text) in texts[SHORT_INNER..SECOND_MODEL].iter_mut().enumerate() {
-        *text = format!("Example {i} with a common middle and ending.");
+    // Move a three-byte edit across word boundaries just below the long cutoff.
+    for (i, text) in texts[SHORT_EDGE..SHORT_WORDS].iter_mut().enumerate() {
+        *text = format!("{}.", "例".repeat(42));
+        let offset = (3 + i * 5) * 3;
+        text.replace_range(offset..offset + 3, "文");
+        assert_eq!(text.len(), 127);
     }
+    // Keep the beginning, middle, end and byte length identical, even for the miss.
+    let sentence = |mark| format!("Example {mark} with a common middle and ending.");
+    for (text, mark) in texts[SHORT_INNER..SECOND_MODEL]
+        .iter_mut()
+        .zip("01234567".chars())
+    {
+        *text = sentence(mark);
+    }
+    texts[SHORT_MISS] = sentence('?');
     // Each 4 KiB text differs only in the penultimate byte.
     let common = "例文. ".repeat(511);
     for (text, mark) in texts[LONG_START..COUNT].iter_mut().zip("abcdef!.".chars()) {
@@ -133,6 +147,24 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         history: Store(std::sync::Mutex::new(history)),
     };
     (Arc::new(cfg), state, texts)
+}
+
+#[test]
+fn short_variants_promote_individually_and_a_near_miss_stays_absent() {
+    let (cfg, state, texts) = fixture();
+    let lookup = |i: usize| state.lookup(&cfg, &texts[i]);
+    assert_eq!(lookup(SHORT_MISS), None);
+    for i in (SHORT_INNER..SECOND_MODEL).chain(SHORT_EDGE..SHORT_WORDS) {
+        assert_eq!(lookup(i), Some((response(i), true)));
+        assert_eq!(lookup(i), Some((response(i), false)));
+    }
+    for _ in 0..2 {
+        assert_eq!(lookup(SHORT_MISS), None);
+        for i in (SHORT_EDGE..SHORT_WORDS).chain(SHORT_INNER..SECOND_MODEL) {
+            assert_eq!(lookup(i), Some((response(i), false)));
+        }
+    }
+    assert_eq!(state.cache.lock().len(), 16);
 }
 
 #[test]
@@ -353,6 +385,8 @@ fn main() {
     println!("# gap · 8 inner hits + 1 miss / 8 段命中后 1 次未命中 / 8 段命中後 1 次未命中");
     println!("# short · 3 or 8 in rotation, 8 in random order / 3 或 8 句轮换、8 句乱序 / 3 或 8 句輪替、8 句亂序");
     println!("# words · 8 two-character words / 8 个双字词 / 8 個雙字詞 | same · 8 sentences with identical ends / 8 句首尾相同 / 8 句首尾相同");
+    println!("# same-rand, same-gap · shuffled or 1 miss per 8 hits / 乱序或每 8 次命中后 1 次未命中 / 亂序或每 8 次命中後 1 次未命中");
+    println!("# short-127 · 8 texts with one character changed / 8 句各改一字 / 8 句各改一字 (127 bytes / 字节 / 位元組)");
     #[cfg(compare)]
     println!("path                   A p50     A p95     B p50     B p95    p50    p95");
     let cycle = |first, width| {
@@ -370,17 +404,20 @@ fn main() {
         })
         .collect::<Vec<_>>();
     let short_random = random.iter().map(|i| i % 8).collect();
+    let same_random = random.iter().map(|i| SHORT_INNER + i % 8).collect();
     let long_random = random.into_iter().map(|i| INNER_START + i).collect();
     let mixed = (INNER_START..COUNT)
         .flat_map(|i| [i, i % 2])
         .cycle()
         .take(COUNT)
         .collect();
-    let gap = (INNER_START..LONG_START)
-        .chain([LONG_MISS])
-        .cycle()
-        .take(COUNT)
-        .collect();
+    let gap = |first, miss| {
+        (first..first + 8)
+            .chain([miss])
+            .cycle()
+            .take(COUNT)
+            .collect()
+    };
     for (name, trace, tier) in [
         ("memory", cycle(0, 1), Some(false)),
         ("memory-pair", cycle(0, 2), Some(false)),
@@ -389,6 +426,9 @@ fn main() {
         ("memory-short-rand", short_random, Some(false)),
         ("memory-short-words", cycle(SHORT_WORDS, 8), Some(false)),
         ("memory-short-same", cycle(SHORT_INNER, 8), Some(false)),
+        ("memory-same-rand", same_random, Some(false)),
+        ("memory-same-gap", gap(SHORT_INNER, SHORT_MISS), Some(false)),
+        ("memory-short-127", cycle(SHORT_EDGE, 8), Some(false)),
         ("memory-256", cycle(0, 256), Some(false)),
         ("memory-4KiB", cycle(COUNT - 1, 1), Some(false)),
         ("memory-4KiB-pair", cycle(COUNT - 2, 2), Some(false)),
@@ -399,7 +439,7 @@ fn main() {
         ("memory-4KiB-random", long_random, Some(false)),
         ("memory-mixed", mixed, Some(false)),
         ("memory-4KiB-17", cycle(OVERFLOW, 17), Some(false)),
-        ("memory-4KiB-gap", gap, Some(false)),
+        ("memory-4KiB-gap", gap(INNER_START, LONG_MISS), Some(false)),
         (
             "memory-4KiB-switch",
             pair(SECOND_LONG, COUNT - 1),

@@ -126,11 +126,30 @@ impl LongHits {
 
 const SHORT_SETS: usize = 8;
 
-// Two candidates per set keep alternating texts hot even when they share
-// the sampled bytes. This selector never contributes to a saved tag.
+// Two candidates per set keep alternating texts hot even when they collide.
+// This selector never contributes to a saved tag.
 #[inline]
-fn short_set(text: &str) -> usize {
+fn short_key(text: &str) -> (usize, u8) {
     let bytes = text.as_bytes();
+    if let Some(last) = bytes.last_chunk::<8>() {
+        // Include interior edits in otherwise identical templates. Leave
+        // the last byte out of the loop so the final word is read once
+        // for aligned lengths and overlaps the previous word otherwise.
+        let mut rest = &bytes[..bytes.len() - 1];
+        let mut sample = bytes.len() as u64;
+        while let Some((chunk, next)) = rest.split_first_chunk::<8>() {
+            sample = sample
+                .rotate_left(17)
+                .wrapping_add(u64::from_le_bytes(*chunk));
+            rest = next;
+        }
+        sample = sample
+            .rotate_left(17)
+            .wrapping_add(u64::from_be_bytes(*last));
+        // Fold high bits down before taking the high bits of the product.
+        let mixed = (sample ^ (sample >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        return short_parts((mixed >> 32) as u32);
+    }
     let sample = match (bytes.first_chunk::<4>(), bytes.last_chunk::<4>()) {
         (Some(head), Some(tail)) => {
             u32::from_le_bytes(*head).rotate_left(13) ^ u32::from_be_bytes(*tail)
@@ -142,7 +161,15 @@ fn short_set(text: &str) -> usize {
     };
     // Fibonacci hashing spreads small differences over the high bits.
     let mixed = (sample ^ bytes.len() as u32).wrapping_mul(0x9e37_79b9);
-    (mixed >> (u32::BITS - SHORT_SETS.ilog2())) as usize
+    short_parts(mixed)
+}
+
+#[inline]
+fn short_parts(mixed: u32) -> (usize, u8) {
+    // Separate bits select the set and cheaply reject unrelated candidates.
+    // Reserve zero for empty slots. A match still requires get_at's full check.
+    let set = (mixed >> (u32::BITS - SHORT_SETS.ilog2())) as usize;
+    (set, (mixed >> 16) as u8 | 1)
 }
 
 #[derive(Default)]
@@ -152,7 +179,7 @@ struct TranslationPrefix {
     hash: DefaultHasher,
     // Short requests shouldn't evict long hits or scan all their slots.
     short: [[HitSlot; 2]; SHORT_SETS],
-    short_count: [u8; SHORT_SETS],
+    short_checks: [[u8; 2]; SHORT_SETS],
     long: LongHits,
 }
 
@@ -165,26 +192,32 @@ impl TranslationPrefix {
     }
 
     fn clear_hits(&mut self) {
-        self.short_count.fill(0);
+        self.short_checks.fill([0; 2]);
         self.long.clear();
     }
 
     #[inline(always)]
     fn lookup_short(&mut self, entries: &mut Cache, text: &str) -> (u64, Option<String>) {
-        let set = short_set(text);
-        let slots = &mut self.short[set];
-        let count = &mut self.short_count[set];
-        for &slot in &slots[..*count as usize] {
-            if let Some(hit) = entries.get_at(slot, text) {
-                return (slot.tag(), Some(hit));
+        // After a write there are no hints. Defer grouping until a hit
+        // actually needs recording, so cold misses only compute the v1 tag.
+        let key = (self.short_checks != [[0; 2]; SHORT_SETS]).then(|| short_key(text));
+        if let Some((i, check)) = key {
+            for j in 0..2 {
+                if self.short_checks[i][j] == check {
+                    let slot = self.short[i][j];
+                    if let Some(hit) = entries.get_at(slot, text) {
+                        return (slot.tag(), Some(hit));
+                    }
+                }
             }
         }
         let tag = finish_tag(self.hash.clone(), text);
         let Some((slot, hit)) = entries.get_with_slot(tag, text) else {
             return (tag, None);
         };
-        *slots = [slot, slots[0]];
-        *count = (*count + 1).min(2);
+        let (i, check) = key.unwrap_or_else(|| short_key(text));
+        self.short[i] = [slot, self.short[i][0]];
+        self.short_checks[i] = [check, self.short_checks[i][0]];
         (tag, Some(hit))
     }
 
@@ -370,14 +403,50 @@ mod tests {
     }
 
     #[test]
+    fn short_sets_spread_interior_edits_across_word_boundaries() {
+        // Cycle eight variants of a template. Only sets with at most two
+        // variants can keep every hit on the fast path after warmup.
+        let mut retained = 0;
+        let mut total = 0;
+        for len in 9..HitSlot::LONG_TEXT_BYTES {
+            let mut text = vec![b'x'; len];
+            for pos in 4..len - 4 {
+                let mut sizes = [0; SHORT_SETS];
+                for digit in b'0'..=b'7' {
+                    text[pos] = digit;
+                    sizes[short_key(std::str::from_utf8(&text).unwrap()).0] += 1;
+                }
+                text[pos] = b'x';
+                retained += sizes.into_iter().filter(|&n| n <= 2).sum::<usize>();
+                total += 8;
+            }
+        }
+        assert!(retained * 4 >= total * 3, "retained {retained}/{total}");
+    }
+
+    // Find a real three-way collision even if the selector changes. Vary
+    // only one three-byte character, keeping the final eight bytes equal.
+    fn colliding_short_texts() -> [String; 3] {
+        let mut groups = std::collections::BTreeMap::new();
+        for ch in '一'..='龥' {
+            let text = format!("word {ch} identical");
+            let group = groups.entry(short_key(&text)).or_insert_with(Vec::new);
+            group.push(text);
+            if group.len() == 3 {
+                return std::mem::take(group).try_into().unwrap();
+            }
+        }
+        unreachable!()
+    }
+
+    #[test]
     fn reusing_a_slot_with_the_same_tag_invalidates_the_inactive_prefix_too() {
         check_recycled_slot(
             format!("a{}", "猫".repeat(64)),
             format!("b{}", "猫".repeat(64)),
         );
-        let (a, b) = ("word 猫 identical", "word 犬 identical");
-        assert_eq!(short_set(a), short_set(b));
-        check_recycled_slot(a.into(), b.into());
+        let [a, b, _] = colliding_short_texts();
+        check_recycled_slot(a, b);
     }
 
     fn check_recycled_slot(a: String, b: String) {
@@ -413,14 +482,11 @@ mod tests {
     fn colliding_short_hints_check_the_full_source_and_promote_the_second_hit() {
         let cfg = Arc::new(Config::default());
         let mut cache = TranslationCache::new(2);
-        let [a, b, c] = [
-            "word 猫 identical",
-            "word 犬 identical",
-            "word 魚 identical",
-        ];
+        let texts = colliding_short_texts();
+        let [a, b, c] = texts.each_ref().map(String::as_str);
         let tag = |s| Mode::Translate.cache_tag(&cfg, "en", s);
-        assert_eq!(short_set(a), short_set(b));
-        assert_eq!(short_set(a), short_set(c));
+        assert_eq!(short_key(a), short_key(b));
+        assert_eq!(short_key(a), short_key(c));
         for s in [a, b] {
             cache.put(tag(s), s.into(), s.into());
         }
@@ -432,7 +498,9 @@ mod tests {
         }
         // A is the second hint, but the most recent hit in the main LRU.
         assert_eq!(cache.lookup_translation(&cfg, "en", c), (tag(c), None));
-        assert_eq!(cache.prefixes[cache.active].short_count[short_set(a)], 2);
+        let (set, check) = short_key(a);
+        assert_ne!(check, 0);
+        assert_eq!(cache.prefixes[cache.active].short_checks[set], [check; 2]);
         cache.put(tag(c), c.into(), c.into());
         assert_eq!(cache.get(tag(b), b), None);
         assert_eq!(cache.get(tag(a), a).as_deref(), Some(a));
@@ -459,12 +527,16 @@ mod tests {
             }
         }
         for prefix in &cache.prefixes {
-            assert_eq!(prefix.short_count, [2; SHORT_SETS]);
+            assert!(prefix
+                .short_checks
+                .iter()
+                .flatten()
+                .all(|&check| check != 0));
         }
         let tag = Mode::Translate.cache_tag(&cfg, "en", &texts[0]);
         cache.put(tag, texts[0].clone(), "edited".into());
         for prefix in &cache.prefixes {
-            assert_eq!(prefix.short_count, [0; SHORT_SETS]);
+            assert_eq!(prefix.short_checks, [[0; 2]; SHORT_SETS]);
         }
         assert_eq!(
             cache.lookup_translation(&cfg, "en", &texts[0]),
@@ -516,7 +588,15 @@ mod tests {
             read(&mut cache, short(i % 2));
         }
         let prefix = &cache.prefixes[cache.active];
-        assert_eq!(prefix.short_count.iter().sum::<u8>(), 2);
+        assert_eq!(
+            prefix
+                .short_checks
+                .iter()
+                .flatten()
+                .filter(|&&check| check != 0)
+                .count(),
+            2
+        );
         assert_eq!(prefix.long.count, LONG_SLOTS);
         let slots = prefix.long.slots;
         let miss = long(LONG_SLOTS);
