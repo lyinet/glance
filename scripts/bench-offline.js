@@ -45,6 +45,12 @@ const cases = [
   ['interrupted-frame', 'translationUnavailable'],
   ['retry-interrupted', 'translationUnavailable'],
   ['incomplete-utf8', 'translationIncomplete'],
+  ['retry-incomplete-utf8', 'translationIncomplete'],
+  ['ocr-history-utf8', 'fromHistory', unicode, 17],
+  ['source-after-miss', 'dictionaryMiss'],
+  ['source-after-incomplete', 'translationIncomplete'],
+  ['source-same-miss', 'dictionaryMiss'],
+  ['source-same-incomplete-utf8', 'translationIncomplete'],
 ];
 
 async function open(column, before) {
@@ -73,7 +79,8 @@ async function open(column, before) {
     let id = ++request;
     const dict = label === 'offlineDictionary' || label.startsWith('dictionary');
     const mode = dict ? 'dict' : 'translate';
-    const input = dict ? 'Tokyo' : 'Original sentence.';
+    const input = name === 'source-same-incomplete-utf8' ? 'One two three four. '.repeat(4)
+      : dict ? 'Tokyo' : 'Original sentence.';
     const retrying = name.startsWith('retry-');
     emit('glance', { kind: 'source', id, mode, text: input, ocrMs: retrying ? 17 : ocrMs });
     if (retrying) {
@@ -97,12 +104,13 @@ async function open(column, before) {
       assert.equal(tr.textContent, '');
       assert.equal(skeleton.hidden, false);
     } else if (name.startsWith('interrupted') || name === 'retry-interrupted' || label === 'translationIncomplete') {
-      const first = name === 'incomplete-utf8' ? unicode : 'partial';
+      const multibyte = name.endsWith('incomplete-utf8');
+      const first = multibyte ? unicode : 'partial';
       emit('glance', { kind: 'delta', id, text: first });
       emit('glance', { kind: 'delta', id, text: ' tail' });
-      const flushed = name === 'interrupted-frame' || name === 'incomplete-utf8';
+      const flushed = name === 'interrupted-frame' || multibyte;
       if (flushed) renderFrame();
-      if (name === 'incomplete-utf8') emit('glance', { kind: 'delta', id, text: ' pending' });
+      if (multibyte) emit('glance', { kind: 'delta', id, text: ' pending' });
       assert.equal(tr.textContent, flushed ? first + ' tail' : first);
       assert.equal(tr['aria-busy'], 'true');
       assert.equal(skeleton.hidden, true);
@@ -123,6 +131,32 @@ async function open(column, before) {
       emit('glance', { kind: 'error', id, message: label });
       assert.equal(error.textContent, messages[label][column]);
       assert.equal(tr.textContent, '');
+    }
+    // Measure replacement separately. The failure and any preceding stream are setup.
+    if (name.startsWith('source-')) {
+      emit('glance', { kind: 'error', id, message: label });
+      assert.equal(error.textContent, messages[label][column]);
+      assert.equal(error.hidden, false);
+      assert.equal(tr.textContent, '');
+      const next = { kind: 'source', id: ++request, mode, text: name.startsWith('source-same-') ? input : 'Kyoto' };
+      const begin = clock();
+      emit('glance', next);
+      const ns = Number(clock() - begin);
+      renderFrame();
+      assert.equal(source.value, next.text);
+      assert.equal(sourceBox.hidden, false);
+      assert.equal(tr.textContent, '');
+      assert.equal(tr['aria-busy'], 'true');
+      assert.equal(skeleton.hidden, false);
+      assert.equal(error.hidden, true);
+      assert.equal(error.textContent, '');
+      assert.equal(actions.hidden, true);
+      assert.equal(retry.hidden, true);
+      assert.equal(copy.disabled, true);
+      assert.equal(speech.disabled, true);
+      assert.equal(explain.disabled, true);
+      assert.equal(status.textContent, messages[dict ? 'lookingUp' : 'translating'][column]);
+      return ns;
     }
     const failed = text === undefined;
     const event = failed ? { kind: 'error', id, message: label }

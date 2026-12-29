@@ -473,7 +473,8 @@ const resetResult = ({ keepHits = false, restored = false, retry = false } = {})
   el.empty.hidden = true;
   el.result.hidden = false;
   el.sourceBox.hidden = false;
-  clearTranslation(restored);
+  // A failed request already cleared the text, its actions and copy feedback.
+  if (!failed) clearTranslation(restored);
 };
 
 function flush() {
@@ -610,6 +611,17 @@ function renderHits(hits) {
   el.hits.hidden = false;
 }
 
+// A second invocation after an offline failure can send the same sentence
+// under a new request ID. Reuse only the untouched, already decorated card.
+function failedSourceWords(text, capture) {
+  if (lastError === null || text !== sourceText || el.srcView !== sentenceView ||
+      !sourceWords || (capture && text.length >= DEFER_WORDS_AT)) return null;
+  const first = sourceWords.groups[0]?.spans[0];
+  if (!first || sourceWords.stop !== first || sentenceView.contains(document.activeElement)) return null;
+  const selection = window.getSelection?.();
+  return selection && !selection.isCollapsed ? null : sourceWords;
+}
+
 const finishTranslation = e => {
   if (hiddenErrorText) {
     el.err.textContent = '';
@@ -659,12 +671,14 @@ listen('glance', ({ payload: e }) => {
       setSource('', '');
       setStatus(() => msg('recognizing'));
       break;
-    case 'source':
+    case 'source': {
       showView('main');
+      const capture = e.ocrMs != null;
+      const words = failedSourceWords(e.text, capture);
       beginInput(e.id);
       updateOcrLabel(e.ocrMs ?? 0);
       setSource(e.text, e.app, {
-        capture: e.ocrMs != null, language: e.ocrMs != null ? e.detectedLanguage : null,
+        capture, language: capture ? e.detectedLanguage : null, words,
       });
       setMode(e.mode);
       if (e.captureBench) {
@@ -682,6 +696,7 @@ listen('glance', ({ payload: e }) => {
       activeRequest = { id: e.id, text: e.text, mode, context: null };
       setStatus(() => withOcr(busyLabel(mode)));
       break;
+    }
     case 'hits':
       if (sameRequest) renderHits(e.hits);
       break;

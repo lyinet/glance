@@ -94,6 +94,130 @@ test('offline interruption clears the cursor and queued tail without changing cl
   }
 });
 
+test('a new request after failure keeps the cleared translation and resets recovery in every locale', async () => {
+  for (const lang of locales) {
+    const { id, event, source, fail, renderFrame, retry } = await setup(lang);
+    const tr = id('translation');
+    source();
+    event('delta', 1, { text: '漢'.repeat(1364) });
+    event('delta', 1, { text: ' pending' });
+    fail('translationIncomplete');
+    assert.equal(tr.textContent, '');
+    const writes = [];
+    for (const [node, key] of [[tr, 'textContent'], ...['copy', 'speak-translation', 'explain']
+      .map(name => [id('btn-' + name), 'disabled'])]) {
+      const original = node[key];
+      Object.defineProperty(node, key, { get: () => original, set: () => writes.push(key) });
+    }
+    id('result').scrollTop = 60;
+    source('Another sentence.', 'translate', 2);
+    event('done', 1, { localText: 'late' });
+    renderFrame();
+    assert.deepEqual(writes, []);
+    assert.equal(id('result').scrollTop, 0);
+    assert.equal(id('source').value, 'Another sentence.');
+    assert.equal(id('error').textContent, '');
+    assert.equal(id('error').hidden, true);
+    assert.equal(retry.hidden, true);
+    assert.equal(tr['aria-busy'], 'true');
+    assert.equal(id('skeleton').hidden, false);
+  }
+});
+
+test('resubmitting a failed sentence retains its words but starts a fresh request in every locale', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, event, source, fail, renderFrame } = await setup(lang);
+    const text = 'Tokyo station, Tokyo.';
+    const view = id('source-view');
+    source(text);
+    const original = [...view.children];
+    assert.equal(original.length, 3);
+    event('collected', 1, { word: 'tokyo', isNew: true });
+    event('delta', 1, { text: 'partial' });
+    event('delta', 1, { text: ' pending' });
+    fail('translationIncomplete');
+    view.scrollTop = 42;
+    event('source', 2, { text, mode: 'dict', app: 'Reader 2' });
+    assert.equal(view.scrollTop, 0);
+    assert.equal(id('src-app').textContent, 'Reader 2');
+    assert.equal(id('collected').hidden, true);
+    assert.equal(id('status').textContent, messages.lookingUp[column]);
+    assert.deepEqual(view.children.map(node => node.wordStart), [0, 6, 15]);
+    assert.deepEqual(view.children.map(node => node.className), ['w known', 'w', 'w known']);
+    original.forEach((node, i) => assert.equal(view.children[i], node));
+    fail('dictionaryMiss', 2);
+    source(text, 'translate', 3);
+    assert.equal(view.firstElementChild, original[0]);
+    event('done', 2, { localText: 'late' });
+    renderFrame();
+    assert.equal(id('translation').textContent, '');
+    event('done', 3, { cached: true, fromHistory: true, localText: ' 新しい訳 ' });
+    assert.equal(id('translation').textContent, ' 新しい訳 ');
+    assert.equal(id('btn-copy').disabled, false);
+    assert.equal(id('btn-speak-translation').disabled, false);
+    assert.equal(id('error').hidden, true);
+  }
+});
+
+test('selection, focus, a moved tab stop or changed text still rebuild a failed source', async () => {
+  for (const reason of ['selection', 'focus', 'moved', 'change']) {
+    const { id, source, fail, document, window } = await setup('en');
+    const view = id('source-view');
+    source('First second');
+    fail('translationUnavailable');
+    const first = view.firstElementChild;
+    if (reason === 'selection') window.getSelection = () => ({ isCollapsed: false, anchorNode: first });
+    if (reason === 'focus') document.activeElement = first;
+    if (reason === 'moved') {
+      view.lastElementChild.focus();
+      assert.equal(first.tabIndex, -1);
+      id('btn-err-retry').focus();
+    }
+    const text = reason === 'change' ? 'First Second' : 'First second';
+    source(text, 'translate', 2);
+    assert.notEqual(view.firstElementChild, first, reason);
+    assert.equal(view.textContent, text);
+    assert.deepEqual(view.children.map(node => node.tabIndex), [0, -1]);
+  }
+});
+
+test('a failed lookup followed by the same word as a new source replaces the saved sentence', async () => {
+  const { id, event, source, fail } = await setup('en');
+  const sentence = id('source-view'), lookup = id('lookup-view');
+  source('read this sentence');
+  sentence.firstElementChild.click();
+  event('retranslating', 2);
+  fail('dictionaryMiss', 2);
+  assert.equal(lookup.textContent, 'read');
+  assert.equal(sentence.textContent, 'read this sentence');
+
+  event('source', 3, { text: 'read', mode: 'dict' });
+  assert.equal(id('btn-back').hidden, true);
+  assert.equal(lookup.hidden, true);
+  assert.equal(lookup.textContent, '');
+  assert.equal(sentence.hidden, false);
+  assert.equal(sentence.textContent, 'read');
+  assert.equal(sentence.children.length, 1);
+  assert.equal(sentence.firstElementChild.tabIndex, 0);
+});
+
+test('a repeated long capture after failure still defers word buttons for two frames', async () => {
+  const { id, source, fail, renderFrame } = await setup('en');
+  const view = id('source-view');
+  const text = 'Example '.repeat(64);
+  source(text);
+  renderFrame();
+  renderFrame();
+  assert.equal(view.children.length, 64);
+  fail('translationUnavailable');
+  source(text, 'translate', 2);
+  assert.equal(view.textContent, text);
+  renderFrame();
+  assert.equal(view.children.length, 0);
+  renderFrame();
+  assert.equal(view.children.length, 64);
+});
+
 test('a failure after a local result clears it without ending the busy state twice', async () => {
   for (const [column, lang] of locales.entries()) {
     const { source, event, fail, id, retry } = await setup(lang);
