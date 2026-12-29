@@ -121,8 +121,13 @@ fn pair_cycle() {
 // Steady-state subtitle frames. Both sides include the exact configuration
 // checks before and after OCR, request setup and release of the worker snapshot.
 #[cfg(compare)]
-fn frame(label: &str, configured: &[&str]) {
-    let config: Vec<_> = configured.iter().map(|s| s.to_string()).collect();
+fn frame(label: &str, configured: &[&str], switched_to: Option<&[&str]>) {
+    let strings = |tags: &[&str]| tags.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let config = strings(configured);
+    let switched = switched_to.map(strings);
+    let current = switched.as_ref().unwrap_or(&config);
+    let keep = switched.is_none();
+    assert_eq!(&config == current, keep);
     let support = Support::new(3, true, None);
     let old_support = old::Support::new(3, true, None);
     let mut old_frames = old::FrameLanguages::default();
@@ -141,9 +146,9 @@ fn frame(label: &str, configured: &[&str]) {
                     let changed = old_frames.refresh(black_box(&config));
                     let request = old_frames.snapshot();
                     black_box(request.plan(|| black_box(&old_support)));
-                    (changed, old_frames.matches(black_box(&config)))
+                    (changed, old_frames.matches(black_box(current)))
                 },
-                |out| *out == (false, true),
+                |out| *out == (false, keep),
             )
         },
         || {
@@ -152,9 +157,9 @@ fn frame(label: &str, configured: &[&str]) {
                     let changed = frames.refresh(black_box(&config));
                     let request = frames.snapshot();
                     black_box(request.plan(|| black_box(&support)));
-                    (changed, frames.matches(black_box(&config)))
+                    (changed, frames.matches(black_box(current)))
                 },
-                |out| *out == (false, true),
+                |out| *out == (false, keep),
             )
         },
     );
@@ -237,11 +242,27 @@ fn main() {
         );
         pair_cycle();
         println!("Subtitle frames / 字幕帧 / 字幕幀");
-        frame("auto", &["auto"]);
-        frame("ja", &["ja-JP"]);
-        frame("ja+en", &["ja-JP", "en-US"]);
-        frame("ja+en+ko", &triple);
-        frame("8", &language::AUTO_VISION_LANGUAGES);
+        frame("auto", &["auto"], None);
+        frame("ja", &["ja-JP"], None);
+        frame("ja+en", &["ja-JP", "en-US"], None);
+        frame("ja+en+ko", &triple, None);
+        frame("8", &language::AUTO_VISION_LANGUAGES, None);
+        frame("zh-Hant+zh-Hans", &["zh-Hant", "zh-Hans"], None);
+        frame(
+            "Legacy / 旧配置 / 舊設定",
+            &["en-US", "  ja-JP  ", "ko-KR"],
+            None,
+        );
+        frame(
+            "Switch / 切换语言 / 切換語言",
+            &["en-US", "zh-Hans"],
+            Some(&["en-US", "zh-Hant"]),
+        );
+        frame(
+            "Same hints / 提示不变 / 提示不變",
+            &["en-US", "old-code1", "ja-JP"],
+            Some(&["en-US", "old-Xode1", "ja-JP"]),
+        );
     }
     println!("Simulated model / 模拟模型 / 模擬模型");
     sample("ja", "今日の天気は晴れです。", None, Some("ja-JP"));

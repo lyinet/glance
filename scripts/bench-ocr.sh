@@ -9,7 +9,7 @@ if (( $# )); then
   if [[ $# == 1 && $1 == --self ]]; then
     base=working-tree
   elif [[ $1 == --compare && ( $# == 1 || ( $# == 2 && $2 =~ ^[0-9a-fA-F]{7,40}$ ) ) ]]; then
-    base=${2-e3f70dc93072}
+    base=${2-108e997711f1}
     git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   else
     echo 'Usage / 用法 / 用法  ./scripts/bench-ocr.sh [--compare [COMMIT] | --self]' >&2

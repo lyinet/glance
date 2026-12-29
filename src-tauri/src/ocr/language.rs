@@ -131,8 +131,27 @@ pub struct FrameLanguages {
 }
 
 impl FrameLanguages {
+    #[inline]
     pub fn matches(&self, configured: &[String]) -> bool {
-        self.configured == configured
+        if self.configured.len() != configured.len() {
+            return false;
+        }
+        for (i, (saved, current)) in self.configured.iter().zip(configured).enumerate() {
+            let (a, b) = (saved.as_bytes(), current.as_bytes());
+            let len = a.len();
+            if len != b.len() {
+                return false;
+            }
+            // Two four-byte comparisons cover every byte of "auto" and the
+            // Vision tags. Compare the remaining list normally for other sizes.
+            if !(4..=8).contains(&len) {
+                return self.configured[i..] == configured[i..];
+            }
+            if a[..4] != b[..4] || a[len - 4..] != b[len - 4..] {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn refresh(&mut self, configured: &[String]) -> bool {
@@ -442,6 +461,46 @@ mod tests {
         let before = frames.snapshot();
         assert!(frames.refresh(&strings(&["en-US", "en-US"])));
         assert_eq!(frames.snapshot(), before);
+    }
+
+    #[test]
+    fn frame_matches_every_byte_and_checks_the_entire_list() {
+        let mut frames = FrameLanguages::default();
+        for len in 0..=16 {
+            let saved = vec!["ja-JP".to_owned(), "x".repeat(len), "zh-Hans".to_owned()];
+            assert!(frames.refresh(&saved));
+            assert!(frames.matches(&saved));
+            assert!(!frames.matches(&saved[..2]));
+            for i in 0..len {
+                let mut changed = saved.clone();
+                changed[1].replace_range(i..=i, "y");
+                assert!(!frames.matches(&changed));
+            }
+            let mut changed = saved.clone();
+            changed[1].push('x');
+            assert!(!frames.matches(&changed));
+            changed[1].pop();
+            changed[2] = "zh-Hant".into();
+            assert!(!frames.matches(&changed));
+        }
+    }
+
+    #[test]
+    fn equivalent_hints_still_invalidate_a_pending_frame() {
+        let mut frames = FrameLanguages::default();
+        let first = strings(&["en-US", "日本", "  ja-JP  "]);
+        let second = strings(&["en-US", "日文", "  ja-JP  "]);
+        let third = strings(&["en-US", "日文", "\t ja-JP  "]);
+        assert!(frames.refresh(&first));
+        let pending = frames.snapshot();
+        assert_eq!(pending, Languages::Pair(["en-US", "ja-JP"]));
+        for next in [&second, &third] {
+            assert!(!frames.matches(next));
+            assert!(frames.refresh(next));
+            assert_eq!(frames.snapshot(), pending);
+            assert!(!frames.refresh(next));
+        }
+        assert!(!frames.matches(&first));
     }
 
     #[test]

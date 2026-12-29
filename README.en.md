@@ -534,20 +534,27 @@ On macOS, quit any running instance, run `./scripts/bench-capture.sh --live` and
 
 Run `./scripts/bench-ocr.sh` with Bash, Git and Rust for a short offline OCR language benchmark. It alternates automatic and manual request setup against `4f7b9b35dabd` and separately checks language estimates on synthetic text. Each case warms up for 10 batches and measures 101 batches of 128 calls. Results are p50 / p95 of batch averages in nanoseconds. Capabilities and model candidates are simulated. Timings exclude capture, Vision OCR and system model inference.
 
-Run `./scripts/bench-ocr.sh --compare` against OCR language round four at `e3f70dc93072`, or select a compatible revision with `--compare 5ea84da8a3a8`. Use `--self` to check timing variation with identical working tree sources. The table shows median p50 and p95 times in nanoseconds across five sequential runs on one CPU core with Linux x86_64 and Rust 1.99.1. Speedup is the ratio of the two median p50 values.
+Run `./scripts/bench-ocr.sh --compare` against OCR language round five at `108e997711f1`, or select a compatible revision with `--compare e3f70dc93072`. Use `--self` to compare identical working tree sources. The table shows median p50 and p95 times in nanoseconds across six sequential runs pinned to one CPU core on Linux x86_64 with Rust 1.99.1. Speedup is the ratio of the two median p50 values.
 
-| Case | Round four p50 / p95 | Round five p50 / p95 | p50 speedup |
+| Case | Round five p50 / p95 | Round six p50 / p95 | p50 speedup |
 |---|---:|---:|---:|
-| Japanese and English request | 41.94/44.37 | 19.25/19.32 | 2.18× |
-| Traditional and Simplified Chinese request | 43.97/45.14 | 19.17/19.25 | 2.29× |
-| Rotating pairs, including release | 45.93/46.09 | 15.65/15.96 | 2.93× |
-| Japanese and English subtitle frame | 32.16/32.23 | 21.12/21.20 | 1.52× |
-| Automatic request | 15.57/15.65 | 15.65/15.80 | 0.99× |
-| Japanese-only request | 17.13/17.21 | 17.45/17.60 | 0.98× |
-| Trailing auto | 33.96/34.66 | 34.90/35.37 | 0.97× |
-| Japanese, English and Korean subtitle frame | 34.27/34.35 | 35.21/35.29 | 0.97× |
+| Auto frame | 15.730/15.800 | 11.070/11.150 | 1.42× |
+| Japanese frame | 15.020/15.100 | 10.330/10.520 | 1.45× |
+| Japanese/English frame | 20.660/20.660 | 14.670/14.750 | 1.41× |
+| Japanese/English/Korean frame | 34.820/34.900 | 27.540/27.620 | 1.26× |
+| All eight languages, frame | 58.210/58.375 | 36.930/37.160 | 1.58× |
+| Traditional/Simplified Chinese frame | 20.660/20.730 | 14.710/14.830 | 1.40× |
+| Legacy setting, frame | 34.820/34.900 | 34.820/34.900 | 1.00× |
+| Switch Chinese scripts during recognition | 22.225/22.455 | 14.625/14.710 | 1.52× |
+| Changed setting, same hints | 25.350/25.510 | 23.270/23.435 | 1.09× |
+| Japanese request | 17.095/17.175 | 17.300/17.415 | 0.99× |
+| Japanese/English request | 19.090/19.250 | 19.440/19.720 | 0.98× |
 
-Storing two language codes directly in the snapshot saves one heap allocation. Each rotating batch visits all 64 ordered pairs twice, including eight duplicate selections, and releases each request during timing. The other request setup cases release requests after timing. Both p50 and p95 fell in all five runs for the two fixed pairs, rotating pairs and Japanese and English subtitle frames. Automatic requests, some single-language requests, trailing auto and three-language subtitle frames were slightly slower. These measurements cover language handling only and cannot establish end-to-end OCR latency or accuracy.
+Subtitle frame timings include checking the raw language list before and after recognition, taking a snapshot, preparing the request and releasing the snapshot. For entries 4 to 8 bytes long, comparing the first and last four bytes covers the entire entry. For other lengths, a full comparison resumes at that entry. A change to the raw list invalidates a pending frame even when the language hints stay the same.
+
+Eight of the nine frame cases beat the round five baseline on both p50 and p95 in all six runs. The legacy setting with extra spaces had unchanged medians. The switch cases time the check that rejects a stale result when recognition returns. They exclude rebuilding the language list for the next frame.
+
+Standalone Japanese and Japanese/English request setup was slightly slower. Language detection on long synthetic Japanese text also took longer, but swapping the baseline and working tree sources in the benchmark reversed the result. Identical sources also produced timing differences, so these measurements cannot establish the cause or predict end-to-end OCR latency or accuracy.
 
 Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle deduplication with `5295cc07c75d` or a local revision passed as the first argument. It checks output equality and reports p50 and p95 of batch averages in ns per call over 3 × 101 alternating batches. Screen capture, Vision, translation and rendering are excluded.
 
