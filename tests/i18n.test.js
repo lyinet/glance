@@ -91,6 +91,11 @@ function auditPage(html, page, used = new Set()) {
 
 test('three complete locales, matching parameters and literal substitution for every row', (t) => {
   t.after(() => i18n.apply('en'));
+  assert.equal(Object.getPrototypeOf(messages), null);
+  for (const name of ['constructor', 'toString', '__proto__']) {
+    assert.equal(i18n.msg(name), name);
+    assert.equal(i18n.msg(name, { count: 1 }), name);
+  }
   assert.deepEqual(i18n.locales, [...autonyms.keys()]);
   const keys = [...read('lib/messages.js').matchAll(/^    (\w+): \[/gm)].map(m => m[1]);
   assert.deepEqual(keys, Object.keys(messages), 'duplicate or malformed key');
@@ -200,11 +205,45 @@ test('cached page bindings re-read changed text and attribute keys on each docum
   assert.equal(first.node.title, messages.cancel[0]);
 });
 
+// Inspect the top-level fields of inline objects. Commas inside strings, calls
+// or nested literals don't start a field. Leave dynamic objects to runtime tests.
+function literalFields(source, start) {
+  const tokens = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|./gy;
+  tokens.lastIndex = start;
+  const fields = new Set();
+  let depth = 0, field = false;
+  for (const [part] of source.matchAll(tokens)) {
+    if (!part.trim() || part.startsWith('//') || part.startsWith('/*')) continue;
+    if (!depth && part !== '{') return [')', 'null', 'undefined'].includes(part) ? fields : null;
+    if (depth === 1 && field && part !== '}') {
+      if (part === '.' || part === '[') return null; // spread or computed property
+      fields.add(part.replace(/^['"]|['"]$/g, ''));
+      field = false;
+    }
+    if (part === '{' || part === '[' || part === '(') {
+      if (++depth === 1) field = true;
+    } else if (part === '}' || part === ']' || part === ')') {
+      if (--depth === 0) return fields;
+    } else if (part === ',' && depth === 1) field = true;
+  }
+  assert.fail('unterminated message arguments');
+}
+
 // Check direct literal calls independently of whether another call uses the same key.
 function auditCalls(source, used = new Set()) {
-  for (const [, , key, end] of source.matchAll(/\bmsg\s*\(\s*(['"`])([^'"`\r\n]*)\1\s*([,)])/g)) {
+  for (const match of source.matchAll(/\bmsg\s*\(\s*(['"`])([^'"`\r\n]*)\1\s*([,)])/g)) {
+    const [call, , key, end] = match;
     assert.ok(Object.hasOwn(messages, key), 'unknown message ' + key);
-    if (end === ')') assert.deepEqual(params(messages[key][0]), [], key + ' missing arguments');
+    const names = params(messages[key][0]);
+    if (end === ')') assert.deepEqual(names, [], key + ' missing arguments');
+    else if (names.length) {
+      const start = match.index + call.length;
+      const fields = literalFields(source, start);
+      // The selector deliberately reads the unfilled size template once per language.
+      if (fields && !(key === 'selectionSize' && /^\s*\{\s*\}/.test(source.slice(start)))) {
+        for (const name of names) assert.ok(fields.has(name), key + ' missing field ' + name);
+      }
+    }
     used.add(key);
   }
 }
@@ -214,6 +253,20 @@ test('direct message calls require known keys and arguments for parameterized la
     assert.throws(() => auditCalls(call), assert.AssertionError);
   }
   auditCalls("msg('show'); msg('histCount', { count, total }); msg(selectedKey);");
+});
+
+test('literal arguments supply every named field, including after nested expressions', () => {
+  for (const call of [
+    "msg('histCount', { count })", "msg('histCount', { count, totla: total })",
+    "msg('histCount', { count: get(a, total) })", "msg('histCount', { count: { total: n } })",
+    "msg('histCount', { count: 'a, total' /*, total */ })", "msg('switched', {})",
+    "msg('switched', )", "msg('switched', undefined)", "msg('switched', null)",
+    "msg('selectionSize', { w, h, pw })", "msg('histCount', { count, // total\n })",
+  ]) assert.throws(() => auditCalls(call), assert.AssertionError, call);
+  auditCalls(`msg('histCount', { count: Math.max(0, get(a, b)), 'total': entries.length, });
+    msg('histCount', { total, /* count */ count: foo({ x, y }) });
+    msg('switched', { name: msg('show') });
+    msg('wordPreview', report); msg('selectionSize', {});`);
 });
 
 test('all three pages mark visible copy and use English fallbacks and valid message keys', () => {
@@ -231,7 +284,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   // Indirect choices include status callbacks, native error identifiers and
   // conditional msg() calls. Give each a name so deleting its row also fails.
   const indirect = [
-    'permissionStillDenied', 'checkFailed', 'permOpened', 'resume', 'resumeLens',
+    'permissionStillDenied', 'checkFailed', 'permOpened', 'resume', 'resumeLens', 'done', 'unpinTip',
     'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable', 'duplicateShortcut', 'shortcutFailed',
     'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed', 'settingsExportFailed',
     'settingsFontSize', 'settingsSource', 'settingsOn', 'settingsOff', 'hide',
@@ -564,12 +617,11 @@ test('live language round trips update every page binding including state-depend
         'lex-review.textContent': messages.echo[i] + ' 2',
         'key-hint.textContent': messages.localHint[i],
         'btn-lens.title': messages.lens[i],
-        'hint-title.textContent': messages.selectAgain[i],
       };
       for (const attr of ['textContent', ...markers]) {
         const marker = attr === 'textContent' ? 'data-i18n' : 'data-i18n-' + attr;
         for (const node of view.document.querySelectorAll('[' + marker + ']')) {
-          const key = node.getAttribute(marker);
+          const key = attr === 'textContent' ? node.dataset.i18n : node.getAttribute(marker);
           const expected = overrides[node.id + '.' + attr] ?? messages[key][i];
           assert.equal(node[attr], expected, [page, code, key, attr].join(' '));
         }
@@ -629,6 +681,68 @@ test('a language change preserves the visibility action in Settings', async () =
   }
   toggle.click();
   assert.equal(toggle.textContent, messages.show[0]);
+});
+
+function watchWrites(node, property) {
+  const writes = [];
+  const access = Object.getOwnPropertyDescriptor(node, property);
+  let current = node[property];
+  Object.defineProperty(node, property, {
+    configurable: true, get() { return access.get ? access.get.call(this) : current; },
+    set(value) {
+      writes.push(value);
+      if (access.set) access.set.call(this, value);
+      else current = value;
+    },
+  });
+  return writes;
+}
+
+test('language changes write only the current edit, pin and report actions', async () => {
+  const main = await start('index', config());
+  const edit = main.id('btn-edit'), pin = main.id('btn-pin'), theme = main.id('report-theme');
+  const editing = watchWrites(edit, 'textContent'), pinning = watchWrites(pin, 'title');
+  const themes = watchWrites(theme, 'textContent');
+  for (const active of [true, false]) {
+    edit.onclick();
+    await pin.onclick();
+    theme.onclick();
+    for (const i of [1, 2, 0]) {
+      await main.emit('open-settings');
+      editing.length = pinning.length = themes.length = 0;
+      main.id('ui-lang').value = i18n.locales[i];
+      await main.save();
+      assert.equal(main.locale(), i18n.locales[i]);
+      assert.deepEqual(editing, [messages[active ? 'done' : 'edit'][i]]);
+      assert.deepEqual(pinning, [messages[active ? 'unpinTip' : 'pinTip'][i]]);
+      assert.deepEqual(themes, [messages[active ? 'dark' : 'light'][i]]);
+      assert.equal(pin['aria-pressed'], String(active));
+    }
+  }
+});
+
+test('a selector reselect title never flashes the initial action during language changes', async () => {
+  let resolve;
+  const selector = await start('selector', {}, {
+    lens_selector_meta: () => new Promise(done => { resolve = done; }),
+  });
+  const title = selector.id('hint-title'), writes = watchWrites(title, 'textContent');
+  const sub = selector.id('hint-sub');
+  await selector.emit('ui-language', 'zh-TW');
+  assert.deepEqual(writes.splice(0), [messages.selectArea[2]]);
+  resolve({ reselect: true, monitor_count: 2 });
+  await flush();
+  assert.deepEqual(writes.splice(0), [messages.selectAgain[2]]);
+  for (const i of [0, 1, 2]) {
+    await selector.emit('ui-language', i18n.locales[i]);
+    assert.deepEqual(writes.splice(0), [messages.selectAgain[i]]);
+    assert.ok(sub.textContent.includes(messages.switchMonitor[i]));
+    const first = sub.firstElementChild;
+    assert.equal(first.textContent, 'Tab');
+    await selector.emit('ui-language', i18n.locales[i]);
+    assert.deepEqual(writes, []);
+    assert.equal(sub.firstElementChild, first);
+  }
 });
 
 test('the source toggle and window titles follow live language changes', async () => {
@@ -692,11 +806,7 @@ test('Lens never announces the idle label while paused or listening to an app', 
   const live = lens.id('live-text'), button = lens.id('b-pause');
   const app = 'Reader $& {app}';
   lens.emit('lens', { kind: 'listening', app });
-  const writes = [];
-  const access = Object.getOwnPropertyDescriptor(live, 'textContent');
-  Object.defineProperty(live, 'textContent', {
-    ...access, set(value) { writes.push(value); access.set.call(this, value); },
-  });
+  const writes = watchWrites(live, 'textContent');
   for (const [step, paused] of [false, true, false].entries()) {
     if (step) button.onclick();
     assert.equal(button.getAttribute('data-i18n-title'), paused ? 'resume' : 'pause');

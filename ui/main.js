@@ -725,14 +725,16 @@ el.back.onclick = () => {
   if (backState) restoreResult(backState, () => '');
 };
 
-// Keep the live binding in sync so a language change preserves the notice.
+// Update the binding with the action so the next language change writes it once.
+function setActionLabel(label, key) {
+  if (label.dataset.i18n !== key) label.dataset.i18n = key;
+  label.textContent = msg(key);
+}
+
 let copyFeedback = null;
 function setCopyLabel(key) {
   const { label } = copyFeedback;
-  if (label) {
-    label.dataset.i18n = key;
-    label.textContent = msg(key);
-  }
+  if (label) setActionLabel(label, key);
   el.copy.classList.toggle('done', key === 'copied');
 }
 function clearCopyFeedback() {
@@ -759,7 +761,7 @@ async function copyText(text, btn) {
 function setEditing(on) {
   el.src.hidden = el.retr.hidden = !on;
   el.srcView.hidden = on;
-  el.edit.textContent = on ? msg('done') : msg('edit');
+  setActionLabel(el.edit, on ? 'done' : 'edit');
 }
 
 function toggleEdit(on = el.src.hidden) {
@@ -924,7 +926,9 @@ const setPin = (value) => {
   pinned = value;
   if (!changed) return;
   el.pin.setAttribute('aria-pressed', value ? 'true' : 'false');
-  el.pin.title = msg(value ? 'unpinTip' : 'pinTip');
+  const key = value ? 'unpinTip' : 'pinTip';
+  el.pin.setAttribute('data-i18n-title', key);
+  el.pin.title = msg(key);
 };
 const changePin = async () => {
   el.pin.disabled = true;
@@ -2694,7 +2698,7 @@ $('#lex-report').onclick = async () => {
 // 浅色 / 深色：立即重绘画布，保存/复制的就是当前配色
 $('#report-theme').onclick = () => {
   reportTheme = reportTheme === 'dark' ? 'light' : 'dark';
-  $('#report-theme').textContent = reportTheme === 'dark' ? msg('light') : msg('dark');
+  setActionLabel($('#report-theme'), reportTheme === 'dark' ? 'light' : 'dark');
   renderReport();
 };
 $('#report-back').onclick = () => openLexicon();
@@ -3109,14 +3113,11 @@ function applyLanguage(code) {
   updateServiceTitle(activeProfile());
   renderPermission();
   setDue(dueCount);
-  if (pinned) el.pin.title = msg('unpinTip');
   if (!el.chip.hidden) setMode(mode);
-  if (!el.src.hidden) el.edit.textContent = msg('done');
   if (!el.err.hidden) renderError();
   if (!el.hits.hidden && lastHits) renderHits(lastHits);
   if (!el.collected.hidden) renderCollected();
   renderStatus();
-  $('#report-theme').textContent = msg(reportTheme === 'dark' ? 'light' : 'dark');
   if (lastDiagnostics) renderDiag(lastDiagnostics);
   renderUpdates();
   if (packStatus) renderDictionary();
@@ -3726,8 +3727,7 @@ $('#toggle-key').onclick = () => {
   const i = el.form.elements.api_key;
   i.type = i.type === 'password' ? 'text' : 'password';
   const button = $('#toggle-key');
-  button.dataset.i18n = i.type === 'password' ? 'show' : 'hide';
-  button.textContent = msg(button.dataset.i18n);
+  setActionLabel(button, i.type === 'password' ? 'show' : 'hide');
 };
 
 el.form.elements.base_url.oninput = updateKeyHint;

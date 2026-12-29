@@ -409,6 +409,8 @@ Rust 回放 15 组样本，从开始解析合成 SSE 计时到首次回调非空
 
 运行 `node --single-threaded --test --test-isolation=none --test-concurrency=1 tests/i18n.test.js tests/settings.test.js` 审计主窗口、字幕镜和框选页的三语文案、占位符、无障碍标签及切换语言后的状态提示。首次启动默认英文，已保存的选择优先。
 
+运行 `./scripts/bench-i18n.sh --audit6`，串行六轮对照本地版本 `0adee272774a`。先核对两份词表的译文一致，再测普通查找、完整传参、缺少一个参数、三页切换语言、重复应用同一语言和更换六处动态绑定。每轮预热 48 对，计时 101 对。报告以纳秒显示六轮 p50、p95 各自的中位数，`lower` 两个数字分别表示 p50、p95 耗时下降的轮数。运行 `./scripts/bench-i18n.sh --audit6 --self` 可测量两份工作区代码之间的波动。页面计时仅包含模拟 DOM 上的 `apply`。
+
 运行 `./scripts/bench-i18n.sh --audit5`，离线对照本地版本 `d843a1b0450e`。每次分别测量普通查找、完整传参、缺少一个参数、三页切换语言和重复应用同一语言。缺少参数时保留对应占位符。测试还会核对字幕镜在新原文到达后清除过期提示，切换语言时保留已有译文。
 
 旧基准用 `--audit4` 对照 `f45f1fc63e5a`，用 `--compare` 对照 `3217ed43aa9a`，无参数对照 `5da9674e106f`，均跳过缺参场景。需要 Bash、Git 和 Node.js。两版在同一 JavaScript 环境中独立运行。模拟 DOM 不含原生绘制。

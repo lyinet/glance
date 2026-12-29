@@ -5,7 +5,7 @@ const { msg, followLanguage } = window.GlanceI18n;
 const { isFinite: finite } = Number;
 const { round } = Math;
 let meta, drag, busy = false, closed = false;
-let sizeLocale, formatSize;
+let hintLocale, multipleMonitors, formatSize;
 
 // Only the literals depend on language. Leave the slots unfilled so a
 // translation with a different field order can use the general formatter.
@@ -19,18 +19,24 @@ function sizeFormatter() {
 
 function renderHint() {
   const { locale } = window.GlanceI18n;
-  if (sizeLocale !== locale) {
-    formatSize = sizeFormatter();
-    sizeLocale = locale;
+  const title = meta?.reselect ? 'selectAgain' : 'selectArea';
+  // apply() handles language changes. Only a new selection mode changes the key.
+  if (hintTitle.dataset.i18n !== title) {
+    hintTitle.dataset.i18n = title;
+    hintTitle.textContent = msg(title);
   }
-  hintTitle.textContent = msg(meta?.reselect ? 'selectAgain' : 'selectArea');
+  const multi = meta?.monitor_count > 1;
+  if (hintLocale === locale && multipleMonitors === multi) return;
+  if (hintLocale !== locale) formatSize = sizeFormatter();
+  hintLocale = locale;
+  multipleMonitors = multi;
   const keys = [msg('drag') + ' '];
   const key = (name) => {
     const kbd = document.createElement('kbd');
     kbd.textContent = name;
     return kbd;
   };
-  if (meta?.monitor_count > 1) keys.push(key('Tab'), ' ' + msg('switchMonitor') + ' ');
+  if (multi) keys.push(key('Tab'), ' ' + msg('switchMonitor') + ' ');
   keys.push(key('Esc'), ' ' + msg('cancel'));
   hintSub.replaceChildren(...keys);
   if (drag?.region) renderSize(drag.region);

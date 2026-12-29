@@ -1,4 +1,4 @@
-// Offline only. Both implementations use the current catalog and the same HTML.
+// Offline only. Round six compares catalog representations as well as i18n.js.
 'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,15 +6,28 @@ const vm = require('node:vm');
 const { read, start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const locales = ['en', 'zh-CN', 'zh-TW'];
+const six = process.argv[3] === '--audit6';
+const warmup = six ? 48 : 20;
+const current = [read('lib/messages.js'), read('lib/i18n.js')];
+const input = fs.readFileSync(0, 'utf8');
+const original = six ? (process.argv[4] === '--self' ? current : input.split('\0')) : [current[0], input];
+assert.equal(original.length, 2);
+const sources = [original, current];
 
-function load(source) {
-  const context = { GlanceMessages: messages };
+function load([catalogSource, source]) {
+  const context = six ? {} : { GlanceMessages: messages };
   // Keep each module's state separate, but run in the same realm as its inputs.
   // Crossing a VM context for built-ins can dominate short interpolations.
+  if (six) {
+    vm.compileFunction(catalogSource, ['globalThis', 'module'])(context);
+    const rows = context.GlanceMessages;
+    assert.ok(rows && rows !== messages, 'expected an independent catalog');
+    assert.deepEqual(Object.keys(rows), Object.keys(messages));
+    for (const key of Object.keys(rows)) assert.deepEqual(rows[key], messages[key], key);
+  }
   vm.compileFunction(source, ['globalThis', 'module'])(context);
   return context.GlanceI18n;
 }
-const versions = [load(fs.readFileSync(0, 'utf8')), load(read('lib/i18n.js'))];
 const catalog = Object.entries(messages).map(([key, row]) => ({
   key, row, names: [...row[0].matchAll(/\{(\w+)\}/g)].map(m => m[1]),
 }));
@@ -34,11 +47,13 @@ function examples(rows, partial) {
   return items;
 }
 
-function measure(name, count, run, verify, prepare = () => {}) {
+const reports = new Map();
+function measure(versions, round, name, count, run, verify, prepare = () => {}) {
   const samples = [[], []];
-  for (let i = -20; i < 101; i++) {
-    const column = (i + 20) % locales.length;
-    for (const v of [i & 1, 1 - (i & 1)]) {
+  for (let i = -warmup; i < 101; i++) {
+    const column = (i + warmup) % locales.length;
+    const first = (i + round) & 1;
+    for (const v of [first, 1 - first]) {
       prepare(versions[v], column, v);
       const begin = process.hrtime.bigint();
       run(versions[v], column, v);
@@ -47,9 +62,25 @@ function measure(name, count, run, verify, prepare = () => {}) {
       if (i >= 0) samples[v].push(ns / count);
     }
   }
-  const [before, after] = samples.map(list => list.sort((a, b) => a - b));
-  const pair = list => [list[50], list[95]].map(n => n.toFixed(2)).join('/');
-  console.log(name, 'p50/p95 ns', pair(before), '->', pair(after), 'p50', (before[50] / after[50]).toFixed(2) + 'x');
+  if (!reports.has(name)) reports.set(name, []);
+  reports.get(name).push(samples.map(list => {
+    list.sort((a, b) => a - b);
+    return [list[50], list[95]];
+  }));
+}
+
+function summarize() {
+  const pair = list => list.map(n => n.toFixed(2)).join('/');
+  for (const [name, runs] of reports) {
+    assert.equal(runs.length, six ? 6 : 1);
+    const [before, after] = [0, 1].map(v => [0, 1].map(p => {
+      const sorted = runs.map(run => run[v][p]).sort((a, b) => a - b);
+      return six ? (sorted[2] + sorted[3]) / 2 : sorted[0];
+    }));
+    const lower = [0, 1].map(p => runs.filter(([a, b]) => b[p] < a[p]).length);
+    console.log(name, 'p50/p95 ns', pair(before), '->', pair(after), 'p50',
+      (before[0] / after[0]).toFixed(2) + 'x', ...(six ? ['lower', lower.join('/')] : []));
+  }
 }
 
 async function openPages() {
@@ -61,21 +92,27 @@ async function openPages() {
     for (const attr of ['textContent', 'title', 'aria-label', 'placeholder', 'alt']) {
       const marker = attr === 'textContent' ? 'data-i18n' : 'data-i18n-' + attr;
       for (const node of document.querySelectorAll('[' + marker + ']')) {
-        bindings.push({ node, attr, row: messages[node[marker]] });
+        const key = attr === 'textContent' ? node.dataset.i18n : node.getAttribute(marker);
+        bindings.push({ node, attr, marker, row: messages[key] });
       }
     }
   }
   return { docs, bindings };
 }
 
-async function main() {
-  const pages = [await openPages(), await openPages()];
+async function runRound(round) {
+  const pages = [], versions = [];
+  for (const v of [round & 1, 1 - (round & 1)]) {
+    versions[v] = load(sources[v]);
+    pages[v] = await openPages();
+  }
   const size = pages[0].bindings.length;
   assert.ok(size > 0);
   assert.equal(size, pages[1].bindings.length);
-  console.log(process.argv[2] || 'stdin', '-> workspace |', catalog.length, 'keys |', size, 'bindings | 20 + 101 pairs');
+  if (!round) console.log(process.argv[2] || 'stdin', '-> workspace |', catalog.length, 'keys |', size,
+    'bindings |', (six ? '6 rounds | ' : '') + warmup, '+ 101 pairs');
   const cases = ['plain', 'formatted'];
-  if (process.argv[3] === '--audit5') cases.push('partial');
+  if (six || process.argv[3] === '--audit5') cases.push('partial');
   for (const name of cases) {
     const formatted = name !== 'plain';
     const partial = name === 'partial';
@@ -84,7 +121,7 @@ async function main() {
     assert.ok(rows.length > 0);
     const items = examples(rows, partial);
     const results = new Array(items.length);
-    measure(name + ' (' + rows.length + ')', results.length, api => {
+    measure(versions, round, name + ' (' + rows.length + ')', results.length, api => {
       let index = 0;
       for (const item of items) {
         results[index++] = formatted ? api.msg(item.key, item.args) : api.msg(item.key);
@@ -100,7 +137,40 @@ async function main() {
     for (const doc of pages[v].docs) assert.equal(doc.documentElement.lang, locales[column]);
     for (const { node, attr, row } of pages[v].bindings) assert.equal(node[attr], row[column]);
   };
-  measure('apply (3 pages)', 1, apply, verify);
-  measure('reapply (3 pages)', 1, apply, verify, apply);
+  measure(versions, round, 'apply (3 pages)', 1, apply, verify);
+  measure(versions, round, 'reapply (3 pages)', 1, apply, verify, apply);
+  if (!six) return;
+
+  // Change live markers after applying the same locale. The cached nodes must
+  // pick up new actions even when the document language doesn't change.
+  const actions = [
+    ['btn-edit', 'textContent', 'edit', 'done'],
+    ['btn-pin', 'title', 'pinTip', 'unpinTip'],
+    ['report-theme', 'textContent', 'light', 'dark'],
+    ['b-pause', 'title', 'pause', 'resume'],
+    ['b-pause', 'aria-label', 'pauseLens', 'resumeLens'],
+    ['hint-title', 'textContent', 'selectArea', 'selectAgain'],
+  ];
+  const targets = pages.map(({ bindings }) => actions.map(([id, attr, off, on]) => {
+    const binding = bindings.find(b => b.node.id === id && b.attr === attr);
+    assert.ok(binding, id + ' ' + attr);
+    return { binding, off, on };
+  }));
+  const active = [false, false];
+  measure(versions, round, 'retarget (3 pages)', 1, apply, verify, (api, column, v) => {
+    apply(api, column, v);
+    active[v] = !active[v];
+    for (const { binding, off, on } of targets[v]) {
+      const key = active[v] ? on : off;
+      if (binding.attr === 'textContent') binding.node.dataset.i18n = key;
+      else binding.node.setAttribute(binding.marker, key);
+      binding.row = messages[key];
+    }
+  });
+}
+
+async function main() {
+  for (let round = 0; round < (six ? 6 : 1); round++) await runRound(round);
+  summarize();
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

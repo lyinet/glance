@@ -1,6 +1,8 @@
 // Each row is [English, 简体中文, 繁體中文]. Keep named parameters identical.
 (function (root) {
   const messages = {
+    // The catalog is a dictionary. Only its own keys are message identifiers.
+    __proto__: null,
     // Main window, Subtitle Lens and selector
     brand: ["Glance", "瞥译", "瞥譯"],
     translate: ["Translate", "翻译", "翻譯"],
