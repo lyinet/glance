@@ -9,22 +9,21 @@ use std::sync::Arc;
 pub const LIMIT_MIN: usize = 50;
 pub const LIMIT_MAX: usize = 1000;
 
-/// Owned in history and backups, borrowed while serializing a pending batch.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
-pub struct Record<Text = String> {
+pub struct Record {
     /// 稳定 id：固定/删除靠它定位（两条记录时间戳相同也互不混淆）。
     /// 旧版文件没有该字段，载入时单调补发。
     pub id: u64,
     /// 固定记录：清空与容量截断时永远保留，列表里排在最前
     pub pinned: bool,
-    pub source: Text,
-    pub result: Text,
-    pub mode: Text,
+    pub source: String,
+    pub result: String,
+    pub mode: String,
     /// Only locally completed requests can be replayed. Older files have no tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_tag: Option<u64>,
-    pub app: Text,
+    pub app: String,
     pub ts: u64,
 }
 
@@ -130,33 +129,9 @@ fn parse_history_bytes(raw: &[u8]) -> Result<VecDeque<Arc<Record>>, serde_json::
 
 /// The queue and a pending batch share the same v1 disk schema.
 #[derive(Serialize)]
-struct HistoryEnvelope<T> {
+struct HistoryEnvelope<'a> {
     schema_version: u32,
-    items: T,
-}
-
-// One state per logical queue position. None removes the row, Some sets its pin.
-// Serialize borrowed text so even a failed write leaves the live queue untouched.
-struct BatchItems<'a> {
     items: &'a VecDeque<Arc<Record>>,
-    pins: &'a [Option<bool>],
-}
-
-impl Serialize for BatchItems<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.items.iter().zip(self.pins).filter_map(|(row, &pin)| {
-            Some(Record {
-                id: row.id,
-                pinned: pin?,
-                source: row.source.as_str(),
-                result: row.result.as_str(),
-                mode: row.mode.as_str(),
-                cache_tag: row.cache_tag,
-                app: row.app.as_str(),
-                ts: row.ts,
-            })
-        }))
-    }
 }
 
 fn path() -> PathBuf {
@@ -223,12 +198,61 @@ impl History {
         self.save();
     }
 
-    fn write_items(&self, items: impl Serialize) -> std::io::Result<()> {
+    fn write_items(&self) -> std::io::Result<()> {
         let data = HistoryEnvelope {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
-            items,
+            items: &self.items,
         };
         let json = serde_json::to_vec(&data)?;
+        crate::storage::atomic_write(&self.path, &json, true)
+    }
+
+    // Write the fixed v1 keys directly. Serde still escapes every value. Destructure
+    // all fields so a schema change also requires reviewing this projection.
+    fn write_batch(&self, pins: &[Option<bool>], removed: usize) -> std::io::Result<()> {
+        use serde_json::to_writer;
+        let mut json = Vec::with_capacity(128 * (pins.len() - removed));
+        json.extend_from_slice(br#"{"schema_version":"#);
+        to_writer(&mut json, &crate::storage::CURRENT_SCHEMA_VERSION)?;
+        json.extend_from_slice(br#","items":["#);
+        let mut first = true;
+        for (row, &pin) in self.items.iter().zip(pins) {
+            let Some(pinned) = pin else { continue };
+            let Record {
+                id,
+                pinned: _,
+                source,
+                result,
+                mode,
+                cache_tag,
+                app,
+                ts,
+            } = row.as_ref();
+            if !first {
+                json.push(b',');
+            }
+            first = false;
+            json.extend_from_slice(br#"{"id":"#);
+            to_writer(&mut json, id)?;
+            json.extend_from_slice(br#","pinned":"#);
+            to_writer(&mut json, &pinned)?;
+            json.extend_from_slice(br#","source":"#);
+            to_writer(&mut json, source)?;
+            json.extend_from_slice(br#","result":"#);
+            to_writer(&mut json, result)?;
+            json.extend_from_slice(br#","mode":"#);
+            to_writer(&mut json, mode)?;
+            if let Some(tag) = cache_tag {
+                json.extend_from_slice(br#","cache_tag":"#);
+                to_writer(&mut json, tag)?;
+            }
+            json.extend_from_slice(br#","app":"#);
+            to_writer(&mut json, app)?;
+            json.extend_from_slice(br#","ts":"#);
+            to_writer(&mut json, ts)?;
+            json.push(b'}');
+        }
+        json.extend_from_slice(b"]}");
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
@@ -256,7 +280,7 @@ impl History {
 
     fn save(&mut self) {
         self.records_changed(true);
-        let _ = self.write_items(&self.items);
+        let _ = self.write_items();
     }
 
     /// 给一条记录分配新 id（带 id 进来的——如备份恢复——就尊重原值）
@@ -351,6 +375,10 @@ impl History {
         if selection.revision != self.revision || selection.ids.len() > self.items.len() {
             return Err("historyStale");
         }
+        // Skip most hash lookups for sparse selections. A shared bit only means
+        // "possible match": always verify the full ID and rank, even after the last hit.
+        let bit = |id: u64| 1u64 << (id % 64);
+        let mut candidates = 0u64;
         let mut ids = HashMap::with_capacity(selection.ids.len());
         for (rank, raw) in selection.ids.iter().enumerate() {
             // parse::<u64> accepts a plus and leading zeros. Snapshot IDs never do.
@@ -358,6 +386,7 @@ impl History {
                 return Err("historyStale");
             }
             let id = raw.parse::<u64>().map_err(|_| "historyStale")?;
+            candidates |= bit(id);
             if ids.insert(id, rank).is_some() {
                 return Err("historyStale");
             }
@@ -366,6 +395,9 @@ impl History {
         let mut selected = vec![false; self.items.len()];
         let mut matched = 0;
         for (pos, row) in self.ordered_with_positions() {
+            if candidates & bit(row.id) == 0 {
+                continue;
+            }
             if let Some(&rank) = ids.get(&row.id) {
                 if rank != matched {
                     return Err("historyStale");
@@ -421,11 +453,8 @@ impl History {
             }
         }
         if changed > 0 {
-            self.write_items(BatchItems {
-                items: &self.items,
-                pins: &pins,
-            })
-            .map_err(|_| "historySaveFailed")?;
+            self.write_batch(&pins, removed)
+                .map_err(|_| "historySaveFailed")?;
             let mut pos = 0;
             self.items.retain_mut(|row| {
                 let pin = pins[pos];
@@ -854,6 +883,62 @@ mod tests {
         }
         assert_eq!(std::fs::read(&original).unwrap(), before);
         let _ = std::fs::remove_file(original);
+    }
+
+    #[test]
+    fn batch_disk_bytes_match_regular_save_for_escaped_text_and_empty_history() {
+        let mut h = mem_history();
+        for id in [1, 2, u64::MAX] {
+            h.items.push_back(Arc::new(Record {
+                id,
+                pinned: id == 2,
+                source: "\0\n\r\t\"\\中🌏".repeat(64),
+                result: (0..=31).map(char::from).collect(),
+                mode: "dict\"}".into(),
+                cache_tag: (id != 1).then_some(id),
+                app: "a\\b".into(),
+                ts: id,
+            }));
+        }
+        for (action, ids) in [
+            (Action::Pin, &[u64::MAX][..]),
+            (Action::Unpin, &[2][..]),
+            (Action::Delete, &[u64::MAX, 1][..]),
+            (Action::Delete, &[2][..]),
+        ] {
+            let report = h.batch(&h.selection(ids), action).unwrap();
+            assert_eq!(report.changed, ids.len());
+            let expected = serde_json::to_vec(&HistoryEnvelope {
+                schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
+                items: &h.items,
+            })
+            .unwrap();
+            assert!(std::fs::read(&h.path).unwrap() == expected);
+        }
+        assert!(h.items.is_empty());
+        let _ = std::fs::remove_file(h.path);
+    }
+
+    #[test]
+    fn selection_checks_full_ids_and_display_order_even_when_low_bits_match() {
+        let mut h = mem_history();
+        for id in [1, 65, 129, 193, 257] {
+            h.items.push_back(Arc::new(Record {
+                id,
+                pinned: id == 65 || id == 193,
+                ..Default::default()
+            }));
+        }
+        assert_eq!(
+            h.selected(&h.selection(&[193, 1, 257])).unwrap(),
+            [true, false, false, true, true]
+        );
+        for ids in [[1, 65], [65, 65], [65, 321]] {
+            assert_eq!(h.selected(&h.selection(&ids)), Err("historyStale"));
+        }
+        h.items.push_back(Arc::clone(&h.items[1]));
+        assert_eq!(h.selected(&h.selection(&[65])), Err("historyStale"));
+        assert!(!h.path.exists());
     }
 
     #[test]

@@ -481,7 +481,9 @@ Add `--compare` to compare batch operations against local commit `20baad62b1a5` 
 
 To measure selection validation and snapshot ID formatting, run `./scripts/bench-history-batch.sh --compare 3ca947cc5f24` five times in sequence. Take the median of each percentile across the five runs. The script compares snapshots, change counts and removal counts. It checks that a batch writes once if anything changed and skips the write otherwise.
 
-The first line measures the batch call in milliseconds, including snapshot creation and file serialization when data changes. The next two lines subtract each sample’s `atomic_write` time and report microseconds. The last line also includes encoding the JSON response and releasing the snapshot. No line measures IPC or rendering.
+Run `./scripts/bench-history-batch.sh --six` to measure sparse ID checks and batch JSON encoding against local commit `d6362d2b4c26`. Append a local commit hash to change the baseline. Each of six rounds starts with 2 warm-up pairs and measures 21 pairs per operation. The script reports the median of the six p50 values and the median of the six p95 values. The bracketed counts show how often the working tree was faster for each percentile.
+
+The first line measures the batch call in milliseconds, including snapshot creation, file serialization and the durable write when data changes. The next two lines subtract each sample’s `atomic_write` time and report microseconds. The last line also includes encoding the JSON response and releasing the snapshot. No line measures IPC or rendering.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
 

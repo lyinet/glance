@@ -144,23 +144,69 @@ fn sample(path: &Path, initial: &[u8], action: Action, current: bool, unchanged:
     }
 }
 
-fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
-    let [old, new] = times.map(|mut v| {
-        v.sort_by(f64::total_cmp);
-        (v[SAMPLES / 2], v[SAMPLES * 95 / 100])
+// Keep each round's tail separate. Pooling the samples changes the p95.
+fn summarize(mut times: [Vec<f64>; 2]) -> ([[f64; 2]; 2], [usize; 2]) {
+    let mut faster = [0; 2];
+    let mut summary = [[0.0; 2]; 2];
+    assert_eq!(times[0].len(), times[1].len());
+    let rounds = times.each_mut().map(|side| {
+        let (rounds, remainder) = side.as_chunks_mut::<SAMPLES>();
+        assert!(!rounds.is_empty() && remainder.is_empty());
+        for round in rounds.iter_mut() {
+            round.sort_by(f64::total_cmp);
+        }
+        rounds
     });
-    println!(
-        "{label:6}  {before} {:.3}/{:.3}  batch {:.3}/{:.3}  p50 {:.2}x",
-        old.0,
-        old.1,
-        new.0,
-        new.1,
-        old.0 / new.0
+    for (i, rank) in [SAMPLES / 2, SAMPLES * 95 / 100].into_iter().enumerate() {
+        let [old, new] = rounds
+            .each_ref()
+            .map(|side| side.iter().map(|r| r[rank]).collect::<Vec<_>>());
+        faster[i] = old.iter().zip(&new).filter(|(a, b)| b < a).count();
+        for (out, mut values) in summary.iter_mut().zip([old, new]) {
+            values.sort_by(f64::total_cmp);
+            let n = values.len();
+            out[i] = (values[(n - 1) / 2] + values[n / 2]) / 2.0;
+        }
+    }
+    (summary, faster)
+}
+
+#[test]
+fn six_rounds_use_paired_counts_and_separate_percentile_medians() {
+    let samples = |rows: [(u32, u32); 6]| {
+        rows.into_iter()
+            .flat_map(|(middle, tail)| {
+                let mut v = [f64::from(middle); SAMPLES];
+                v[..2].fill(f64::from(tail));
+                v
+            })
+            .collect()
+    };
+    let old = samples([(1, 60), (2, 50), (3, 40), (4, 30), (5, 20), (6, 10)]);
+    let new = samples([(3, 30), (4, 30), (5, 30), (6, 30), (1, 30), (2, 30)]);
+    assert_eq!(summarize([old, new]), ([[3.5, 35.0], [3.5, 30.0]], [2, 3]));
+}
+
+fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
+    let rounds = times[0].len() / SAMPLES;
+    let ([[p50, p95], [new50, new95]], [wins50, wins95]) = summarize(times);
+    print!(
+        "{label:6}  {before} {p50:.3}/{p95:.3}  batch {new50:.3}/{new95:.3}  p50 {:.2}x",
+        p50 / new50
     );
+    if rounds > 1 {
+        print!("  [{wins50}/{rounds}, {wins95}/{rounds}]");
+    }
+    println!();
 }
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
+    let rounds = if std::env::args().nth(2).as_deref() == Some("--six") {
+        6
+    } else {
+        1
+    };
     let path = Path::new(&dir).join("fixture.json");
     println!("{ROWS} rows / {BATCH} selected | {WARM} warmups + {SAMPLES} pairs | p50/p95 ms");
     let before = if cfg!(feature = "compare") {
@@ -192,7 +238,9 @@ fn main() {
         let mut times = [Vec::new(), Vec::new()];
         let mut outside = [Vec::new(), Vec::new()];
         let mut with_response = [Vec::new(), Vec::new()];
-        for i in 0..WARM + SAMPLES {
+        // An odd round length reverses which revision runs first on each warm start.
+        let round_len = WARM + SAMPLES;
+        for i in 0..rounds * round_len {
             let first = i % 2 == 0;
             let a = sample(&path, &initial, action, first, unchanged);
             let b = sample(&path, &initial, action, !first, unchanged);
@@ -200,7 +248,7 @@ fn main() {
             if cfg!(feature = "compare") {
                 assert!(a.report == b.report, "batch reports differ");
             }
-            if i >= WARM {
+            if i % round_len >= WARM {
                 for (current, sample) in [(first as usize, a), (!first as usize, b)] {
                     times[current].push(sample.ms);
                     outside[current].push(sample.outside_write_us);
