@@ -356,6 +356,8 @@ Run `./scripts/bench-updates.sh --chunks` to compare the working tree with local
 
 Run `./scripts/bench-updates.sh --notes` to compare against round four, `bd0b3d6e56da` (marked `old`). Cases cover a small 1 KiB reply, long notes in 4 and 64 KiB replies, and plain or multilingual notes in 16 chunks totaling 64 KiB. Separate cases cover frequent escapes, large asset lists and bodyless `304` replies. Glance shortens eligible notes only after reading the entire response and checking its size. The original decoder still checks the other fields and trailing data.
 
+Run `./scripts/bench-updates.sh --escapes` to compare against round five, `3cb35f851fa3` (marked `old`). It repeats the `--notes` cases and adds single chunks with frequent CRLFs, short and long lines, quoted paths and runs of adjacent escapes. Glance can now skip the contents of long notes with frequent simple JSON escapes. Unicode escapes and uncertain string boundaries still go through the original decoder.
+
 Run `./scripts/bench-onboarding.sh` with Bash, Git, Node.js and local revision `997c0798e4d9`. The offline benchmark rotates through all three languages. It times the first denied render in fresh windows (3 warm-up pairs, 21 measured), then unchanged denial, unchanged approval and alternating access (21 warm-up pairs and 101 measured pairs of 16 checks each). It reports p50/p95 and status text writes using a simulated DOM and permission checks. It excludes app startup, native calls, system prompts and painting.
 
 Add `--compare` to use `65ed98a31f84` as the baseline and time a fourth refresh case that alternates between denial and a failed check. For both alternating cases, the script counts `hidden` writes and `classList` calls outside the timed runs.

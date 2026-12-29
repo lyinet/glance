@@ -38,7 +38,7 @@ fn previous(
     }
 }
 
-// Round four and the current decoder have the same streaming interface.
+// Rounds four and later have the same streaming interface.
 macro_rules! processor {
     ($name:ident, $decoder:ident) => {
         fn $name(
@@ -102,6 +102,10 @@ fn response(size: usize, tag: &str, kind: &str) -> Vec<u8> {
             "使用鍵盤瀏覽歷史時，選取的記錄始終可見。\n"
         ),
         "dense" => "- Fix · 修正\r\n",
+        "lines" => "Keep the selected history entry in view.\r\n",
+        "short" => "- A\n",
+        "quotes" => "Open \"A\\B\" · 打开 · 開啟\n",
+        "runs" => "\t\r\n\\\"",
         _ => "x",
     };
     let width = json!(line).to_string().len() - 2; // encoded bytes excluding quotes
@@ -124,6 +128,18 @@ fn main() {
         (65536, 4096, "v0.98.9", "ahead", "mixed"),
         #[cfg(feature = "notes")]
         (65536, 4096, "v0.99.0", "current", "dense"),
+        #[cfg(feature = "escapes")]
+        (4096, 4096, "v0.100.0", "available", "dense"),
+        #[cfg(feature = "escapes")]
+        (65536, 65536, "v0.99.0", "current", "dense"),
+        #[cfg(feature = "escapes")]
+        (65536, 4096, "v0.98.9", "ahead", "lines"),
+        #[cfg(feature = "escapes")]
+        (65536, 4096, "v0.99.0", "current", "short"),
+        #[cfg(feature = "escapes")]
+        (65536, 4096, "v0.100.0", "available", "quotes"),
+        #[cfg(feature = "escapes")]
+        (65536, 4096, "v0.98.9", "ahead", "runs"),
         #[cfg(feature = "notes")]
         (65536, 4096, "v0.99.0", "current", "assets"),
     ] {

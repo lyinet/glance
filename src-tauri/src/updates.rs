@@ -173,27 +173,35 @@ fn has_raw_control(bytes: &[u8]) -> bool {
         || tail.iter().any(|&b| b < 0x20)
 }
 
-// Only skip complete strings with sparse, simple escapes. Hand Unicode
-// escapes, invalid syntax and dense runs straight back to serde_json.
+// Consume each simple escape as a pair, including escaped quotes and
+// backslashes. Leave Unicode escapes and invalid syntax to serde_json.
 fn notes_len(notes: &[u8]) -> Option<usize> {
-    let mut escaped = None;
-    for (count, pos) in memchr::memchr2_iter(b'"', b'\\', notes).enumerate() {
-        // Allow an initial cluster, then budget one match per 96 bytes.
-        if count > 8 + pos / 96 {
-            return None;
-        }
-        if escaped == Some(pos) {
-            continue;
-        }
-        if notes[pos] == b'"' {
-            return Some(pos);
-        }
-        match notes.get(pos + 1)? {
-            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => escaped = Some(pos + 1),
-            _ => return None,
-        }
+    const SHORT: usize = 8;
+    let mut rest = notes;
+    let mut short_gap = false;
+    loop {
+        rest = match rest {
+            [b'"', ..] => return Some(notes.len() - rest.len()),
+            [b'\\', b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't', tail @ ..] => tail,
+            [b'\\', ..] => return None,
+            [_, b'"' | b'\\', ..] => &rest[1..],
+            _ => {
+                // Short lines often repeat. Probe just the next few bytes
+                // in that case, keeping the bulk search for longer text.
+                let search = || memchr::memchr2(b'"', b'\\', rest);
+                let gap = if short_gap {
+                    rest[..rest.len().min(SHORT)]
+                        .iter()
+                        .position(|b| matches!(b, b'"' | b'\\'))
+                        .or_else(search)?
+                } else {
+                    search()?
+                };
+                short_gap = gap < SHORT;
+                &rest[gap..]
+            }
+        };
     }
-    None
 }
 
 // Keep the key, both quotes and everything outside a long, ignored notes
@@ -630,7 +638,7 @@ mod tests {
         for input in [
             format!(r#"{{"body":"short","assets":["{long}"]}}"#),
             format!(r#"{{"body":"{long}\u66f4"}}"#),
-            format!(r#"{{"body":"{}{long}"}}"#, r#"\r\n"#.repeat(50)),
+            format!(r#"{{"body":"{long}\r\n\u0x00"}}"#),
             format!(r#"{{"body":{{"text":"{long}"}}}}"#),
             format!(r#"{{"name":"\"body":"{long}"}}"#),
             format!(r#"{{"body":"{long}\"#),
@@ -638,6 +646,67 @@ mod tests {
             format!("{{\"body\":\"{long}\n\"}}"),
         ] {
             assert!(notes_range(input.as_bytes()).is_none());
+        }
+    }
+
+    #[test]
+    fn adjacent_escapes_end_only_at_an_unescaped_quote() {
+        let escapes = [
+            br#"\""#, br"\\", br"\/", br"\b", br"\f", br"\n", br"\r", br"\t",
+        ];
+        for first in escapes {
+            for second in escapes {
+                let mut notes = [first.as_slice(), second.as_slice()].concat().repeat(1024);
+                assert_eq!(notes_len(&notes), None);
+                let end = notes.len();
+                notes.extend_from_slice(br#"","draft":true}"#);
+                assert_eq!(notes_len(&notes), Some(end));
+            }
+        }
+        for byte in 0..=u8::MAX {
+            let notes = [b'\\', b'n', b'\\', byte, b'"'];
+            let valid = escapes.iter().any(|pair| pair[1] == byte);
+            assert_eq!(notes_len(&notes), valid.then_some(4), "{byte}");
+        }
+        assert_eq!(notes_len(br"\r\n\"), None);
+    }
+
+    #[test]
+    fn short_and_long_gaps_keep_the_same_string_boundary() {
+        for gap in 0..=24 {
+            let text = format!(
+                "abc\n{}\t{}\r\n\\\"終",
+                "x".repeat(gap),
+                "y".repeat(24 - gap)
+            );
+            let encoded = serde_json::to_vec(&text).unwrap();
+            let notes = &encoded[1..];
+            let end = notes.len() - 1;
+            assert_eq!(notes_len(notes), Some(end));
+            for cut in 0..=end {
+                assert_eq!(notes_len(&notes[..cut]), None);
+            }
+        }
+    }
+
+    #[test]
+    fn dense_notes_can_be_compacted_across_chunk_boundaries() {
+        let prefix = r#"{"body":""#;
+        let notes = r#"更新 · Release · 更新\r\n\"draft\":true\\\t"#.repeat(160);
+        let suffix = r#"","draft":false,"tag_name":"v0.99.2","prerelease":false}"#;
+        let input = format!("{prefix}{notes}{suffix}");
+        let bytes = input.as_bytes();
+        let slash = input.find('\\').unwrap();
+        for cut in [bytes.len(), slash, slash + 1, slash + 3, slash + 5] {
+            let mut body = ReleaseDownload::new(200, None)
+                .unwrap()
+                .start(&bytes[..cut])
+                .unwrap();
+            body.append(&bytes[cut..]).unwrap();
+            let expected = body.compare("0.99.0").unwrap();
+            body.compact_notes();
+            assert_eq!(body.bytes.len(), prefix.len() + suffix.len());
+            assert_eq!(body.compare("0.99.0").unwrap(), expected);
         }
     }
 
@@ -667,16 +736,23 @@ mod tests {
             finish(format!("{full} ").as_bytes()),
             Err(CheckError::Invalid)
         );
-        let notes = &notes[..5000];
-        for bad in [
-            format!("{prefix}{notes}{suffix}{{}}"),
-            format!(r#"{prefix}{notes}","tag_name":"v0.99.3{suffix}"#),
-            format!(r#"{prefix}{notes}","draft":true,"prerelease":false}}"#),
-            format!(r#"{prefix}{notes}","draft":false,"prerelease":true}}"#),
-            format!(r#"{prefix}{notes}\z{suffix}"#),
-            format!("{prefix}{notes}\0{suffix}"),
-        ] {
-            assert_eq!(finish(bad.as_bytes()), Err(CheckError::Invalid));
+        let dense = r#"\r\n\\\""#.repeat(625);
+        for notes in [&notes[..5000], &dense] {
+            for tail in ["", r#"\u66f4"#] {
+                let valid = format!("{prefix}{notes}{tail}{suffix}");
+                assert_eq!(finish(valid.as_bytes()).unwrap().status, Status::Available);
+            }
+            for bad in [
+                format!("{prefix}{notes}{suffix}{{}}"),
+                format!(r#"{prefix}{notes}","tag_name":"v0.99.3{suffix}"#),
+                format!(r#"{prefix}{notes}","draft":true,"prerelease":false}}"#),
+                format!(r#"{prefix}{notes}","draft":false,"prerelease":true}}"#),
+                format!(r#"{prefix}{notes}\z{suffix}"#),
+                format!(r#"{prefix}{notes}\u0x00{suffix}"#),
+                format!("{prefix}{notes}\0{suffix}"),
+            ] {
+                assert_eq!(finish(bad.as_bytes()), Err(CheckError::Invalid));
+            }
         }
     }
 
