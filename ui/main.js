@@ -3035,8 +3035,7 @@ $('#hotkey-defaults').onclick = () => {
   checkHotkeys();
 };
 
-function setFormField(key, value) {
-  const input = el.form.elements[key];
+function setFormField(input, value) {
   if (!input) return;
   if (input.type === 'checkbox') input.checked = !!value;
   else input.value = Array.isArray(value) ? (value[0] ?? '') : value;
@@ -3047,7 +3046,7 @@ function applyConfigToForm(cfg) {
   savedOcrLanguages = normalizeOcrLanguages(cfg.ocr_languages);
   $('#ui-lang').value = i18n.normalize(cfg.ui_lang);
   for (const [k, v] of Object.entries(cfg)) {
-    if (k !== 'ui_lang') setFormField(k, v);
+    if (k !== 'ui_lang') setFormField(el.form.elements[k], v);
   }
   if ('hotkey_capture' in cfg) showStartupFailures();
   checkHotkeys();
@@ -3381,14 +3380,13 @@ const transferLabels = {
   auto_copy: 'autoCopy', hide_on_blur: 'autoHide', lens_interval_ms: 'lensInterval',
   lens_font_size: 'settingsFontSize', lens_show_src: 'settingsSource', lens_opacity: 'opacity',
 };
-const transferFields = Object.keys(transferLabels);
-// Only preferences with a control in this form can have a local draft.
-// Keep the static controls, never their values, across preview and confirmation.
-const transferControls = transferFields.flatMap(key => {
+// The 13 portable fields share the same static controls from preview to
+// confirmation. Keep fields without a control for the preview and IPC too.
+const transferFields = Object.entries(transferLabels).map(([key, title]) => {
   const field = el.form.elements[key];
-  return field ? [{ key, field, checkbox: field.type === 'checkbox' }] : [];
+  return { key, title, field, checkbox: field?.type === 'checkbox', optionLabel: null };
 });
-const transferOptionLabels = new Map();
+const transferControls = transferFields.filter(entry => entry.field);
 // A preview has at most one row per portable field. Reuse the elements by
 // position, never the previous snapshot or its formatted values.
 const transferRows = [];
@@ -3420,21 +3418,20 @@ function resetTransfer() {
   return ++transferRequest;
 }
 
-function preferenceText(key, value) {
+function preferenceText(entry, value) {
   if (typeof value === 'boolean') return msg(value ? 'settingsOn' : 'settingsOff');
+  const { key, field } = entry;
   if (key === 'lens_interval_ms') return value + ' ms';
   if (key === 'lens_font_size') return value + ' px';
   if (key === 'lens_opacity') return Number((value * 100).toFixed(3)) + '%';
   // Share one lookup per static select across both sides of every preview.
   // Read live labels so a language change never leaves old text in the list.
-  let label = transferOptionLabels.get(key);
-  if (!label) {
+  if (!entry.optionLabel) {
     const options = new Map();
-    for (const option of el.form.elements[key]?.options || []) options.set(option.value, option);
-    label = code => options.get(code)?.textContent || code;
-    transferOptionLabels.set(key, label);
+    for (const option of field?.options || []) options.set(option.value, option);
+    entry.optionLabel = code => options.get(code)?.textContent || code;
   }
-  return Array.isArray(value) ? value.map(label).join(', ') : label(value);
+  return Array.isArray(value) ? value.map(entry.optionLabel).join(', ') : entry.optionLabel(value);
 }
 
 // Preserve unrelated edits (including service settings) without reading them.
@@ -3446,7 +3443,7 @@ function hasPreferenceDraft(current) {
     } else {
       const saved = key === 'ocr_languages' ? current[key][0] : current[key];
       const value = field.value;
-      if (value !== saved && value !== String(saved)) return true;
+      if (value !== saved && value !== `${saved}`) return true;
     }
   }
   return false;
@@ -3457,21 +3454,23 @@ function previewSettings(preview, reset = false) {
   if (hasPreferenceDraft(current)) return transferStatus(msg('settingsDraft'), true);
   // OCR is the only list. Its order matters even when the first option stays put.
   const changes = [];
-  for (const key of transferFields) {
+  for (const entry of transferFields) {
+    const { key } = entry;
     const a = current[key], b = incoming[key];
     if (a === b) continue;
     if (key === 'ocr_languages' && a.length === b.length && a.every((code, i) => code === b[i])) continue;
-    changes.push(key);
+    changes.push(entry);
   }
   if (!changes.length) return transferStatus(reset ? msg('settingsResetSame') : msg('settingsSame'));
   for (let i = 0; i < changes.length; i++) {
-    const key = changes[i];
+    const entry = changes[i];
+    const { key, title } = entry;
     if (i === transferRows.length) {
       transferRows.push({ item: document.createElement('li'), values: document.createElement('span') });
     }
     const { item, values } = transferRows[i];
-    item.textContent = msg(transferLabels[key]);
-    values.textContent = preferenceText(key, current[key]) + ' → ' + preferenceText(key, incoming[key]);
+    item.textContent = msg(title);
+    values.textContent = preferenceText(entry, current[key]) + ' → ' + preferenceText(entry, incoming[key]);
     item.append(values);
     transferUI.changes.append(item);
   }
@@ -3546,13 +3545,13 @@ transferUI.apply.onclick = async () => {
     // changed, and profile labels depend on the language alone.
     stopRecording();
     const { incoming } = preview;
-    if (changes.includes('ui_lang') || incoming.ui_lang !== i18n.locale) {
+    if (incoming.ui_lang !== preview.current.ui_lang || incoming.ui_lang !== i18n.locale) {
       applyLanguage(incoming.ui_lang);
       relabelProfileOptions();
     }
-    for (const key of changes) {
+    for (const { key, field } of changes) {
       if (key === 'ocr_languages') savedOcrLanguages = normalizeOcrLanguages(incoming[key]);
-      if (key !== 'ui_lang') setFormField(key, incoming[key]);
+      if (key !== 'ui_lang') setFormField(field, incoming[key]);
     }
     if (request === transferRequest) transferStatus(reset ? msg('settingsResetDone') : msg('settingsApplied'));
   } catch (err) {

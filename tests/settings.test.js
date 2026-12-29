@@ -186,6 +186,42 @@ test('transfer previews reuse select options but read labels in the current lang
   }
 });
 
+test('transfer reuses form controls while checking live drafts and sending only snapshots', async () => {
+  const current = prefs();
+  const next = { ...current, auto_copy: true, target_lang: 'ja', lens_opacity: 0.75 };
+  let calls = 0;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    import_settings: args => {
+      calls++;
+      assert.deepEqual(Object.keys(args), ['preview']);
+      assert.deepEqual(args.preview, { current, incoming: next });
+    },
+  });
+  const controls = main.form.elements;
+  const copy = controls.auto_copy, target = controls.target_lang;
+  let lookups = 0;
+  for (const key of ['auto_copy', 'target_lang', 'lens_opacity']) {
+    const field = controls[key];
+    Object.defineProperty(controls, key, { get() { lookups++; return field; } });
+  }
+  await main.choose();
+  assert.equal(main.id('settings-changes').children.length, 3);
+  target.value = 'fr';
+  await main.id('settings-apply').click();
+  assert.equal(main.status(), messages.settingsDraft[0]);
+  assert.equal(calls, 0);
+  assert.equal(copy.checked, false);
+  target.value = current.target_lang;
+  await main.choose();
+  await main.id('settings-apply').click();
+  assert.equal(main.status(), messages.settingsApplied[0]);
+  assert.equal(calls, 1);
+  assert.equal(copy.checked, true);
+  assert.equal(target.value, 'ja');
+  assert.equal(lookups, 0);
+});
+
 test('discard and apply clear detached rows before a shorter preview reuses them', async () => {
   let current = prefs(), next = incoming;
   const main = await open(current, {
@@ -312,6 +348,29 @@ test('language imports and reset keep both menus, the active profile and literal
         assert.equal(option.textContent, labels[j]);
       }
     }
+  }
+});
+
+test('repeated imports follow the live text and tooltip keys across all three languages', async () => {
+  let current = prefs(), next;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    import_settings: ({ preview }) => { current = preview.incoming; },
+  });
+  const edit = main.id('btn-edit'), pin = main.id('btn-pin');
+  for (const i of [1, 2, 0]) {
+    next = prefs(locales[i]);
+    await main.choose();
+    const action = i === 2 ? 'done' : 'edit';
+    const tip = i === 1 ? 'pinTip' : 'unpinTip';
+    edit.dataset.i18n = action;
+    pin.setAttribute('data-i18n-title', tip);
+    await main.id('settings-apply').click();
+    assert.equal(main.status(), messages.settingsApplied[i]);
+    assert.equal(edit.textContent, messages[action][i]);
+    assert.equal(pin.getAttribute('title'), messages[tip][i]);
+    assert.equal(main.form.elements.ui_lang.value, locales[i]);
+    assert.ok(main.document.activeElement === main.id('settings-import'));
   }
 });
 

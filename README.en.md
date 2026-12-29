@@ -541,9 +541,22 @@ The Rust benchmark below times reset previews and confirmed disk writes separate
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
 
-Run `./scripts/bench-settings.sh --compare` with Bash, Git and Node.js to compare the working tree with local commit `bb61732cd668` by default. Use `--compare 3f1de79c8382` or `--compare a520abb4ffed` for earlier baselines or `--self` to check timing bias with the same working tree on both sides. Each case runs twice, reversing window creation order on the second run. Each run alternates execution order for 72 warmup pairs and 60 timed pairs. The report combines 120 timed pairs for p50 and p95 in µs.
+Run `./scripts/bench-settings.sh --compare` with Bash, Git and Node.js. The default baseline is local commit `7d68576b832e`. Specify an older baseline with `--compare bb61732cd668` or use `--self` to compare two independent windows running the working tree. Both sides preload their scripts. The first nine cases each run twice, reversing window creation order on the second run. Each run alternates execution order for 72 warmup pairs and 60 timed pairs. The report combines 120 timed pairs for p50 and p95 in µs.
 
 Cases cover an unchanged preview, previewing and discarding changes to four selects, confirming one change and cycling through all three languages with 1 or 12 profiles, and changing or reverting the Lens font size. A ninth case measures the first language change after reopening Settings with 12 profiles for each sample. Preview and discard include clearing the list. Confirmation measures only the button handler, excluding the time to reopen Settings and load profiles. Lens timings average 16 operations per batch. The simulated DOM uses synthetic settings and checks localized labels, OCR order, focus and both profile menus outside the timings. It skips the 350 ms wait, real IPC, disk writes, layout and painting.
+
+The tenth case opens a fresh English window with 12 profiles for each sample and imports Simplified Chinese for the first time. Two runs of 3 warmup pairs and 12 timed pairs yield 24 timed pairs. Timing includes the initial translation bindings and excludes window creation. The table shows the median of each percentile over seven short runs on Linux with Node.js 24.22.1 pinned to CPU 2.
+
+| Case | Baseline p50 / p95 (µs) | Working tree p50 / p95 (µs) |
+|---|---:|---:|
+| Unchanged preview | 6.62 / 23.08 | 5.56 / 11.32 |
+| Confirm one change, 12 profiles | 5.09 / 8.70 | 4.56 / 10.11 |
+| Cycle languages, 1 profile | 104.02 / 189.68 | 108.36 / 209.58 |
+| Cycle languages, 12 profiles | 138.29 / 267.67 | 130.39 / 266.78 |
+| Switch after reopening Settings, 12 profiles | 157.26 / 353.12 | 148.94 / 370.42 |
+| First switch in a fresh window, 12 profiles | 1895.73 / 3356.10 | 1840.33 / 2611.63 |
+
+With 12 profiles, p50 fell in all seven runs for both confirmation and language cycling. Median p95 rose for confirmation and switching after reopening Settings. With one profile, language cycling p50 rose in all seven runs, including the same-source comparison (103.09 → 111.76 µs). The short runs show order bias and cannot rule out a regression.
 
 To measure subtitle font size alone, run `./scripts/bench-settings.sh --font-size`. The default baseline is local commit `423a26f2fbaa`. Append a compatible commit ID or use `--font-size --self` to compare two copies of the working tree. The five cases cover one click, four rapid clicks in the same direction, A+ followed by A−, A+ at the 36 px limit, and A+ followed by A− while a save is in progress. The last case runs any timer still pending after the reply. Each sample averages 16 operations, including simulated saves and skipping the 350 ms wait. The benchmark checks style updates, timers, save requests and cache writes after timing.
 

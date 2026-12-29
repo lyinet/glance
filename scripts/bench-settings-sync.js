@@ -1,7 +1,7 @@
 // Synthetic settings transfers using the production handlers and a simulated DOM.
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
-const { start, flush } = require('../tests/ui-harness.js');
+const { start, flush, read } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
 const fontOnly = process.argv[2] === '--font-size';
@@ -18,6 +18,10 @@ if (!self) {
   before = fontOnly ? { 'lens.js': sources[0] }
     : { 'main.js': sources[0], 'lens.js': sources[1], 'lib/i18n.js': sources[2] };
 }
+// Preload the same scripts on both sides, including for fresh windows.
+// Keep the baseline flag separate so worktree checks stay strict in A/A.
+const worktree = fontOnly ? { 'lens.js': read('lens.js') }
+  : { 'main.js': read('main.js'), 'lens.js': read('lens.js'), 'lib/i18n.js': read('lib/i18n.js') };
 // Multiples of six balance both execution orders for all three directions.
 const warmup = 72, samples = 60, batch = 16;
 const locales = ['en', 'zh-CN', 'zh-TW'];
@@ -53,7 +57,7 @@ async function mainWindow(scripts, count, operation) {
   const { id, form, locale, document } = await start('index', state, {
     preview_settings: () => preview,
     import_settings: args => { applied = args.preview; },
-  }, undefined, scripts);
+  }, undefined, scripts ?? worktree);
   indexIds(document);
   const settings = id('btn-settings');
   await settings.click();
@@ -137,6 +141,8 @@ async function mainWindow(scripts, count, operation) {
     assert.equal(form.elements.ui_lang.value, next.ui_lang);
     const lang = locales.indexOf(next.ui_lang);
     assert.equal(id('settings-transfer-msg').textContent, messages.settingsApplied[lang]);
+    assert.equal(apply.textContent, messages.settingsApply[lang]);
+    assert.equal(menus[1].getAttribute('aria-label'), messages.quickLabel[lang]);
     assert.ok(document.activeElement === id('settings-import'));
     for (const [i, menu] of menus.entries()) {
       assert.equal(menu.value, active.id);
@@ -163,7 +169,7 @@ async function lensWindow(scripts, action) {
   const { id, window, document } = await start('lens', {}, {
     lens_get_prefs: () => saved,
     lens_save_prefs: ({ prefs }) => { saves++; saved = prefs; return saved; },
-  }, undefined, scripts);
+  }, undefined, scripts ?? worktree);
   indexIds(document);
   window.setTimeout = fn => { callback = fn; return ++scheduled; };
   window.clearTimeout = id => { if (id === scheduled) callback = null; };
@@ -224,7 +230,17 @@ async function lensWindow(scripts, action) {
   };
 }
 
+// Reopening Settings reuses the document. A fresh English window also pays
+// the initial cost of finding and binding the localized controls on import.
+function firstLanguage(scripts) {
+  return async () => {
+    const confirm = await mainWindow(scripts, 12, 'language');
+    return confirm();
+  };
+}
+
 async function compare(label, fixture, ...args) {
+  const [warm, count] = fixture === firstLanguage ? [3, 12] : [warmup, samples];
   const versions = [before, undefined];
   const times = [[], []];
   // Reverse VM creation as well as execution order. In A/A mode both
@@ -233,20 +249,21 @@ async function compare(label, fixture, ...args) {
     const runs = [];
     runs[first] = await fixture(versions[first], ...args);
     runs[1 - first] = await fixture(versions[1 - first], ...args);
-    for (let i = 0; i < warmup + samples; i++) {
+    for (let i = 0; i < warm + count; i++) {
       for (let j = 0; j < 2; j++) {
         const side = (first + i + j) % 2;
         const elapsed = await runs[side]();
-        if (i >= warmup) times[side].push(elapsed);
+        if (i >= warm) times[side].push(elapsed);
       }
     }
   }
   const stats = values => {
-    assert.equal(values.length, 2 * samples);
+    assert.equal(values.length, 2 * count);
     values.sort((x, y) => x - y);
     return [0.5, 0.95].map(p => values[Math.ceil(p * values.length) - 1].toFixed(2)).join('/');
   };
-  console.log(label, stats(times[0]), '→', stats(times[1]));
+  const sampling = fixture === firstLanguage ? ' · 2 × (' + warm + ' + ' + count + ')' : '';
+  console.log(label + sampling, stats(times[0]), '→', stats(times[1]));
 }
 
 (async () => {
@@ -269,4 +286,5 @@ async function compare(label, fixture, ...args) {
   await compare('Lens revert / 改回原值 / 改回原值', lensWindow, 'revert');
   await compare('Preview + discard / 预览并取消 / 預覽並取消 ×4', mainWindow, 1, 'options');
   await compare('Language after reopening / 重开后切换语言 / 重開後切換語言 ×12', mainWindow, 12, 'reopen');
+  await compare('First language change / 新窗首次切换语言 / 新視窗首次切換語言 ×12', firstLanguage);
 })();

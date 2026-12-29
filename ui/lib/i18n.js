@@ -7,6 +7,7 @@
   const normalize = (code) => locales.includes(code) ? code : 'en';
   let column = 0;
   const bindingCache = new WeakMap();
+  const hasOwn = Object.hasOwn;
 
   function lookup(key) {
     const row = messages[key];
@@ -26,7 +27,7 @@
     // trailing literal, the field name, and the trailing literal alone.
     const parts = lookup(key).split(/(\{(\w+)\})/g);
     for (let i = 1; i < parts.length; i += 3) parts[i] += parts[i + 2];
-    if (typeof key === 'string' && Object.hasOwn(messages, key)) cache.set(key, parts);
+    if (typeof key === 'string' && hasOwn(messages, key)) cache.set(key, parts);
     return parts;
   }
 
@@ -36,8 +37,9 @@
     let output = parts[0];
     for (let i = 1; i < parts.length; i += 3) {
       const name = parts[i + 1];
-      if (Object.hasOwn(values, name)) {
-        output += String(values[name]);
+      if (hasOwn(values, name)) {
+        const value = values[name];
+        output += typeof value === 'string' ? value : String(value);
         output += parts[i + 2];
       } else output += parts[i];
     }
