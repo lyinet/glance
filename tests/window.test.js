@@ -223,6 +223,36 @@ test('only a plain Command or Control P outside editable controls can toggle the
   assert.deepEqual(changes, [true, false]);
 });
 
+test('shifted pin chords pass through without reading focus, plain chords check it once per event', async () => {
+  const changes = [];
+  const page = await start('index', {}, { set_pinned: ({ pinned }) => changes.push(pinned) });
+  const editor = page.document.createElement('input');
+  const button = page.id('btn-close');
+  let active = button, reads = 0;
+  Object.defineProperty(page.document, 'activeElement', {
+    get() { reads++; return active; },
+  });
+  // Dispatch directly so only the document listener reads focus.
+  for (const modifier of ['metaKey', 'ctrlKey']) {
+    for (const key of ['p', 'P']) {
+      page.document.dispatchEvent({
+        type: 'keydown', key, [modifier]: true, shiftKey: true,
+        preventDefault() { assert.fail('unexpected pin shortcut'); },
+      });
+    }
+  }
+  assert.equal(reads, 0);
+  assert.deepEqual(changes, []);
+  active = editor;
+  assert.equal(shortcut(page), false);
+  assert.equal(reads, 1);
+  active = button;
+  assert.equal(shortcut(page), true);
+  assert.equal(reads, 2);
+  await flush();
+  assert.deepEqual(changes, [true]);
+});
+
 test('pin shortcuts follow focus between a toolbar button and editors during a pending change', async () => {
   const writes = [];
   let finish;

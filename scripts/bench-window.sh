@@ -9,7 +9,7 @@ if (( $# > 2 )) || [[ $# == 1 && $1 != --focus && $1 != --pin ]] ||
 fi
 if [[ ${1:-} == --pin ]]; then
   export GIT_NO_LAZY_FETCH=1
-  base=${2-7b2e4d4de115}
+  base=${2-789aa431376d}
   if [[ $base != --self ]]; then
     base=$(git rev-parse --verify --end-of-options "$base^{commit}")
   fi

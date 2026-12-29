@@ -230,11 +230,17 @@ Press **⌘P** again to unpin. To keep the window open behind other apps, turn o
 
 Run `./scripts/bench-window.sh` offline with a local Cargo cache of `parking_lot 0.12.5` and its dependencies. It compares the blur decision in four states and reports p50 / p95 of batch averages in nanoseconds, excluding native window operations, IPC and drawing.
 
-Run `./scripts/bench-window.sh --pin` with Node.js to compare against local commit `7b2e4d4de115`. Append `--self` to measure same-version variation, `c57a67a62579` to compare with round six, or `e8bf28028d4b` to replay the older two-read startup. The benchmark checks startup, pinned reloads, clicks and **⌘P**. Repeats and presses during confirmation send no extra requests. Input fields keep the shortcut. Each startup and reload starts with an empty tooltip cache.
+Run `./scripts/bench-window.sh --pin` with Node.js to compare against local commit `789aa431376d`. Append `--self` to check same-version variation or `e8bf28028d4b` to replay the older two-read startup. Normal startup still takes one read. If settings are saved before a startup reply arrives with both the pin and shortcut states missing, only the live pin needs another read. Total reads fall from three to two.
 
-Across seven Linux runs with Node.js v24.22.1, the median p50 of batch averages for alternating confirmed pin states fell from 0.096 to 0.078 µs. Round six took 0.062 µs, before the button also updated its tooltip translation key. The main window now looks up each action’s tooltip on first use in the current language.
+Each column shows the medians of the per-run p50 and p95 for individual actions, in microseconds, across seven short Linux runs with Node.js v24.22.1.
 
-The median single-click p50 fell from 1.462 to 1.392 µs, while pinned reloads rose from 1.833 to 1.853 µs. Single-click p95 fell from 8.192 to 7.642 µs. Pinned reload p95 rose from 8.382 to 8.964 µs and page-focused ⌘P p95 rose from 7.751 to 8.874 µs. Same-version results also varied. These tests use a mock DOM and IPC. Repeats, presses during confirmation and input focus measure dispatch only. Timings exclude native window changes and painting.
+| Simulated action | Baseline p50 / p95 | Working tree p50 / p95 |
+|---|---:|---:|
+| Reload while pinned | 1.372 / 4.297 | 0.971 / 3.916 |
+| Press **⌘P** with page focus | 1.282 / 4.266 | 1.072 / 4.056 |
+| Click the pin | 0.951 / 3.996 | 0.982 / 4.026 |
+
+Most of the gap disappeared when both versions used local references to `document` and `Array`. Reversing test order changed the direction of the differences in single-click p50 and the p95 of batch averages for reloads. Repeats, presses during confirmation and presses in input fields measure dispatch only. The mock DOM and IPC timings exclude native window changes and painting.
 
 When you return to the main window, Glance still checks screen recording access and refreshes the review count. It reuses highlights when the list of saved words is unchanged. Run `./scripts/bench-window.sh --focus` with local Git history, Node.js and cached Rust dependencies to compare focus refreshes on synthetic wordbooks. The benchmark reports p50 / p95 in microseconds separately for Rust queries with JSON encoding and for mock page handling. It excludes real permission checks, IPC and drawing.
 

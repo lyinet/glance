@@ -1004,14 +1004,14 @@ pinButton.onclick = togglePin;
 // ---------- 快捷键 ----------
 // 焦点在 input/textarea/select 里时，除 Esc 与 ⌘↩ 外快捷键全部让位（不抢输入语义）；
 // Esc 走分层解析：弹层/编辑器 → 返回整句 → 回主视图 → 隐藏窗口，一层只退一步。
-document.addEventListener('keydown', (e) => {
+const shortcutDocument = document;
+shortcutDocument.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (recording) { recordKeydown(e); return; }
   // Let modified global chords pass through without firing any local action.
   if (e.altKey || (e.metaKey && e.ctrlKey)) return;
   const meta = e.metaKey || e.ctrlKey;
   const key = e.key;
-  const active = document.activeElement;
   if (curView === 'settings' && meta && !e.shiftKey && (key === 'f' || key === 'F')) {
     e.preventDefault();
     if (!applyingSettings) {
@@ -1020,14 +1020,16 @@ document.addEventListener('keydown', (e) => {
     }
     return;
   }
-  // Page and toolbar focus need no editable-tag normalization. Recheck focus
-  // on every event, including repeats while a native change is pending.
+  const pinShortcut = meta && (key === 'p' || key === 'P');
+  if (pinShortcut && e.shiftKey) return;
+  // Keep the listener's document, never its focus. Even repeats can arrive
+  // in a different control while a native change is pending.
+  const active = shortcutDocument.activeElement;
   const activeTag = active?.tagName;
   if (activeTag && activeTag !== 'BODY' && activeTag !== 'BUTTON' &&
       shouldSuppressShortcut(activeTag, key, meta)) return;
   // Handle the pin before normalizing or routing unrelated shortcuts.
-  if (meta && (key === 'p' || key === 'P')) {
-    if (e.shiftKey) return;
+  if (pinShortcut) {
     e.preventDefault();
     if (!e.repeat) togglePin();
     return;
@@ -3788,8 +3790,9 @@ $('#toggle-key').onclick = () => {
 
 el.form.elements.base_url.oninput = updateKeyHint;
 
+const { isArray } = Array;
 function applyHotkeyStatus(errors) {
-  if (!hotkeyStatusPending || !Array.isArray(errors) || !errors.length ||
+  if (!hotkeyStatusPending || !isArray(errors) || !errors.length ||
       errors.some(error => typeof error !== 'string')) return;
   inactiveHotkeys = errors;
   hotkeyNotice = errors.includes('hotkeyRestoreFailed') ? 'hotkeyRestoreFailed' : 'hotkeyUnavailable';
@@ -3807,12 +3810,15 @@ async function initWindowStatus() {
   let status;
   try { status = await invoke('window_startup_status'); }
   catch { /* Fall back to the individual reads below. */ }
-  // If either value is missing, recover it independently of the other.
-  const errors = status?.hotkey_errors;
-  if (!Array.isArray(errors)) invoke('hotkey_status').then(applyHotkeyStatus).catch(() => {});
-  else if (errors.length) applyHotkeyStatus(errors);
+  // A settings save can supersede the shortcut read, but never the live pin.
+  if (hotkeyStatusPending) {
+    const errors = status?.hotkey_errors;
+    if (!isArray(errors)) invoke('hotkey_status').then(applyHotkeyStatus).catch(() => {});
+    else if (errors.length) applyHotkeyStatus(errors);
+  }
   try {
-    setPin(typeof status?.pinned === 'boolean' ? status.pinned : await invoke('is_pinned'));
+    const initialPin = status?.pinned;
+    setPin(typeof initialPin === 'boolean' ? initialPin : await invoke('is_pinned'));
   } catch {
     showNotice('pinFailed');
   } finally {

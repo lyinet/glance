@@ -14,11 +14,11 @@ const dispatchOnly = name => name === 'repeat' || name === 'busy' || name === 'i
 
 async function runner(before) {
   let pinned = false, reads = 0, writes = 0;
-  let hold = false, release;
+  let hold = false, release, missingStatus = false;
   const page = await start('index', {}, {
     is_pinned() { reads++; return pinned; },
     hotkey_status() { reads++; return []; },
-    window_startup_status() { reads++; return { pinned, hotkey_errors: [] }; },
+    window_startup_status() { reads++; return missingStatus ? {} : { pinned, hotkey_errors: [] }; },
     set_pinned(args) {
       writes++;
       if (hold) return new Promise(resolve => {
@@ -166,7 +166,21 @@ async function runner(before) {
     if (!legacy) assert.deepEqual(changes, initiallyDisabled ? [false] : [true, false]);
     return changes.length;
   }
-  return { sample, expectedReads, startupWrites, index: before ? 0 : 1 };
+  // Count a partial startup reply superseded by a save, outside timed batches.
+  async function readsAfterSave() {
+    resetStartup(true);
+    reads = writes = 0;
+    missingStatus = true;
+    const pending = startup();
+    vm.runInContext('hotkeyStatusPending = false', page.window);
+    await pending;
+    assert.equal(writes, 0);
+    assert.equal(button.disabled, false);
+    checkPin(true);
+    assert.ok(reads === 2 || (before && reads === 3));
+    return reads;
+  }
+  return { sample, expectedReads, startupWrites, readsAfterSave, index: before ? 0 : 1 };
 }
 
 function stats(samples) {
@@ -228,5 +242,10 @@ async function main() {
   console.log('Status reads / 状态读取 / 狀態讀取  %d → %d', versions[0].expectedReads, versions[1].expectedReads);
   console.log('Startup disabled writes / 启动禁用属性写入 / 啟動停用屬性寫入  %d → %d',
     await versions[0].startupWrites(), await versions[1].startupWrites());
+  // Older windows always used two independent reads, with no combined reply.
+  if (versions[0].expectedReads === 1) {
+    console.log('Startup reads across save / 保存期间启动读取 / 儲存期間啟動讀取  %d → %d',
+      await versions[0].readsAfterSave(), await versions[1].readsAfterSave());
+  }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

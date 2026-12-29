@@ -286,6 +286,54 @@ test('a save supersedes late hotkey errors without discarding the live window pi
   assert.equal(page.id('onb-clipboard-menu').hidden, true);
 });
 
+test('a save retires missing startup hotkeys but still recovers the live pin', async () => {
+  for (const response of [{ pinned: true }, null]) {
+    let finish, confirm;
+    const reads = [];
+    const page = await open(settings(), {
+      window_startup_status: () => new Promise((resolve, reject) => {
+        finish = () => response ? resolve(response) : reject(Error('unavailable'));
+      }),
+      hotkey_status() { reads.push('hotkeys'); return ['shortcutFailed:1']; },
+      is_pinned() {
+        reads.push('pin');
+        return new Promise(resolve => { confirm = resolve; });
+      },
+    });
+    const pin = page.id('btn-pin');
+    page.id('ui-lang').value = 'zh-CN';
+    await page.save();
+    finish();
+    await flush();
+    assert.deepEqual(reads, response ? [] : ['pin']);
+    if (!response) {
+      assert.equal(pin.disabled, true);
+      confirm(true);
+      await flush();
+    }
+    assert.equal(pin.disabled, false);
+    assert.equal(pin['aria-pressed'], 'true');
+    assert.equal(pin.title, messages.unpinTip[1]);
+    assert.equal(page.id('onb-clipboard-menu').hidden, true);
+  }
+});
+
+test('a hotkey fallback already in flight cannot undo a later save or hold up the pin', async () => {
+  let finish;
+  const page = await open(settings(), {
+    window_startup_status: () => ({ pinned: true }),
+    hotkey_status: () => new Promise(resolve => { finish = resolve; }),
+  });
+  const pin = page.id('btn-pin');
+  assert.equal(pin.disabled, false);
+  assert.equal(pin['aria-pressed'], 'true');
+  await page.save();
+  finish(['shortcutFailed:1']);
+  await flush();
+  assert.equal(page.id('onb-clipboard-menu').hidden, true);
+  assert.equal(pin.title, messages.unpinTip[0]);
+});
+
 test('a late native failure releases only affected keycaps and a retry reuses them', async () => {
   let resolveStatus;
   const status = new Promise(resolve => { resolveStatus = resolve; });
