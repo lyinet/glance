@@ -194,6 +194,32 @@ fn change_error(slot: u8, bind: bool) -> String {
     }
 }
 
+// Stop at the first error and undo only the completed prefix. Record
+// every failed undo so a later retry sees the actual registrations.
+fn run_changes<'a, K: 'a, T, I>(
+    len: usize,
+    operations: impl Fn(usize) -> I,
+    mut change: impl FnMut(&Binding<K>, bool) -> bool,
+    persist: impl FnOnce() -> Result<T, String>,
+    mut missed: impl FnMut(usize),
+) -> Result<T, String>
+where
+    I: DoubleEndedIterator<Item = (usize, &'a Binding<K>, bool)>,
+{
+    let (result, end) = match operations(len).find(|&(_, item, bind)| !change(item, bind)) {
+        None => (persist(), len),
+        Some((i, item, bind)) => (Err(change_error(item.slot, bind)), i),
+    };
+    if result.is_err() {
+        for (i, item, bind) in operations(end).rev() {
+            if !change(item, !bind) {
+                missed(i);
+            }
+        }
+    }
+    result
+}
+
 // Claim genuinely new combinations first. A conflict in another app should never
 // require giving up an existing key. For swaps, release both before reassignment.
 pub fn apply<K: PartialEq, T>(
@@ -282,68 +308,109 @@ pub fn apply<K: PartialEq, T>(
     let len = live.len() + 2 * requested.len();
     let releasing = requested.len()..requested.len() + live.len();
     const LOCAL_STEPS: usize = 3 + 6 + 3;
-    let mut local = [None; LOCAL_STEPS];
-    let mut overflow;
-    let steps = if len <= local.len() {
-        &mut local[..len]
-    } else {
-        overflow = vec![None; len];
-        &mut overflow[..]
-    };
-    let (claim, rest) = steps.split_at_mut(requested.len());
-    let (release, rebind) = rest.split_at_mut(live.len());
-    for (step, old) in release.iter_mut().zip(live.iter()) {
-        *step = Some(old);
-    }
-    // Match each requested key once. A retained key cancels its release.
-    // A moved one needs both a release and a later bind, even during a swap.
-    for (i, item) in requested.iter().enumerate() {
-        match live.iter().position(|old| old.key == item.key) {
-            None => claim[i] = Some(item),
-            Some(j) if live[j].slot == item.slot => release[j] = None,
-            Some(_) => rebind[i] = Some(item),
+    // Only allocate the overflow flags after an undo actually fails.
+    let mut failed = None;
+    let mut overflow_failed = Vec::new();
+    let mut mark = |i: usize| {
+        let local = failed.get_or_insert([false; LOCAL_STEPS]);
+        if len <= LOCAL_STEPS {
+            local[i] = true;
+        } else {
+            overflow_failed.resize(len, false);
+            overflow_failed[i] = true;
         }
-    }
-
-    let operations = |end: usize| {
-        steps[..end]
-            .iter()
-            .enumerate()
-            .filter_map(|(i, step)| step.map(|item| (i, item, !releasing.contains(&i))))
     };
-    // Stop at the first failed operation. Slots before it were either
-    // skipped or completed, so the same iterator can unwind that prefix.
-    let (result, applied_end) = match operations(len).find(|&(_, item, bind)| !change(item, bind)) {
-        None => (persist(), len),
-        Some((i, item, bind)) => (Err(change_error(item.slot, bind)), i),
+
+    // A pure swap starts at the first mismatch. Only two releases and
+    // two rebinds are needed if the remaining slot is untouched.
+    let swap = match (live, requested) {
+        ([a, b], [x, y]) => Some(([a, b, x, y], 1)),
+        ([a, b, c], [x, y, z]) if same((c, z)) => Some(([a, b, x, y], 1)),
+        ([a, b, c], [x, y, z]) if same((b, y)) => Some(([a, c, x, z], 2)),
+        _ => None,
+    };
+    let result = if let Some((items, partner)) = swap.filter(|([a, b, x, y], _)| {
+        a.slot == x.slot && b.slot == y.slot && a.slot != b.slot && a.key == y.key && b.key == x.key
+    }) {
+        // Keep the full plan indices for repair, even if we skip the middle slot.
+        let release = releasing.start;
+        let rebind = releasing.end;
+        let indices = [release, release + partner, rebind, rebind + partner];
+        run_changes(
+            4,
+            |end| {
+                items[..end]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &item)| (i, item, i >= 2))
+            },
+            change,
+            persist,
+            |i| mark(indices[i]),
+        )
+    } else if requested.is_empty() {
+        // Clearing the remaining slots needs just the live release order.
+        run_changes(
+            live.len(),
+            |end| {
+                live[..end]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, item)| (i, item, false))
+            },
+            change,
+            persist,
+            mark,
+        )
+    } else {
+        let mut local = [None; LOCAL_STEPS];
+        let mut overflow;
+        let steps = if len <= local.len() {
+            &mut local[..len]
+        } else {
+            overflow = vec![None; len];
+            &mut overflow[..]
+        };
+        let (claim, rest) = steps.split_at_mut(requested.len());
+        let (release, rebind) = rest.split_at_mut(live.len());
+        for (step, old) in release.iter_mut().zip(live.iter()) {
+            *step = Some(old);
+        }
+        // Match each requested key once. A retained key cancels its release.
+        // A moved one needs both a release and a later bind, even during a swap.
+        for (i, item) in requested.iter().enumerate() {
+            match live.iter().position(|old| old.key == item.key) {
+                None => claim[i] = Some(item),
+                Some(j) if live[j].slot == item.slot => release[j] = None,
+                Some(_) => rebind[i] = Some(item),
+            }
+        }
+
+        run_changes(
+            len,
+            |end| {
+                steps[..end]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, step)| step.map(|item| (i, item, !releasing.contains(&i))))
+            },
+            change,
+            persist,
+            mark,
+        )
     };
     if result.is_ok() {
         *active = next;
-    } else {
-        // Reverse only completed calls. If macOS refuses an undo, keep the actual
-        // successful bindings so a retry can repair them instead of skipping work.
-        let mut missed = operations(applied_end)
-            .rev()
-            .filter_map(|(i, item, bind)| (!change(item, !bind)).then_some(i));
-        if let Some(first) = missed.next() {
-            // Don't allocate a second overflow buffer for a successful undo.
-            let mut local = [false; LOCAL_STEPS];
-            let mut overflow;
-            let failed = if len <= LOCAL_STEPS {
-                &mut local[..len]
-            } else {
-                overflow = vec![false; len];
-                &mut overflow[..]
-            };
-            failed[first] = true;
-            for i in missed {
-                failed[i] = true;
-            }
-            let (claim, rest) = failed.split_at(releasing.start);
-            let (release, rebind) = rest.split_at(releasing.len());
-            repair(active, next, prefix, claim, release, rebind);
-            return Err("hotkeyRestoreFailed".into());
-        }
+    } else if let Some(failed) = failed {
+        let flags = if len <= LOCAL_STEPS {
+            &failed[..len]
+        } else {
+            &overflow_failed[..]
+        };
+        let (claim, rest) = flags.split_at(releasing.start);
+        let (release, rebind) = rest.split_at(releasing.len());
+        repair(active, next, prefix, claim, release, rebind);
+        return Err("hotkeyRestoreFailed".into());
     }
     result
 }
@@ -916,8 +983,133 @@ mod tests {
     }
 
     #[test]
-    fn similar_layouts_still_require_moves_and_multiple_edits() {
+    fn swap_failures_keep_the_live_spelling_and_retry_only_missing_moves() {
+        let old = keys(["Alt+A", "Alt+B", "Alt+C"]);
+        let draft = ["alt+c", "alt+b", "alt+a"];
+        let next = keys(draft);
+        let restore = "hotkeyRestoreFailed";
+        // One-based failed registry calls. The middle key never changes slot;
+        // a stuck rebind retains its new spelling even if the write failed.
+        let cases: &[(&[usize], &str, &str, &str, &str)] = &[
+            (&[1], "a", "shortcutReleaseFailed:0", "ABC", "acCA"),
+            (&[2], "acA", "shortcutReleaseFailed:2", "ABC", "acCA"),
+            (&[3], "acCCA", "shortcutFailed:0", "ABC", "acCA"),
+            (&[4], "acCAcCA", "shortcutFailed:2", "ABC", "acCA"),
+            (&[2, 3], "acA", restore, "BC", "AcC"),
+            (&[4, 5, 6], "acCAcCA", restore, "ABc", "aA"),
+            (&[], "acCA|acCA", "disk", "ABC", "acCA"),
+            (&[5, 8], "acCA|acCA", restore, "BCa", "cC"),
+            (&[6, 7], "acCA|acCA", restore, "ABc", "aA"),
+            (&[7, 8], "acCA|acCA", restore, "B", "CA"),
+            (&[5, 6, 7, 8], "acCA|acCA", restore, "Bac", ""),
+        ];
+        for &(fail, trace, error, live, retry_trace) in cases {
+            let mut active = old.clone();
+            let events = std::cell::RefCell::new(String::new());
+            let mut call = 0;
+            let result = apply(
+                &mut active,
+                next.clone(),
+                |item, bind| {
+                    let slot = item.slot as usize;
+                    assert_ne!(slot, 1);
+                    assert!(item == &old[slot] || item == &next[slot]);
+                    events.borrow_mut().push(operation(item, bind));
+                    call += 1;
+                    !fail.contains(&call)
+                },
+                || {
+                    events.borrow_mut().push('|');
+                    Err::<(), _>("disk".into())
+                },
+            );
+            assert_eq!(result.unwrap_err(), error);
+            assert_eq!(events.into_inner(), trace);
+            let spelling: String = active
+                .iter()
+                .map(|b| b.text.chars().last().unwrap())
+                .collect();
+            assert_eq!(spelling, live);
+            for b in &active {
+                let slot = b.slot as usize;
+                assert!(b == &old[slot] || b == &next[slot]);
+            }
+            let retry = prepare_update(&active, draft, |s| Some(s.to_uppercase()), &[])
+                .unwrap()
+                .unwrap();
+            let mut calls = String::new();
+            let saved = apply(
+                &mut active,
+                retry,
+                |item, bind| {
+                    calls.push(operation(item, bind));
+                    true
+                },
+                || Ok(42),
+            );
+            assert_eq!(saved, Ok(42));
+            assert_eq!(calls, retry_trace);
+            assert_eq!(active, next);
+        }
+    }
+
+    #[test]
+    fn clearing_a_suffix_restores_only_live_keys_after_the_unchanged_prefix() {
+        let mut active = keys(["Alt+A", "Alt+B", "Alt+C"]);
+        let draft = ["alt+a", "", ""];
+        let mut calls = String::new();
+        let result = apply(
+            &mut active,
+            keys(draft),
+            |item, bind| {
+                calls.push(operation(item, bind));
+                !(bind && item.slot == 2)
+            },
+            || Err::<(), _>("disk".into()),
+        );
+        assert_eq!(result.unwrap_err(), "hotkeyRestoreFailed");
+        assert_eq!(calls, "bcCB");
+        assert_eq!(active, keys(["Alt+A", "Alt+B", ""]));
+        calls.clear();
+        apply(
+            &mut active,
+            keys(draft),
+            |item, bind| {
+                calls.push(operation(item, bind));
+                true
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(calls, "b");
+        assert_eq!(active, keys(draft));
+    }
+
+    #[test]
+    fn swaps_and_similar_layouts_keep_their_exact_operation_order() {
         for (old, draft, trace) in [
+            (
+                ["Alt+A", "Alt+B", "Alt+C"],
+                ["alt+b", "alt+a", "alt+c"],
+                "abBA",
+            ),
+            (
+                ["Alt+A", "Alt+B", "Alt+C"],
+                ["alt+a", "alt+c", "alt+b"],
+                "bcCB",
+            ),
+            (["Alt+A", "", "Alt+C"], ["alt+c", "", "alt+a"], "acCA"),
+            (
+                ["Alt+A", "Alt+B", "Alt+C"],
+                ["Alt+C", "Alt+D", "Alt+A"],
+                "DabcCA",
+            ),
+            (
+                ["Alt+A", "Alt+B", "Alt+C"],
+                ["Alt+B", "Alt+C", "Alt+A"],
+                "abcBCA",
+            ),
+            (["Alt+A", "", "Alt+C"], ["Alt+C", "Alt+A", ""], "acCA"),
             (["Alt+A", "", "Alt+C"], ["", "Alt+A", "Alt+C"], "aA"),
             (["Alt+A", "Alt+B", ""], ["Alt+D", "", "Alt+B"], "DabB"),
             (

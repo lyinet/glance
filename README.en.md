@@ -696,24 +696,39 @@ Run `./scripts/bench-hotkeys.sh --plan [REV]` with Bash, Git and Rust to compare
 
 Across four Linux runs, median p50 fell from 25.705 to 14.160 ns for unchanged shortcuts (1.82×), from 305.105 to 130.705 ns for one edit (2.33×) and from 375.835 to 83.645 ns for a duplicate in the second slot (4.49×, skipping parsing of the third slot). With identical code on both sides, p50 ratios ranged from 0.90× to 1.01×. Small changes need retesting. Timing excludes the actual plugin parser, OS registration, disk writes and IPC.
 
-Run `./scripts/bench-hotkeys.sh --apply` to compare with round eight (`e8553800d9af`) or append a trusted local revision. Use `--apply --reverse [REV]` to swap the compiled modules and output columns, or `--apply --self` to compare two copies of the working tree. Each of the 36 cases alternates which version runs first for 10 warm-up pairs and 101 timed pairs of 128 saves per batch. After each timed batch, the benchmark checks call order, errors, write attempts, binding text and registered slots. Timing covers Rust `apply` with a mock registry and excludes parsing, OS registration, disk I/O and IPC.
+Run `./scripts/bench-hotkeys.sh --apply` to compare with round nine (`813488cefad7`) or append a trusted local revision. Use `--apply --reverse [REV]` to swap the compiled modules and output columns, or `--apply --self` to compare two copies of the working tree. Each of the 52 cases alternates which version runs first for 10 warm-up pairs and 101 timed pairs of 128 saves per batch. After each timed batch, the benchmark checks call order, errors, write attempts, binding text and registered slots. Timing covers Rust `apply` with a mock registry and excludes parsing, OS registration, disk I/O and IPC.
 
-Round nine targets replacing one key in the same slot. We ran nine serial trials on Linux pinned to CPU 2. Both columns show round eight → working tree. Each p50/p95 pair gives the median across trials for each percentile of batch averages in ns/save. The ratio divides the forward baseline p50 by the forward working tree p50.
+Round ten targets two-key swaps. For a pure swap, Glance releases both keys in their original order and binds them in the requested order. Clearing all remaining slots also skips the general plan. We ran ten serial trials on Linux pinned to CPU 2. Both columns show round nine → working tree in ns/save. For each percentile of batch averages, we averaged the middle two of the ten reported values. The ratio divides the forward baseline p50 by the forward working tree p50.
 
 | Case | Forward p50/p95 | Reverse p50/p95, columns restored | Forward ratio |
 |---|---:|---:|---:|
-| First slot | 71.20/73.00 → 58.84/60.72 | 70.57/71.83 → 57.66/58.68 | 1.210× |
-| Middle slot | 69.09/70.49 → 59.70/60.95 | 68.93/70.02 → 58.37/59.47 | 1.157× |
-| Last slot | 65.09/66.43 → 59.39/60.80 | 65.10/66.12 → 57.98/58.91 | 1.096× |
-| Replacement key busy | 104.38/107.59 → 95.30/97.57 | 104.53/148.19 → 95.14/117.52 | 1.095× |
-| Old key release failed | 116.59/118.30 → 105.31/113.21 | 119.01/121.98 → 105.08/107.34 | 1.107× |
-| Write failed after replacement | 95.15/96.55 → 82.78/84.19 | 96.24/98.20 → 82.94/86.54 | 1.149× |
-| Both undos failed after replacement | 112.91/114.78 → 85.99/87.79 | 114.08/128.16 → 85.60/87.86 | 1.313× |
-| Swap | 87.79/89.35 → 88.96/91.39 | 87.55/89.27 → 89.12/91.46 | 0.987× |
-| Leftover key after a move | 176.67/209.69 → 179.25/242.09 | 176.44/245.99 → 177.77/225.26 | 0.986× |
-| Release failed during a multi-key edit | 135.91/138.17 → 135.83/180.42 | 135.05/168.22 → 136.54/159.54 | 1.001× |
+| Swap the first two keys | 88.450/90.370 → 80.315/81.485 | 88.180/92.445 → 80.435/81.645 | 1.101× |
+| Swap the last two keys | 87.195/88.805 → 80.910/81.800 | 87.360/88.530 → 80.910/81.960 | 1.078× |
+| Swap the first and last keys | 89.275/90.685 → 80.980/82.580 | 89.515/90.875 → 81.060/82.040 | 1.102× |
+| Swap across an empty slot | 77.380/78.555 → 72.530/73.390 | 77.340/78.475 → 72.450/73.195 | 1.067× |
+| Swap, second release fails | 119.440/121.430 → 108.835/110.870 | 121.865/131.805 → 109.700/111.735 | 1.097× |
+| Swap, second bind fails | 156.680/196.895 → 143.220/175.730 | 157.700/160.480 → 143.340/209.025 | 1.094× |
+| Swap, release and undo fail | 142.405/150.265 → 134.580/136.575 | 143.420/149.990 → 135.125/141.420 | 1.058× |
+| Swap, rebind and undo fail | 173.190/203.000 → 162.675/165.720 | 174.045/241.770 → 162.820/220.915 | 1.065× |
+| Swap, write fails | 138.215/144.245 → 124.210/127.105 | 138.650/145.885 → 123.930/164.970 | 1.113× |
+| One swapped key remains | 152.960/188.760 → 143.380/206.595 | 153.040/174.445 → 144.005/160.005 | 1.067× |
+| Both swapped keys remain | 147.015/188.175 → 132.230/135.870 | 147.290/187.075 → 132.895/143.380 | 1.112× |
+| Last two slots, undo fails | 149.445/151.635 → 141.385/143.460 | 149.565/151.360 → 141.855/143.925 | 1.057× |
+| First and last slots, undo fails | 150.460/153.750 → 135.675/138.490 | 151.010/182.890 → 137.230/140.760 | 1.109× |
+| Clear all slots | 72.690/73.240 → 68.460/69.165 | 72.770/73.705 → 67.875/68.810 | 1.062× |
+| Clear all, release and undo fail | 106.725/107.625 → 101.840/103.085 | 105.905/106.845 → 102.380/104.220 | 1.048× |
+| Clear last two, write and undo fail | 91.545/93.265 → 87.360/89.310 | 91.900/93.110 → 88.455/89.820 | 1.048× |
+| Retry with one swapped key left | 69.755/71.475 → 71.710/73.550 | 68.850/69.995 → 71.590/73.315 | 0.973× |
+| Rotate all three keys | 107.935/109.770 → 108.910/112.005 | 107.860/109.110 → 109.420/111.845 | 0.991× |
+| Replace the middle key | 58.525/59.975 → 57.940/59.430 | 58.640/60.010 → 58.130/59.155 | 1.010× |
+| Replace one key and swap two | 109.460/118.735 → 110.480/114.080 | 109.190/111.375 → 110.710/114.385 | 0.991× |
+| Multi-key change, key busy | 118.225/119.555 → 119.910/186.685 | 117.910/119.595 → 119.670/121.945 | 0.986× |
+| Multi-key change, release fails | 135.240/141.425 → 140.095/173.190 | 135.085/139.740 → 139.895/153.005 | 0.965× |
+| Multi-key change, write fails | 137.510/142.790 → 139.270/186.495 | 137.825/140.485 → 139.975/174.835 | 0.987× |
+| Moved key remains after undo | 176.245/240.835 → 182.110/246.500 | 176.865/244.860 → 181.480/250.845 | 0.968× |
+| Replacement remains after release fails | 134.850/163.055 → 134.660/152.220 | 138.290/140.800 → 146.275/205.660 | 1.001× |
 
-In all 11 same-slot replacement cases, p50 fell in every trial in both orders and the median p95 also fell in both orders. Across all 36 cases, p50 and p95 fell in 18 and 22 cases in forward order and 20 and 27 in reverse order. Both percentiles rose for swaps in both orders. The p95 change for a failed release during a multi-key edit reversed direction with order. Identical-build p50 ratios ranged from 0.969× to 1.006×, so small differences need retesting.
+All 13 pure swaps had lower p50 in every trial in both orders. Median p95 fell in 12 forward and 11 reverse cases. It rose for one remaining key in forward order and for rebind and write failures in reverse order. Across all 52 cases, p50 and p95 fell in 25 and 32 forward cases and in 25 and 22 reverse cases, respectively. Both percentiles fell in both orders for 17 cases. Retrying a partial swap and rotating three keys were slower in both orders. Multi-key changes also took longer when a key was busy, a release failed or the write failed. Same-code p50 ratios ranged from 0.980× to 1.018×. These measurements cover only the simulated registration step.
 
 Run `./scripts/bench-result.sh` with Bash, Git and Node.js for a short offline result card benchmark. It alternates the local revision `471d80c95376` and the working tree for 20 warm-up pairs and 101 measured pairs. It reports p50 / p95 in µs for building a 480-word card, refreshing on focus, and replaying 64 simulated frame updates with scrolling after the first chunk. It also checks node counts. The default uses a mock DOM. Run `./scripts/bench-result.sh --html result.html` with a new filename and open the standalone page in a browser to include synchronous layout (5 warm-up pairs and 31 measured pairs). Neither mode measures painting, frame rate or IPC.
 

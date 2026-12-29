@@ -257,6 +257,22 @@ fn main() {
         ("edit-stuck / 释放失败后残留 / 釋放失敗後殘留", "ABC", "aDc", CallUndo(2, 3, "ABC-D"), "Dbd", restore),
         ("edit-disk / 替换写盘失败 / 替換寫入失敗", "ABC", "aDc", Disk, "DbBd", Some("disk")),
         ("edit-undo / 两次撤销失败 / 兩次復原失敗", "ABC", "aDc", Undo(&[3, 4], "A-C-D"), "DbBd", restore),
+        ("swap-tail / 后两栏互换 / 後兩欄互換", "ABC", "acb", Pass, "bcCB", None),
+        ("swap-ends / 首尾互换 / 首尾互換", "ABC", "cba", Pass, "acCA", None),
+        ("swap-gap / 隔空栏互换 / 隔空欄互換", "A-C", "c-a", Pass, "acCA", None),
+        ("swap-release / 互换释放失败 / 互換釋放失敗", "ABC", "bac", Call(2), "abA", Some("shortcutReleaseFailed:1")),
+        ("swap-rebind / 互换重绑失败 / 互換重新綁定失敗", "ABC", "bac", Call(4), "abBAbBA", Some("shortcutFailed:1")),
+        ("swap-release-undo / 互换释放与恢复失败 / 互換釋放與復原失敗", "ABC", "bac", CallUndo(2, 3, "-BC"), "abA", restore),
+        ("swap-rebind-undo / 互换重绑与恢复失败 / 互換重新綁定與復原失敗", "ABC", "bac", CallUndo(4, 6, "A-C"), "abBAbBA", restore),
+        ("swap-disk / 互换写盘失败 / 互換寫入失敗", "ABC", "bac", Disk, "abBAabBA", Some("disk")),
+        ("swap-stuck / 互换残留一键 / 互換殘留一鍵", "ABC", "bac", Undo(&[5, 8], "-BC-a"), "abBAabBA", restore),
+        ("swap-both / 互换残留两键 / 互換殘留兩鍵", "ABC", "bac", Undo(&[5, 6, 7, 8], "--C-a-b"), "abBAabBA", restore),
+        ("swap-tail-undo / 后两栏互换恢复失败 / 後兩欄互換復原失敗", "ABC", "acb", Undo(&[5, 8], "A-C--b"), "bcCBbcCB", restore),
+        ("swap-ends-undo / 首尾互换恢复失败 / 首尾互換復原失敗", "ABC", "cba", Undo(&[6, 7], "AB-c"), "acCAacCA", restore),
+        ("retry-swap / 互换残留后重试 / 互換殘留後重試", "-BC-a", "bac", Pass, "bB", None),
+        ("cycle / 三栏轮换 / 三欄輪換", "ABC", "bca", Pass, "abcBCA", None),
+        ("clear-undo / 清空后恢复失败 / 清空後復原失敗", "ABC", "---", CallUndo(3, 4, "A-C"), "abcBA", restore),
+        ("clear-tail-undo / 清后两栏恢复失败 / 清除後兩欄復原失敗", "ABC", "a--", Undo(&[3], "AB-"), "bcCB", restore),
     ];
     for (name, live, draft, fail, trace, error) in cases {
         Case {
