@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 default=5295cc07c75d
 bench=bench-recognition.rs
 if [[ ${1:-} == --selection ]]; then
-  default=2b9fa6aa0f71
+  default=864736549a6c
   bench=bench-region.rs
   shift
 fi

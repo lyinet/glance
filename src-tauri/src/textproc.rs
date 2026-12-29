@@ -218,14 +218,25 @@ fn collapse_pairs_in_range(mut text: String, mut start: usize, end: usize) -> St
         text.remove(first);
         return text;
     };
-    // 多对时一次分配，批量复制未改动的 UTF-8 片段，避免反复移动后缀。
-    let mut out = String::with_capacity(text.len() - 2);
-    let mut start = 0;
-    for i in [first, second].into_iter().chain(removals) {
-        out.push_str(&text[start..i]);
-        start = i + 1;
+    // 恰好两对时倒序删除，保留原索引。第二处之后的字节要移动两次，
+    // 只在短后缀上这样做。peek 命中的第三处仍由下面的循环处理。
+    const MAX_DOUBLE_MOVE_BYTES: usize = 512;
+    let mut removals = removals.peekable();
+    let mut copy_from = second + 1;
+    if text.len() - copy_from <= MAX_DOUBLE_MOVE_BYTES && removals.peek().is_none() {
+        text.remove(second);
+        text.remove(first);
+        return text;
     }
-    out.push_str(&text[start..]);
+    // 长后缀或至少三对时一次分配，按片段复制。
+    let mut out = String::with_capacity(text.len() - 2);
+    out.push_str(&text[..first]);
+    out.push_str(&text[first + 1..second]);
+    for i in removals {
+        out.push_str(&text[copy_from..i]);
+        copy_from = i + 1;
+    }
+    out.push_str(&text[copy_from..]);
     out
 }
 
@@ -947,6 +958,39 @@ mod tests {
             let result = collapse_subtitle_breaks(text);
             assert_eq!(result, raw.replace("\n\n", "\n"));
             assert_eq!(result.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn subtitle_reuses_storage_for_two_pairs_with_a_short_suffix() {
+        for raw in [
+            "a\n\n\n\nb",
+            "第一行\n\n第二行\n\n\nend",
+            "A\r\n\nB\n\nC\nD",
+            "🙂\n\n甲\n乙\n\nかな",
+        ] {
+            let line = l(raw, 0.9, 0.8);
+            let allocation = line.text.as_ptr();
+            let result = merge_subtitle(vec![line]);
+            assert_eq!(result, raw.replace("\n\n", "\n"));
+            assert_eq!(result.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn subtitle_preserves_later_pairs_across_the_move_limit() {
+        for len in [511, 512, 513, 4096] {
+            for ending in ["文", "\n\n文", "\n\n\n\n文"] {
+                let suffix = "x".repeat(len - ending.len()) + ending;
+                let raw = format!("🙂\n\n二\n\n{suffix}");
+                let expected = raw.replace("\n\n", "\n");
+                let allocation = raw.as_ptr();
+                let result = collapse_subtitle_breaks(raw);
+                assert_eq!(result, expected);
+                if len <= 512 && ending == "文" {
+                    assert_eq!(result.as_ptr(), allocation);
+                }
+            }
         }
     }
 
