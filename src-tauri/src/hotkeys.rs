@@ -186,28 +186,64 @@ pub fn prepare_update<K: Clone + PartialEq>(
     Ok(Some(bindings))
 }
 
+fn change_error(slot: u8, bind: bool) -> String {
+    if bind {
+        format!("shortcutFailed:{slot}")
+    } else {
+        format!("shortcutReleaseFailed:{slot}")
+    }
+}
+
 // Claim genuinely new combinations first. A conflict in another app should never
 // require giving up an existing key. For swaps, release both before reassignment.
 pub fn apply<K: PartialEq, T>(
     active: &mut Vec<Binding<K>>,
-    next: Vec<Binding<K>>,
+    mut next: Vec<Binding<K>>,
     mut change: impl FnMut(&Binding<K>, bool) -> bool,
     persist: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
     // Each parsed key is unique in both lists. Matching leading entries
     // cannot participate in later moves, even when their spellings differ.
+    let same = |(a, b): (&Binding<K>, &Binding<K>)| a.slot == b.slot && a.key == b.key;
     let prefix = active
         .iter()
         .zip(&next)
-        .take_while(|(a, b)| a.slot == b.slot && a.key == b.key)
+        .take_while(|&pair| same(pair))
         .count();
     let live = &active[prefix..];
     let requested = &next[prefix..];
-    if live.is_empty() && requested.is_empty() {
-        // Text-only edits still need to reach disk before becoming active.
-        let result = persist()?;
-        *active = next;
-        return Ok(result);
+    // A missing startup key or a leftover registration often needs just one
+    // call. Check the whole suffix, including slot identity, before skipping it.
+    let same_tail =
+        |a: &[Binding<K>], b: &[Binding<K>]| a.len() == b.len() && a.iter().zip(b).all(same);
+    let single = match (live, requested) {
+        ([], []) => {
+            // Text-only edits still need to reach disk before becoming active.
+            let result = persist()?;
+            *active = next;
+            return Ok(result);
+        }
+        (rest, [added, tail @ ..]) if same_tail(rest, tail) => Some((added, true)),
+        ([removed, tail @ ..], rest) if same_tail(tail, rest) => Some((removed, false)),
+        _ => None,
+    };
+    if let Some((item, bind)) = single {
+        if !change(item, bind) {
+            return Err(change_error(item.slot, bind));
+        }
+        let result = persist();
+        if result.is_ok() {
+            *active = next;
+        } else if !change(item, !bind) {
+            // Keep old spellings and the same order as a full repair.
+            if bind {
+                active.push(next.swap_remove(prefix));
+            } else {
+                active.remove(prefix);
+            }
+            return Err("hotkeyRestoreFailed".into());
+        }
+        return result;
     }
 
     // Reserve three claims, up to six releases after a failed rollback, and
@@ -248,14 +284,7 @@ pub fn apply<K: PartialEq, T>(
     // skipped or completed, so the same iterator can unwind that prefix.
     let (result, applied_end) = match operations(len).find(|&(_, item, bind)| !change(item, bind)) {
         None => (persist(), len),
-        Some((i, item, bind)) => {
-            let cause = if bind {
-                "shortcutFailed"
-            } else {
-                "shortcutReleaseFailed"
-            };
-            (Err(format!("{cause}:{}", item.slot)), i)
-        }
+        Some((i, item, bind)) => (Err(change_error(item.slot, bind)), i),
     };
     if result.is_ok() {
         *active = next;
@@ -741,6 +770,71 @@ mod tests {
                     assert_eq!(&active, if result.is_ok() { next } else { old });
                 }
             }
+        }
+    }
+
+    #[test]
+    fn one_change_with_failed_undo_preserves_live_order_and_old_spellings() {
+        let full = keys(["Alt+A", "Alt+B", "Alt+C"]);
+        let sparse = keys(["alt+a", "", "alt+c"]);
+        let mut stuck = sparse.clone();
+        stuck.push(full[1].clone());
+        let lost = vec![full[0].clone(), full[2].clone()];
+        for (live, draft, bind, expected) in
+            [(&sparse, &full, true, stuck), (&full, &sparse, false, lost)]
+        {
+            let mut active = live.clone();
+            let mut calls = Vec::new();
+            let result = apply(
+                &mut active,
+                draft.clone(),
+                |item, on| {
+                    assert_eq!(item, &full[1]);
+                    calls.push(on);
+                    on == bind
+                },
+                || Err::<(), _>("disk".into()),
+            );
+            assert_eq!(result.unwrap_err(), "hotkeyRestoreFailed");
+            assert_eq!(calls, [bind, !bind]);
+            assert_eq!(active, expected);
+
+            // The registry now has the desired keys, but persistence and the
+            // in-memory order or spelling still need to catch up on retry.
+            let saved = apply(
+                &mut active,
+                draft.clone(),
+                |_, _| panic!("registration already correct"),
+                || Ok(42),
+            );
+            assert_eq!(saved, Ok(42));
+            assert_eq!(&active, draft);
+        }
+    }
+
+    #[test]
+    fn a_length_difference_of_one_can_hide_a_move_or_another_edit() {
+        for (old, draft, trace) in [
+            (["Alt+B", "", "Alt+C"], ["Alt+A", "Alt+B", "Alt+C"], "AbB"),
+            (["", "Alt+B", "Alt+C"], ["Alt+A", "Alt+B", "Alt+D"], "ADc"),
+            (["Alt+A", "Alt+B", "Alt+C"], ["Alt+B", "", "Alt+C"], "abB"),
+            (["Alt+A", "Alt+B", "Alt+C"], ["", "Alt+B", "Alt+D"], "Dac"),
+        ] {
+            let mut active = keys(old);
+            let mut calls = String::new();
+            apply(
+                &mut active,
+                keys(draft),
+                |item, bind| {
+                    let key = item.key.chars().last().unwrap();
+                    calls.push(if bind { key } else { key.to_ascii_lowercase() });
+                    true
+                },
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(calls, trace);
+            assert_eq!(active, keys(draft));
         }
     }
 

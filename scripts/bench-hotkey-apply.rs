@@ -230,6 +230,14 @@ fn main() {
         ("triple / 三键残留 / 三鍵殘留", "ABC", "DEF", Undo(&[10, 11, 12], "ABC--F-E-D"), "DEFabcCBAfed", restore),
         ("overflow / 九键回滚 / 九鍵復原", "ABCDEFGHI", "IEJ", Undo(&[12, 14, 16, 20], "ABC-EF-HJ"), "JabcdfghiIiIHGFDCBAj", restore),
         ("repair / 九键重试 / 九鍵重試", "ABCDEFGHI", "IEJ", Pass, "JabcdfghiI", None),
+        ("front / 补首键 / 補首鍵", "-BC", "Abc", Pass, "A", None),
+        ("remove / 清中栏 / 清中欄", "ABC", "a-c", Pass, "b", None),
+        ("move-add / 补键并换槽 / 補鍵並換欄", "B-C", "ABC", Pass, "AbB", None),
+        ("retry-busy / 补键占用 / 補鍵佔用", "A-C", "ABC", Call(1), "B", Some("shortcutFailed:1")),
+        ("retry-release / 残留释放失败 / 殘留釋放失敗", "ABCD", "ABC", Call(1), "d", Some("shortcutReleaseFailed:0")),
+        ("add-disk / 补键写盘失败 / 補鍵寫入失敗", "A-C", "abc", Disk, "Bb", Some("disk")),
+        ("add-undo / 补键后残留 / 補鍵後殘留", "A-C", "abc", Undo(&[2], "A-C-b"), "Bb", restore),
+        ("drop-undo / 清栏后丢失 / 清欄後遺失", "ABC", "a-c", Undo(&[2], "A-C"), "bB", restore),
     ];
     for (name, live, draft, fail, trace, error) in cases {
         Case {
