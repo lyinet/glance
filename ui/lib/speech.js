@@ -25,12 +25,12 @@
     return cut;
   }
 
-  function nextEnd(text, start) {
+  function nextEnd(text, start, first) {
     // Look one character ahead so the end of the sample isn't a false full stop.
     const sample = text.slice(start, start + CHUNK + 1);
     // Skip the known separator-free prefix in both searches. A miss leaves the cursor at zero.
     unbrokenPrefix.lastIndex = 0;
-    if (sample.charCodeAt(0) >= 0x3040) unbrokenPrefix.test(sample);
+    if (first >= 0x3040) unbrokenPrefix.test(sample);
     const from = unbrokenPrefix.lastIndex;
     if (from >= CHUNK) return start + CHUNK;
     // Use the match end directly, without allocating a result array per sentence.
@@ -49,7 +49,15 @@
   function isSimpleBoundary(text, end) {
     // Sticky matching must check this exact pair, never a later pair.
     simplePair.lastIndex = end - 1;
-    return simplePair.test(text);
+    return simplePair.test(text) || isLineBoundary(text, end);
+  }
+
+  function isLineBoundary(text, end) {
+    // CR and LF force grapheme boundaries on both sides, except inside CRLF.
+    const left = text.charCodeAt(end - 1);
+    const right = text.charCodeAt(end);
+    if (left === 13) return right !== 10;
+    return left === 10 || right === 13 || right === 10;
   }
 
   function segmentLanguage(saved, chunk, guessLanguage) {
@@ -68,10 +76,14 @@
   function nextPart(job, guessLanguage) {
     const { text, saved } = job;
     while (job.start < text.length) {
-      const start = job.start;
       let part = saved?.[job.index];
       if (!part) {
-        let end = nextEnd(text, start);
+        // A line break left after punctuation would form a silent part on its
+        // own. Skip only CR/LF here: spaces count towards the next 220 units.
+        let start = job.start;
+        let first = text.charCodeAt(start);
+        while (first === 10 || first === 13) first = text.charCodeAt(++start);
+        let end = nextEnd(text, start, first);
         if (end < text.length && !isSimpleBoundary(text, end)) {
           if (typeof Intl.Segmenter === 'function') {
             segmenter ??= new Intl.Segmenter('en', { granularity: 'grapheme' });

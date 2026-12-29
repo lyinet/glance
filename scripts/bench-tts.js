@@ -168,6 +168,13 @@ async function run() {
   const contents = Array.from({ length: 16 }, (_, i) =>
     ['Chapter ' + (i + 1) + '.'.repeat(96) + (i + 1) * 3, 'en-US']);
   await runGroup([['Dot leaders / 目录点线 / 目錄點線', contents.map(([s]) => s).join('\n'), contents]], runners);
+  // Exercise both sides of a line break. Only the CRLF lines end in punctuation.
+  const lines = Array(16).fill(mixed).flat();
+  const bullets = lines.map(([s, lang]) => ['🔹 ' + s.slice(0, -1), lang]);
+  await runGroup([
+    ['CRLF / 分行短句 / 分行短句', lines.map(([s]) => s).join('\r\n'), lines],
+    ['LF list / 图标列表 / 圖示清單', bullets.map(([s]) => s).join('\n'), bullets],
+  ], runners);
   // Each result card has its own VM and queue.
   for (const item of buttonCases) {
     const [, text, , { targetLang }] = item;

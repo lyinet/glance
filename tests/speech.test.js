@@ -538,6 +538,48 @@ test('blank lines between repeated sentences neither speak nor reset the last sp
   assert.deepEqual(guesses, [sentence]);
 });
 
+test('line breaks preserve adjacent emoji, accents and scripts on source and translated replay', async () => {
+  const { read, guesses } = reader();
+  const lines = ['Été.', '👩‍💻 東京駅。', 'は\u3099す', '한글！', '\u0301tail', '🇹🇼'];
+  for (const separator of ['\n', '\r', '\r\n', '\n\r\n\r']) {
+    guesses.length = 0;
+    const text = separator + lines.join(separator) + separator;
+    const source = await read(text);
+    assert.deepEqual(source.map(u => u.text), lines);
+    assert.deepEqual(source.map(u => u.lang), ['en-US', 'zh-CN', 'ja-JP', 'ko-KR', 'en-US', 'en-US']);
+    const replay = await read(text, { channel: 'translation', targetLang: 'zh-TW' });
+    assert.deepEqual(replay.map(u => u.text), lines);
+    assert.deepEqual(replay.map(u => u.lang), ['en-US', 'zh-TW', 'ja-JP', 'ko-KR', 'en-US', 'zh-TW']);
+    assert.deepEqual(guesses, lines);
+  }
+});
+
+test('CRLF at the 220-unit limit preserves the next line and its grapheme boundaries', async () => {
+  const { read } = reader();
+  const next = '🔹' + '字'.repeat(217);
+  const tail = 'e\u0301nd';
+  for (const length of [218, 219, 220]) {
+    const first = '湖'.repeat(length);
+    const text = first + '\r\n' + next + tail;
+    assert.deepEqual((await read(text)).map(u => u.text), [first, next, tail]);
+  }
+});
+
+test('resuming after blank lines still counts indentation toward the next word boundary', async () => {
+  const { queue, read, guesses } = reader();
+  const word = 'x'.repeat(214);
+  // With the leading space, the space after the long word is lookahead only.
+  const text = 'First.\r\n\r\n lake ' + word + ' y\r\n';
+  queue.start(text);
+  queue.stop();
+  assert.deepEqual(guesses, ['First.']);
+  const expected = ['First.', 'lake', word + ' y'];
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual((await read(text)).map(u => u.text), expected);
+    assert.deepEqual(guesses, expected);
+  }
+});
+
 test('eight-entry LRU refreshes hits, bypasses oversized text and releases plans on clear', async () => {
   const { read, guesses, queue } = reader();
   for (let i = 0; i < 8; i++) await read(String(i));
