@@ -5,19 +5,29 @@ cd "$(dirname "$0")/.."
 default=5295cc07c75d
 bench=bench-recognition.rs
 flags=(--edition=2021 -C codegen-units=1)
+reverse=false
 if [[ ${1:-} == --selection ]]; then
   default=60545cae1e4e
   bench=bench-region.rs
   shift
-  if [[ ${1:-} == --round9 ]]; then
+  if [[ ${1:-} == --round10 ]]; then
+    default=fcb1ae461d96
+    flags+=(--cfg round10)
+    shift
+    if [[ ${1:-} == --reverse ]]; then
+      reverse=true
+      flags+=(--cfg reverse)
+      shift
+    fi
+  elif [[ ${1:-} == --round9 ]]; then
     flags+=(--cfg round9)
     shift
   fi
 fi
 revision=${1-$default}
 if [[ $# -gt 1 || -z $revision ]] ||
-   [[ $revision == -* && ! ( $bench == bench-region.rs && $revision == --self ) ]]; then
-  echo "Usage / 用法 / 用法  $0 [REV | --selection [--round9] [REV | --self]]" >&2
+   [[ $revision == -* && ! ( $bench == bench-region.rs && $reverse == false && $revision == --self ) ]]; then
+  echo "Usage / 用法 / 用法  $0 [REV | --selection [--round9 | --round10] [REV | --self] | --selection --round10 --reverse [REV]]" >&2
   exit 2
 fi
 export GIT_NO_LAZY_FETCH=1
@@ -49,5 +59,11 @@ RS
   "$tmp/tests" --test-threads=1 --quiet
 fi
 rustc "${flags[@]}" -C opt-level=s -C panic=abort "$tmp/bench.rs" -o "$tmp/bench"
-printf 'A = %.12s | B = working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
+worktree='working tree / 工作区 / 工作區'
+if [[ $reverse == true ]]; then
+  printf 'A = %s | B = %.12s' "$worktree" "$base"
+else
+  printf 'A = %.12s | B = %s' "$base" "$worktree"
+fi
+printf ' | %s | %s\n' "$(rustc --version)" "$(uname -sm)"
 "$tmp/bench"

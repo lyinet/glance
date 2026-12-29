@@ -769,9 +769,30 @@ Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle de
 
 Run `./scripts/bench-recognition.sh --selection [REV]` for three short rounds of region OCR post-processing (Bash, Git and Rust). Round nine defaults to the revised round eight (`60545cae1e4e`). To compare earlier versions, use `7390d9efb2b6` for the original round eight, `864736549a6c` for the revised round seven, `44ab34115b2e` for the original round seven, `2b9fa6aa0f71` for round six, `e77c42612c6e` for round five or `eeb794571caa` for round four.
 
-Run `./scripts/bench-recognition.sh --selection --round9 28a8abd31769` to compare the revision below with the original round nine. Omit the revision for the round eight baseline or use `--self` to compare two copies of the working tree. The script runs the text tests, checks exact screenshot and subtitle output on 2,048 synthetic inputs and times 48 cases. Each round alternates the two versions for 2 warm-up pairs and 21 timed pairs. The table reports the median across rounds of each round’s p50 and p95 batch averages in ns per call. Lower times are counted before rounding. Timing includes merging and dropping inputs and outputs. It excludes fixture setup, screen capture, Vision, language detection, subtitle deduplication, translation and display.
+Run `./scripts/bench-recognition.sh --selection --round10` for ten short rounds against round nine (`fcb1ae461d96`). Append a local revision to change the baseline. Use `./scripts/bench-recognition.sh --selection --round10 --reverse` to swap the compiled versions or `./scripts/bench-recognition.sh --selection --round10 --self` for two copies of the working tree. The script checks screenshot and subtitle text on 2,048 synthetic inputs and times 56 cases. Each round alternates the starting version over 2 warm-up and 21 timed batch pairs. The timer includes merging and releasing the inputs and results. It excludes fixture setup, capture, Vision, translation and display.
 
-Subtitles collapse non-overlapping pairs of adjacent line feeds (LF). With up to four pairs, the code adds the byte lengths of the suffixes following each pair from the second onward. It reuses the string if the sum is at most 512 bytes. Larger sums or a fifth pair trigger a single allocation. After each of the first four pairs, the search skips to the next LF if at least 128 bytes remain in the search range.
+Subtitles now remove half of the first run of at least two line feeds (LF) in one operation, rounding down. With up to 47 bytes after the run, the code removes later pairs from right to left in the same string. Longer suffixes keep a 512-byte limit on repeated moves and track up to three more pairs before copying into a new string.
+
+Linux x86_64, rustc 1.99.1, one CPU. Each round yields a p50 and p95 from the 21 timed batch averages in ns/call. For each percentile, sort the ten results and average the fifth and sixth. Counts use unrounded times. The last column restores baseline → working tree order after swapping.
+
+| Case | Round nine p50 / p95 | Round ten p50 / p95 | Lower p50 / p95 (of 10) | Swapped p50 |
+|---|---:|---:|---:|---:|
+| `lens/three` | 70.1 / 70.6 | 66.2 / 67.2 | 10 / 7 | 70.7 → 66.4 |
+| `lens/six` | 84.3 / 90.7 | 77.9 / 84.5 | 10 / 8 | 86.4 → 79.7 |
+| `lens/five-pairs` | 123.7 / 157.5 | 78.9 / 79.4 | 10 / 10 | 124.1 → 80.3 |
+| `lens/short47` | 122.9 / 159.5 | 93.0 / 113.7 | 10 / 7 | 124.6 → 94.1 |
+| `lens/short48` | 123.7 / 172.3 | 128.6 / 161.5 | 0 / 7 | 125.2 → 127.8 |
+| `lens/long-run` | 1372.6 / 1497.2 | 148.2 / 171.4 | 10 / 10 | 1347.4 → 151.2 |
+| `lens/near-run` | 1369.4 / 1600.7 | 149.4 / 183.6 | 10 / 10 | 1349.1 → 154.1 |
+| `lens/four512` | 127.7 / 130.8 | 133.8 / 170.8 | 0 / 2 | 129.9 → 135.0 |
+| `lens/wide1k` | 208.8 / 247.7 | 217.1 / 257.5 | 0 / 2 | 210.0 → 216.9 |
+| `capture/wrap` | 894.0 / 906.5 | 866.8 / 1008.4 | 9 / 5 | 868.8 → 874.9 |
+
+Both runs reduced p50 by 5.6–6.1% for three separate pairs and 7.6–7.8% for six consecutive LFs. For 256 consecutive LFs it fell by 88.8–89.2%. The 48-byte suffix, four pairs at the move limit and a 1 KiB gap took 2.1–4.8% longer. English screenshot wrapping had higher p95 in both runs. Across 56 same-version cases, p50 differences ranged from −4.7% to +6.0% and p95 from −19.1% to +44.1%. These are synthetic text timings only.
+
+Run `./scripts/bench-recognition.sh --selection --round9 28a8abd31769` to compare the working tree with the original round nine. The following table records the earlier round-nine revision. Omit the revision for the round eight baseline or use `--self` to compare two copies of the working tree. The script runs the text tests, checks exact screenshot and subtitle output on 2,048 synthetic inputs and times 48 cases. Each round alternates the two versions for 2 warm-up pairs and 21 timed pairs. The table reports the median across rounds of each round’s p50 and p95 batch averages in ns per call. Lower times are counted before rounding. Timing includes merging and dropping inputs and outputs. It excludes fixture setup, screen capture, Vision, language detection, subtitle deduplication, translation and display.
+
+Round nine collapsed non-overlapping pairs of adjacent line feeds (LF). With up to four pairs, that version added the byte lengths of the suffixes following each pair from the second onward. It reused the string if the sum was at most 512 bytes. Larger sums or a fifth pair triggered a single allocation. After each of the first four pairs, the search skipped to the next LF if at least 128 bytes remained in the search range.
 
 Linux x86_64, rustc 1.99.1, one CPU. The last column shows a second run with the versions swapped, still listed as baseline → working tree.
 

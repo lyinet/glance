@@ -190,6 +190,10 @@ fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
 }
 
 const SPARSE_GAP_BYTES: usize = 128;
+const MAX_EXTRA_MOVE_BYTES: usize = 512;
+// 首段后若有正文，首字节一定不是 LF。余下 46 字节即使全是 LF，
+// 后续各对的后缀总长也只有 44 + 42 + ... + 0 = 506 字节。
+const SHORT_SUFFIX_BYTES: usize = 47;
 
 // 常见的零或单个 LF 直接返回，不进入双换行的扫描与复制逻辑。
 #[inline(always)]
@@ -215,26 +219,76 @@ fn collapse_subtitle_breaks(text: String) -> String {
     collapse_pairs_in_range(text, start, last + 1)
 }
 
+#[inline(always)]
+fn remove_breaks(mut text: String, start: usize, end: usize) -> String {
+    if end == start + 1 {
+        text.remove(start);
+    } else {
+        text.drain(start..end);
+    }
+    text
+}
+
 #[inline(never)]
 fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String {
-    let bytes = text.as_bytes();
+    let bytes = &text.as_bytes()[..end];
     // start 是已知的 LF。若下一字节不是 LF，两个起点都可跳过。
     let first = if bytes[start + 1] == b'\n' {
-        start + 1
-    } else if let Some(offset) = find_break_pair(&bytes[start + 2..end]) {
-        start + offset + 3
+        start
+    } else if let Some(offset) = find_break_pair(&bytes[start + 2..]) {
+        start + offset + 2
     } else {
         return text;
     };
 
-    // 只记录前四对中要删除的第二个 LF。越过整对，保持非重叠替换语义。
-    const MAX_EXTRA_MOVE_BYTES: usize = 512;
-    let mut removals = [first, 0, 0, 0];
-    let mut count = 1;
-    let mut cursor = first + 1;
+    // 首个连续 LF 段有 n 个换行，只需删掉后半的 n / 2 个。
+    // 按 16 字节跳过长段，再逐字节找到末尾。后续查找从 after 继续。
+    let mut after = first + 2;
+    if bytes.get(after) == Some(&b'\n') {
+        after += 1;
+        while bytes[after..].starts_with(&[b'\n'; 16]) {
+            after += 16;
+        }
+        while bytes.get(after) == Some(&b'\n') {
+            after += 1;
+        }
+    }
+    let remove_from = after - (after - first) / 2;
+    if end - after < 3 {
+        return remove_breaks(text, remove_from, after);
+    }
+
+    // 短后缀必在搬移预算内，直接从右往左删，不必预读或保存位置。
+    // 每段连续 LF 从哪端配对都保留相同个数。只在 LF 处修改 UTF-8 字符串。
+    if text.len() - after <= SHORT_SUFFIX_BYTES {
+        let mut right = end;
+        while let &[.., prev, last] = &text.as_bytes()[after + 1..right] {
+            // 倒数第二个字节不是 LF 时，两个起点都不可能配对。
+            right -= match (prev, last) {
+                (b'\n', b'\n') => {
+                    text.remove(right - 1);
+                    2
+                }
+                (b'\n', _) => 1,
+                _ => 2,
+            };
+        }
+        return remove_breaks(text, remove_from, after);
+    }
+
+    collapse_long_suffix(text, remove_from, after, end)
+}
+
+#[inline(never)]
+fn collapse_long_suffix(mut text: String, remove_from: usize, after: usize, end: usize) -> String {
+    let bytes = text.as_bytes();
+    // 首段之外最多再记三对。每次跳过整对，只记录要删除的第二个 LF。
+    let mut removals = [0; 3];
+    let mut count = 0;
+    let mut cursor = after;
     let mut extra: usize = 0;
     let mut next = loop {
-        // 仅在前四对后跳过长正文，保留下一个 LF 参与配对。
+        // 预读时跳过长正文，保留下一个 LF 参与配对。
         if end - cursor >= SPARSE_GAP_BYTES {
             let Some(skip) = text[cursor..end].find('\n') else {
                 break None;
@@ -250,7 +304,7 @@ fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String
         }
         removals[count] = cursor - 1;
         count += 1;
-        // 第二对起各后缀的总长度是重复搬移量的上界。
+        // 首段之后各对的后缀总长度是重复搬移量的上界。
         extra = extra.saturating_add(text.len() - cursor);
         if end - cursor < 2 {
             break None;
@@ -260,12 +314,13 @@ fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String
         for &i in removals[..count].iter().rev() {
             text.remove(i);
         }
-        return text;
+        return remove_breaks(text, remove_from, after);
     }
 
-    // 超出预算或已找到第五对时只分配一次，从预读位置继续，避免重扫。
-    let mut out = String::with_capacity(text.len() - count);
-    let mut copy_from = 0;
+    // 超出预算或位置表已满且仍有配对时只分配一次，从预读位置继续。
+    let mut out = String::with_capacity(text.len() - (after - remove_from) - count);
+    out.push_str(&text[..remove_from]);
+    let mut copy_from = after;
     for &i in &removals[..count] {
         out.push_str(&text[copy_from..i]);
         copy_from = i + 1;
@@ -1091,6 +1146,68 @@ mod tests {
             let result = collapse_subtitle_breaks(raw);
             assert_eq!(result, expected);
             assert_eq!(result.as_ptr() == allocation, gap + 8 + 3 * tail <= 512);
+        }
+    }
+
+    #[test]
+    fn subtitle_short_suffix_reuses_storage_across_many_pairs() {
+        // 首段之后的 47 字节包括最后一个 LF 之后的正文。前缀不计入。
+        for prefix in ["🙂\n引".to_owned(), "字".repeat(1024)] {
+            for middle in [
+                "a\n\n".repeat(4),
+                "\r".to_owned() + &"\n".repeat(46),
+                "字".to_owned() + &"\n".repeat(21) + "\r" + &"\n".repeat(21),
+                "🙂\n\n\n\n\n孤\n\r\n\n文\n\n\n末\n".to_owned(),
+            ] {
+                for len in [47, 48, 49] {
+                    let tail = "x".repeat(len - middle.len());
+                    let raw = format!("{prefix}\n\n{middle}{tail}");
+                    let allocation = raw.as_ptr();
+                    let expected = raw.replace("\n\n", "\n");
+                    let result = collapse_subtitle_breaks(raw);
+                    assert_eq!(result, expected, "len={len}");
+                    if len == SHORT_SUFFIX_BYTES {
+                        assert_eq!(result.as_ptr(), allocation);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_collapses_one_run_without_allocating() {
+        for len in [
+            4, 5, 6, 7, 10, 11, 47, 48, 127, 128, 129, 255, 256, 257, 4097,
+        ] {
+            let raw = format!("始\n🙂\r{}{}", "\n".repeat(len), "終".repeat(512));
+            let allocation = raw.as_ptr();
+            let expected = raw.replace("\n\n", "\n");
+            let result = collapse_subtitle_breaks(raw);
+            assert_eq!(result, expected, "len={len}");
+            assert_eq!(result.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn subtitle_leading_run_keeps_later_pairs_across_the_move_limit() {
+        for run in [3, 4, 18, 19, 20, 35, 256, 257] {
+            for tail in [511, 512, 513] {
+                for rest in ["", "\n\n末", "\n\n二\n\n三\n\n四\n\n五"] {
+                    let raw = format!(
+                        "頭\n🙂{}{}\n\n{}{rest}",
+                        "\n".repeat(run),
+                        "字".repeat(64),
+                        "x".repeat(tail)
+                    );
+                    let allocation = raw.as_ptr();
+                    let expected = raw.replace("\n\n", "\n");
+                    let result = collapse_subtitle_breaks(raw);
+                    assert_eq!(result, expected, "run={run}, tail={tail}");
+                    if rest.is_empty() && tail <= MAX_EXTRA_MOVE_BYTES {
+                        assert_eq!(result.as_ptr(), allocation);
+                    }
+                }
+            }
         }
     }
 

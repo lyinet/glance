@@ -1,13 +1,22 @@
 //! Offline selection OCR post-processing. Only synthetic Vision observations.
 #![allow(dead_code)]
+#[cfg_attr(reverse, path = "current.rs")]
 mod baseline;
 mod config;
+#[cfg_attr(reverse, path = "baseline.rs")]
 mod current;
 
 use std::hint::black_box;
 use std::time::Instant;
 
-const ROUNDS: usize = if cfg!(round9) { 9 } else { 3 };
+const ROUNDS: usize = if cfg!(round10) {
+    10
+} else if cfg!(round9) {
+    9
+} else {
+    3
+};
+const SUMMARY: bool = cfg!(any(round9, round10));
 const SAMPLES: usize = 21;
 const WARMUP: usize = 2;
 
@@ -161,7 +170,8 @@ fn summarize(rounds: &[[f64; 4]; ROUNDS]) -> ([f64; 4], [usize; 2]) {
     let medians = std::array::from_fn(|i| {
         let mut values = rounds.map(|row| row[i]);
         values.sort_by(f64::total_cmp);
-        values[ROUNDS / 2]
+        // For ten rounds, average the fifth and sixth values before rounding.
+        (values[(ROUNDS - 1) / 2] + values[ROUNDS / 2]) / 2.0
     });
     let lower = std::array::from_fn(|i| rounds.iter().filter(|row| row[i + 2] < row[i]).count());
     (medians, lower)
@@ -238,7 +248,7 @@ fn main() {
     block[0].text = "字幕に含まれる長い行 with mixed scripts\n".repeat(32);
     block[0].text.push_str("\nlast");
     // Vary newline density independently of the number of Vision observations.
-    let subtitles = [
+    let mut subtitles = vec![
         ("lens/ascii", "Single subtitle".into()),
         ("lens/trim", "\u{3000}  A short subtitle\t ".into()),
         ("lens/one-lf", "First line\nSecond line".into()),
@@ -293,14 +303,36 @@ fn main() {
             "A\n\nB\n\n".to_owned() + &"字\r\n".repeat(256) + "C",
         ),
         ("lens/over", "A\n\nB\n\n".to_owned() + &"x".repeat(513)),
-    ]
-    .map(|(name, raw)| {
+    ];
+    if cfg!(round10) {
+        subtitles.extend([
+            // The suffix includes the text after the final LF.
+            ("lens/short47", "x\n\n".repeat(5) + &"y".repeat(35)),
+            ("lens/short48", "x\n\n".repeat(5) + &"y".repeat(36)),
+            ("lens/odd-runs", "文\n\n\n\n\n".repeat(5) + "末"),
+            (
+                "lens/split-run",
+                format!("A{}\r{}字", "\n".repeat(23), "\n".repeat(21)),
+            ),
+            (
+                "lens/late-pairs",
+                "x".repeat(4096) + &"字\n\n".repeat(5) + "B",
+            ),
+            ("lens/odd255", format!("字{}末", "\n".repeat(255))),
+            (
+                "lens/run-tail",
+                "字\n\n\n\n\n\n".to_owned() + &"y".repeat(4096),
+            ),
+            ("lens/near-run", format!("字{}\r\n末", "\n".repeat(255))),
+        ]);
+    }
+    let subtitles = subtitles.into_iter().map(|(name, raw)| {
         let lines = column(&[&raw]);
         assert_eq!(
             current::merge_subtitle(lines.clone()),
             raw.trim().replace("\n\n", "\n")
         );
-        (name, lines)
+        (name, lines, true)
     });
     for seed in 0..32 {
         for n in 0..64 {
@@ -325,18 +357,14 @@ fn main() {
         ("lens/pairs", pairs, true),
         ("lens/block", block, true),
     ];
-    cases.extend(
-        subtitles
-            .into_iter()
-            .map(|(name, lines)| (name, lines, true)),
-    );
+    cases.extend(subtitles);
     for (_, lines, _) in &cases {
         check(lines);
     }
     println!("2048 × 2 OK | {ROUNDS} × ({WARMUP} + {SAMPLES}) | ns/op | OCR post-processing / 识别后处理 / 辨識後處理");
     println!("R = round / 轮次 / 輪次 | ops = calls per batch / 每批调用 / 每批呼叫");
-    if cfg!(round9) {
-        println!("M = median / 中位数 / 中位數 | B < A = rounds faster / 工作区耗时更低的轮数 / 工作區耗時較低的輪數");
+    if SUMMARY {
+        println!("M = median / 中位数 / 中位數 | B < A = rounds with lower B time / B 耗时更低的轮数 / B 耗時較低的輪數");
         println!(
             "R case            ops     A p50     A p95     B p50     B p95  A/B50  B < A p50/p95"
         );
@@ -347,7 +375,7 @@ fn main() {
     for round in 1..=ROUNDS {
         for ((name, lines, lens), rows) in cases.iter().zip(&mut results) {
             let row = measure(round, lines, *lens);
-            if cfg!(round9) {
+            if SUMMARY {
                 rows[round - 1] = row;
             } else {
                 print_row(round, name, batch_size(lines), row);
@@ -355,7 +383,7 @@ fn main() {
             }
         }
     }
-    if cfg!(round9) {
+    if SUMMARY {
         for ((name, lines, _), rows) in cases.iter().zip(&results) {
             let (medians, [p50, p95]) = summarize(rows);
             print_row("M", name, batch_size(lines), medians);
