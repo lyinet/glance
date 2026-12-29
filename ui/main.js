@@ -30,6 +30,8 @@ const el = {
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   review: $('#view-review'), report: $('#view-report'),
   form: $('#settings-form'), msg: $('#settings-msg'),
+  uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
+  lensButton: $('#btn-lens'), dueBadge: $('#due-badge'), dueBanner: $('#due-banner'), lexReview: $('#lex-review'),
   lexList: $('#lex-list'), lexStats: $('#lex-stats'), lexEmpty: $('#lex-empty'), lexSearch: $('#lex-search'),
   lexPages: $('#lex-pages'), lexPrev: $('#lex-prev'), lexNext: $('#lex-next'), lexRange: $('#lex-range'),
   lexBar: $('#lex-bar'), lexData: $('#lex-data'), lexTag: $('#lex-tag'), lexSort: $('#lex-sort'),
@@ -971,7 +973,7 @@ el.profileQuick.onchange = async () => {
 // ---------- 按钮 ----------
 $('#btn-capture').onclick = () => invoke('capture_now');
 $('#btn-close').onclick = hideWindow;
-$('#btn-lens').onclick = () => invoke('lens_toggle');
+el.lensButton.onclick = () => invoke('lens_toggle');
 $('#btn-book').onclick = () => (el.lexicon.hidden ? openLexicon() : showView('main'));
 $('#btn-settings').onclick = () => (el.settings.hidden ? openSettings() : showView('main'));
 el.retry.onclick = retryRequest;
@@ -1296,10 +1298,13 @@ function renderHotkeys(config) {
   const wasBound = registeredHotkeys.has(speakHotkey);
   if (changed) registeredHotkeys = new Set(hotkeyHints.map(hint => hint.canonical));
   if (curView === 'lexicon' && lexTab === 'history') syncHistoryKeys();
-  // Language changes also reset translated titles even if the shortcuts stay put.
-  if (relabel || wasBound !== registeredHotkeys.has(speakHotkey)) syncSpeakBtn();
+  // i18n.apply already translated the idle buttons. Reapply only the
+  // overrides for playback or a shortcut claimed by a global binding.
+  if (wasBound !== registeredHotkeys.has(speakHotkey) || (relabel && (wasBound || speech.channel))) {
+    syncSpeakBtn();
+  }
   if (relabel || previousLens !== lensHint.key) {
-    $('#btn-lens').title = [msg('lens'), lensHint.label].filter(Boolean).join(' ');
+    el.lensButton.title = [msg('lens'), lensHint.label].filter(Boolean).join(' ');
   }
   hintLocale = i18n.locale;
 }
@@ -1341,7 +1346,7 @@ function restorePermissionFocus(focused) {
   if (curView === 'main' && el.result.hidden && isPermissionControl(guidePanel, focused)) {
     (needsSetup ? el.setup : $('#btn-capture')).focus();
   } else if (curView === 'settings') {
-    if (isPermissionControl(bannerPanel, focused)) $('#ui-lang').focus();
+    if (isPermissionControl(bannerPanel, focused)) el.uiLang.focus();
     else if (isPermissionControl(diagnosticsPanel, focused)) diagnosticsPanel.check.focus();
   }
 }
@@ -2354,7 +2359,7 @@ async function openLexicon() {
   showView('lexicon');
   renderLexicon();
   if (from === 'report') $('#lex-report').focus();
-  else if (from === 'review') $('#lex-review').focus();
+  else if (from === 'review') el.lexReview.focus();
   else lexTabs[lexTab === 'history' ? 1 : 0].focus();
 }
 el.lexSearch.oninput = () => {
@@ -2366,15 +2371,21 @@ el.lexSearch.oninput = () => {
 let dueCount = 0;
 function setDue(n) {
   dueCount = n;
-  const b = $('#due-badge');
-  b.hidden = !n; b.textContent = n > 99 ? '99+' : String(n);
-  const banner = $('#due-banner');
-  banner.hidden = !n;
-  banner.textContent = msg('dueBanner', { count: n, minutes: Math.max(1, Math.round(n * 0.15)) });
-  $('#lex-review').textContent = n ? msg('echo') + ' ' + n : msg('echo');
+  el.dueBadge.hidden = el.dueBanner.hidden = !n;
+  el.dueBadge.textContent = n > 99 ? '99+' : String(n);
+  if (n) renderDueLabels(n);
+  else {
+    el.dueBanner.textContent = '';
+    el.lexReview.textContent = msg('echo');
+  }
 }
-$('#due-banner').onclick = () => openReview();
-$('#lex-review').onclick = () => openReview();
+
+function renderDueLabels(n) {
+  el.dueBanner.textContent = msg('dueBanner', { count: n, minutes: Math.max(1, Math.round(n * 0.15)) });
+  el.lexReview.textContent = msg('echo') + ' ' + n;
+}
+el.dueBanner.onclick = () => openReview();
+el.lexReview.onclick = () => openReview();
 
 // ---------- 回响 v2：SM-2 四档评分 · 连续天数 · 双模式 ----------
 let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
@@ -3080,7 +3091,7 @@ function setFormField(input, value) {
 function applyConfigToForm(cfg) {
   stopRecording();
   savedOcrLanguages = normalizeOcrLanguages(cfg.ocr_languages);
-  $('#ui-lang').value = i18n.normalize(cfg.ui_lang);
+  el.uiLang.value = i18n.normalize(cfg.ui_lang);
   for (const [k, v] of Object.entries(cfg)) {
     if (k !== 'ui_lang') setFormField(el.form.elements[k], v);
   }
@@ -3089,16 +3100,25 @@ function applyConfigToForm(cfg) {
 }
 
 const activeProfile = () => profiles.find((p) => p.id === activeProfileId);
+// Reuse generated names across both menus and the active service title.
+// Keep them off the serialized profiles. Reloading creates new objects even
+// when an ID survives a rename.
+const numberedLabels = new WeakMap();
 function profileLabel(p) {
   if (!p) return '';
-  if (p.id === 'default' && ['默认方案', 'Default profile'].includes(p.name)) return msg('defaultProfile');
-  const numbered = /^(?:Profile|方案) (\d+)$/.exec(p.name);
-  if (numbered) return msg('profileNumber', { number: numbered[1] });
-  return p.name || p.id;
+  if (p.id === 'default' && (p.name === '默认方案' || p.name === 'Default profile')) return msg('defaultProfile');
+  let cached = numberedLabels.get(p);
+  if (!cached || cached.name !== p.name) {
+    const numbered = /^(?:Profile|方案) (\d+)$/.exec(p.name);
+    if (!numbered) return p.name || p.id;
+    cached = { name: p.name, number: numbered[1], labels: {} };
+    numberedLabels.set(p, cached);
+  }
+  return cached.labels[i18n.locale] ??= msg('profileNumber', { number: cached.number });
 }
 
 function rebuildProfileSelect() {
-  const sel = $('#profile-select');
+  const sel = el.profileSelect;
   sel.textContent = '';
   for (const p of profiles) {
     const o = document.createElement('option');
@@ -3113,7 +3133,7 @@ function rebuildProfileSelect() {
 // A settings transfer changes the locale, never the set of profiles. Keep the
 // selected options in place and format each shared label just once.
 function relabelProfileOptions() {
-  const settings = $('#profile-select').children;
+  const settings = el.profileSelect.children;
   const quick = el.profileQuick.children;
   if (settings.length !== profiles.length || quick.length !== profiles.length ||
       profiles.some(({ id }, i) => settings[i].value !== id || quick[i].value !== id)) {
@@ -3165,14 +3185,14 @@ function captureFormIntoProfile() {
 }
 
 function updateKeyHint() {
-  $('#key-hint').textContent = isLocalEndpoint(el.form.elements.base_url.value)
+  el.keyHint.textContent = isLocalEndpoint(el.form.elements.base_url.value)
     ? msg('localHint')
     : msg('keyHint');
 }
 
 function applyLanguage(code) {
   const next = i18n.normalize(code);
-  $('#ui-lang').value = next;
+  el.uiLang.value = next;
   if (i18n.locale === next) return;
   i18n.apply(next);
   localLabels = readLocalLabels();
@@ -3186,7 +3206,8 @@ function applyLanguage(code) {
   renderSourceLanguage();
   updateServiceTitle(activeProfile());
   renderPermission();
-  setDue(dueCount);
+  // The badge is numeric. With no reviews, i18n.apply already restored Echo.
+  if (dueCount) renderDueLabels(dueCount);
   if (!el.chip.hidden) setMode(mode);
   if (!el.err.hidden) renderError();
   if (lastHits) renderHits(lastHits);
@@ -3244,7 +3265,7 @@ async function persistConfig({ saveLanguage = false } = {}) {
   }
 }
 
-$('#profile-select').onchange = async (e) => {
+el.profileSelect.onchange = async (e) => {
   const id = e.target.value;
   if (id === activeProfileId) return;
   captureFormIntoProfile(); // 未保存的编辑留给旧方案
@@ -3412,7 +3433,7 @@ async function openSettings({ errorId, onboarding = false } = {}) {
   resetSettingsMessage();
   showView('settings');
   el.settings.scrollTop = 0;
-  $('#ui-lang').focus();
+  el.uiLang.focus();
   refreshPermission();
   refreshDictionary(false);
   invoke('get_diagnostics').then(renderDiag).catch(() => {});
@@ -3594,7 +3615,8 @@ transferUI.apply.onclick = async () => {
       applyLanguage(incoming.ui_lang);
       relabelProfileOptions();
     }
-    for (const { key, field } of changes) {
+    for (let i = 0; i < changes.length; i++) {
+      const { key, field } = changes[i];
       if (key === 'ocr_languages') savedOcrLanguages = normalizeOcrLanguages(incoming[key]);
       if (key !== 'ui_lang') setFormField(field, incoming[key]);
     }
@@ -3606,7 +3628,8 @@ transferUI.apply.onclick = async () => {
     applyingSettings = false;
     el.form.inert = false;
     transferUI.searchBar.inert = false;
-    if (curView === 'settings' && request === transferRequest) trigger.focus();
+    // Making the form inert may have moved focus away during the write.
+    if (curView === 'settings' && request === transferRequest && document.activeElement !== trigger) trigger.focus();
   }
 };
 

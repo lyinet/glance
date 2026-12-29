@@ -634,22 +634,22 @@ The Rust benchmark below times reset previews and confirmed disk writes separate
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
 
-Run `./scripts/bench-settings.sh --compare` with Bash, Git and Node.js. The default baseline is local commit `7d68576b832e`. Specify an older baseline with `--compare bb61732cd668` or use `--self` to compare two independent windows running the working tree. Both sides preload their scripts. The first nine cases each run twice, reversing window creation order on the second run. Each run alternates execution order for 72 warmup pairs and 60 timed pairs. The report combines 120 timed pairs for p50 and p95 in µs.
+Run `./scripts/bench-settings.sh --compare` with Bash, Git and Node.js to compare local commit `8e7fc62926f6` with the working tree. Use `--compare --reverse` to swap sides, append a compatible commit ID to either command to change the baseline, or use `--self` for two independent copies of the working tree. Both sides preload the scripts. The first nine cases each run twice, reversing window creation order. Each run alternates execution order for 72 warmup pairs and 60 timed pairs, yielding 120 timed pairs per case.
 
 Cases cover an unchanged preview, previewing and discarding changes to four selects, confirming one change and cycling through all three languages with 1 or 12 profiles, and changing or reverting the Lens font size. A ninth case measures the first language change after reopening Settings with 12 profiles for each sample. Preview and discard include clearing the list. Confirmation measures only the button handler, excluding the time to reopen Settings and load profiles. Lens timings average 16 operations per batch. The simulated DOM uses synthetic settings and checks localized labels, OCR order, focus and both profile menus outside the timings. It skips the 350 ms wait, real IPC, disk writes, layout and painting.
 
-The tenth case opens a fresh English window with 12 profiles for each sample and imports Simplified Chinese for the first time. Two runs of 3 warmup pairs and 12 timed pairs yield 24 timed pairs. Timing includes the initial translation bindings and excludes window creation. The table shows the median of each percentile over seven short runs on Linux with Node.js 24.22.1 pinned to CPU 2.
+The tenth case opens a fresh English window with 12 profiles for each sample and imports Simplified Chinese for the first time. Two runs of 3 warmup pairs and 12 timed pairs yield 24 timed pairs. Timing includes the initial translation bindings and excludes window creation. Each cell shows p50/p95 in µs. We took the median of each percentile over eight runs per order on Linux with Node.js 24.22.1 pinned to CPU 2. Both comparison columns show baseline → working tree. A/A shows left → right.
 
-| Case | Baseline p50 / p95 (µs) | Working tree p50 / p95 (µs) |
-|---|---:|---:|
-| Unchanged preview | 6.62 / 23.08 | 5.56 / 11.32 |
-| Confirm one change, 12 profiles | 5.09 / 8.70 | 4.56 / 10.11 |
-| Cycle languages, 1 profile | 104.02 / 189.68 | 108.36 / 209.58 |
-| Cycle languages, 12 profiles | 138.29 / 267.67 | 130.39 / 266.78 |
-| Switch after reopening Settings, 12 profiles | 157.26 / 353.12 | 148.94 / 370.42 |
-| First switch in a fresh window, 12 profiles | 1895.73 / 3356.10 | 1840.33 / 2611.63 |
+| Case | Forward | Reversed | A/A |
+|---|---:|---:|---:|
+| Unchanged preview | 6.510/16.775 → 5.580/12.480 | 5.765/10.710 → 5.565/22.280 | 6.765/17.120 → 5.920/12.350 |
+| Confirm one change, 12 profiles | 4.500/10.085 → 4.385/8.955 | 4.620/10.900 → 4.610/8.635 | 4.440/7.385 → 4.390/6.970 |
+| Cycle languages, 1 profile | 100.645/171.865 → 92.315/252.810 | 101.375/304.835 → 98.885/193.275 | 95.190/188.975 → 92.420/230.790 |
+| Cycle languages, 12 profiles | 119.940/236.070 → 110.430/211.965 | 127.085/237.360 → 117.140/248.225 | 116.340/222.600 → 114.335/249.085 |
+| Switch after reopening Settings, 12 profiles | 133.610/218.745 → 129.290/219.525 | 139.105/295.150 → 131.595/251.845 | 124.890/228.905 → 125.005/239.220 |
+| First switch in a fresh window, 12 profiles | 2882.195/3978.030 → 2472.150/3405.640 | 3097.500/4879.190 → 2537.740/3759.615 | 2725.270/3706.765 → 2742.090/3812.270 |
 
-With 12 profiles, p50 fell in all seven runs for both confirmation and language cycling. Median p95 rose for confirmation and switching after reopening Settings. With one profile, language cycling p50 rose in all seven runs, including the same-source comparison (103.09 → 111.76 µs). The short runs show order bias and cannot rule out a regression.
+With 12 profiles, language cycling p50 fell by 7.8–7.9% and the first switch in a fresh window by 14.2–18.1%. Both fell in all eight runs in each order. Single-change confirmation p95 fell by 11.2–20.8% with 12 profiles. For a single profile, language cycling p95 rose 47.1% in forward order and fell 36.6% in reverse order. A/A differed by 22.1%. The direction also changed for p95 after reopening Settings. These simulated timings do not establish a consistent tail improvement for either switch.
 
 Run `./scripts/bench-settings.sh --font-size` to compare Lens font controls with local commit `a921be8b2785`. Append a compatible commit ID or use `--font-size --self` to compare two copies of the worktree. The six cases cover a single click, four clicks in one direction, 11 clicks from 14 to 36 px or back, an increase followed by a decrease, another increase at the upper limit and a reversal during a save. Each sample averages 16 operations. A virtual clock skips the wait. Timing includes early callbacks and simulated saves. The benchmark checks the preview, cache writes and the 350 ms delay after the last change.
 

@@ -5,10 +5,12 @@ const { start, flush, read } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
 const fontOnly = process.argv[2] === '--font-size';
-const base = process.argv[fontOnly ? 3 : 2];
+const reverse = process.argv[2] === '--reverse';
+const base = process.argv[fontOnly || reverse ? 3 : 2];
 const self = base === '--self';
-if (process.argv.length !== (fontOnly ? 4 : 3) || (!self && !/^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT] | --self | --font-size [COMMIT | --self]]');
+if (process.argv.length !== (fontOnly || reverse ? 4 : 3) ||
+    (self ? reverse : !/^[0-9a-f]{7,40}$/i.test(base))) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | --font-size [COMMIT | --self]]');
   process.exit(2);
 }
 let before;
@@ -142,6 +144,8 @@ async function mainWindow(scripts, count, operation) {
     const lang = locales.indexOf(next.ui_lang);
     assert.equal(id('settings-transfer-msg').textContent, messages.settingsApplied[lang]);
     assert.equal(apply.textContent, messages.settingsApply[lang]);
+    assert.equal(id('lex-review').textContent, messages.echo[lang] + ' 2');
+    assert.equal(id('btn-speak-translation').title, messages.speakTranslationTip[lang]);
     assert.equal(menus[1].getAttribute('aria-label'), messages.quickLabel[lang]);
     assert.ok(document.activeElement === id('settings-import'));
     for (const [i, menu] of menus.entries()) {
@@ -269,7 +273,8 @@ function firstLanguage(scripts) {
 
 async function compare(label, fixture, ...args) {
   const [warm, count] = fixture === firstLanguage ? [3, 12] : [warmup, samples];
-  const versions = [before, undefined];
+  // Only the historical scripts get the compatibility exceptions, even on the right.
+  const versions = reverse ? [undefined, before] : [before, undefined];
   const times = [[], []];
   // Reverse VM creation as well as execution order. In A/A mode both
   // independent windows load the worktree and run all the same checks.
@@ -295,8 +300,9 @@ async function compare(label, fixture, ...args) {
 }
 
 (async () => {
-  const source = self ? 'A/A' : base + ' →';
-  console.log('µs p50/p95 ·', source, 'Worktree / 工作区 / 工作區 · 2 × (' + warmup + ' + ' + samples + ')');
+  const local = 'Worktree / 工作区 / 工作區';
+  const source = self ? 'A/A ' + local : reverse ? local + ' → ' + base : base + ' → ' + local;
+  console.log('µs p50/p95 ·', source, '· 2 × (' + warmup + ' + ' + samples + ')');
   if (fontOnly) {
     await compare('Single / 单次 / 單次', lensWindow, 'single');
     await compare('Burst ×4 / 连点四次 / 連按四次', lensWindow, 'burst');

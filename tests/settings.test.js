@@ -283,6 +283,76 @@ test('same-language transfers update only changed controls and keep the full OCR
   }
 });
 
+test('language transfers only refresh localized review labels and idle speech bindings once', async () => {
+  let current = prefs(), next;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    import_settings: ({ preview }) => { current = preview.incoming; },
+  });
+  const badge = main.id('due-badge'), banner = main.id('due-banner');
+  const speech = main.id('btn-speak-translation');
+  function countWrites(node) {
+    const descriptor = Object.getOwnPropertyDescriptor(node, 'textContent');
+    let writes = 0;
+    Object.defineProperty(node, 'textContent', {
+      ...descriptor, set(value) { writes++; descriptor.set.call(this, value); },
+    });
+    return () => writes;
+  }
+  const badgeWrites = countWrites(badge), bannerWrites = countWrites(banner);
+  const speechWrites = countWrites(speech);
+  for (const [column, due] of [[1, 0], [2, 105], [0, 7], [1, 0]]) {
+    main.emit('review-count', due);
+    const before = [badgeWrites(), bannerWrites(), speechWrites()];
+    next = prefs(locales[column]);
+    await main.choose();
+    await main.id('settings-apply').click();
+    assert.equal(main.locale(), next.ui_lang);
+    assert.equal(badge.hidden, !due);
+    assert.equal(banner.hidden, !due);
+    if (due) {
+      assert.equal(badge.textContent, due > 99 ? '99+' : String(due));
+      assert.equal(banner.textContent, messages.dueBanner[column]
+        .replace('{count}', due).replace('{minutes}', Math.max(1, Math.round(due * 0.15))));
+    }
+    assert.equal(main.id('lex-review').textContent, messages.echo[column] + (due ? ' ' + due : ''));
+    assert.equal(speech.title, messages.speakTranslationTip[column]);
+    assert.equal(speech.textContent, messages.speakTranslation[column]);
+    assert.equal(badgeWrites(), before[0]);
+    assert.equal(bannerWrites(), before[1] + Number(!!due));
+    assert.equal(speechWrites(), before[2] + 1);
+  }
+});
+
+test('language transfers keep an occupied speech shortcut out of translated hints', async () => {
+  const main = await open(prefs(), {}, { hotkey_capture: 'CommandOrControl+Shift+S' });
+  await main.choose();
+  await main.id('settings-apply').click();
+  const speech = main.id('btn-speak-translation');
+  assert.equal(main.locale(), 'zh-TW');
+  assert.equal(speech.getAttribute('aria-keyshortcuts'), '');
+  assert.equal(speech.title, messages.speakTranslationLabel[2]);
+  assert.equal(speech.getAttribute('aria-label'), messages.speakTranslationLabel[2]);
+});
+
+test('confirmation restores focus only if the import trigger lost it during the save', async () => {
+  for (const blur of [false, true]) {
+    const main = await open(prefs(), {
+      preview_settings: () => ({ current: prefs(), incoming: { ...prefs(), auto_copy: true } }),
+      import_settings: () => { if (blur) main.id('btn-settings').focus(); },
+    });
+    const trigger = main.id('settings-import');
+    const focus = trigger.focus.bind(trigger);
+    let calls = 0;
+    trigger.focus = () => { calls++; focus(); };
+    await main.choose();
+    await main.id('settings-apply').click();
+    assert.equal(main.status(), messages.settingsApplied[0]);
+    assert.ok(main.document.activeElement === trigger);
+    assert.equal(calls, blur ? 2 : 1);
+  }
+});
+
 test('a language change refreshes both profile labels, including on reset', async () => {
   const current = prefs();
   const next = prefs('zh-TW');
