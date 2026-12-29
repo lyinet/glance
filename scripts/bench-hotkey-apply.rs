@@ -41,6 +41,8 @@ fn slots(text: &str) -> Slots {
 enum Failure {
     None,
     Call(usize),
+    // A forward call and a subsequent undo fail before reaching disk.
+    CallUndo(usize, usize, &'static str),
     Disk,
     // Disk error followed by failed undo calls (one-based), then expected live layout.
     Undo(&'static [usize], &'static str),
@@ -100,6 +102,7 @@ impl Case<'_> {
         let (failures, final_layout) = match self.fail {
             Failure::None => (0, self.draft),
             Failure::Call(i) => (1 << i, self.live),
+            Failure::CallUndo(i, j, live) => ((1 << i) | (1 << j), live),
             Failure::Disk => (0, self.live),
             Failure::Undo(calls, live) => (calls.iter().fold(0, |mask, i| mask | (1 << i)), live),
         };
@@ -140,7 +143,10 @@ impl Case<'_> {
                 "{}",
                 self.name
             );
-            assert_eq!(t.persisted, !matches!(self.fail, Failure::Call(_)));
+            assert_eq!(
+                t.persisted,
+                !matches!(self.fail, Failure::Call(_) | Failure::CallUndo(..))
+            );
             assert_eq!(t.active, fixture.expected, "{}", self.name);
             assert_eq!(t.registry.slots, fixture.registered, "{}", self.name);
             assert_eq!(
@@ -203,11 +209,15 @@ impl Case<'_> {
 }
 
 fn main() {
-    println!(
-        "Rust · {} → worktree / 工作区 / 工作區 · ns · p50/p95 · mock calls / 模拟调用 / 模擬呼叫",
-        std::env::args().nth(1).unwrap()
-    );
-    use Failure::{Call, Disk, None as Pass, Undo};
+    let rev = std::env::args().nth(1).unwrap();
+    let tree = "worktree / 工作区 / 工作區";
+    let (left, right) = if std::env::args().nth(2).as_deref() == Some("--reverse") {
+        (tree, rev.as_str())
+    } else {
+        (rev.as_str(), tree)
+    };
+    println!("Rust · {left} → {right} · ns · p50/p95 · mock calls / 模拟调用 / 模擬呼叫");
+    use Failure::{Call, CallUndo, Disk, None as Pass, Undo};
     let restore = Some("hotkeyRestoreFailed");
     #[rustfmt::skip]
     let cases = [
@@ -238,6 +248,15 @@ fn main() {
         ("add-disk / 补键写盘失败 / 補鍵寫入失敗", "A-C", "abc", Disk, "Bb", Some("disk")),
         ("add-undo / 补键后残留 / 補鍵後殘留", "A-C", "abc", Undo(&[2], "A-C-b"), "Bb", restore),
         ("drop-undo / 清栏后丢失 / 清欄後遺失", "ABC", "a-c", Undo(&[2], "A-C"), "bB", restore),
+        ("middle / 改中栏 / 改中欄", "ABC", "aDc", Pass, "Db", None),
+        ("sparse / 空栏间替换 / 空欄間替換", "-B-", "-D-", Pass, "Db", None),
+        ("move / 原键换槽 / 原鍵換欄", "A-C", "-ac", Pass, "aA", None),
+        ("edit-swap / 替换并互换 / 替換並互換", "ABC", "DCB", Pass, "DabcCB", None),
+        ("edit-busy / 替换占用 / 替換佔用", "ABC", "aDc", Call(1), "D", Some("shortcutFailed:1")),
+        ("edit-release / 旧键释放失败 / 舊鍵釋放失敗", "ABC", "aDc", Call(2), "Dbd", Some("shortcutReleaseFailed:1")),
+        ("edit-stuck / 释放失败后残留 / 釋放失敗後殘留", "ABC", "aDc", CallUndo(2, 3, "ABC-D"), "Dbd", restore),
+        ("edit-disk / 替换写盘失败 / 替換寫入失敗", "ABC", "aDc", Disk, "DbBd", Some("disk")),
+        ("edit-undo / 两次撤销失败 / 兩次復原失敗", "ABC", "aDc", Undo(&[3, 4], "A-C-D"), "DbBd", restore),
     ];
     for (name, live, draft, fail, trace, error) in cases {
         Case {

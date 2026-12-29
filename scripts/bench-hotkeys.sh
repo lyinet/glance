@@ -3,19 +3,25 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 usage() {
-  echo 'Usage / 用法 / 用法  ./scripts/bench-hotkeys.sh [--compare [REV] | --hints [REV] | --plan [REV] | --apply [REV | --self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-hotkeys.sh [--compare [REV] | --hints [REV] | --plan [REV] | --apply [REV | --self | --reverse [REV]]]' >&2
   exit 2
 }
+reverse= baseline=prior tree=current
+if [[ ${1-} == --apply && ${2-} == --reverse ]]; then
+  # Swap the two compiled modules as well as the output labels.
+  reverse=--reverse baseline=current tree=prior
+  set -- --apply "${@:3}"
+fi
 (( $# <= 2 )) || usage
 case ${1-} in
   --compare) base=2cd8d49f1173 ;;
   --hints)   base=eeb794571caa ;;
   --plan)    base=49c1550cb470 ;;
-  --apply)   base=d28f73f30553 ;;
+  --apply)   base=e8553800d9af ;;
   *) (( $# == 0 )) || usage ;;
 esac
 if [[ $# == 2 && ($2 == -* || -z $2) ]]; then
-  [[ $1 == --apply && $2 == --self ]] || usage
+  [[ $1 == --apply && -z $reverse && $2 == --self ]] || usage
 fi
 mkdir -p src-tauri/target
 work=$(mktemp -d "$PWD/src-tauri/target/shortcut-bench.XXXXXXXX")
@@ -28,17 +34,17 @@ if (( $# )); then
     rev=$(git rev-parse --verify --end-of-options "${2-$base}^{commit}")
   fi
   if [[ $1 == --plan || $1 == --apply ]]; then
-    cp src-tauri/src/hotkeys.rs "$work/current.rs"
+    cp src-tauri/src/hotkeys.rs "$work/$tree.rs"
     if [[ $rev == --self ]]; then
-      cp "$work/current.rs" "$work/prior.rs"
+      cp "$work/$tree.rs" "$work/$baseline.rs"
     else
-      git show "$rev:src-tauri/src/hotkeys.rs" > "$work/prior.rs"
+      git show "$rev:src-tauri/src/hotkeys.rs" > "$work/$baseline.rs"
     fi
     cp "scripts/bench-hotkey-${1#--}.rs" "$work/bench.rs"
     flags=(--edition=2021 -C codegen-units=1 -O -D warnings)
     if [[ $1 == --plan ]] && grep -q '^pub fn prepare_update<' "$work/prior.rs"; then flags+=(--cfg prior_update); fi
     rustc "${flags[@]}" "$work/bench.rs" -o "$work/bench"
-    "$work/bench" "${rev:0:12}"
+    "$work/bench" "${rev:0:12}" ${reverse:+"$reverse"}
     exit
   fi
   git show "$rev:ui/lib/helpers.js" > "$work/helpers.js"

@@ -597,9 +597,24 @@ Run `./scripts/bench-hotkeys.sh --plan [REV]` with Bash, Git and Rust to compare
 
 Across four Linux runs, median p50 fell from 25.705 to 14.160 ns for unchanged shortcuts (1.82×), from 305.105 to 130.705 ns for one edit (2.33×) and from 375.835 to 83.645 ns for a duplicate in the second slot (4.49×, skipping parsing of the third slot). With identical code on both sides, p50 ratios ranged from 0.90× to 1.01×. Small changes need retesting. Timing excludes the actual plugin parser, OS registration, disk writes and IPC.
 
-Run `./scripts/bench-hotkeys.sh --apply` to compare registration, rollback and retry with round seven (`d28f73f30553`). Append a trusted local revision or use `--apply --self` to compare identical builds. Each of the 27 cases alternates which version runs first for 10 warm-up pairs and 101 timed pairs of 128 saves per batch. Output shows p50/p95 of batch averages in ns/save and mock calls per save, including failed calls and undo. After timing each batch, the benchmark checks call order, errors, persistence attempts, binding text and registered slots.
+Run `./scripts/bench-hotkeys.sh --apply` to compare with round eight (`e8553800d9af`) or append a trusted local revision. Use `--apply --reverse [REV]` to swap the compiled modules and output columns, or `--apply --self` to compare two copies of the working tree. Each of the 36 cases alternates which version runs first for 10 warm-up pairs and 101 timed pairs of 128 saves per batch. After each timed batch, the benchmark checks call order, errors, write attempts, binding text and registered slots. Timing covers Rust `apply` with a mock registry and excludes parsing, OS registration, disk I/O and IPC.
 
-Round eight reports the median of each percentile across eight serial runs on Linux pinned to CPU 2. P50 and p95 fell in 18/27 cases. P50 ratios ranged from 0.982× to 1.534×. The one-missing-key retry fell from 48.75/49.77 to 40.30/41.12 ns, and the one-leftover-key retry fell from 68.66/74.80 to 63.73/67.75 ns. New-key insertion fell from 53.48/54.69 to 40.76/41.82 ns, an occupied insertion from 148.62/156.79 to 96.90/101.87 ns, and a leftover release failure from 149.37/209.89 to 98.39/109.15 ns. Identical-build p50 ratios ranged from 0.984× to 1.005×. Timing covers Rust `apply` with a mock registry and excludes parsing, OS registration, disk I/O and IPC.
+Round nine targets replacing one key in the same slot. We ran nine serial trials on Linux pinned to CPU 2. Both columns show round eight → working tree. Each p50/p95 pair gives the median across trials for each percentile of batch averages in ns/save. The ratio divides the forward baseline p50 by the forward working tree p50.
+
+| Case | Forward p50/p95 | Reverse p50/p95, columns restored | Forward ratio |
+|---|---:|---:|---:|
+| First slot | 71.20/73.00 → 58.84/60.72 | 70.57/71.83 → 57.66/58.68 | 1.210× |
+| Middle slot | 69.09/70.49 → 59.70/60.95 | 68.93/70.02 → 58.37/59.47 | 1.157× |
+| Last slot | 65.09/66.43 → 59.39/60.80 | 65.10/66.12 → 57.98/58.91 | 1.096× |
+| Replacement key busy | 104.38/107.59 → 95.30/97.57 | 104.53/148.19 → 95.14/117.52 | 1.095× |
+| Old key release failed | 116.59/118.30 → 105.31/113.21 | 119.01/121.98 → 105.08/107.34 | 1.107× |
+| Write failed after replacement | 95.15/96.55 → 82.78/84.19 | 96.24/98.20 → 82.94/86.54 | 1.149× |
+| Both undos failed after replacement | 112.91/114.78 → 85.99/87.79 | 114.08/128.16 → 85.60/87.86 | 1.313× |
+| Swap | 87.79/89.35 → 88.96/91.39 | 87.55/89.27 → 89.12/91.46 | 0.987× |
+| Leftover key after a move | 176.67/209.69 → 179.25/242.09 | 176.44/245.99 → 177.77/225.26 | 0.986× |
+| Release failed during a multi-key edit | 135.91/138.17 → 135.83/180.42 | 135.05/168.22 → 136.54/159.54 | 1.001× |
+
+In all 11 same-slot replacement cases, p50 fell in every trial in both orders and the median p95 also fell in both orders. Across all 36 cases, p50 and p95 fell in 18 and 22 cases in forward order and 20 and 27 in reverse order. Both percentiles rose for swaps in both orders. The p95 change for a failed release during a multi-key edit reversed direction with order. Identical-build p50 ratios ranged from 0.969× to 1.006×, so small differences need retesting.
 
 Run `./scripts/bench-result.sh` with Bash, Git and Node.js for a short offline result card benchmark. It alternates the local revision `471d80c95376` and the working tree for 20 warm-up pairs and 101 measured pairs. It reports p50 / p95 in µs for building a 480-word card, refreshing on focus, and replaying 64 simulated frame updates with scrolling after the first chunk. It also checks node counts. The default uses a mock DOM. Run `./scripts/bench-result.sh --html result.html` with a new filename and open the standalone page in a browser to include synchronous layout (5 warm-up pairs and 31 measured pairs). Neither mode measures painting, frame rate or IPC.
 

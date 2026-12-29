@@ -212,8 +212,8 @@ pub fn apply<K: PartialEq, T>(
         .count();
     let live = &active[prefix..];
     let requested = &next[prefix..];
-    // A missing startup key or a leftover registration often needs just one
-    // call. Check the whole suffix, including slot identity, before skipping it.
+    // A single insertion, removal or replacement needs no operation list.
+    // Check the whole suffix, including slot identity, before skipping it.
     let same_tail =
         |a: &[Binding<K>], b: &[Binding<K>]| a.len() == b.len() && a.iter().zip(b).all(same);
     let single = match (live, requested) {
@@ -225,6 +225,37 @@ pub fn apply<K: PartialEq, T>(
         }
         (rest, [added, tail @ ..]) if same_tail(rest, tail) => Some((added, true)),
         ([removed, tail @ ..], rest) if same_tail(tail, rest) => Some((removed, false)),
+        // Both lists have unique keys. At the first mismatch in the same slot
+        // the keys must differ, and an equal suffix rules out a swap.
+        ([old, rest @ ..], [new, tail @ ..]) if old.slot == new.slot && same_tail(rest, tail) => {
+            if !change(new, true) {
+                return Err(change_error(new.slot, true));
+            }
+            let released = change(old, false);
+            let result = if released {
+                persist()
+            } else {
+                Err(change_error(old.slot, false))
+            };
+            if result.is_ok() {
+                *active = next;
+                return result;
+            }
+            // Try both undos in reverse order. As in repair, keep surviving
+            // old spellings in order and append any unreleased claim.
+            let lost = released && !change(old, true);
+            let stuck = !change(new, false);
+            if lost {
+                active.remove(prefix);
+            }
+            if stuck {
+                active.push(next.swap_remove(prefix));
+            }
+            if lost || stuck {
+                return Err("hotkeyRestoreFailed".into());
+            }
+            return result;
+        }
         _ => None,
     };
     if let Some((item, bind)) = single {
@@ -812,9 +843,88 @@ mod tests {
         }
     }
 
+    // Trace a bind in uppercase and a release in lowercase.
+    fn operation(item: &Binding<String>, bind: bool) -> char {
+        let key = item.key.chars().last().unwrap();
+        if bind {
+            key
+        } else {
+            key.to_ascii_lowercase()
+        }
+    }
+
     #[test]
-    fn a_length_difference_of_one_can_hide_a_move_or_another_edit() {
+    fn replacement_failures_preserve_spelling_and_retry_only_missing_changes() {
+        let old = keys(["Alt+A", "Alt+B", "Alt+C"]);
+        let draft = ["alt+a", "alt+d", "alt+c"];
+        let next = keys(draft);
+        let mut extra = old.clone();
+        extra.push(next[1].clone());
+        let lost = vec![old[0].clone(), old[2].clone()];
+        let mut both = lost.clone();
+        both.push(next[1].clone());
+
+        // Each operation occurs at most once before retry. The '|' marks the
+        // write attempt, after the release and before either undo.
+        let restore = "hotkeyRestoreFailed";
+        for (fail, trace, error, expected, retry_trace) in [
+            ("D", "D", "shortcutFailed:1", &old, "Db"),
+            ("b", "Dbd", "shortcutReleaseFailed:1", &old, "Db"),
+            ("bd", "Dbd", restore, &extra, "b"),
+            ("", "Db|Bd", "disk", &old, "Db"),
+            ("B", "Db|Bd", restore, &lost, "D"),
+            ("d", "Db|Bd", restore, &extra, "b"),
+            ("Bd", "Db|Bd", restore, &both, ""),
+        ] {
+            let mut active = old.clone();
+            let events = std::cell::RefCell::new(String::new());
+            let result = apply(
+                &mut active,
+                next.clone(),
+                |item, bind| {
+                    assert!(item == &old[1] || item == &next[1]);
+                    let op = operation(item, bind);
+                    events.borrow_mut().push(op);
+                    !fail.contains(op)
+                },
+                || {
+                    events.borrow_mut().push('|');
+                    Err::<(), _>("disk".into())
+                },
+            );
+            assert_eq!(result.unwrap_err(), error);
+            assert_eq!(events.into_inner(), trace);
+            assert_eq!(&active, expected);
+
+            let retry = prepare_update(&active, draft, |s| Some(s.to_uppercase()), &[])
+                .unwrap()
+                .expect("the new spelling still needs to be saved");
+            let mut calls = String::new();
+            let saved = apply(
+                &mut active,
+                retry,
+                |item, bind| {
+                    calls.push(operation(item, bind));
+                    true
+                },
+                || Ok(42),
+            );
+            assert_eq!(saved, Ok(42));
+            assert_eq!(calls, retry_trace);
+            assert_eq!(active, next);
+        }
+    }
+
+    #[test]
+    fn similar_layouts_still_require_moves_and_multiple_edits() {
         for (old, draft, trace) in [
+            (["Alt+A", "", "Alt+C"], ["", "Alt+A", "Alt+C"], "aA"),
+            (["Alt+A", "Alt+B", ""], ["Alt+D", "", "Alt+B"], "DabB"),
+            (
+                ["Alt+A", "Alt+B", "Alt+C"],
+                ["Alt+D", "Alt+C", "Alt+B"],
+                "DabcCB",
+            ),
             (["Alt+B", "", "Alt+C"], ["Alt+A", "Alt+B", "Alt+C"], "AbB"),
             (["", "Alt+B", "Alt+C"], ["Alt+A", "Alt+B", "Alt+D"], "ADc"),
             (["Alt+A", "Alt+B", "Alt+C"], ["Alt+B", "", "Alt+C"], "abB"),
@@ -826,8 +936,7 @@ mod tests {
                 &mut active,
                 keys(draft),
                 |item, bind| {
-                    let key = item.key.chars().last().unwrap();
-                    calls.push(if bind { key } else { key.to_ascii_lowercase() });
+                    calls.push(operation(item, bind));
                     true
                 },
                 || Ok(()),
