@@ -654,6 +654,17 @@ Round eight uses `./scripts/bench-result.sh --collect` to compare against local 
 
 On Linux x86_64 with Node.js v24.22.1 and a mock DOM, the median p50/p95 times across seven runs were 6.76/20.04 → 6.47/16.57 µs for 6 spellings and 14.88/25.46 → 6.55/9.23 µs for 240. With `./scripts/bench-result.sh --revisit 8f6fc8d9310e`, returning after a full list replacement took 23.28/45.40 → 25.10/49.11 for 240 spellings. These timings cover the return only and exclude collection, real IPC and painting.
 
+Round nine uses `./scripts/bench-result.sh --snapshot` against local revision `0122c6a37db9`. Append `--self` for a same-version control. During a lookup of the last word on a 480-word card, the focus snapshot either confirms a local collection or supplies one new word. Each sample adds the focus handling time to the return time before computing percentiles. Timings exclude list resets, collection events, real IPC and painting.
+
+The table shows median p50/p95 in µs across five baseline-first runs on Linux x86_64 with Node.js v24.22.1 and a mock DOM. Each run uses both page orders with 100 warm-up pairs and 101 timed pairs per order.
+
+| Focus and return to the sentence | 6 spellings | 240 spellings |
+|---|---|---|
+| Confirm a local collection | 9.79/22.06 → 9.27/19.46 | 23.69/38.22 → 9.55/15.38 |
+| Add one word from the snapshot | 9.02/24.32 → 8.75/21.84 | 21.34/31.06 → 8.98/15.31 |
+
+With 240 spellings, p50 fell by 59.7% and 57.9% respectively. Both also fell in all five runs with the order reversed. After a full list replacement, `./scripts/bench-result.sh --revisit 0122c6a37db9` measured 23.35/45.05 → 24.13/53.70 µs for the return alone across five runs in mixed order, with no consistent improvement.
+
 The wordbook filters and sorts the full collection, then displays 40 entries per page. Use ↑ / ↓ to move across pages and Enter to open the editor and all examples. Reopen an entry after changing pages to resume unsaved edits while the wordbook stays open.
 
 Run `node --single-threaded scripts/bench-settings-search.js` to check trilingual search. Each round measures 13 queries with index rebuilding, index reuse and a simulated UI. After 10 warmups, 51 rounds alternate the measurement order and report p50 / p95 of the mean time per query.

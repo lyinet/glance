@@ -63,15 +63,17 @@ test('word groups derive candidates once per card, only after an exact miss in a
   assert.deepEqual(derived().slice(3), ['running', 'studies', 'baked']);
 });
 
+const watchWordsScript = read('main.js') + `
+window.watchWords = () => {
+  const probes = [], has = known.has;
+  known.has = word => { probes.push(word); return has.call(known, word); };
+  return probes;
+};`;
+
 test('collecting one word skips unrelated dictionary probes on visible and retained cards', async () => {
   const { emit, source, window, id } = await setup({
     window_focus_snapshot: () => ({ revision: 1, words: ['river'], due: 0 }),
-  }, 'en', read('main.js') + `
-    window.watchWords = () => {
-      const probes = [], has = known.has;
-      known.has = word => { probes.push(word); return has.call(known, word); };
-      return probes;
-    };`);
+  }, 'en', watchWordsScript);
   const probes = window.watchWords();
   emit('source', 'Rivers running RUNNING studies baked plain.');
   const original = [...source.children];
@@ -91,6 +93,73 @@ test('collecting one word skips unrelated dictionary probes on visible and retai
   id('btn-back').click();
   assert.equal(probes.length, 0);
   assert.deepEqual(writes, [[], [], [], ['w known'], [], []]);
+});
+
+test('focus confirms a pending collection or adds one word without probing the whole sentence on back', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    for (const local of [true, false]) {
+      const revisions = [];
+      let snapshot = { revision: 4, words: ['study', 'river'], due: 0 };
+      const { emit, source, window, id, document, position, result } = await setup({
+        window_focus_snapshot({ revision }) { revisions.push(revision); return snapshot; },
+      }, locale, watchWordsScript);
+      const focus = async next => {
+        snapshot = next;
+        window.dispatchEvent({ type: 'focus' });
+        await flush();
+      };
+      emit('source', 'Studies running RUNNING baked Rivers.');
+      const buttons = [...source.children];
+      const writes = buttons.map(button => trackWrites(button, 'className'));
+      buttons[2].focus();
+      source.scrollTop = 48;
+      result.scrollTop = 96;
+      buttons[2].click();
+      emit('retranslating', '', 2);
+      if (local) emit('collected', '', 2, { word: 'run', isNew: true });
+      await focus({ revision: 5, words: ['run', 'river', 'study'], due: 2 });
+      assert.equal(id('lookup-view').firstElementChild.className, 'w known');
+      assert.equal(id('due-badge').textContent, '2');
+      await focus({ revision: 6, words: ['river', 'study', 'run'], due: 1 });
+      await focus({ revision: 6, due: 0 });
+      assert.deepEqual(revisions, [null, local ? null : 4, 5, 6]);
+      assert.equal(id('due-badge').hidden, true);
+      assert.ok(writes.every(values => !values.length));
+      const probes = window.watchWords();
+      id('btn-back').click();
+      assert.deepEqual(writes, [[], ['w known'], ['w known'], [], []]);
+      assert.ok(buttons.every((node, i) => node === source.children[i]));
+      assert.equal(document.activeElement, buttons[2]);
+      assert.deepEqual(position(), [96, 48]);
+      assert.deepEqual([...probes], []);
+    }
+  }
+});
+
+test('a replacement of equal size or one larger reconciles removed words and multiple new hits', async () => {
+  let words = ['run', 'study'];
+  const { emit, source, window, id } = await setup({
+    window_focus_snapshot: () => ({ revision: 1, words, due: 0 }),
+  });
+  emit('source', 'Running studies baked rivers cats.');
+  const hits = () => source.children.filter(node => node.className === 'w known').map(node => node.textContent);
+  const focus = async next => {
+    words = next;
+    window.dispatchEvent({ type: 'focus' });
+    await flush();
+  };
+  assert.deepEqual(hits(), ['Running', 'studies']);
+  await focus(['study', 'bake']);
+  assert.deepEqual(hits(), ['studies', 'baked']);
+  source.children[0].click();
+  await focus(['river', 'bake', 'cat']);
+  assert.deepEqual(hits(), ['studies', 'baked']);
+  id('btn-back').click();
+  assert.deepEqual(hits(), ['baked', 'rivers', 'cats']);
+  await focus([]);
+  assert.deepEqual(hits(), []);
+  await focus(['run']);
+  assert.deepEqual(hits(), ['Running']);
 });
 
 test('a retained card reconciles the first addition, multiple additions and intervening snapshots', async () => {

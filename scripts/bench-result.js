@@ -3,7 +3,7 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { start, read } = require('../tests/ui-harness.js');
 const [js, css, helpers] = readFileSync(0, 'utf8').split('\0');
 const [base, scenario, outputFile] = process.argv.slice(2);
-const sameCard = scenario === 'revisit' || scenario === 'collect';
+const sameCard = scenario === 'revisit' || scenario === 'collect' || scenario === 'snapshot';
 if (!js || !css || ((sameCard || scenario === 'highlights' || scenario === 'tail') && !helpers)) throw new Error('./scripts/bench-result.sh');
 const baseline = { 'main.js': js, 'lib/helpers.js': helpers };
 const old = file => file === 'style.css' ? css : baseline[file] ?? read(file);
@@ -85,7 +85,8 @@ async function compareInitial(before, after, label, warmup, samples) {
 }
 
 async function compareReturns(before, after, label, warmup, samples, varied = scenario === 'highlights', mirror) {
-  const collect = scenario === 'collect';
+  const snapshot = scenario === 'snapshot';
+  const collect = scenario === 'collect' || snapshot;
   const tail = scenario === 'tail' || sameCard;
   const measureLookup = tail || varied || scenario === 'lookup';
   const index = tail ? 479 : 11;
@@ -109,6 +110,8 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
   } else lists[1].push('river');
   // Start each collection with a nonempty list that misses the last word.
   if (collect && !varied) lists[0].push('run');
+  // Focus returns the same complete list in both cases, with the last word first.
+  if (snapshot) lists[1] = [varied ? lists[1].at(-1) : 'bridge', ...lists[0]];
   if (tail) {
     // A lookup of the first occurrence must not pass as a lookup of the last.
     const end = source.lastIndexOf('.');
@@ -132,6 +135,7 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
   }
   const translation = 'One line. 一行译文。這是譯文。\n'.repeat(60);
   const steps = measureLookup ? ['lookup', 'changed'] : ['lookup', 'changed', 'explain', 'edit'];
+  if (snapshot) steps.push('remote');
   const check = (ok, step) => { if (!ok) throw new Error('Mismatch / 校验失败 / 驗證失敗 · ' + step); };
   async function sample(app, round, current) {
     const { view, result, tr, emit, layout, document } = app;
@@ -176,6 +180,12 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
     }
     for (const step of steps) {
       const original = Array.from(view.children);
+      if (step === 'remote') {
+        // Undo the local collection. Now only the focus snapshot adds the word.
+        known = false;
+        await refresh(app, known);
+        check(original.every((word, i) => word.className === expected(i, known)), 'reset');
+      }
       const button = step === 'edit' ? edit : step === 'explain' ? explain : original[index];
       const lookupText = varied ? original[index].textContent : 'bridge';
       const requests = app.requests;
@@ -204,13 +214,24 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
           check(visible.scrollTop === 0 && result.scrollTop === 0, 'lookup scroll');
         }
       }
-      if (step === 'changed') {
+      if (step === 'changed' || step === 'remote') {
         known = !known;
         if (collect) {
           const word = lookupText.toLowerCase();
           check(lookup.firstElementChild.className === 'w', 'uncollected');
-          emit({ kind: 'collected', id, word, isNew: true });
-          check(lookup.firstElementChild.className === 'w known', 'collected');
+          if (step === 'changed') {
+            emit({ kind: 'collected', id, word, isNew: true });
+            check(lookup.firstElementChild.className === 'w known', 'collected');
+          }
+          if (snapshot) {
+            check(lists[1][0] === word, 'snapshot word');
+            layout();
+            const start = performance.now();
+            await refresh(app, known);
+            layout();
+            row[step + 'Focus'] = performance.now() - start;
+            check(lookup.firstElementChild.className === 'w known', 'snapshot highlight');
+          }
         } else await refresh(app, known);
         if (sameCard) check(original.every((word, i) =>
           word.className === expected(i, !known)), 'hidden highlights');
@@ -240,6 +261,10 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
       row.replaced = replaced;
     }
     if (measureLookup) row.trip = row.open + row.lookup;
+    if (snapshot) {
+      row.confirmTotal = row.changedFocus + row.changed;
+      row.remoteTotal = row.remoteFocus + row.remote;
+    }
     return row;
   }
   const rows = [[], []];
@@ -259,8 +284,15 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
       }
     }
   }
-  const common = {
-    lookup: 'Back from lookup / 查词返回 / 查詞返回',
+  const lookup = 'Back from lookup / 查词返回 / 查詞返回';
+  const common = snapshot ? {
+    changedFocus: 'Confirm collection on focus / 获焦确认收录 / 取得焦點確認收錄',
+    changed: 'Back after confirmation / 确认后返回 / 確認後返回',
+    confirmTotal: 'Confirm + back / 确认并返回 / 確認並返回',
+    remoteFocus: 'Add one word on focus / 获焦新增一词 / 取得焦點新增一詞',
+    remote: 'Back after addition / 新增后返回 / 新增後返回',
+    remoteTotal: 'Add + back / 新增并返回 / 新增並返回',
+  } : {
     changed: collect ? 'Back after collecting one word / 收录一词后返回 / 收錄一詞後返回'
       : 'Back after word list change / 词表变化后返回 / 詞表變更後返回',
   };
@@ -269,14 +301,14 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
     ...(!sameCard && { build }),
     ...(varied && !collect && { refresh: 'Refresh / 刷新 / 重新整理' }),
     open: 'Open lookup / 进入查词 / 進入查詞',
-    ...common,
+    lookup, ...common,
     trip: 'Open + back / 查词往返 / 查詞往返',
   }, {
     detached: 'Detached words / 移出原文词节点 / 移出原文詞節點',
     ...(tail && { handlers: 'Word onclick + onfocus / 词按钮事件绑定 / 詞按鈕事件綁定' }),
   });
   return report(label, warmup, samples, rows, {
-    build, ...common,
+    build, lookup, ...common,
     explain: 'Back from explanation / 讲解返回 / 講解返回',
     edit: 'Close unchanged editor / 未改退出编辑 / 未修改結束編輯',
   }, { replaced: 'Replaced words per return / 每次返回替换词节点 / 每次返回替換詞節點' });

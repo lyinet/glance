@@ -145,6 +145,22 @@ function knownChanged(change) {
   refreshHighlights(change);
 }
 
+const fullHighlightRefresh = { added: null };
+// Lexicon::words 返回不重复的键，顺序不固定。等长时必须全部命中，
+// 多一个时必须恰好有一个新词，才能排除同时删除、替换了旧词的情况。
+function snapshotChange(words) {
+  const extra = words.length - known.size;
+  if (extra !== 0 && extra !== 1) return fullHighlightRefresh;
+  let change = null;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i];
+    if (known.has(word)) continue;
+    if (!extra || change) return fullHighlightRefresh;
+    change = { added: word };
+  }
+  return change;
+}
+
 async function refreshWindow() {
   const request = ++focusRequest, edits = knownEdits, events = dueEvents;
   let snapshot;
@@ -158,9 +174,13 @@ async function refreshWindow() {
   if (edits !== knownEdits) return refreshWindow();
   if (events === dueEvents && snapshot.due !== dueCount) setDue(snapshot.due);
   if (snapshot.words) {
-    known = new Set(snapshot.words);
     knownRevision = snapshot.revision;
-    refreshHighlights();
+    const change = snapshotChange(snapshot.words);
+    // 确认本地收录不应把隐藏整句的单词增量升级为全量核对。
+    if (!change) return;
+    if (change === fullHighlightRefresh) known = new Set(snapshot.words);
+    else known.add(change.added);
+    refreshHighlights(change);
   }
 }
 
@@ -187,7 +207,6 @@ const setWordClass = (group, name) => {
   for (let i = 0; i < spans.length; i++) spans[i].className = name;
 };
 
-const fullHighlightRefresh = { added: null };
 function refreshHighlights(change = fullHighlightRefresh) {
   const saved = backState?.words;
   // 隐藏期间只保留一次新增。多次变化、删除或整表替换在返回时一起核对。
