@@ -7,6 +7,7 @@ mod current;
 use std::hint::black_box;
 use std::time::Instant;
 
+const ROUNDS: usize = if cfg!(round9) { 9 } else { 3 };
 const SAMPLES: usize = 21;
 const WARMUP: usize = 2;
 
@@ -105,10 +106,14 @@ fn batch<T: Clone>(lines: &[T], count: usize, merge: fn(Vec<T>) -> String) -> f6
     start.elapsed().as_nanos() as f64 / count as f64
 }
 
-fn measure(round: usize, name: &str, lines: Vec<current::Line>, lens: bool) {
-    check(&lines);
-    let old = before(&lines);
-    let count = 1024 / lines.len().max(4);
+fn batch_size(lines: &[current::Line]) -> usize {
+    1024 / lines.len().max(4)
+}
+
+// Each row contains A p50, A p95, B p50 and B p95 in ns/op.
+fn measure(round: usize, lines: &[current::Line], lens: bool) -> [f64; 4] {
+    let old = before(lines);
+    let count = batch_size(lines);
     let a = || {
         batch(
             &old,
@@ -122,7 +127,7 @@ fn measure(round: usize, name: &str, lines: Vec<current::Line>, lens: bool) {
     };
     let b = || {
         batch(
-            &lines,
+            lines,
             count,
             if lens {
                 current::merge_subtitle
@@ -149,13 +154,23 @@ fn measure(round: usize, name: &str, lines: Vec<current::Line>, lens: bool) {
     right.sort_by(f64::total_cmp);
     let mid = SAMPLES / 2;
     let tail = (SAMPLES * 95).div_ceil(100) - 1;
-    println!(
-        "{round} {name:<14} {count:>3} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>5.2}x",
-        left[mid],
-        left[tail],
-        right[mid],
-        right[tail],
-        left[mid] / right[mid]
+    [left[mid], left[tail], right[mid], right[tail]]
+}
+
+fn summarize(rounds: &[[f64; 4]; ROUNDS]) -> ([f64; 4], [usize; 2]) {
+    let medians = std::array::from_fn(|i| {
+        let mut values = rounds.map(|row| row[i]);
+        values.sort_by(f64::total_cmp);
+        values[ROUNDS / 2]
+    });
+    let lower = std::array::from_fn(|i| rounds.iter().filter(|row| row[i + 2] < row[i]).count());
+    (medians, lower)
+}
+
+fn print_row(round: impl std::fmt::Display, name: &str, count: usize, [a, b, c, d]: [f64; 4]) {
+    print!(
+        "{round} {name:<15} {count:>3} {a:>9.1} {b:>9.1} {c:>9.1} {d:>9.1} {:>5.2}x",
+        a / c
     );
 }
 
@@ -240,6 +255,25 @@ fn main() {
         ("lens/wide1k", format!("甲\n\n{}\n\n乙", "🙂".repeat(256))),
         ("lens/wide4k", format!("A\n\n{}\n\nB", "x".repeat(4096))),
         ("lens/wide3", format!("A\n\n{}\n\nB\n\nC", "x".repeat(4096))),
+        // The two suffixes together cost 512 or 513 bytes. A fourth pair must survive lookahead.
+        (
+            "lens/three512",
+            format!("A\n\nB\n\nxx\n\n{}", "y".repeat(254)),
+        ),
+        (
+            "lens/three513",
+            format!("A\n\nB\n\nxxx\n\n{}", "y".repeat(254)),
+        ),
+        ("lens/six", "字幕\n\n\n\n\n\n続き".into()),
+        ("lens/three-lf", "🙂\n\n二\n\n三\r\n\n文\n末".into()),
+        ("lens/four-pairs", "a中\n\n".repeat(4) + "B"),
+        // Long gaps after the second pair, with and without a third pair.
+        ("lens/far3", format!("A\n\nB\n\n{}\n\nC", "x".repeat(4096))),
+        ("lens/twofar", format!("A\n\nB\n\n{}\nC", "x".repeat(4096))),
+        (
+            "lens/no-third",
+            "A\n\nB\n\n".to_owned() + &"字\r\n".repeat(256) + "C",
+        ),
         ("lens/over", "A\n\nB\n\n".to_owned() + &"x".repeat(513)),
     ]
     .map(|(name, raw)| {
@@ -255,28 +289,59 @@ fn main() {
             check(&fixture(n, seed));
         }
     }
-    println!("2048 × 2 OK | 3 × ({WARMUP} + {SAMPLES}) | ns/op | OCR post-processing / 识别后处理 / 辨識後處理");
+    let mut cases = vec![
+        ("capture/1", fixture(1, 0), false),
+        ("capture/2", fixture(2, 0), false),
+        ("capture/pair", pair, false),
+        ("capture/hyphen", hyphen, false),
+        ("capture/32", fixture(32, 0), false),
+        ("varied/256", fixture(256, 7), false),
+        ("capture/prose", prose, false),
+        ("capture/wrap", wrapped, false),
+        ("capture/cjk", cjk, false),
+        ("lens/1", fixture(1, 4), true),
+        ("lens/2", fixture(2, 4), true),
+        ("lens/gap", gap, true),
+        ("lens/paragraph", paragraph, true),
+        ("lens/short", short, true),
+        ("lens/pairs", pairs, true),
+        ("lens/block", block, true),
+    ];
+    cases.extend(
+        subtitles
+            .into_iter()
+            .map(|(name, lines)| (name, lines, true)),
+    );
+    for (_, lines, _) in &cases {
+        check(lines);
+    }
+    println!("2048 × 2 OK | {ROUNDS} × ({WARMUP} + {SAMPLES}) | ns/op | OCR post-processing / 识别后处理 / 辨識後處理");
     println!("R = round / 轮次 / 輪次 | ops = calls per batch / 每批调用 / 每批呼叫");
-    println!("R case           ops     A p50     A p95     B p50     B p95  A/B50");
-    for round in 1..=3 {
-        measure(round, "capture/1", fixture(1, 0), false);
-        measure(round, "capture/2", fixture(2, 0), false);
-        measure(round, "capture/pair", pair.clone(), false);
-        measure(round, "capture/hyphen", hyphen.clone(), false);
-        measure(round, "capture/32", fixture(32, 0), false);
-        measure(round, "varied/256", fixture(256, 7), false);
-        measure(round, "capture/prose", prose.clone(), false);
-        measure(round, "capture/wrap", wrapped.clone(), false);
-        measure(round, "capture/cjk", cjk.clone(), false);
-        measure(round, "lens/1", fixture(1, 4), true);
-        measure(round, "lens/2", fixture(2, 4), true);
-        measure(round, "lens/gap", gap.clone(), true);
-        measure(round, "lens/paragraph", paragraph.clone(), true);
-        measure(round, "lens/short", short.clone(), true);
-        measure(round, "lens/pairs", pairs.clone(), true);
-        measure(round, "lens/block", block.clone(), true);
-        for (name, lines) in &subtitles {
-            measure(round, name, lines.clone(), true);
+    if cfg!(round9) {
+        println!("M = median / 中位数 / 中位數 | B < A = rounds faster / 工作区耗时更低的轮数 / 工作區耗時較低的輪數");
+        println!(
+            "R case            ops     A p50     A p95     B p50     B p95  A/B50  B < A p50/p95"
+        );
+    } else {
+        println!("R case            ops     A p50     A p95     B p50     B p95  A/B50");
+    }
+    let mut results = vec![[[0.0; 4]; ROUNDS]; cases.len()];
+    for round in 1..=ROUNDS {
+        for ((name, lines, lens), rows) in cases.iter().zip(&mut results) {
+            let row = measure(round, lines, *lens);
+            if cfg!(round9) {
+                rows[round - 1] = row;
+            } else {
+                print_row(round, name, batch_size(lines), row);
+                println!();
+            }
+        }
+    }
+    if cfg!(round9) {
+        for ((name, lines, _), rows) in cases.iter().zip(&results) {
+            let (medians, [p50, p95]) = summarize(rows);
+            print_row("M", name, batch_size(lines), medians);
+            println!("  {p50}/{p95}");
         }
     }
 }

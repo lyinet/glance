@@ -213,39 +213,60 @@ fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String
         return text;
     };
     let first = start + offset + 1;
-    let mut cursor = first + 1;
-    // 第一对之后可能隔着整段正文。只跳过不含 LF 的前缀，保留下一个 LF 参与配对。
-    // 只在这里查找一次，避免密集字幕每对都重复查找。
-    if end - cursor >= SPARSE_GAP_BYTES {
-        let rest = &text[cursor..end];
-        cursor += rest.find('\n').unwrap_or(rest.len());
-    }
-    // 每次越过整对，只删除第二个 LF，保留与 replace("\n\n", "\n") 相同的非重叠语义。
-    let mut removals = std::iter::from_fn(|| {
-        cursor += find_break_pair(&bytes[cursor..end])? + 2;
-        Some(cursor - 1)
-    });
-    let Some(second) = removals.next() else {
+    // 前两对之后都可能隔着整段正文。保留下一个 LF 参与配对，
+    // 后续密集换行仍只用分块查找，不为每一对重复调用 find。
+    let skip_to_lf = |from: usize| {
+        if end - from < SPARSE_GAP_BYTES {
+            from
+        } else {
+            from + text[from..end].find('\n').unwrap_or(end - from)
+        }
+    };
+    let cursor = skip_to_lf(first + 1);
+    let Some(offset) = find_break_pair(&bytes[cursor..end]) else {
         text.remove(first);
         return text;
     };
-    // 恰好两对时倒序删除，保留原索引。第二处之后的字节要移动两次，
-    // 只在短后缀上这样做。peek 命中的第三处仍由下面的循环处理。
-    const MAX_DOUBLE_MOVE_BYTES: usize = 512;
-    let mut removals = removals.peekable();
+    let second = cursor + offset + 1;
     let mut copy_from = second + 1;
-    if text.len() - copy_from <= MAX_DOUBLE_MOVE_BYTES && removals.peek().is_none() {
+    let mut cursor = skip_to_lf(copy_from);
+    // 每次越过整对，只删除第二个 LF，保持非重叠替换语义。
+    let mut removals = std::iter::from_fn(|| {
+        cursor += find_break_pair(&bytes[cursor..end])? + 2;
+        Some(cursor - 1)
+    })
+    .peekable();
+    let third = if end - copy_from < 2 {
+        None
+    } else {
+        removals.next()
+    };
+    // 倒序删除保留原索引。第二、三对之后的后缀长度之和是额外搬移量的上界。
+    const MAX_EXTRA_MOVE_BYTES: usize = 512;
+    let suffix = text.len() - copy_from;
+    let reuse = match third {
+        None => suffix <= MAX_EXTRA_MOVE_BYTES,
+        Some(i) => {
+            suffix + (text.len() - i - 1) <= MAX_EXTRA_MOVE_BYTES && removals.peek().is_none()
+        }
+    };
+    if reuse {
+        if let Some(i) = third {
+            text.remove(i);
+        }
         text.remove(second);
         text.remove(first);
         return text;
     }
-    // 长后缀或至少三对时一次分配，按片段复制。
+    // 超出预算或至少四对时一次分配。没有第三对时不再扫描已查过的后缀。
     let mut out = String::with_capacity(text.len() - 2);
     out.push_str(&text[..first]);
     out.push_str(&text[first + 1..second]);
-    for i in removals {
+    let mut next = third;
+    while let Some(i) = next {
         out.push_str(&text[copy_from..i]);
         copy_from = i + 1;
+        next = removals.next();
     }
     out.push_str(&text[copy_from..]);
     out
@@ -1021,6 +1042,48 @@ mod tests {
                 if len <= 512 && ending == "文" {
                     assert_eq!(result.as_ptr(), allocation);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_three_pairs_share_the_move_budget() {
+        // 第二对之后有 gap + 2 + tail 字节，第三对之后还有 tail 字节。
+        for (gap, tail) in [(1, 254), (2, 254), (3, 254), (508, 1), (509, 1)] {
+            let raw = format!("甲\n\n乙\n\n{}\n\n{}", "x".repeat(gap), "y".repeat(tail));
+            let allocation = raw.as_ptr();
+            let expected = raw.replace("\n\n", "\n");
+            let result = collapse_subtitle_breaks(raw);
+            assert_eq!(result, expected);
+            assert_eq!(result.as_ptr() == allocation, gap + 2 + 2 * tail <= 512);
+        }
+        for raw in [
+            "甲\n\n\n\n\n\n乙",
+            "🙂\n\n二\n\n三\r\n\n文\n末",
+            "a\n\nb\n\nc\n\n\nd",
+        ] {
+            let line = l(raw, 0.9, 0.8);
+            let allocation = line.text.as_ptr();
+            let result = merge_subtitle(vec![line]);
+            assert_eq!(result, raw.replace("\n\n", "\n"));
+            assert_eq!(result.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn subtitle_keeps_later_pairs_after_the_second_gap() {
+        for len in [0, 124, 125, 126, 127, 128, 129, 512, 4096] {
+            let gap = "文".repeat(len / 3) + &"x".repeat(len % 3);
+            for rest in [
+                "\n尾",
+                "\n\n尾",
+                "\n孤\n\n尾",
+                "\n\n中\n\n尾",
+                "\n\n\n\n\n\n尾",
+            ] {
+                let raw = format!("🙂\n\n二\n\n{gap}{rest}");
+                let expected = raw.replace("\n\n", "\n");
+                assert_eq!(collapse_subtitle_breaks(raw), expected, "{len}, {rest:?}");
             }
         }
     }

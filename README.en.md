@@ -626,9 +626,27 @@ Standalone Japanese and Japanese/English request setup was slightly slower. Lang
 
 Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle deduplication with `5295cc07c75d` or a local revision passed as the first argument. It checks output equality and reports p50 and p95 of batch averages in ns per call over 3 × 101 alternating batches. Screen capture, Vision, translation and rendering are excluded.
 
-Run `./scripts/bench-recognition.sh --selection [REV]` for a short benchmark of text processing after region OCR (Bash, Git and Rust). Round eight defaults to the revised round seven (`864736549a6c`). Use `7390d9efb2b6` for the original round eight, `44ab34115b2e` for the original round seven, `2b9fa6aa0f71` for round six, `e77c42612c6e` for round five or `eeb794571caa` for round four.
+Run `./scripts/bench-recognition.sh --selection [REV]` for three short rounds of region OCR post-processing (Bash, Git and Rust). Round nine defaults to the revised round eight (`60545cae1e4e`). To compare earlier versions, use `7390d9efb2b6` for the original round eight, `864736549a6c` for the revised round seven, `44ab34115b2e` for the original round seven, `2b9fa6aa0f71` for round six, `e77c42612c6e` for round five or `eeb794571caa` for round four.
 
-The script runs the text tests and checks exact screenshot and subtitle output on 2,048 synthetic inputs. The 32 timed cases cover wrapping, Chinese and Japanese line joins, punctuation, lists, mixed scripts and line breaks. Subtitles with exactly two non-overlapping pairs of line feeds reuse the string when at most 512 bytes follow the second pair. When at least 128 bytes remain to search after the first pair, the scanner skips directly to the next line feed. The benchmark checks gaps of 1 KiB and 4 KiB between pairs, a third pair after a long gap, and suffixes of 512 bytes, 513 bytes and 4 KiB. Each case runs three times in sequence. Each round alternates the two versions for 2 warm-up pairs and 21 timed pairs, reporting p50 and p95 of batch averages in ns per call. Timing includes merging and dropping inputs and outputs. It excludes fixture setup, screen capture, Vision, language detection, subtitle deduplication, translation and display.
+Run `./scripts/bench-recognition.sh --selection --round9` for a nine-round summary. Append a local revision to change the baseline or use `--self` to compare two copies of the working tree. The script runs the text tests, checks exact screenshot and subtitle output on 2,048 synthetic inputs and times 40 cases. Each round alternates the two versions for 2 warm-up pairs and 21 timed pairs. The table reports the median across rounds of each round’s p50 and p95 batch averages in ns per call. Lower times are counted before rounding. Timing includes merging and dropping inputs and outputs. It excludes fixture setup, screen capture, Vision, language detection, subtitle deduplication, translation and display.
+
+For exactly three non-overlapping pairs of line feeds (LF), subtitles reuse the string when the two suffix lengths after pairs two and three add up to at most 512 bytes. With two pairs only the first of those lengths counts. After either of the first two pairs, a remaining search range of at least 128 bytes triggers a skip to the next LF.
+
+Linux x86_64, rustc 1.99.1, one CPU. The last column shows a second run with the versions swapped, still listed as baseline → working tree.
+
+| Case | Round eight p50 / p95 | Round nine p50 / p95 | Lower p50 / p95 (of 9) | Swapped p50 |
+|---|---:|---:|---:|---:|
+| `lens/three` | 98.8 / 100.5 | 69.2 / 84.3 | 9 / 7 | 99.1 → 69.9 |
+| `lens/six` | 111.2 / 144.2 | 81.9 / 82.7 | 9 / 8 | 112.3 → 82.9 |
+| `lens/three-lf` | 111.9 / 151.4 | 83.0 / 83.6 | 9 / 7 | 112.2 → 83.8 |
+| `lens/far3` | 1358.8 / 1703.3 | 955.5 / 1220.7 | 9 / 9 | 1374.2 → 1108.0 |
+| `lens/twofar` | 1361.9 / 1546.5 | 918.6 / 993.9 | 9 / 9 | 1373.7 → 1073.6 |
+| `lens/pairs` | 78.5 / 110.9 | 75.2 / 117.0 | 9 / 4 | 75.3 → 75.5 |
+| `lens/dense` | 1610.4 / 1837.3 | 1637.2 / 1776.7 | 0 / 4 | 1614.8 → 1645.3 |
+| `lens/four-pairs` | 123.5 / 162.8 | 125.2 / 160.8 | 0 / 5 | 123.5 → 128.7 |
+| `capture/wrap` | 859.1 / 866.6 | 917.9 / 1154.2 | 0 / 1 | 882.3 → 874.8 |
+
+The short three-pair cases improved in both runs. Dense line feeds and four pairs were slightly slower. The screenshot wrapping slowdown did not repeat after swapping the versions.
 
 The [macOS CI and signature drafts](docs/ci/README.md) are inactive. The distribution check inspects a signed, stapled app without modifying it.
 
