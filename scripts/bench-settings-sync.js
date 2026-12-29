@@ -4,16 +4,19 @@ const { readFileSync } = require('node:fs');
 const { start, flush } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
-const self = process.argv[2] === '--self';
-if (process.argv.length !== 3 || (!self && !/^[0-9a-f]{7,40}$/i.test(process.argv[2]))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT] | --self]');
+const fontOnly = process.argv[2] === '--font-size';
+const base = process.argv[fontOnly ? 3 : 2];
+const self = base === '--self';
+if (process.argv.length !== (fontOnly ? 4 : 3) || (!self && !/^[0-9a-f]{7,40}$/i.test(base))) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT] | --self | --font-size [COMMIT | --self]]');
   process.exit(2);
 }
 let before;
 if (!self) {
   const sources = readFileSync(0, 'utf8').split('\0');
-  assert.ok(sources.length === 3 && sources.every(s => s.trim().length));
-  before = { 'main.js': sources[0], 'lens.js': sources[1], 'lib/i18n.js': sources[2] };
+  assert.ok(sources.length === (fontOnly ? 1 : 3) && sources.every(s => s.trim().length));
+  before = fontOnly ? { 'lens.js': sources[0] }
+    : { 'main.js': sources[0], 'lens.js': sources[1], 'lib/i18n.js': sources[2] };
 }
 // Multiples of six balance both execution orders for all three directions.
 const warmup = 72, samples = 60, batch = 16;
@@ -133,45 +136,54 @@ async function mainWindow(scripts, count, operation) {
   };
 }
 
-async function lensWindow(scripts, revert) {
-  let callback, saves = 0, writes = 0;
-  let saved = { font_size: 22, show_src: true, opacity: 0.9, interval_ms: 800 };
+async function lensWindow(scripts, action) {
+  const revert = action === 'revert', limit = action === 'limit';
+  const steps = action === 'burst' ? 4 : 1;
+  const initial = Object.freeze({ font_size: limit ? 36 : 22, show_src: true, opacity: 0.9, interval_ms: 800 });
+  let callback, scheduled, saves, writes, styles, lastSize, saved = initial;
   const { id, window, document } = await start('lens', {}, {
     lens_get_prefs: () => saved,
     lens_save_prefs: ({ prefs }) => { saves++; saved = prefs; return saved; },
   }, undefined, scripts);
   indexIds(document);
-  window.setTimeout = fn => { callback = fn; return 1; };
+  window.setTimeout = fn => { callback = fn; return ++scheduled; };
   window.clearTimeout = () => { callback = null; };
   window.localStorage.setItem = () => { writes++; };
-  const style = {};
-  document.documentElement.style.setProperty = (key, value) => { style[key] = value; };
+  document.documentElement.style.setProperty = (key, value) => {
+    if (key === '--size') { styles++; lastSize = value; }
+  };
   const bigger = id('b-bigger'), smaller = id('b-smaller');
   return async () => {
-    saves = writes = 0;
+    scheduled = saves = writes = styles = 0;
     const t = clock();
     for (let i = 0; i < batch; i++) {
       if (revert) {
         bigger.click();
         smaller.click();
       } else {
-        (i % 2 ? smaller : bigger).click();
+        const button = limit || i % 2 === 0 ? bigger : smaller;
+        for (let step = 0; step < steps; step++) button.click();
       }
       const tick = callback;
       callback = null;
-      await tick?.(); // Flush the timer without including the 350 ms wait.
+      // Preserve the full settings benchmark's per-iteration microtask.
+      if (tick || !fontOnly) await tick?.();
     }
     const time = clock() - t;
     // Older baselines saved reversals and wrote all three appearance fields.
-    if (scripts && writes === batch * 3) {
+    if (!fontOnly && scripts && writes === batch * 3) {
       assert.equal(saves, batch);
     } else {
-      assert.equal(saves, revert ? 0 : batch);
+      assert.equal(saves, revert || limit ? 0 : batch);
       assert.equal(writes, saves);
     }
-    assert.equal(saved.font_size, 22);
-    assert.equal(saved.interval_ms, 800);
-    assert.equal(style['--size'], '22px');
+    if (fontOnly) {
+      assert.equal(styles, batch * (limit ? 0 : revert ? 2 : steps));
+      // Earlier versions armed a second timer even on a clean reversal.
+      if (!scripts || !revert) assert.equal(scheduled, batch * (limit ? 0 : steps));
+    }
+    assert.deepEqual({ ...saved }, initial);
+    if (!limit) assert.equal(lastSize, '22px');
     return Number(time) / 1000 / batch;
   };
 }
@@ -202,14 +214,21 @@ async function compare(label, fixture, ...args) {
 }
 
 (async () => {
-  const source = self ? 'A/A' : process.argv[2] + ' →';
+  const source = self ? 'A/A' : base + ' →';
   console.log('µs p50/p95 ·', source, 'Worktree / 工作区 / 工作區 · 2 × (' + warmup + ' + ' + samples + ')');
+  if (fontOnly) {
+    await compare('Single / 单次 / 單次', lensWindow, 'single');
+    await compare('Burst ×4 / 连点四次 / 連按四次', lensWindow, 'burst');
+    await compare('Revert / 改回原值 / 改回原值', lensWindow, 'revert');
+    await compare('At maximum / 已达上限 / 已達上限', lensWindow, 'limit');
+    return;
+  }
   await compare('Same preview / 相同预览 / 相同預覽', mainWindow, 1, 'same');
   await compare('Apply / 确认 / 確認 ×1', mainWindow, 1, 'one');
   await compare('Apply / 确认 / 確認 ×12', mainWindow, 12, 'one');
   await compare('Language / 语言 / 語言 ×1', mainWindow, 1, 'language');
   await compare('Language / 语言 / 語言 ×12', mainWindow, 12, 'language');
-  await compare('Lens size / 字幕字号 / 字幕字級', lensWindow, false);
-  await compare('Lens revert / 改回原值 / 改回原值', lensWindow, true);
+  await compare('Lens size / 字幕字号 / 字幕字級', lensWindow, 'single');
+  await compare('Lens revert / 改回原值 / 改回原值', lensWindow, 'revert');
   await compare('Preview + discard / 预览并取消 / 預覽並取消 ×4', mainWindow, 1, 'options');
 })();

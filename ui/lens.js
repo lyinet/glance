@@ -2,7 +2,7 @@ const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const { msg, followLanguage, errorText } = window.GlanceI18n;
 const $ = (s) => document.querySelector(s);
-const { wordTokens, isKnownWord, clamp, normalizeLensFontSize, normalizeLensOpacity, nextLensOpacity } = window.GlanceHelpers;
+const { wordTokens, isKnownWord, clamp, LENS_FONT_SIZE, normalizeLensFontSize, normalizeLensOpacity, nextLensOpacity } = window.GlanceHelpers;
 const tr = $('#tr'), src = $('#src'), live = $('#live'), liveText = $('#live-text'), hitsEl = $('#hits');
 
 let current = 0, paused = false, known = new Set();
@@ -37,11 +37,12 @@ function cachePreference(key, value) {
   } catch {}
 }
 
+const rootStyle = document.documentElement.style;
 let size, showSrc, opacity;
 function applyPrefs({ font_size = size, show_src = showSrc, opacity: level = opacity }) {
   if (size !== font_size) {
     size = font_size;
-    document.documentElement.style.setProperty('--size', size + 'px');
+    rootStyle.setProperty('--size', size + 'px');
   }
   if (showSrc !== show_src) {
     showSrc = show_src;
@@ -50,7 +51,7 @@ function applyPrefs({ font_size = size, show_src = showSrc, opacity: level = opa
   }
   if (opacity !== level) {
     opacity = level;
-    document.documentElement.style.setProperty('--op', String(opacity));
+    rootStyle.setProperty('--op', String(opacity));
     $('#b-op').textContent = Math.round(opacity * 100) + '%';
   }
 }
@@ -62,7 +63,7 @@ applyPrefs({
 
 // Keep edits made during startup or an in-flight write, but discard edits
 // from before an explicit import. The Rust command checks the same snapshot.
-let savedPrefs = null, edits = {}, saveT = 0, writing = false;
+let savedPrefs = null, edits = null, saveT = 0, writing = false;
 function sameAppearance(a, b) {
   return a.font_size === b.font_size && a.show_src === b.show_src && a.opacity === b.opacity;
 }
@@ -85,10 +86,10 @@ function acceptPrefs(p, submitted) {
 
 async function savePrefs() {
   saveT = 0;
-  if (!savedPrefs || writing || !Object.keys(edits).length) return;
+  if (!savedPrefs || writing || !edits) return;
   const expected = savedPrefs;
   const prefs = { ...expected, ...edits };
-  edits = {};
+  edits = null;
   if (sameAppearance(prefs, expected)) return;
   writing = true;
   try {
@@ -98,14 +99,22 @@ async function savePrefs() {
     if (savedPrefs === expected) acceptPrefs(expected);
   } finally {
     writing = false;
-    if (!saveT && Object.keys(edits).length) savePrefs();
+    if (!saveT && edits) savePrefs();
   }
 }
 
-function editPrefs(change) {
-  Object.assign(edits, change);
-  applyPrefs(change);
-  clearTimeout(saveT);
+function editPref(field, value) {
+  if (!edits) edits = {};
+  edits[field] = value;
+  applyPrefs(edits);
+  if (saveT) clearTimeout(saveT);
+  // Until startup or an in-flight save settles, even a reversal is an edit.
+  if (!writing && savedPrefs && size === savedPrefs.font_size &&
+      showSrc === savedPrefs.show_src && opacity === savedPrefs.opacity) {
+    edits = null;
+    saveT = 0;
+    return;
+  }
   saveT = setTimeout(savePrefs, 350);
 }
 
@@ -113,7 +122,7 @@ async function followPrefs() {
   await listen('lens-prefs', ({ payload }) => {
     clearTimeout(saveT);
     saveT = 0;
-    edits = {};
+    edits = null;
     acceptPrefs(payload);
   }).catch(() => {});
   const initial = await invoke('lens_get_prefs');
@@ -224,11 +233,13 @@ pauseButton.onclick = () => {
   live.classList.toggle('paused', paused);
   renderLensLabels();
 };
-$('#b-src').onclick = () => editPrefs({ show_src: !showSrc });
-$('#b-op').onclick = () => editPrefs({ opacity: nextLensOpacity(opacity) });
+$('#b-src').onclick = () => editPref('show_src', !showSrc);
+$('#b-op').onclick = () => editPref('opacity', nextLensOpacity(opacity));
 const setSize = (d) => {
-  const next = clamp(size + d, 14, 36);
-  if (next !== size) editPrefs({ font_size: next });
+  const { min, max } = LENS_FONT_SIZE;
+  if (size === (d > 0 ? max : min)) return;
+  // Imports can start one pixel away from the limit.
+  editPref('font_size', clamp(size + d, min, max));
 };
 $('#b-bigger').onclick = () => setSize(2);
 $('#b-smaller').onclick = () => setSize(-2);

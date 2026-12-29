@@ -3,23 +3,37 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if (( $# )); then
-  if [[ $# == 1 && $1 == --self ]]; then
-    exec node --single-threaded scripts/bench-settings-sync.js --self
-  fi
-  if (( $# > 2 )) || [[ $1 != --compare || ( $# == 2 && ! ${2-} =~ ^[0-9a-fA-F]{7,40}$ ) ]]; then
-    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT] | --self]' >&2
+  bench=(node --single-threaded scripts/bench-settings-sync.js)
+  usage() {
+    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [COMMIT] | --self | --font-size [COMMIT | --self]]' >&2
     exit 2
-  fi
+  }
+  (( $# <= 2 )) || usage
+  case $1 in
+    --self)
+      (( $# == 1 )) || usage
+      exec "${bench[@]}" --self ;;
+    --compare) base=${2-3f1de79c8382} ;;
+    --font-size)
+      bench+=(--font-size)
+      base=${2-d61dfc72f5b8}
+      if [[ $base == --self ]]; then exec "${bench[@]}" --self; fi ;;
+    *) usage ;;
+  esac
+  [[ $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
   export GIT_NO_LAZY_FETCH=1
-  base=${2-3f1de79c8382}
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
+  if [[ $1 == --font-size ]]; then
+    git show "$base:ui/lens.js" | "${bench[@]}" "$base"
+    exit
+  fi
   {
     git show "$base:ui/main.js"
     printf '\0'
     git show "$base:ui/lens.js"
     printf '\0'
     git show "$base:ui/lib/i18n.js"
-  } | node --single-threaded scripts/bench-settings-sync.js "$base"
+  } | "${bench[@]}" "$base"
   exit
 fi
 mkdir -p src-tauri/target
