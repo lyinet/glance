@@ -574,6 +574,8 @@ Run `./scripts/bench-settings-search.sh --six` for six serial comparisons agains
 
 Run `./scripts/bench-settings-search.sh --seven` for seven serial comparisons with local commit `ddf0e5ad4096`. Use `./scripts/bench-settings-search.sh --seven --self` to measure timing variation between two copies of the working tree. Both commands use the same four sequences and 51 timed batches per round as `--six`. The summary reports the middle of seven p50 values and seven p95 values, plus paired counts of faster rounds.
 
+Run `./scripts/bench-settings-search.sh --eight` for eight serial comparisons with local commit `54ef3b3e45b2`. Run `./scripts/bench-settings-search.sh --eight --self` to measure variation between two copies of the working tree. Both commands cover mixed queries, typing, single characters with clearing, and corrections. For each percentile, the summary averages the fourth and fifth values after sorting the eight rounds. The mock UI excludes layout and painting.
+
 In two runs on Linux with Node.js 24.22.1 pinned to CPU 2, median p50 for single-character input and clearing fell from 0.79 and 0.78 to 0.43 µs per query with a reused index. In the simulated UI it fell by 14.6–15.5%. Index rebuilding took 1.2–1.3% longer at p50. The same-version control showed considerable p95 variation. These timings exclude WebView layout and painting.
 
 The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.

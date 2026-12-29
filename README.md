@@ -609,6 +609,8 @@ Linux x86_64、Node.js v24.22.1 模拟 DOM，七轮 p50/p95 中位数，单位 �
 
 运行 `./scripts/bench-settings-search.sh --seven`，与本地提交 `ddf0e5ad4096` 串行对照七轮。运行 `./scripts/bench-settings-search.sh --seven --self`，用两份工作区代码测量同版波动。两条命令沿用 `--six` 的四组序列和每轮 51 组计时，分别取七个 p50 和七个 p95 的中位数，并按轮配对统计耗时下降次数。
 
+运行 `./scripts/bench-settings-search.sh --eight`，与本地提交 `54ef3b3e45b2` 串行对照八轮。运行 `./scripts/bench-settings-search.sh --eight --self`，用两份工作区代码测量同版波动。两条命令都覆盖混合查询、连续输入、单字与清空、改写。每个百分位分别对八轮结果排序，取第 4、5 项的平均值。模拟界面不含布局和绘制。
+
 在 Linux 上将 Node.js 24.22.1 固定到 CPU 2，两次复测中，单字输入与清空的索引复用 p50 中位数分别从每次 0.79 和 0.78 微秒降至 0.43 微秒，模拟界面下降 14.6% 至 15.5%。重建索引的 p50 增加 1.2% 至 1.3%。同版对照的 p95 波动较大。计时不含 WebView 布局和绘制。
 
 下方 Rust 短测分别计时重置预览和确认写盘，每次重置前先实际导入一份合成配置。

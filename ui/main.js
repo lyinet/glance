@@ -3315,42 +3315,47 @@ let searchSettings;
 function createSettingsFilter() {
   const rows = document.querySelectorAll('[data-setting]');
   const search = window.indexSettings(rows, window.GlanceMessages);
-  // The filter owns visibility. Bind each static node once and reuse its flag
-  // across edits, including headings shared by multiple matching rows.
-  const nodes = [];
-  function bind(node, heading) {
-    const state = { node, heading, visible: !node.hidden, matched: false };
-    nodes.push(state);
-    return state;
-  }
   const headings = new Map();
-  for (const heading of document.querySelectorAll('[data-setting-heading]')) {
-    headings.set(heading.getAttribute('data-setting-heading'), bind(heading));
+  for (const node of document.querySelectorAll('[data-setting-heading]')) {
+    headings.set(node.getAttribute('data-setting-heading'), { node, visible: !node.hidden, matched: false });
   }
-  const states = new Map();
-  for (const { row, group } of search('')) states.set(row, bind(row, headings.get(group)));
+  const groups = [...headings.values()];
+  const states = search('').map(({ row, group }) => ({
+    row, heading: headings.get(group), visible: !row.hidden,
+  }));
   const sync = $('#settings-sync');
   const clear = $('#settings-clear');
   const results = $('#settings-results');
   let lastCount = null;
   let lastLocale = i18n.locale;
+  // At most one label per possible match count in the current locale.
+  const feedback = [];
   return value => {
     const query = value.trim();
     const matches = search(query);
-    for (let i = 0; i < matches.length; i++) {
-      const state = states.get(matches[i].row);
-      state.matched = true;
-      if (state.heading) state.heading.matched = true;
-    }
-    for (let i = 0; i < nodes.length; i++) {
-      const state = nodes[i];
-      if (state.visible !== state.matched) {
-        state.visible = state.matched;
-        state.node.hidden = !state.visible;
-        // Invalidate a pending preview even if its IPC reply arrives after clearing.
-        if (state.node === sync && !state.visible) resetTransfer();
+    // Search results follow the original row order, so advance only on a hit.
+    let cursor = 0;
+    for (let i = 0; i < states.length; i++) {
+      const state = states[i];
+      const visible = cursor < matches.length && matches[cursor].row === state.row;
+      if (visible) {
+        cursor++;
+        if (state.heading) state.heading.matched = true;
       }
-      state.matched = false;
+      if (visible !== state.visible) {
+        state.visible = visible;
+        state.row.hidden = !visible;
+        // Invalidate a pending preview even if its IPC reply arrives after clearing.
+        if (state.row === sync && !visible) resetTransfer();
+      }
+    }
+    for (let i = 0; i < groups.length; i++) {
+      const group = groups[i];
+      if (group.visible !== group.matched) {
+        group.visible = group.matched;
+        group.node.hidden = !group.visible;
+      }
+      group.matched = false;
     }
 
     // Whitespace can still be cleared, but it does not activate filtering.
@@ -3359,11 +3364,15 @@ function createSettingsFilter() {
     const active = query !== '';
     const count = active ? matches.length : null;
     if (active !== (lastCount !== null)) el.settings.classList.toggle('searching', active);
-    if (count !== lastCount || lastLocale !== i18n.locale) {
-      results.textContent = count === null ? '' : count
-        ? msg('settingsMatches', { count }) : msg('settingsNoResults');
+    const locale = i18n.locale;
+    if (count !== lastCount || lastLocale !== locale) {
+      if (lastLocale !== locale) feedback.length = 0;
+      if (count !== null && feedback[count] === undefined) {
+        feedback[count] = count ? msg('settingsMatches', { count }) : msg('settingsNoResults');
+      }
+      results.textContent = count === null ? '' : feedback[count];
       lastCount = count;
-      lastLocale = i18n.locale;
+      lastLocale = locale;
     }
     el.settings.scrollTop = 0;
   };

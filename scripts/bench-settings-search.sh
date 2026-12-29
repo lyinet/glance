@@ -11,10 +11,12 @@ elif [[ $# == 1 && $1 == --six ]]; then
   baseline=baf3960e1c74
 elif [[ $# == 1 && $1 == --seven ]]; then
   baseline=ddf0e5ad4096
-elif [[ $# == 2 && $1 == --seven && $2 == --self ]]; then
-  exec node --single-threaded scripts/bench-settings-search.js --seven --self
+elif [[ $# == 1 && $1 == --eight ]]; then
+  baseline=54ef3b3e45b2
+elif [[ $# == 2 && ( $1 == --seven || $1 == --eight ) && $2 == --self ]]; then
+  exec node --single-threaded scripts/bench-settings-search.js "$1" --self
 else
-  echo 'Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]]' >&2
   exit 2
 fi
 

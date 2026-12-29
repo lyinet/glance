@@ -33,8 +33,8 @@
     return mask;
   }
 
-  function matchesQuery(text, normalized, terms) {
-    if (!terms) return text.includes(normalized);
+  function matchesQuery(text, pending, terms) {
+    if (!terms) return text.includes(pending);
     for (let i = 0; i < terms.length; i++) {
       if (!text.includes(terms[i])) return false;
     }
@@ -58,7 +58,7 @@
         for (let i = 0; i < values.length; i++) labels[count++] = values[i];
       }
       labels[count++] = aliases;
-      labels.length = count; // Drop any tail from a longer preceding row.
+      if (labels.length > count) labels.length = count;
       const text = labels.join(' ').normalize('NFKC').toLowerCase();
       const bit = 1 << index.length;
       // The separator before the aliases guarantees at least one code unit.
@@ -72,52 +72,60 @@
       }
       index.push({ row, group: keys[0], text });
     }
+    // Candidate bits can collide across blocks. Keep verified hits separate
+    // per block so the returned array belongs entirely to the caller.
+    const verified = [];
     let previous = '';
-    let matches = index;
+    let lastTermStart = 0;
     return query => {
       // These single words need no folding, trimming or splitting.
       const simpleWord = /^[a-z0-9\u4e00-\u9fff]+$/.test(query);
       const normalized = simpleWord ? query : normalizeQuery(query).trim();
-      if (normalized === previous) return matches.slice();
       if (!normalized) {
         previous = '';
-        matches = index;
-        return matches.slice();
+        return index.slice();
       }
       // Use the pair index for the second code unit. After that, narrow
       // the previous matches only if the normalized prefix still holds.
-      const extending = previous.length > 1 && normalized.startsWith(previous);
-      const terms = !simpleWord && /\s/.test(normalized) ? normalized.split(/\s+/) : null;
-      const next = [];
-      if (extending) {
-        for (let i = 0; i < matches.length; i++) {
-          const hit = matches[i];
-          if (matchesQuery(hit.text, normalized, terms)) next.push(hit);
-        }
-      } else {
-        let mask = -1;
+      const same = normalized === previous;
+      const reuse = same || (previous.length > 1 && normalized.startsWith(previous));
+      // A prefix extension cannot change the completed terms. Recheck the
+      // last term and anything appended to it, including new words.
+      if (!reuse) lastTermStart = 0;
+      const pending = lastTermStart ? normalized.slice(lastTermStart) : normalized;
+      const terms = !simpleWord && /\s/.test(pending) ? pending.split(/\s+/) : null;
+      if (terms) lastTermStart = normalized.length - terms[terms.length - 1].length;
+      let mask = -1;
+      if (!reuse) {
         if (terms) {
           for (const term of terms) {
             mask = candidatesFor(buckets, term, mask);
             if (!mask) break;
           }
         } else mask = candidatesFor(buckets, normalized, mask);
-        // Only single ASCII queries on unshared row bits are exact.
-        const exact = index.length <= 32 && normalized.length === 1 && normalized.charCodeAt(0) < asciiSlots;
-        // Isolate and clear the lowest set bit each time, in row order.
-        // Reuse the mask for each block, including a partial final block.
-        for (let base = 0; mask && base < index.length; base += 32) {
-          for (let bits = mask; bits; bits &= bits - 1) {
-            const i = base + 31 - clz32(bits & -bits);
-            if (i >= index.length) break;
-            const hit = index[i];
-            if (exact || matchesQuery(hit.text, normalized, terms)) next.push(hit);
+      }
+      // Only a previous verified result or a single ASCII character on
+      // unshared row bits can skip the substring check.
+      const exact = same || (index.length <= 32 && normalized.length === 1
+        && normalized.charCodeAt(0) < asciiSlots);
+      const next = [];
+      for (let base = 0; base < index.length; base += 32) {
+        const block = base >>> 5;
+        let hits = 0;
+        for (let bits = reuse ? verified[block] : mask; bits; bits &= bits - 1) {
+          const bit = bits & -bits;
+          const i = base + 31 - clz32(bit);
+          if (i >= index.length) break;
+          const hit = index[i];
+          if (exact || matchesQuery(hit.text, pending, terms)) {
+            hits |= bit;
+            next.push(hit);
           }
         }
+        verified[block] = hits;
       }
-      matches = next;
       previous = normalized;
-      return matches.slice();
+      return next;
     };
   }
 

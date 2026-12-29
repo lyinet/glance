@@ -418,6 +418,8 @@ Linux x86_64、Node.js v24.22.1 模擬 DOM，七輪 p50/p95 中位數，單位 �
 
 執行 `./scripts/bench-settings-search.sh --seven`，與本機提交 `ddf0e5ad4096` 依序比較七輪。執行 `./scripts/bench-settings-search.sh --seven --self`，用兩份工作區程式碼測量同版波動。兩個指令沿用 `--six` 的四組序列與每輪 51 組計時，分別取七個 p50 與七個 p95 的中位數，並按輪配對統計耗時下降次數。
 
+執行 `./scripts/bench-settings-search.sh --eight`，與本機提交 `54ef3b3e45b2` 依序比較八輪。執行 `./scripts/bench-settings-search.sh --eight --self`，用兩份工作區程式碼測量同版波動。兩個指令都涵蓋混合查詢、連續輸入、單字與清空、改寫。每個百分位分別將八輪結果排序，取第 4、5 項的平均值。模擬介面不含版面配置與繪製。
+
 在 Linux 上將 Node.js 24.22.1 固定到 CPU 2，兩次複測中，單字輸入與清空的索引重用 p50 中位數分別從每次 0.79 和 0.78 微秒降至 0.43 微秒，模擬介面下降 14.6% 至 15.5%。重建索引的 p50 增加 1.2% 至 1.3%。同版對照的 p95 波動較大。計時不含 WebView 版面配置與繪製。
 
 下方 Rust 短測分別計時重設預覽和確認寫入硬碟，每次重設前先實際匯入一份合成設定。

@@ -753,6 +753,42 @@ test('settings edits match an independent full scan across whitespace and Unicod
   }
 });
 
+test('settings prefix edits keep verified rows separate across blocks and recheck unfinished words', () => {
+  const labels = Array(97).fill('common other');
+  labels[0] = 'common 刀 copy cat';
+  labels[31] = 'common 一 company cart';
+  labels[32] = 'common 一 copy cat';
+  labels[63] = 'common 刀 company car';
+  labels[64] = 'common 一 copy car';
+  labels[95] = 'common 一 copy cart';
+  labels[96] = 'different 一 copy cart';
+  const rows = labels.map((_, i) => ({
+    getAttribute: name => name === 'data-setting' ? String(i) : '',
+  }));
+  const find = indexSettings(rows, labels.map(label => [label]));
+  const check = (query, expected) => {
+    const hits = find(query);
+    assert.deepEqual(hits.map(hit => rows.indexOf(hit.row)), expected, query);
+    hits.length = 0;
+  };
+  // 一 and 刀 collide. Each block also shares its first and last row bits.
+  check('common\t一', [31, 32, 64, 95]);
+  check('ＣＯＭＭＯＮ\t一 ', [31, 32, 64, 95]);
+  check('common\t一  co', [31, 32, 64, 95]);
+  check('common\t一  copy　ca', [32, 64, 95]);
+  check('common\t一  copy　car', [64, 95]);
+  check('common\t一  copy　cart', [95]);
+  check('common\t一  copy　cart x', []);
+  check('common\t一  copy　cart xx', []);
+  check('common\t一  copy', [32, 64, 95]);
+  check('copy 一', [32, 64, 95, 96]);
+  check('copy 一 cart', [95, 96]);
+  assert.equal(find('').length, rows.length);
+  check('common 刀', [0, 63]);
+  check('common 刀 co', [0, 63]);
+  check('common 刀 company', [63]);
+});
+
 test('settings search writes only visibility changes, including the last match under a heading', async () => {
   const main = await open(prefs());
   const input = main.id('settings-search');
@@ -827,6 +863,34 @@ test('settings search updates same-count groups without rewriting unchanged feed
   clear.click();
   assert.equal(clear.hidden, true);
   assert.equal(writes, 2);
+});
+
+test('settings search refreshes every cached count when an import changes the language', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const next = (i + 1) % locales.length;
+    const current = prefs(locale);
+    const main = await open(current, {
+      preview_settings: () => ({ current, incoming: prefs(locales[next]) }),
+      import_settings: () => {},
+    });
+    const results = main.id('settings-results');
+    const check = (query, count, language) => {
+      assert.equal(search(main, query).length, count);
+      assert.equal(results.textContent, count
+        ? messages.settingsMatches[language].replace('{count}', count)
+        : messages.settingsNoResults[language]);
+    };
+    check('missing-setting', 0, i);
+    check('translation Japanese', 2, i);
+    check('JSON', 1, i);
+    await main.choose();
+    await main.id('settings-apply').click();
+    assert.equal(main.locale(), locales[next]);
+    assert.equal(results.textContent, messages.settingsMatches[next].replace('{count}', 1));
+    check('translation Japanese', 2, next);
+    check('missing-setting', 0, next);
+    check('JSON', 1, next);
+  }
 });
 
 test('settings search indexes static translations, options and aliases in all locales', async () => {
