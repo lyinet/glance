@@ -706,13 +706,31 @@ History searches the source, translation and source app separately, ignoring cas
 
 Run `./scripts/bench-history.sh` for p50 / p95 times in microseconds for repeated and changing queries. Node.js takes 101 samples per workload on 1,000, 5,000 and 20,000 synthetic records. The larger two sets are stress tests.
 
-Add `--compare` to alternate with local revision `fcb1ae461d96` by default. The script also measures first queries including setup, refinement, backspace, numbered terms in long sources and translations, English words, and unnumbered Chinese and Japanese terms. It times two searches together when an English query follows a Chinese or Japanese query. The English tests append PDF to every long translation and also time an English query followed by PDF. Only the five-input sequences on 200 recent or older records use a simulated DOM. All timings exclude IPC, layout, painting and disk I/O. For earlier baselines, use `--compare 2b9fa6aa0f71`, `--compare b61e20f6d4bf`, `--compare 753dae871229` or `--compare 864736549a6c`.
+Add `--compare` to alternate with local revision `f8efd8d57512` by default. The script also measures first queries including setup, refinement, backspace, numbered terms in long sources and translations, English words, and unnumbered Chinese and Japanese terms. It times two searches together when an English query follows a Chinese or Japanese query. The English tests append PDF to every long translation and also time an English query followed by PDF. Only the five-input sequences on 200 recent or older records use a simulated DOM. All timings exclude IPC, layout, painting and disk I/O. For earlier baselines, use `--compare 2b9fa6aa0f71`, `--compare b61e20f6d4bf`, `--compare 753dae871229` or `--compare 864736549a6c`.
 
 Round six used `--compare 60545cae1e4e`. On Linux x86_64 with Node.js 24.22.1, we took the median of six successive p50 measurements in microseconds. With 200 records, the first search for a numbered term in long sources fell from 537.245 to 94.605. In the English tests, the first search fell from 1760.505 to 545.320 and changing terms fell from 431.850 to 185.130. Changing numbered terms in long sources rose from 57.105 to 76.260. Changing terms across 1,000 short records rose from 51.255 to 57.750.
 
-For round seven, we ran `./scripts/bench-history.sh --compare` seven times in sequence on the same platform and took the median of each percentile in microseconds. The benchmark reports 50 hits and 51 misses separately for both consecutive numbers and numbers spaced farther apart. With consecutive numbers in 1,000 short records, p50 fell from 51.61 to 5.14 and p95 rose from 71.82 to 79.50. Across 200 long sources, p50 fell from 77.17 to 6.58 and p95 rose from 98.42 to 117.24. For long translations, p50 fell from 24.95 to 3.03.
+For round seven, we ran `./scripts/bench-history.sh --compare fcb1ae461d96` seven times in sequence on the same platform and took the median of each percentile in microseconds. The benchmark reports 50 hits and 51 misses separately for both consecutive numbers and numbers spaced farther apart. With consecutive numbers in 1,000 short records, p50 fell from 51.61 to 5.14 and p95 rose from 71.82 to 79.50. Across 200 long sources, p50 fell from 77.17 to 6.58 and p95 rose from 98.42 to 117.24. For long translations, p50 fell from 24.95 to 3.03.
 
 When 8 of 200 records contained the prefix, p50 rose from 17.75 to 23.59 for the first change to the final letter and fell from 17.74 to 2.99 for subsequent changes. When all records contained the prefix, subsequent edits rose from 21.07 to 21.62. Neither hits nor misses got faster when skipping between numbers.
+
+In round eight we ran `./scripts/bench-history.sh --compare`, `./scripts/bench-history.sh --compare --reverse` and `./scripts/bench-history.sh --compare --self` eight times each in sequence on the same platform. Each run reports 33 cases. Both columns show the baseline followed by the working tree, with the median of eight p50 and eight p95 readings in microseconds. The last command compares two copies of the working tree.
+
+| Case | p50/p95 | Reversed load order, p50/p95 |
+|---|---|---|
+| `new/1000` | 4.935/80.985 → 3.745/41.710 | 5.095/79.010 → 3.785/42.160 |
+| `new-hit/1000` | 5.090/93.280 → 5.510/78.720 | 5.200/89.700 → 5.460/78.860 |
+| `new-miss/1000` | 4.525/44.960 → 3.055/41.510 | 4.590/48.625 → 3.180/42.160 |
+| `new-source/200` | 6.530/114.105 → 4.635/117.680 | 4.630/119.530 → 6.510/123.075 |
+| `new-result/200` | 2.545/31.220 → 2.990/33.475 | 3.265/43.285 → 2.600/34.115 |
+| `sparse-edit/200` | 23.630/33.995 → 17.580/21.225 | 23.615/33.560 → 17.490/23.930 |
+| `broad-edit/200` | 26.805/36.800 → 20.820/25.700 | 26.530/37.330 → 20.680/31.390 |
+| `sparse-tens-first/200` | 13.205/13.490 → 14.715/15.045 | 13.255/18.640 → 14.645/15.965 |
+| `sparse-tens-next/200` | 13.655/13.895 → 3.380/3.480 | 13.630/24.765 → 3.285/3.430 |
+| `overflow-tens-first/200` | 13.105/15.645 → 15.200/16.845 | 13.095/18.160 → 15.260/19.285 |
+| `overflow-tens-next/200` | 13.365/15.910 → 13.670/14.040 | 13.400/17.155 → 13.570/14.340 |
+
+For consecutive numbers in 1,000 short records, p95 was below the baseline in every run in both orders. Median latency rose for hits and fell for misses. Replacing the last letter for the first time got faster with both sparse and broad prefixes. In the 200-row tests, changing the tens digit for the first time costs more. The next change benefits when six rows share the prefix. With 26 rows, the last row exceeds the 25-position limit and the list is discarded. For long sources, p95 rose by about 3% in both orders. For long sources and translations, the p50 differences reversed with load order and also appeared when comparing two copies of the same code.
 
 Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deleting 8 of 200 synthetic entries individually and in one batch. The script needs local commit `40410fe28cd9` and cached Cargo dependencies. It alternates the two paths for 2 warm-up pairs and 21 measured pairs per action, reporting p50 / p95 in milliseconds per batch. Timings include atomic writes and exclude IPC and rendering. After each pair the script reloads both files and compares their bytes.
 

@@ -1053,6 +1053,96 @@ test('history uses already folded prefixes and verifies each complete term withi
   }
 });
 
+test('history reuses a numbered prefix across tens and narrows it within a single field', () => {
+  const entries = Array.from({ length: 160 }, () => ({ source: 'routeX' }));
+  entries[0] = { source: 'Route 00' };
+  entries[1] = { result: 'Route 01' };
+  entries[2] = { app: 'ROUTE 11' };
+  entries[3] = { source: 'route ', result: '22' };
+  entries[4] = { source: 'İ'.repeat(256) + 'ROUTE 22', mode: 'dict' };
+  entries[159] = { source: 'route 21', result: 'route 22', mode: 'subtitle' };
+  const { search, visits } = trackedHistory(entries);
+  const parent = [0, 1, 2, 3, 4, 159];
+  for (const suffix of ['00', '01', '10']) search({ query: 'Route ' + suffix });
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'route 11' }), [entries[2]]);
+  assert.deepEqual(visits, [...parent, 2]);
+  visits.length = 0;
+  const rows = search({ query: ' ROUTE 22 ' });
+  assert.deepEqual(visits, parent);
+  assert.deepEqual(rows, [entries[4], entries[159]]);
+  rows.pop();
+  assert.deepEqual(search({ query: 'route 21' }), [entries[159]]);
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'route 23' }), []);
+  assert.deepEqual(visits, [4, 159]);
+  assert.equal(search({ query: 'route 22' })[1], entries[159]);
+});
+
+test('history bounds both numbered prefixes together and abandons overfull lists', () => {
+  // 80 rows allow ten saved positions, including at most one per digit
+  // in the estimate used before trying a wider prefix.
+  for (const [total, first] of [[9, 1], [10, 1], [11, 1], [9, 2]]) {
+    const entries = Array.from({ length: 80 }, (_, i) => ({
+      source: i < first ? 'id-00' : i < total - 1 ? 'id-30' : 'other',
+    }));
+    entries[79] = { app: 'ID-12' };
+    const { search, visits } = trackedHistory(entries);
+    for (const query of ['id-00', 'id-01']) search({ query });
+    visits.length = 0;
+    assert.deepEqual(search({ query: 'id-10' }), []);
+    if (first === 2) assert.equal(visits.length, entries.length);
+    assert.deepEqual(search({ query: 'id-11' }), []);
+    visits.length = 0;
+    assert.deepEqual(search({ query: 'id-12' }), [entries[79]]);
+    assert.equal(visits.length, total === 10 ? 10 : 1);
+    visits.length = 0;
+    assert.deepEqual(search({ query: 'id-31' }), []);
+    if (total === 11) assert.equal(visits.length, entries.length);
+  }
+});
+
+test('history isolates empty numbered prefixes by filter and expires them after four scans', () => {
+  const entries = Array.from({ length: 80 }, () => ({ source: 'other', mode: 'dict' }));
+  entries[79] = { result: 'İD-32', mode: 'subtitle' };
+  const { search, visits } = trackedHistory(entries);
+  for (const query of ['İD-00', 'İD-01', 'İD-10']) search({ query, filter: 'dict' });
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'İD-32', filter: 'dict' }), []);
+  assert.deepEqual(visits, []);
+  assert.deepEqual(search({ query: 'İD-32' }), [entries[79]]);
+  for (const query of ['red', 'green', 'blue']) search({ query });
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'İD-42', filter: 'dict' }), []);
+  assert.equal(visits.length, entries.length);
+});
+
+test('a late prefix overflow keeps matches before, at and beyond the cutoff in order', () => {
+  for (const numbered of [false, true]) {
+    const entries = Array.from({ length: 80 }, () => ({ source: 'other', mode: 'translate' }));
+    const positions = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 56];
+    for (const i of positions) entries[i].source = numbered ? 'Gate 99' : 'Gate 19';
+    if (numbered) entries[0].source = 'Gate 00';
+    entries[4].result = 'GATE 10';
+    entries[56].app = 'Gate 10';
+    entries[57] = { source: 'Gate 10', mode: 'dict' };
+    entries[79] = { source: 'gate 10', mode: 'subtitle' };
+    const { search, visits } = trackedHistory(entries);
+    const run = query => search({ query, filter: 'translate' });
+    for (const query of numbered ? ['Gate 00', 'Gate 01'] : ['Gate 1X']) run(query);
+    visits.length = 0;
+    const rows = run('Gate 10');
+    const expected = [entries[4], entries[56], entries[79]];
+    assert.deepEqual(rows, expected);
+    const indices = Array.from(entries.keys());
+    assert.deepEqual(visits, [...indices.slice(0, 57), ...positions, ...indices.slice(57)]);
+    rows.length = 0;
+    visits.length = 0;
+    assert.deepEqual(run('gate 10'), expected);
+    assert.deepEqual(visits, [4, 56, 79]);
+  }
+});
+
 test('isHistoryFilter 与 HISTORY_FILTERS 一致', () => {
   assert.deepEqual(H.HISTORY_FILTERS, ['all', 'pinned', 'dict', 'translate']);
   for (const f of H.HISTORY_FILTERS) assert.ok(H.isHistoryFilter(f), f);

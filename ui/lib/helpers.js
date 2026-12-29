@@ -299,7 +299,8 @@
     // outside the most common English letters and skip k (also from K).
     let offset = -1;
     if (q.length > 1 && first <= 0xff) {
-      offset = /[^a-z]$/.test(q) ? q.length - 1 : q.search(/[bcfgjmpqvwxyz]/);
+      // A shared prefix may end in whitespace, a poor discriminator.
+      offset = /[^a-z\s]$/.test(q) ? q.length - 1 : q.search(/[bcfgjmpqvwxyz]/);
     }
     const probe = offset < 0 ? '' : q[offset];
 
@@ -322,7 +323,8 @@
 
   function containsHistoryText(text, q, check) {
     if (text === undefined || text.length < q.length) return false;
-    if (!check || !check.probe) return text.includes(q);
+    // At offset zero, includes already searches for the same first letter.
+    if (!check || check.offset <= 0) return text.includes(q);
     // A full match cannot start before the first possible probe minus
     // its offset. Search the rest for the whole query, including overlaps.
     const at = text.indexOf(check.probe, check.offset);
@@ -333,6 +335,7 @@
   // Joining fields would let a query match across their boundaries.
   function createHistorySearch(entries) {
     let source, result, app;
+    const candidateLimit = Math.floor(entries.length / 8);
     // Keep a short edit history, never a caller's mutable result array.
     const recent = [];
     return ({ query, filter } = {}) => {
@@ -347,23 +350,61 @@
         if ((hit.filter === 'all' || hit.filter === f) && q.includes(hit.query) &&
             (!from || hit.matches.length < from.length)) from = hit.matches;
       }
-      const candidates = !from && recent.length && q.length >= 4 ? prefixCandidates(q, f) : undefined;
+      const next = { query: q, filter: f, matches: null, candidates: undefined, parent: undefined };
       const rows = [];
-      const matches = scan(q, f, from || candidates, rows);
+      const partial = !from && recent.length && q.length >= 4 && prefixCandidates(next);
+      if (partial) {
+        // A late overflow rules out the other rows already scanned. Only
+        // check the recorded positions and the untouched tail, in that order.
+        next.matches = scan(q, f, partial, rows);
+        const start = partial[partial.length - 1] + 1;
+        if (start < entries.length) next.matches = next.matches.concat(scan(q, f, null, rows, start));
+      } else {
+        next.matches = scan(q, f, from || next.candidates || next.parent, rows);
+      }
       if (recent.length === 4) recent.pop();
-      recent.unshift({ query: q, filter: f, matches, candidates });
+      recent.unshift(next);
       return rows;
     };
 
     // Replacing the last code unit can introduce rows absent from the
     // previous result. Scan the shared, already folded prefix once instead.
-    function prefixCandidates(q, f) {
+    function prefixCandidates(next) {
+      const { query: q, filter: f } = next;
       const prefix = q.slice(0, -1);
+      let sibling;
       for (const hit of recent) {
-        if (hit.filter !== f || hit.query.length !== q.length || !hit.query.startsWith(prefix)) continue;
-        // undefined = untried, null = too broad, [] = definitely empty.
-        return hit.candidates === undefined ? scan(prefix, f) : hit.candidates;
+        if (hit.filter !== f || hit.query.length !== q.length) continue;
+        if (hit.query.startsWith(prefix)) {
+          // undefined = untried, null = too broad, [] = definitely empty.
+          next.parent = hit.parent;
+          next.candidates = hit.candidates;
+          if (next.candidates === undefined) return collect(next, 'candidates', prefix);
+          return;
+        }
+        // Estimate ten possible digits before trying a wider prefix.
+        if (sibling || q.length < 5) continue;
+        if (hit.parent === undefined &&
+            (!hit.candidates || hit.candidates.length * 10 > candidateLimit)) continue;
+        if (hit.query.startsWith(q.slice(0, -2))) sibling = hit;
       }
+      // For word-509 → word-511, only a scan of "word-5" can cover
+      // the new tens digit. The positions for "word-50" would miss it.
+      if (!sibling || !/[0-9]{2}$/.test(q) || !/[0-9]{2}$/.test(sibling.query)) return;
+      next.parent = sibling.parent;
+      if (next.parent === undefined) return collect(next, 'parent', q.slice(0, -2));
+    }
+
+    function collect(next, key, prefix) {
+      const positions = scan(prefix, next.filter, next.parent);
+      if (positions.length + (next.parent ? next.parent.length : 0) <= candidateLimit) {
+        next[key] = positions;
+        return;
+      }
+      next[key] = null;
+      // When narrowing a parent, fall back to its bounded list. Only
+      // resume by snapshot position after scanning the snapshot itself.
+      if (!next.parent && positions[positions.length - 1] >= entries.length / 2) return positions;
     }
 
     function prepare(q) {
@@ -377,11 +418,12 @@
       return historyProbe(q, first);
     }
 
-    function scan(q, f, from, rows) {
+    function scan(q, f, from, rows, start = 0) {
       const matches = [];
       const check = prepare(q);
       const count = from ? from.length : entries.length;
-      for (let j = 0; j < count; j++) {
+      const limit = candidateLimit - (from ? from.length : 0);
+      for (let j = start; j < count; j++) {
         const i = from ? from[j] : j;
         const h = entries[i];
         if (f !== 'all') {
@@ -400,9 +442,8 @@
         }
         matches.push(i);
         if (rows) rows.push(h);
-        // Prefix-only scans keep at most 1/8 of the snapshot per recent
-        // query. Discard a broad prefix and run the full query as usual.
-        else if (matches.length > entries.length / 8) return null;
+        // Keep the first excess position so collect can detect overflow.
+        else if (matches.length > limit) break;
       }
       return matches;
     }

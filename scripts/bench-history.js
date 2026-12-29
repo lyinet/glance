@@ -4,7 +4,6 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { compileFunction } = require('node:vm');
 const { performance } = require('node:perf_hooks');
-const H = require('../ui/lib/helpers.js');
 
 const BASE = process.argv[2];
 const WARMUP = 20, SAMPLES = 101;
@@ -54,6 +53,7 @@ function scan(search, { options, expected }) {
 }
 
 function standalone() {
+  const H = require('../ui/lib/helpers.js');
   for (const size of [1000, 5000, 20000]) {
     const entries = makeEntries(size);
     for (const workload of [mixed, fresh]) {
@@ -131,19 +131,29 @@ async function fixture(entries, scripts, reuse = true) {
   };
 }
 
-async function compare() {
-  const [source, main] = readFileSync(0, 'utf8').split('\0');
+// Compile both copies the same way, including when timing the same revision.
+function load([source, main]) {
   assert.ok(source && main);
-  // Both helpers run in the standalone Node realm. Only the input handlers
-  // need the harness's isolated browser contexts.
   const scope = { GlanceI18n: require('../ui/lib/i18n.js') };
   compileFunction(source, ['globalThis', 'module'])(scope, undefined);
-  const old = scope.GlanceHelpers;
-  const versions = [
-    old.createHistorySearch || (entries => opts => old.filterHistory(entries, opts)),
-    H.createHistorySearch,
-  ];
-  console.log(`µs p50/p95\t${BASE}\tcurrent`);
+  const h = scope.GlanceHelpers;
+  return {
+    create: h.createHistorySearch || (entries => opts => h.filterHistory(entries, opts)),
+    page: rows => fixture(rows, { 'lib/helpers.js': source, 'main.js': main }, !!h.createHistorySearch),
+  };
+}
+
+async function compare() {
+  const current = ['../ui/lib/helpers.js', '../ui/main.js'].map(file => readFileSync(require.resolve(file), 'utf8'));
+  const inputs = [BASE === '--self' ? current : readFileSync(0, 'utf8').split('\0'), current];
+  const labels = [BASE === '--self' ? 'current-A' : BASE, 'current'];
+  if (process.argv[3] === 'reverse') {
+    inputs.reverse();
+    labels.reverse();
+  }
+  const builds = inputs.map(load);
+  const versions = builds.map(build => build.create);
+  console.log(['µs p50/p95', ...labels].join('\t'));
   for (const size of [1000, 5000, 20000]) {
     const entries = makeEntries(size);
     pairs('mixed/' + size, versions.map(create => {
@@ -212,12 +222,12 @@ async function compare() {
     const visible = makeEntries(200).sort((a, b) => b.pinned - a.pinned);
     const now = Math.floor(Date.now() / 1000);
     if (recent) visible.forEach((row, i) => { row.ts = now - 60 * i; });
-    const before = await fixture(visible, { 'lib/helpers.js': source, 'main.js': main }, !!old.createHistorySearch);
-    const current = await fixture(visible);
+    const before = await builds[0].page(visible);
+    const after = await builds[1].page(visible);
     const steps = ['word-1', 'word-12', 'word-123', 'word-12', ''].map(query => ({
       query, expected: visible.filter(row => row.source.includes(query)),
     }));
-    pairs(recent ? 'recent×5/200' : 'input×5/200', [before, current].map(v => () => v.inputCycle(steps)), 5, 31);
+    pairs(recent ? 'recent×5/200' : 'input×5/200', [before, after].map(v => () => v.inputCycle(steps)), 5, 31);
   }
 
   // No numeric suffixes. Also charge both queries to the same sample when
@@ -287,6 +297,28 @@ async function compare() {
       scan(search, steps[first]);
       return scan(search, steps[(first + 1) % steps.length]);
     }), warmup, 31);
+  }
+
+  // Two rows share "Shelf 0". The wider "Shelf " prefix either fits
+  // or crosses the 25-row budget at the very end of the snapshot.
+  for (const count of [6, 26]) {
+    const shelves = makeEntries(200);
+    const steps = ['00', '01', '10', '11', '20', '21'].map((id, i) => {
+      const query = 'Shelf ' + id;
+      shelves[i].source = query;
+      return { options: { query }, expected: [shelves[i]] };
+    });
+    const extra = count - steps.length;
+    for (let i = shelves.length - extra; i < shelves.length; i++) shelves[i].source = 'Shelf 99';
+    const label = count === 6 ? 'sparse' : 'overflow';
+    for (const end of [2, 4]) {
+      const stage = end === 2 ? 'first' : 'next';
+      pairs(label + '-tens-' + stage + '/200', versions.map(create => () => {
+        const search = create(shelves);
+        for (let j = 0; j < end; j++) scan(search, steps[j]);
+        return scan(search, steps[end]);
+      }), warmup, 31);
+    }
   }
 }
 
