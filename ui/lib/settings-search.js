@@ -11,9 +11,14 @@
   // Adjacent UTF-16 units work for all three languages. Both hash collisions
   // and rows sharing a bit (every 32 rows) only add candidates to verify.
   const pairSlots = 1024;
-  const singleSlots = 256;
+  const asciiSlots = 128;
+  const singleSlots = 2 * asciiSlots;
+  const { clz32 } = Math;
+
   function singleKey(code) {
-    return pairSlots + (code & (singleSlots - 1));
+    // Reserve the first 128 slots for exact ASCII lookups.
+    const offset = (code >= asciiSlots) * asciiSlots;
+    return pairSlots + offset + (code & (asciiSlots - 1));
   }
 
   function pairKey(first, second) {
@@ -28,7 +33,8 @@
     return mask;
   }
 
-  function containsAll(text, terms) {
+  function matchesQuery(text, normalized, terms) {
+    if (!terms) return text.includes(normalized);
     for (let i = 0; i < terms.length; i++) {
       if (!text.includes(terms[i])) return false;
     }
@@ -38,25 +44,30 @@
   function indexSettings(rows, messages) {
     const index = [];
     const buckets = new Int32Array(pairSlots + singleSlots);
+    const labels = [];
     for (const row of rows) {
       const keys = row.getAttribute('data-setting').split(/\s+/);
       const aliases = row.getAttribute('data-setting-aliases') || '';
-      let labels = '';
+      let count = 0;
       for (const key of keys) {
         const values = messages[key];
         if (!values?.length) {
-          labels += ' ';
+          labels[count++] = '';
           continue;
         }
-        for (let i = 0; i < values.length; i++) labels += (values[i] ?? '') + ' ';
+        for (let i = 0; i < values.length; i++) labels[count++] = values[i];
       }
-      const text = (labels + aliases).normalize('NFKC').toLowerCase();
+      labels[count++] = aliases;
+      labels.length = count; // Drop any tail from a longer preceding row.
+      const text = labels.join(' ').normalize('NFKC').toLowerCase();
       const bit = 1 << index.length;
-      let previousCode = 0;
-      for (let i = 0; i < text.length; i++) {
+      // The separator before the aliases guarantees at least one code unit.
+      let previousCode = text.charCodeAt(0);
+      buckets[singleKey(previousCode)] |= bit;
+      for (let i = 1; i < text.length; i++) {
         const code = text.charCodeAt(i);
         buckets[singleKey(code)] |= bit;
-        if (i) buckets[pairKey(previousCode, code)] |= bit;
+        buckets[pairKey(previousCode, code)] |= bit;
         previousCode = code;
       }
       index.push({ row, group: keys[0], text });
@@ -64,35 +75,47 @@
     let previous = '';
     let matches = index;
     return query => {
-      const normalized = normalizeQuery(query).trim();
+      // These single words need no folding, trimming or splitting.
+      const simpleWord = /^[a-z0-9\u4e00-\u9fff]+$/.test(query);
+      const normalized = simpleWord ? query : normalizeQuery(query).trim();
       if (normalized === previous) return matches.slice();
       if (!normalized) {
         previous = '';
         matches = index;
         return matches.slice();
       }
-      // Only extending the normalized prefix guarantees a subset. Backspace,
-      // replacement and composition can all bring previously hidden rows back.
-      const extending = previous !== '' && normalized.startsWith(previous);
-      const candidates = extending ? matches : index;
-      const terms = /\s/.test(normalized) ? normalized.split(/\s+/) : null;
-      // The bits refer to original row positions. Leave all bits set when
-      // scanning a narrowed list, and never form a pair across two terms.
-      let mask = -1;
-      if (!extending) {
+      // Use the pair index for the second code unit. After that, narrow
+      // the previous matches only if the normalized prefix still holds.
+      const extending = previous.length > 1 && normalized.startsWith(previous);
+      const terms = !simpleWord && /\s/.test(normalized) ? normalized.split(/\s+/) : null;
+      const next = [];
+      if (extending) {
+        for (let i = 0; i < matches.length; i++) {
+          const hit = matches[i];
+          if (matchesQuery(hit.text, normalized, terms)) next.push(hit);
+        }
+      } else {
+        let mask = -1;
         if (terms) {
           for (const term of terms) {
             mask = candidatesFor(buckets, term, mask);
             if (!mask) break;
           }
         } else mask = candidatesFor(buckets, normalized, mask);
+        // Only single ASCII queries on unshared row bits are exact.
+        const exact = index.length <= 32 && normalized.length === 1 && normalized.charCodeAt(0) < asciiSlots;
+        // Isolate and clear the lowest set bit each time, in row order.
+        // Reuse the mask for each block, including a partial final block.
+        for (let base = 0; mask && base < index.length; base += 32) {
+          for (let bits = mask; bits; bits &= bits - 1) {
+            const i = base + 31 - clz32(bits & -bits);
+            if (i >= index.length) break;
+            const hit = index[i];
+            if (exact || matchesQuery(hit.text, normalized, terms)) next.push(hit);
+          }
+        }
       }
-      matches = [];
-      for (let i = 0; mask && i < candidates.length; i++) {
-        if (!(mask & (1 << i))) continue;
-        const hit = candidates[i];
-        if (terms ? containsAll(hit.text, terms) : hit.text.includes(normalized)) matches.push(hit);
-      }
+      matches = next;
       previous = normalized;
       return matches.slice();
     };

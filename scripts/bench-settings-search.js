@@ -7,11 +7,14 @@ const indexSettings = require('../ui/lib/settings-search.js');
 const messages = require('../ui/lib/messages.js');
 const { start } = require('../tests/ui-harness.js');
 
-const six = process.argv[2] === '--six';
-const extended = six || process.argv[2] === '--five';
-const compare = (extended || process.argv[2] === '--compare') && /^[a-f0-9]{12}$/.test(process.argv[3]);
+const [, , mode, revision] = process.argv;
+const rounds = mode === '--seven' ? 7 : mode === '--six' ? 6 : 1;
+const repeated = rounds > 1;
+const extended = repeated || mode === '--five';
+const self = mode === '--seven' && revision === '--self';
+const compare = self || ((extended || mode === '--compare') && /^[a-f0-9]{12}$/.test(revision));
 if (process.argv.length !== (compare ? 4 : 2)) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]]');
   process.exit(2);
 }
 
@@ -92,7 +95,7 @@ function measure(versions, queries, jobs, flip) {
   const reverse = order.slice().reverse();
   // Warm short sequences by query count to reduce JIT effects during timing.
   const rebuild = jobs.some(([, method]) => method === 'rebuild');
-  const warmups = six && !rebuild ? Math.ceil(4096 / queries.length) : 10;
+  const warmups = repeated && !rebuild ? Math.ceil(4096 / queries.length) : 10;
   for (let round = -warmups; round < 51; round++) {
     for (const job of round % 2 ? reverse : order) {
       if (round < -10) {
@@ -110,13 +113,13 @@ function measure(versions, queries, jobs, flip) {
       if (round >= 0) job.samples.push(1000 * elapsed / queries.length);
     }
   }
-  if (!six) console.log(`µs/query · 每次查询 · 每次查詢 | ${versions[0].rows.length} × ${queries.length} · 51 | p50 / p95`);
+  if (!repeated) console.log(`µs/query · 每次查询 · 每次查詢 | ${versions[0].rows.length} × ${queries.length} · 51 | p50 / p95`);
   for (const { name, runs } of pairs) {
     const times = runs.map(({ samples }) => {
       samples.sort((a, b) => a - b);
       return [samples[25], samples[48]];
     });
-    if (six) {
+    if (repeated) {
       if (!reports.has(name)) reports.set(name, []);
       reports.get(name).push(times);
     } else console.log(name, times.map(format).join(' → '));
@@ -128,14 +131,15 @@ function format(pair) {
 }
 
 function summarize() {
-  console.log('6 × 51 | µs/query · 每次查询 · 每次查詢 | median p50 / p95 · 中位数 · 中位數 | faster · 下降轮数 · 下降輪數');
-  for (const [name, rounds] of reports) {
-    assert.equal(rounds.length, 6);
+  console.log(`${rounds} × 51 | µs/query · 每次查询 · 每次查詢 | median p50 / p95 · 中位数 · 中位數 | faster · 下降轮数 · 下降輪數`);
+  for (const [name, samples] of reports) {
+    assert.equal(samples.length, rounds);
     const times = [0, 1].map(version => [0, 1].map(p => {
-      const sorted = rounds.map(pair => pair[version][p]).sort((a, b) => a - b);
-      return (sorted[2] + sorted[3]) / 2;
+      const sorted = samples.map(pair => pair[version][p]).sort((a, b) => a - b);
+      const mid = Math.floor(rounds / 2);
+      return rounds % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
     }));
-    const faster = [0, 1].map(p => rounds.filter(([a, b]) => b[p] < a[p]).length);
+    const faster = [0, 1].map(p => samples.filter(([a, b]) => b[p] < a[p]).length);
     console.log(name, times.map(format).join(' → '), '|', faster.join(' / '));
   }
 }
@@ -167,7 +171,7 @@ async function benchmark(baseline, flip) {
       ['Reuse edits / 连续输入复用 / 連續輸入重用', 'reuse'],
       ['UI edits / 连续输入界面 / 連續輸入介面', 'ui'],
     ], flip);
-    if (six) measure(versions, expected(characters), [
+    if (repeated) measure(versions, expected(characters), [
       ['Reuse characters / 单字复用 / 單字重用', 'reuse'],
       ['UI characters / 单字界面 / 單字介面', 'ui'],
     ], flip);
@@ -179,11 +183,11 @@ async function benchmark(baseline, flip) {
 }
 
 async function run() {
-  const baseline = compare && previousScripts();
-  if (compare) console.log(process.argv[3], '→ Worktree / 工作区 / 工作區');
+  const baseline = compare && !self ? previousScripts() : undefined;
+  if (compare) console.log(self ? 'Worktree / 工作区 / 工作區' : revision, '→ Worktree / 工作区 / 工作區');
   // Alternate setup and first timed version, keeping baseline on the left.
-  for (let i = 0; i < (six ? 6 : 1); i++) await benchmark(baseline, i % 2 === 1);
-  if (six) summarize();
+  for (let i = 0; i < rounds; i++) await benchmark(baseline, i % 2 === 1);
+  if (repeated) summarize();
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; });

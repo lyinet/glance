@@ -632,6 +632,48 @@ test('settings character and pair collisions never add hits or drop rows past bi
   assert.equal(positions('').length, rows.length);
 });
 
+test('settings single ASCII lookups stay exact across dense masks, bit 31 and shared bits', () => {
+  // U+4E61 shares the low byte of "a". U+4EE1 shares its low seven bits.
+  const labels = Array(67).fill('乡');
+  labels[0] = 'a';
+  labels[1] = '\u4ee1';
+  labels[30] = 'a9 乡';
+  labels[31] = 'Ａ９９';
+  labels[32] = '9';
+  labels[63] = 'a99';
+  labels[64] = '乡';
+  labels[66] = 'a9';
+  const messages = labels.map(text => [text]);
+  const rows = labels.map((_, i) => ({
+    getAttribute: name => name === 'data-setting' ? String(i) : '',
+  }));
+  const normalize = text => text.normalize('NFKC').toLowerCase();
+  for (const size of [0, 31, 32, 33, 63, 64, 65, 67]) {
+    const subset = rows.slice(0, size);
+    const find = indexSettings(subset, messages);
+    for (const query of ['a', 'Ａ', 'a9', 'a99', 'a9', '9', '９', '乡', '\u4ee1', 'a 乡', 'a\n', 'z', '']) {
+      const terms = normalize(query).trim().split(/\s+/);
+      const expected = subset.filter((_, i) => terms.every(term => normalize(labels[i]).includes(term)));
+      const actual = find(query);
+      assert.deepEqual(actual.map(hit => hit.row), expected, size + ' rows, ' + query);
+      actual.length = 0;
+    }
+  }
+});
+
+test('settings indexing preserves separators for missing labels, empty translations and aliases', () => {
+  const row = { getAttribute: name => name === 'data-setting' ? 'first missing empty last' : 'ＴＥＳＴ' };
+  const shorter = { getAttribute: name => name === 'data-setting' ? 'empty' : '' };
+  const find = indexSettings([row, shorter], { first: ['A', null, '甲'], empty: [], last: ['B', '乙', '丙'] });
+  const [hit, blank] = find('');
+  assert.deepEqual(hit, { row, group: 'first', text: 'a  甲   b 乙 丙 test' });
+  assert.deepEqual(blank, { row: shorter, group: 'empty', text: ' ' });
+  assert.deepEqual(find('test'), [hit]);
+  assert.deepEqual(find('甲b'), []);
+  assert.deepEqual(find('丙test'), []);
+  assert.deepEqual(find('甲 b 丙 test'), [hit]);
+});
+
 test('settings edits match an independent full scan across whitespace and Unicode normalization', () => {
   const labels = ['ＣＡＦＥ', 'café', 'caffè', 'ﬃ', 'ＯＣＲ', '复制', '複製', '快捷鍵', '快捷键'];
   const rows = labels.map((_, i) => ({

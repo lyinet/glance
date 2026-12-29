@@ -478,6 +478,10 @@ Run `./scripts/bench-settings-search.sh --five` for the fifth comparison against
 
 Run `./scripts/bench-settings-search.sh --six` for six serial comparisons against local commit `baf3960e1c74`. Each comparison uses fresh simulated pages and alternates which version starts first. Alongside the 13 mixed queries, 24 typing edits and 25 corrections, it checks 12 single-character and clear actions in English and both Chinese scripts. Rebuilding gets 10 warmup rounds. Index reuse and the simulated UI get at least 4,096 warmup queries per sequence. Each row shows the median of six p50 values and six p95 values from 51 timed rounds each, plus how often each percentile fell. The timings exclude layout and painting.
 
+Run `./scripts/bench-settings-search.sh --seven` for seven serial comparisons with local commit `ddf0e5ad4096`. Use `./scripts/bench-settings-search.sh --seven --self` to measure timing variation between two copies of the working tree. Both commands use the same four sequences and 51 timed batches per round as `--six`. The summary reports the middle of seven p50 values and seven p95 values, plus paired counts of faster rounds.
+
+In two runs on Linux with Node.js 24.22.1 pinned to CPU 2, median p50 for single-character input and clearing fell from 0.79 and 0.78 to 0.43 µs per query with a reused index. In the simulated UI it fell by 14.6–15.5%. Index rebuilding took 1.2–1.3% longer at p50. The same-version control showed considerable p95 variation. These timings exclude WebView layout and painting.
+
 The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
