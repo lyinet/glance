@@ -7,10 +7,11 @@ const indexSettings = require('../ui/lib/settings-search.js');
 const messages = require('../ui/lib/messages.js');
 const { start } = require('../tests/ui-harness.js');
 
-const five = process.argv[2] === '--five';
-const compare = (five || process.argv[2] === '--compare') && /^[a-f0-9]{12}$/.test(process.argv[3]);
+const six = process.argv[2] === '--six';
+const extended = six || process.argv[2] === '--five';
+const compare = (extended || process.argv[2] === '--compare') && /^[a-f0-9]{12}$/.test(process.argv[3]);
 if (process.argv.length !== (compare ? 4 : 2)) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six]');
   process.exit(2);
 }
 
@@ -26,6 +27,7 @@ const edits = [
   ...prefixes('translation 目標'), 'translation 目', 'translation ', 'translation Japanese', '',
   ...prefixes('自動複製'), '自動', '',
 ];
+const characters = ['a', 'q', 'Z', 't', '自', '動', '译', '譯', '键', '鍵', '！', ''];
 const corrections = [
   'a', 'au', 'aut', 'auto', 'auto c', 'auto co', 'auto cop', 'auto copy', 'auto cop', 'auto',
   'copy auto', 'ＣＯＰＹ　auto', '自', '自動', '自动', '自动复制', '自動複製', '自動複製x',
@@ -75,19 +77,31 @@ async function prepare(scripts) {
     assert.equal(results.textContent, !query.trim() ? '' : actual.length
       ? messages.settingsMatches[0].replace('{count}', actual.length) : messages.settingsNoResults[0]);
   }
-  return { rows, rebuild, reuse, ui, check };
+  return { rows, rebuild, reuse, ui, view, check };
 }
 
-function measure(versions, queries, jobs) {
+const reports = new Map();
+function measure(versions, queries, jobs, flip) {
   const pairs = jobs.map(([name, method]) => ({
-    name, runs: versions.map(version => ({ run: version[method], check: version.check, samples: [] })),
+    name, runs: versions.map(version => ({
+      run: version[method], check: version.check, view: method === 'ui' && version.view, samples: [],
+    })),
   }));
   const order = pairs.flatMap(pair => pair.runs);
+  if (flip) order.reverse();
   const reverse = order.slice().reverse();
-  for (let round = -10; round < 51; round++) {
+  // Warm short sequences by query count to reduce JIT effects during timing.
+  const rebuild = jobs.some(([, method]) => method === 'rebuild');
+  const warmups = six && !rebuild ? Math.ceil(4096 / queries.length) : 10;
+  for (let round = -warmups; round < 51; round++) {
     for (const job of round % 2 ? reverse : order) {
+      if (round < -10) {
+        for (const [query] of queries) job.run(query);
+        continue;
+      }
       let elapsed = 0;
       for (const [query, expected] of queries) {
+        if (job.view) job.view.scrollTop = 100;
         const start = performance.now();
         const result = job.run(query);
         elapsed += performance.now() - start;
@@ -96,20 +110,41 @@ function measure(versions, queries, jobs) {
       if (round >= 0) job.samples.push(1000 * elapsed / queries.length);
     }
   }
-  console.log(`µs/query · 每次查询 · 每次查詢 | ${versions[0].rows.length} × ${queries.length} · 51 | p50 / p95`);
+  if (!six) console.log(`µs/query · 每次查询 · 每次查詢 | ${versions[0].rows.length} × ${queries.length} · 51 | p50 / p95`);
   for (const { name, runs } of pairs) {
     const times = runs.map(({ samples }) => {
       samples.sort((a, b) => a - b);
-      return samples[25].toFixed(2) + ' / ' + samples[48].toFixed(2);
+      return [samples[25], samples[48]];
     });
-    console.log(name, times.join(' → '));
+    if (six) {
+      if (!reports.has(name)) reports.set(name, []);
+      reports.get(name).push(times);
+    } else console.log(name, times.map(format).join(' → '));
   }
 }
 
-async function run() {
+function format(pair) {
+  return pair.map(time => time.toFixed(2)).join(' / ');
+}
+
+function summarize() {
+  console.log('6 × 51 | µs/query · 每次查询 · 每次查詢 | median p50 / p95 · 中位数 · 中位數 | faster · 下降轮数 · 下降輪數');
+  for (const [name, rounds] of reports) {
+    assert.equal(rounds.length, 6);
+    const times = [0, 1].map(version => [0, 1].map(p => {
+      const sorted = rounds.map(pair => pair[version][p]).sort((a, b) => a - b);
+      return (sorted[2] + sorted[3]) / 2;
+    }));
+    const faster = [0, 1].map(p => rounds.filter(([a, b]) => b[p] < a[p]).length);
+    console.log(name, times.map(format).join(' → '), '|', faster.join(' / '));
+  }
+}
+
+async function benchmark(baseline, flip) {
   const versions = [];
-  if (compare) versions.push(await prepare(previousScripts()));
+  if (compare && !flip) versions.push(await prepare(baseline));
   versions.push(await prepare());
+  if (flip) versions.unshift(await prepare(baseline));
   const { rows, rebuild } = versions[0];
   const mixed = cases.map(([query, ...keys]) => {
     const matches = rows.filter(row => !query ||
@@ -117,27 +152,38 @@ async function run() {
     assert.equal(matches.length, query ? keys.length : rows.length, query);
     return [query, matches.map(row => rows.indexOf(row))];
   });
-  if (compare) console.log(process.argv[3], '→ Worktree / 工作区 / 工作區');
-  // In the fifth comparison, isolate the allocation-heavy rebuild from reuse.
+  // Isolate the allocation-heavy rebuild from reuse in the extended comparisons.
   const build = ['Rebuild / 重建 / 重建', 'rebuild'];
-  if (five) measure(versions, mixed, [build]);
+  if (extended) measure(versions, mixed, [build], flip);
   measure(versions, mixed, [
-    ...(five ? [] : [build]),
+    ...(extended ? [] : [build]),
     ['Reuse / 复用 / 重用', 'reuse'],
     ['UI mock / 模拟界面 / 模擬介面', 'ui'],
-  ]);
+  ], flip);
   if (compare) {
     // Use a fresh baseline index per edit as an oracle independent of prefix reuse.
     const expected = queries => queries.map(query => [query, rebuild(query).map(hit => rows.indexOf(hit.row))]);
     measure(versions, expected(edits), [
       ['Reuse edits / 连续输入复用 / 連續輸入重用', 'reuse'],
       ['UI edits / 连续输入界面 / 連續輸入介面', 'ui'],
-    ]);
-    if (five) measure(versions, expected(corrections), [
+    ], flip);
+    if (six) measure(versions, expected(characters), [
+      ['Reuse characters / 单字复用 / 單字重用', 'reuse'],
+      ['UI characters / 单字界面 / 單字介面', 'ui'],
+    ], flip);
+    if (extended) measure(versions, expected(corrections), [
       ['Reuse corrections / 改写复用 / 改寫重用', 'reuse'],
       ['UI corrections / 改写界面 / 改寫介面', 'ui'],
-    ]);
+    ], flip);
   }
+}
+
+async function run() {
+  const baseline = compare && previousScripts();
+  if (compare) console.log(process.argv[3], '→ Worktree / 工作区 / 工作區');
+  // Alternate setup and first timed version, keeping baseline on the left.
+  for (let i = 0; i < (six ? 6 : 1); i++) await benchmark(baseline, i % 2 === 1);
+  if (six) summarize();
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; });

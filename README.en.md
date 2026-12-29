@@ -430,6 +430,8 @@ Run `node --single-threaded scripts/bench-settings-search.js` to check trilingua
 
 Run `./scripts/bench-settings-search.sh --five` for the fifth comparison against local commit `7a483ec7c570`. It times rebuilding separately from index reuse and UI filtering, then adds 25 edits covering term reordering, full-width input, simplified and traditional Chinese, and recovery from zero matches. For a five-run summary, run the command five times in sequence and take the median of each reported percentile.
 
+Run `./scripts/bench-settings-search.sh --six` for six serial comparisons against local commit `baf3960e1c74`. Each comparison uses fresh simulated pages and alternates which version starts first. Alongside the 13 mixed queries, 24 typing edits and 25 corrections, it checks 12 single-character and clear actions in English and both Chinese scripts. Rebuilding gets 10 warmup rounds. Index reuse and the simulated UI get at least 4,096 warmup queries per sequence. Each row shows the median of six p50 values and six p95 values from 51 timed rounds each, plus how often each percentile fell. The timings exclude layout and painting.
+
 The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.

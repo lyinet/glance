@@ -7,8 +7,10 @@ elif [[ $# == 1 && $1 == --compare ]]; then
   baseline=7a1281fd3031
 elif [[ $# == 1 && $1 == --five ]]; then
   baseline=7a483ec7c570
+elif [[ $# == 1 && $1 == --six ]]; then
+  baseline=baf3960e1c74
 else
-  echo 'Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six]' >&2
   exit 2
 fi
 

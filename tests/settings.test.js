@@ -514,7 +514,7 @@ test('settings prefixes narrow only after normalization and recover on edits and
   assert.deepEqual(groups('咖'), ['second']);
 });
 
-test('settings letter masks only reject impossible rows and never replace literal matching', () => {
+test('settings search keeps literal matching after narrowing past the first row', () => {
   const rows = ['one', 'two', 'three', 'four'].map(name => ({
     getAttribute: attr => attr === 'data-setting' ? name : name === 'four' ? 'ＺＯＯＭ' : '',
   }));
@@ -527,7 +527,7 @@ test('settings letter masks only reject impossible rows and never replace litera
   const groups = text => find(text).map(hit => hit.group);
   assert.deepEqual(groups('ＣＡＴ'), ['two', 'three']);
   assert.deepEqual(groups('catt'), ['three']);
-  // The sole remaining hit is the third row. The first row lacks "l" and "e".
+  // The sole remaining hit is the third row, not the first row in the index.
   assert.deepEqual(groups('cattle'), ['three']);
   assert.deepEqual(groups('cattt'), []);
   assert.deepEqual(groups('act'), ['one']);
@@ -537,6 +537,53 @@ test('settings letter masks only reject impossible rows and never replace litera
   assert.deepEqual(groups('缩放'), ['four']);
   assert.deepEqual(groups('zooom'), []);
   assert.deepEqual(groups('牛'), ['three']);
+});
+
+test('settings character and pair collisions never add hits or drop rows past bit 31', () => {
+  const labels = Array(66).fill('other');
+  // 一 and 刀 differ by 1024, so both their character and A-prefixed pair
+  // buckets collide. Rows 0, 32 and 64 also share the same row bit.
+  labels[0] = 'A一';
+  labels[31] = 'A刀 🔍';
+  labels[32] = 'Ａ刀';
+  labels[63] = 'A一 🔍';
+  labels[64] = 'a刀 🔎';
+  labels[65] = 'ab bc';
+  const rows = labels.map((_, i) => ({
+    getAttribute: name => name === 'data-setting' ? String(i) : '',
+  }));
+  const find = indexSettings(rows, labels.map(label => [label]));
+  const positions = query => find(query).map(hit => rows.indexOf(hit.row));
+  assert.deepEqual(positions('刀'), [31, 32, 64]);
+  assert.deepEqual(positions('Ａ刀'), [31, 32, 64]);
+  assert.deepEqual(positions('Ａ刀　🔎'), [64]);
+  assert.deepEqual(positions('a一'), [0, 63]);
+  assert.deepEqual(positions('🔍'), [31, 63]);
+  assert.deepEqual(positions('🔍\t刀'), [31]);
+  assert.deepEqual(positions('一'), [0, 63]);
+  assert.deepEqual(positions('abc'), []); // Both pairs exist, but not as one word.
+  assert.deepEqual(positions('bc  ab'), [65]);
+  assert.equal(positions('').length, rows.length);
+});
+
+test('settings edits match an independent full scan across whitespace and Unicode normalization', () => {
+  const labels = ['ＣＡＦＥ', 'café', 'caffè', 'ﬃ', 'ＯＣＲ', '复制', '複製', '快捷鍵', '快捷键'];
+  const rows = labels.map((_, i) => ({
+    getAttribute: name => name === 'data-setting' ? String(i) : i % 2 ? 'Auto 目標' : 'copy 目标',
+  }));
+  const find = indexSettings(rows, labels.map(label => [label]));
+  const normalize = text => text.normalize('NFKC').toLowerCase();
+  const texts = rows.map((row, i) => normalize(labels[i] + ' ' + row.getAttribute('data-setting-aliases')));
+  const queries = ['c', 'ＣＡ', 'cafe', 'cafe\u0301', 'café\nauto', 'CAFÉ 目標', 'ffi', 'ﬃ\u00a0auto',
+    'ocr', 'ocr 目标', 'ocr 目标 目标', 'ocr 目标 no', 'ocr 目标', '目标 ocr', '複', '複製', '复制',
+    '快', '快捷', '快捷键', '快捷鍵', 'auto\t快', 'auto\t快 目標', '  ', '', 'Ｏ', 'ＯＣ', 'ＯＣＲ'];
+  for (const query of queries.concat(queries.slice().reverse())) {
+    const terms = normalize(query).trim().split(/\s+/);
+    const expected = rows.filter((row, i) => terms.every(term => texts[i].includes(term)));
+    const hits = find(query);
+    assert.deepEqual(hits.map(hit => hit.row), expected, query);
+    hits.length = 0;
+  }
 });
 
 test('settings search writes only visibility changes, including the last match under a heading', async () => {
