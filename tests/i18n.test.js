@@ -265,6 +265,43 @@ test('cached page bindings re-read changed text and attribute keys on each docum
   assert.equal(first.queries.length, markers.length + 1);
 });
 
+test('neighbouring bindings keep independent keys across the first refresh and marker removal', (t) => {
+  t.after(() => i18n.apply('en'));
+  const nodes = ['show', 'hide', 'cancel'].map(i18n => ({
+    dataset: { i18n },
+    getAttribute(name) { return this[name] ?? null; },
+    setAttribute(name, value) { this[name] = value; },
+  }));
+  const [first, middle, last] = nodes;
+  first['data-i18n-title'] = 'cancel';
+  last['data-i18n-title'] = 'show';
+  const queried = new Set();
+  const doc = {
+    documentElement: { lang: 'en' },
+    querySelectorAll(selector) {
+      assert.ok(!queried.has(selector), selector);
+      queried.add(selector);
+      return selector === '[data-i18n]' ? nodes : nodes.filter(n => selector.slice(1, -1) in n);
+    },
+  };
+  function check(code, keys) {
+    i18n.apply(code, doc);
+    const actual = [...nodes.map(n => n.textContent), first.title, last.title];
+    assert.deepEqual(actual, keys.map(key => i18n.msg(key)));
+  }
+  check('en', ['show', 'hide', 'cancel', 'cancel', 'show']);
+  middle.dataset.i18n = 'unknown';
+  delete first['data-i18n-title'];
+  last['data-i18n-title'] = 'hide';
+  check('zh-CN', ['show', 'unknown', 'cancel', null, 'hide']);
+  first.textContent = 'stale';
+  middle.dataset.i18n = 'cancel';
+  first['data-i18n-title'] = 'show';
+  check('zh-CN', ['show', 'cancel', 'cancel', 'show', 'hide']);
+  check('zh-TW', ['show', 'cancel', 'cancel', 'show', 'hide']);
+  assert.equal(queried.size, 1 + markers.length);
+});
+
 function* argumentTokens(source, start) {
   const tokens = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|\?\?|\?\.|\|\||&&|./gy;
   tokens.lastIndex = start;
@@ -275,82 +312,87 @@ function* argumentTokens(source, start) {
   }
 }
 
-// Inspect the top-level fields of inline objects. Commas inside strings, calls
-// or nested literals don't start a field. Leave dynamic objects to runtime tests.
-function literalFields(source, start) {
+// Nested calls, arrays and objects are already grouped, so only top-level
+// commas start fields. Leave spreads, computed names and variables to runtime tests.
+function literalFields(item) {
+  if (item === 'null' || item === 'undefined') return new Set();
+  if (!item?.object) return null;
   const fields = new Set();
-  let depth = 0, field = false;
-  for (const [part] of argumentTokens(source, start)) {
-    if (!depth && part !== '{') return [')', 'null', 'undefined'].includes(part) ? fields : null;
-    if (depth === 1 && field && part !== '}') {
-      if (part === '.' || part === '[') return null; // spread or computed property
+  let field = true;
+  for (const part of item.object) {
+    if (field) {
+      if (typeof part !== 'string' || part === '.') return null;
       fields.add(part.replace(/^['"]|['"]$/g, ''));
-      field = false;
     }
-    if (part === '{' || part === '[' || part === '(') {
-      if (++depth === 1) field = true;
-    } else if (part === '}' || part === ']' || part === ')') {
-      if (--depth === 0) return fields;
-    } else if (part === ',' && depth === 1) field = true;
+    field = part === ',';
   }
-  assert.fail('unterminated message arguments');
+  return fields;
 }
 
-// Inspect each possible result of || or ??. For && only the final
-// operand can supply a nonempty message key.
-function addFallbackKeys(parts, keys) {
+// For && only the final operand can supply a nonempty key or object.
+// A nullish literal to the left of || or ?? always falls through.
+function addFallbacks(parts, results) {
   let start = 0;
   for (let i = 0; i <= parts.length; i++) {
     if (i < parts.length && !['||', '??', '&&'].includes(parts[i])) continue;
     if (parts[i] !== '&&' && i === start + 1) {
       const item = parts[start];
-      if (Array.isArray(item)) keys.push(...keyOutcomes(item));
-      else if (item && /^['"`]/.test(item) && !/^`.*\$\{/s.test(item)) keys.push(item.slice(1, -1));
+      const choices = Array.isArray(item) ? outcomes(item) : [item];
+      for (const choice of choices) {
+        if (i < parts.length && (choice === 'null' || choice === 'undefined')) continue;
+        results.push(choice);
+      }
     }
     start = i + 1;
   }
 }
 
-// A complete expression before '?' is a condition, including any fallbacks.
-function keyOutcomes(parts) {
-  const keys = [];
-  let start = 0;
-  for (let i = 0; i <= parts.length; i++) {
+// An expression before '?' is a condition, including any fallbacks.
+function outcomes(parts) {
+  const results = [];
+  let start = parts.lastIndexOf(',') + 1;
+  for (let i = start; i <= parts.length; i++) {
     if (i < parts.length && parts[i] !== '?' && parts[i] !== ':') continue;
-    if (parts[i] !== '?') addFallbackKeys(parts.slice(start, i), keys);
+    if (parts[i] !== '?') addFallbacks(parts.slice(start, i), results);
     start = i + 1;
   }
-  return keys;
+  return results;
 }
 
-function literalKeys(source, start) {
+function argument(source, start) {
   const groups = [[]];
   for (const token of argumentTokens(source, start)) {
     const part = token[0];
     if (groups.length === 1 && (part === ',' || part === ')')) {
-      return { keys: keyOutcomes(groups[0]), end: part, offset: token.index + 1 };
+      const choices = groups[0].length ? outcomes(groups[0]) : ['undefined'];
+      return { choices, end: part, offset: token.index + 1 };
     }
     if (part === '{' || part === '[' || part === '(') groups.push([]);
     else if (part === '}' || part === ']' || part === ')') {
       const group = groups.pop();
-      groups.at(-1).push(part === ')' ? group : null);
+      groups.at(-1).push(part === ')' ? group : part === '}' ? { object: group } : null);
     } else groups.at(-1).push(part);
   }
-  assert.fail('unterminated message key');
+  assert.fail('unterminated message argument');
 }
 
 function auditCalls(source, used = new Set()) {
   for (const match of source.matchAll(/\bmsg\s*\(/g)) {
-    const { keys, end, offset } = literalKeys(source, match.index + match[0].length);
-    for (const key of keys) {
+    const { choices, end, offset } = argument(source, match.index + match[0].length);
+    let args;
+    for (const item of choices) {
+      if (typeof item !== 'string' || !/^['"`]/.test(item) || /^`.*\$\{/s.test(item)) continue;
+      const key = item.slice(1, -1);
       assert.ok(Object.hasOwn(messages, key), 'unknown message ' + key);
       const names = params(messages[key][0]);
       if (end === ')') assert.deepEqual(names, [], key + ' missing arguments');
       else if (names.length) {
-        const fields = literalFields(source, offset);
-        // The selector deliberately reads the unfilled size template once per language.
-        if (fields && !(key === 'selectionSize' && /^\s*\{\s*\}/.test(source.slice(offset)))) {
-          for (const name of names) assert.ok(fields.has(name), key + ' missing field ' + name);
+        args ??= argument(source, offset).choices;
+        for (const choice of args) {
+          // The selector deliberately reads the unfilled template with {}.
+          if (key === 'selectionSize' && choice?.object?.length === 0) continue;
+          const fields = literalFields(choice);
+          if (fields) for (const name of names) assert.ok(fields.has(name), key + ' missing field ' + name);
         }
       }
       used.add(key);
@@ -413,6 +455,28 @@ test('literal arguments supply every named field, including after nested express
     msg('histCount', { total, /* count */ count: foo({ x, y }) });
     msg('switched', { name: msg('show') });
     msg('wordPreview', report); msg('selectionSize', {});`);
+});
+
+test('each inline argument branch supplies the required fields, even next to dynamic values', () => {
+  for (const call of [
+    "msg('histCount', ok ? { count, total } : { count })",
+    "msg('histCount', ready ? args : (other ? { total } : fallback))",
+    "msg('histCount', ({ count: 1, details: { total } }))",
+    "msg('histCount', (getArgs(), { total }))",
+    "msg('switched', args ?? { label })",
+    "msg('switched', (ready && { id }) || args)",
+    "msg('switched', ok ? { name } : undefined)",
+    "msg('selectionSize', ok ? {} : { w, h })",
+    "msg(visible ? 'hide' : 'histCount', supplied || { total })",
+  ]) assert.throws(() => auditCalls(call), /missing field/, call);
+  auditCalls(`msg('histCount', ok ? { count, total } : ({ count: f(1, 2), total: x ? y : z }));
+    msg('switched', getArgs({ id }) ?? { name: msg('show') });
+    msg('switched', (ready ? args : null) ?? { name });
+    msg((log('notAKey'), 'switched'), (log({}), { name }));
+    msg('histCount', (check({}) || ready) ? args : { count, total, details: { flag } });
+    msg('switched', fields || (enabled && { ...defaults }));
+    msg('switched', map['unknown'] ?? { [field]: value });
+    msg('selectionSize', full ? { w, h, pw, ph } : {});`);
 });
 
 test('all three pages mark visible copy and use English fallbacks and valid message keys', () => {

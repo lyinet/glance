@@ -55,23 +55,28 @@
     return output;
   }
 
+  // Store each node, last known key and catalog row together. This avoids
+  // allocating a separate object per binding on a document's first apply.
+  const bindingStride = 3;
   function collectBindings(doc, marker) {
     const nodes = doc.querySelectorAll('[' + marker + ']');
-    const entries = new Array(nodes.length);
-    for (let i = 0; i < entries.length; i++) entries[i] = { node: nodes[i], key: null, row: null };
+    const count = nodes.length;
+    const entries = new Array(count * bindingStride).fill(null);
+    for (let i = 0; i < count; i++) entries[i * bindingStride] = nodes[i];
     return entries;
   }
 
   // Read the marker on every pass. Only retain known catalog keys and rows,
   // never an unknown marker or the rendered value of a live control.
-  function boundText(binding, key) {
-    let row = binding.row;
-    if (key !== binding.key || !row) {
-      row = messages[key];
-      if (row && typeof key === 'string') {
-        binding.key = key;
-        binding.row = row;
-      }
+  function boundText(entries, i, key) {
+    if (key === entries[i + 1] && key !== null) {
+      const row = entries[i + 2];
+      return row[column] ?? row[0] ?? key;
+    }
+    const row = messages[key];
+    if (row && typeof key === 'string') {
+      entries[i + 1] = key;
+      entries[i + 2] = row;
     }
     return row?.[column] ?? row?.[0] ?? key;
   }
@@ -96,18 +101,16 @@
     // English HTML and repeated events often already match. Check the live
     // value on that path only, so changing languages doesn't add a DOM read per label.
     const text = bindings.text;
-    for (let i = 0; i < text.length; i++) {
-      const binding = text[i];
-      const { node } = binding;
-      const value = boundText(binding, node.dataset.i18n);
+    for (let i = 0; i < text.length; i += bindingStride) {
+      const node = text[i];
+      const value = boundText(text, i, node.dataset.i18n);
       if (!sameLanguage || node.textContent !== value) node.textContent = value;
     }
     // Marker names are static, but controls can change the bound key at runtime.
     for (const { attr, marker, entries } of bindings.attrs) {
-      for (let i = 0; i < entries.length; i++) {
-        const binding = entries[i];
-        const { node } = binding;
-        const value = boundText(binding, node.getAttribute(marker));
+      for (let i = 0; i < entries.length; i += bindingStride) {
+        const node = entries[i];
+        const value = boundText(entries, i, node.getAttribute(marker));
         if (!sameLanguage || node.getAttribute(attr) !== value) node.setAttribute(attr, value);
       }
     }

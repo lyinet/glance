@@ -7,12 +7,12 @@ const { read, start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const locales = ['en', 'zh-CN', 'zh-TW'];
 const [, , revision, mode, option] = process.argv;
-const rounds = Number(/^--audit([678])$/.exec(mode)?.[1] ?? 1);
+const rounds = Number(/^--audit([6789])$/.exec(mode)?.[1] ?? 1);
 const self = revision === 'workspace' && rounds > 1 && option === '--self';
 const compare = (revision === undefined || /^[a-f0-9]{12}$/.test(revision)) && option === undefined &&
   (rounds > 1 || [undefined, '--compare', '--audit4', '--audit5'].includes(mode));
 if ((!self && !compare) || process.argv.length > 5) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]|--audit9 [--self]]');
   process.exit(2);
 }
 const warmup = rounds > 1 ? 48 : 20;
@@ -103,18 +103,30 @@ function summarize() {
 async function openPages() {
   const docs = [];
   const bindings = [];
+  const queries = [], indexed = [];
   for (const page of ['index', 'lens', 'selector']) {
     const { document } = await start(page, { ui_lang: 'en', profiles: [], base_url: 'http://localhost' });
     docs.push(document);
+    const index = new Map();
     for (const attr of ['textContent', 'title', 'aria-label', 'placeholder', 'alt']) {
       const marker = attr === 'textContent' ? 'data-i18n' : 'data-i18n-' + attr;
-      for (const node of document.querySelectorAll('[' + marker + ']')) {
+      const selector = '[' + marker + ']';
+      const nodes = document.querySelectorAll(selector);
+      if (rounds >= 9) {
+        queries.push({ document, selector, nodes });
+        index.set(selector, nodes);
+      }
+      for (const node of nodes) {
         const key = attr === 'textContent' ? node.dataset.i18n : node.getAttribute(marker);
         bindings.push({ node, attr, marker, row: messages[key] });
       }
     }
+    if (rounds >= 9) indexed.push({
+      documentElement: document.documentElement,
+      querySelectorAll: selector => index.get(selector),
+    });
   }
-  return { docs, bindings };
+  return { docs, bindings, queries, indexed };
 }
 
 async function runRound(round) {
@@ -191,11 +203,43 @@ async function runRound(round) {
   // Give English nodes a fresh document identity so that the
   // timed apply includes querying and building the bindings on every pass.
   let fresh;
-  measure(versions, round, 'bind (3 pages)', 1, (api, column) => {
+  const refresh = (api, column) => {
     for (const doc of fresh) api.apply(locales[column], doc);
-  }, verify, (api, column, v) => {
+  };
+  measure(versions, round, 'bind (3 pages)', 1, refresh, verify, (api, column, v) => {
     apply(api, 0, v);
     fresh = pages[v].docs.map(doc => Object.create(doc));
+  });
+  if (rounds < 9) return;
+
+  // Control for the cost of the harness's 15 selector scans. Both sides run
+  // the same queries. Check node identity and order outside the timer.
+  const found = new Array(pages[0].queries.length);
+  measure(versions, round, 'query (3 pages)', 1, (api, column, v) => {
+    const queries = pages[v].queries;
+    for (let i = 0; i < queries.length; i++) {
+      const { document, selector } = queries[i];
+      found[i] = document.querySelectorAll(selector);
+    }
+  }, (column, v) => {
+    for (const [i, { nodes }] of pages[v].queries.entries()) {
+      assert.equal(found[i].length, nodes.length);
+      for (let k = 0; k < nodes.length; k++) assert.equal(found[i][k], nodes[k]);
+    }
+  });
+
+  // Reuse only the query results. Fresh document identities force a cache
+  // miss. This still times reading keys and applying text, not just allocation.
+  const prepareIndexed = (api, column, v) => {
+    apply(api, 0, v);
+    fresh = pages[v].indexed.map(doc => Object.create(doc));
+  };
+  measure(versions, round, 'indexed bind (3 pages)', 1, refresh, verify, prepareIndexed);
+  measure(versions, round, 'second (3 pages)', 1, refresh, verify, (api, column, v) => {
+    prepareIndexed(api, column, v);
+    const previous = (column + locales.length - 1) % locales.length;
+    refresh(api, previous);
+    verify(previous, v);
   });
 }
 

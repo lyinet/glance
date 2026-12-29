@@ -8,13 +8,14 @@ elif (( $# == 1 )) && [[ $1 == --audit4 ]]; then
   baseline=f45f1fc63e5a
 elif (( $# == 1 )) && [[ $1 == --audit5 ]]; then
   baseline=d843a1b0450e
-elif (( $# == 2 )) && [[ $1 =~ ^--audit[678]$ && $2 == --self ]]; then
+elif (( $# == 2 )) && [[ $1 =~ ^--audit[6789]$ && $2 == --self ]]; then
   exec node --single-threaded scripts/bench-i18n.js workspace "$@" </dev/null
-elif (( $# == 1 )) && [[ $1 =~ ^--audit[678]$ ]]; then
+elif (( $# == 1 )) && [[ $1 =~ ^--audit[6789]$ ]]; then
   case $1 in
     --audit6) baseline=0adee272774a ;;
     --audit7) baseline=73b233af0e0a ;;
     --audit8) baseline=df3a7c7c1c22 ;;
+    --audit9) baseline=c3e6ffc843b6 ;;
   esac
   # Compare the original catalog and translation module together.
   {
@@ -24,7 +25,7 @@ elif (( $# == 1 )) && [[ $1 =~ ^--audit[678]$ ]]; then
   } | node --single-threaded scripts/bench-i18n.js "$baseline" "$@"
   exit
 elif (( $# )); then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]|--audit9 [--self]]' >&2
   exit 2
 fi
 git show "$baseline:ui/lib/i18n.js" | node --single-threaded scripts/bench-i18n.js "$baseline" "$@"
