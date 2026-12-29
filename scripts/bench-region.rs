@@ -267,6 +267,24 @@ fn main() {
         ("lens/six", "字幕\n\n\n\n\n\n続き".into()),
         ("lens/three-lf", "🙂\n\n二\n\n三\r\n\n文\n末".into()),
         ("lens/four-pairs", "a中\n\n".repeat(4) + "B"),
+        // The three suffixes total gap + 8 + 3 * 167 bytes.
+        (
+            "lens/four512",
+            format!("A\n\nB\n\nxxx\n\nz\n\n{}", "y".repeat(167)),
+        ),
+        (
+            "lens/four513",
+            format!("A\n\nB\n\nxxxx\n\nz\n\n{}", "y".repeat(167)),
+        ),
+        ("lens/five-pairs", "a中\n\n".repeat(5) + "B"),
+        ("lens/long-run", format!("簡{}繁", "\n".repeat(256))),
+        ("lens/dense16", "several words.\n\n".repeat(64) + "B"),
+        ("lens/far4", "A\n\n".repeat(3) + &"x".repeat(4096) + "\n\nB"),
+        ("lens/far5", "A\n\n".repeat(4) + &"x".repeat(4096) + "\n\nB"),
+        (
+            "lens/no-fifth",
+            "A\n\n".repeat(4) + &"字\r\n".repeat(256) + "B",
+        ),
         // Long gaps after the second pair, with and without a third pair.
         ("lens/far3", format!("A\n\nB\n\n{}\n\nC", "x".repeat(4096))),
         ("lens/twofar", format!("A\n\nB\n\n{}\nC", "x".repeat(4096))),

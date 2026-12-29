@@ -155,24 +155,33 @@ fn trim_single(text: &mut String) {
     }
 }
 
-// 找第一对相邻 LF。按小端读入，低位对应较早的字节。每块前进 15 字节，
-// 留下末字节与下一块配对。只在 LF 处切分字符串，不要求块边界对齐 UTF-8。
+// 每个 17 字节窗口分两组检查 16 个起点，末字节仍参与下一轮。
+// 短尾直接检查字节对。只在 LF 处切分字符串，不要求块边界对齐 UTF-8。
 #[inline(always)]
 fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
-    const LF: u128 = u128::from_le_bytes([b'\n'; 16]);
-    const ONES: u128 = u128::from_le_bytes([1; 16]);
-    const HIGH: u128 = u128::from_le_bytes([0x80; 16]) >> 8;
-    let len = bytes.len();
-    while let Some(chunk) = bytes.first_chunk::<16>() {
-        let diff = u128::from_le_bytes(*chunk) ^ LF;
-        // 相邻两字节都是 LF 时，对应字节为零。最高字节没有搭档，排除它。
-        let pairs = diff | (diff >> 8);
-        // 减一借位可能多标记后续字节，因此只取第一个零字节。
+    // 两次读取相差一个字节，对应同一组 8 个起点及各自的下一字节。
+    let find_in_eight = |bytes: &[u8]| {
+        const LF: u64 = u64::from_le_bytes([b'\n'; 8]);
+        const ONES: u64 = u64::from_le_bytes([1; 8]);
+        const HIGH: u64 = u64::from_le_bytes([0x80; 8]);
+        let left = u64::from_le_bytes(bytes[..8].try_into().unwrap()) ^ LF;
+        let right = u64::from_le_bytes(bytes[1..9].try_into().unwrap()) ^ LF;
+        // 相邻两字节都是 LF 时，对应字节为零。减一借位可能多标后续字节，
+        // 因此按小端读取，只取第一个命中。
+        let pairs = left | right;
         let hits = pairs.wrapping_sub(ONES) & !pairs & HIGH;
-        if hits != 0 {
-            return Some(len - bytes.len() + hits.trailing_zeros() as usize / 8);
+        (hits != 0).then(|| hits.trailing_zeros() as usize / 8)
+    };
+
+    let len = bytes.len();
+    while let Some(chunk) = bytes.first_chunk::<17>() {
+        if let Some(i) = find_in_eight(chunk) {
+            return Some(len - bytes.len() + i);
         }
-        bytes = &bytes[15..];
+        if let Some(i) = find_in_eight(&chunk[8..]) {
+            return Some(len - bytes.len() + 8 + i);
+        }
+        bytes = &bytes[16..];
     }
     bytes
         .windows(2)
@@ -209,64 +218,62 @@ fn collapse_subtitle_breaks(text: String) -> String {
 #[inline(never)]
 fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String {
     let bytes = text.as_bytes();
-    let Some(offset) = find_break_pair(&bytes[start..end]) else {
-        return text;
-    };
-    let first = start + offset + 1;
-    // 前两对之后都可能隔着整段正文。保留下一个 LF 参与配对，
-    // 后续密集换行仍只用分块查找，不为每一对重复调用 find。
-    let skip_to_lf = |from: usize| {
-        if end - from < SPARSE_GAP_BYTES {
-            from
-        } else {
-            from + text[from..end].find('\n').unwrap_or(end - from)
-        }
-    };
-    let cursor = skip_to_lf(first + 1);
-    let Some(offset) = find_break_pair(&bytes[cursor..end]) else {
-        text.remove(first);
-        return text;
-    };
-    let second = cursor + offset + 1;
-    let mut copy_from = second + 1;
-    let mut cursor = skip_to_lf(copy_from);
-    // 每次越过整对，只删除第二个 LF，保持非重叠替换语义。
-    let mut removals = std::iter::from_fn(|| {
-        cursor += find_break_pair(&bytes[cursor..end])? + 2;
-        Some(cursor - 1)
-    })
-    .peekable();
-    let third = if end - copy_from < 2 {
-        None
+    // start 是已知的 LF。若下一字节不是 LF，两个起点都可跳过。
+    let first = if bytes[start + 1] == b'\n' {
+        start + 1
+    } else if let Some(offset) = find_break_pair(&bytes[start + 2..end]) {
+        start + offset + 3
     } else {
-        removals.next()
+        return text;
     };
-    // 倒序删除保留原索引。第二、三对之后的后缀长度之和是额外搬移量的上界。
+
+    // 只记录前四对中要删除的第二个 LF。越过整对，保持非重叠替换语义。
     const MAX_EXTRA_MOVE_BYTES: usize = 512;
-    let suffix = text.len() - copy_from;
-    let reuse = match third {
-        None => suffix <= MAX_EXTRA_MOVE_BYTES,
-        Some(i) => {
-            suffix + (text.len() - i - 1) <= MAX_EXTRA_MOVE_BYTES && removals.peek().is_none()
+    let mut removals = [first, 0, 0, 0];
+    let mut count = 1;
+    let mut cursor = first + 1;
+    let mut extra: usize = 0;
+    let mut next = loop {
+        // 仅在前四对后跳过长正文，保留下一个 LF 参与配对。
+        if end - cursor >= SPARSE_GAP_BYTES {
+            let Some(skip) = text[cursor..end].find('\n') else {
+                break None;
+            };
+            cursor += skip;
+        }
+        let Some(offset) = find_break_pair(&bytes[cursor..end]) else {
+            break None;
+        };
+        cursor += offset + 2;
+        if count == removals.len() {
+            break Some(cursor - 1);
+        }
+        removals[count] = cursor - 1;
+        count += 1;
+        // 第二对起各后缀的总长度是重复搬移量的上界。
+        extra = extra.saturating_add(text.len() - cursor);
+        if end - cursor < 2 {
+            break None;
         }
     };
-    if reuse {
-        if let Some(i) = third {
+    if next.is_none() && extra <= MAX_EXTRA_MOVE_BYTES {
+        for &i in removals[..count].iter().rev() {
             text.remove(i);
         }
-        text.remove(second);
-        text.remove(first);
         return text;
     }
-    // 超出预算或至少四对时一次分配。没有第三对时不再扫描已查过的后缀。
-    let mut out = String::with_capacity(text.len() - 2);
-    out.push_str(&text[..first]);
-    out.push_str(&text[first + 1..second]);
-    let mut next = third;
+
+    // 超出预算或已找到第五对时只分配一次，从预读位置继续，避免重扫。
+    let mut out = String::with_capacity(text.len() - count);
+    let mut copy_from = 0;
+    for &i in &removals[..count] {
+        out.push_str(&text[copy_from..i]);
+        copy_from = i + 1;
+    }
     while let Some(i) = next {
         out.push_str(&text[copy_from..i]);
         copy_from = i + 1;
-        next = removals.next();
+        next = find_break_pair(&bytes[copy_from..end]).map(|offset| copy_from + offset + 1);
     }
     out.push_str(&text[copy_from..]);
     out
@@ -934,8 +941,8 @@ mod tests {
     #[test]
     fn subtitle_pair_search_matches_byte_windows() {
         // 枚举块内 LF 的全部位置组合。0x0b 与 LF 异或为 1，覆盖借位情形。
-        for mask in 0..=u16::MAX {
-            let mut bytes = [0x0b; 16];
+        for mask in 0..(1 << 17) {
+            let mut bytes = [0x0b; 17];
             for (i, byte) in bytes.iter_mut().enumerate() {
                 if mask & (1 << i) != 0 {
                     *byte = b'\n';
@@ -1067,6 +1074,46 @@ mod tests {
             let result = merge_subtitle(vec![line]);
             assert_eq!(result, raw.replace("\n\n", "\n"));
             assert_eq!(result.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn subtitle_four_pairs_share_the_move_budget() {
+        // 后三段后缀共 (gap + 5 + tail) + (3 + tail) + tail 字节。
+        for (gap, tail) in [(2, 167), (3, 167), (4, 167), (500, 1), (501, 1), (502, 1)] {
+            let raw = format!(
+                "甲\n\n乙\n\n{}\n\nz\n\n{}",
+                "x".repeat(gap),
+                "y".repeat(tail)
+            );
+            let allocation = raw.as_ptr();
+            let expected = raw.replace("\n\n", "\n");
+            let result = collapse_subtitle_breaks(raw);
+            assert_eq!(result, expected);
+            assert_eq!(result.as_ptr() == allocation, gap + 8 + 3 * tail <= 512);
+        }
+    }
+
+    #[test]
+    fn subtitle_keeps_fifth_and_later_pairs_across_gaps() {
+        for len in [0, 7, 8, 9, 14, 15, 16, 125, 126, 127, 128, 129, 4096] {
+            let gap = "字".repeat(len / 3) + &"x".repeat(len % 3);
+            for rest in [
+                "\n尾",
+                "\n\n尾",
+                "\n孤\n\n尾",
+                "\r\n\n文\n\n末",
+                "\n\n\n\n\n尾",
+            ] {
+                let raw = format!("🙂\n\n二\n\n三\n\n四\n\n{gap}{rest}");
+                let expected = raw.replace("\n\n", "\n");
+                assert_eq!(collapse_subtitle_breaks(raw), expected, "{len}, {rest:?}");
+            }
+        }
+        for run in [7, 8, 9, 10, 15, 16, 17, 128, 255, 256, 257] {
+            let raw = format!("簡{}繁", "\n".repeat(run));
+            let expected = raw.replace("\n\n", "\n");
+            assert_eq!(collapse_subtitle_breaks(raw), expected, "run={run}");
         }
     }
 
