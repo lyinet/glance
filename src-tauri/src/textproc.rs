@@ -258,9 +258,15 @@ fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String
         return remove_breaks(text, remove_from, after);
     }
 
-    // 短后缀必在搬移预算内，直接从右往左删，不必预读或保存位置。
-    // 每段连续 LF 从哪端配对都保留相同个数。只在 LF 处修改 UTF-8 字符串。
-    if text.len() - after <= SHORT_SUFFIX_BYTES {
+    // 首字节不是 LF，末个 LF 后的正文只参与搬移，不增加可能的配对数。
+    // k 对最靠左时的后缀总长为 (suffix - 3) + (suffix - 5) + ... =
+    // k * (suffix - 2 - k)。每项非负，取最大对数即得上界。
+    let suffix = text.len() - after;
+    let max_pairs = (end - after - 1) / 2;
+    if suffix <= SHORT_SUFFIX_BYTES
+        || max_pairs.saturating_mul(suffix - 2 - max_pairs) <= MAX_EXTRA_MOVE_BYTES
+    {
+        // 每段连续 LF 从哪端配对都保留相同个数。只在 LF 处修改 UTF-8 字符串。
         let mut right = end;
         while let &[.., prev, last] = &text.as_bytes()[after + 1..right] {
             // 倒数第二个字节不是 LF 时，两个起点都不可能配对。
@@ -1171,6 +1177,26 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn subtitle_uses_the_last_lf_to_bound_repeated_moves() {
+        // 同为 48 字节，18 对和 19 对的搬移量上界分别为 504 和 513 字节。
+        // 4 对紧接在首字节之后时，125 字节正文恰好用完 512 字节预算。
+        for (middle, tail, reuse) in [
+            ("x\n\n".repeat(4), 36, true),
+            (format!("\r{}", "\n".repeat(36)), 11, true),
+            (format!("\r{}", "\n".repeat(38)), 9, false),
+            (format!("x{}", "\n".repeat(8)), 125, true),
+            (format!("x{}", "\n".repeat(8)), 126, false),
+        ] {
+            let raw = format!("🙂\n\n{middle}{}尾", "y".repeat(tail - "尾".len()));
+            let allocation = raw.as_ptr();
+            let expected = raw.replace("\n\n", "\n");
+            let result = collapse_subtitle_breaks(raw);
+            assert_eq!(result, expected);
+            assert_eq!(result.as_ptr() == allocation, reuse, "{middle:?}, {tail}");
         }
     }
 

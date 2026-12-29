@@ -797,24 +797,26 @@ Run `./scripts/bench-recognition.sh --selection [REV]` for three short rounds of
 
 Run `./scripts/bench-recognition.sh --selection --round10` for ten short rounds against round nine (`fcb1ae461d96`). Append a local revision to change the baseline. Use `./scripts/bench-recognition.sh --selection --round10 --reverse` to swap the compiled versions or `./scripts/bench-recognition.sh --selection --round10 --self` for two copies of the working tree. The script checks screenshot and subtitle text on 2,048 synthetic inputs and times 56 cases. Each round alternates the starting version over 2 warm-up and 21 timed batch pairs. The timer includes merging and releasing the inputs and results. It excludes fixture setup, capture, Vision, translation and display.
 
-Subtitles now remove half of the first run of at least two line feeds (LF) in one operation, rounding down. With up to 47 bytes after the run, the code removes later pairs from right to left in the same string. Longer suffixes keep a 512-byte limit on repeated moves and track up to three more pairs before copying into a new string.
+Subtitles remove half the line feeds (LF) in the first run of two or more, rounding down. With at most 47 bytes left, the code removes later pairs from right to left in place. For longer suffixes, the last LF limits the number of possible pairs. If the worst case fits the 512-byte budget for repeated moves, the same in-place path applies. Otherwise, the code checks up to three more pairs before deciding whether to allocate.
 
 Linux x86_64, rustc 1.99.1, one CPU. Each round yields a p50 and p95 from the 21 timed batch averages in ns/call. For each percentile, sort the ten results and average the fifth and sixth. Counts use unrounded times. The last column restores baseline → working tree order after swapping.
 
 | Case | Round nine p50 / p95 | Round ten p50 / p95 | Lower p50 / p95 (of 10) | Swapped p50 |
 |---|---:|---:|---:|---:|
-| `lens/three` | 70.1 / 70.6 | 66.2 / 67.2 | 10 / 7 | 70.7 → 66.4 |
-| `lens/six` | 84.3 / 90.7 | 77.9 / 84.5 | 10 / 8 | 86.4 → 79.7 |
-| `lens/five-pairs` | 123.7 / 157.5 | 78.9 / 79.4 | 10 / 10 | 124.1 → 80.3 |
-| `lens/short47` | 122.9 / 159.5 | 93.0 / 113.7 | 10 / 7 | 124.6 → 94.1 |
-| `lens/short48` | 123.7 / 172.3 | 128.6 / 161.5 | 0 / 7 | 125.2 → 127.8 |
-| `lens/long-run` | 1372.6 / 1497.2 | 148.2 / 171.4 | 10 / 10 | 1347.4 → 151.2 |
-| `lens/near-run` | 1369.4 / 1600.7 | 149.4 / 183.6 | 10 / 10 | 1349.1 → 154.1 |
-| `lens/four512` | 127.7 / 130.8 | 133.8 / 170.8 | 0 / 2 | 129.9 → 135.0 |
-| `lens/wide1k` | 208.8 / 247.7 | 217.1 / 257.5 | 0 / 2 | 210.0 → 216.9 |
-| `capture/wrap` | 894.0 / 906.5 | 866.8 / 1008.4 | 9 / 5 | 868.8 → 874.9 |
+| `lens/three` | 71.2 / 72.6 | 67.6 / 68.3 | 10 / 8 | 72.1 → 67.1 |
+| `lens/six` | 83.6 / 87.0 | 77.9 / 78.6 | 10 / 7 | 85.3 → 78.7 |
+| `lens/five-pairs` | 124.8 / 138.0 | 81.3 / 94.9 | 10 / 10 | 126.2 → 79.4 |
+| `lens/short47` | 125.5 / 127.4 | 94.5 / 111.8 | 10 / 6 | 127.8 → 93.5 |
+| `lens/short48` | 126.1 / 143.7 | 94.5 / 109.2 | 10 / 9 | 128.4 → 94.0 |
+| `lens/long-run` | 1397.9 / 1485.2 | 151.1 / 183.7 | 10 / 10 | 1399.4 → 154.0 |
+| `lens/near-run` | 1393.4 / 1427.7 | 154.7 / 195.0 | 10 / 10 | 1392.9 → 158.0 |
+| `lens/four512` | 129.0 / 164.3 | 135.5 / 171.4 | 0 / 3 | 130.0 → 136.0 |
+| `lens/wide1k` | 241.8 / 280.5 | 248.0 / 286.2 | 1 / 4 | 238.5 → 246.9 |
+| `capture/wrap` | 892.1 / 905.9 | 894.3 / 907.9 | 3 / 5 | 900.2 → 899.6 |
 
-Both runs reduced p50 by 5.6–6.1% for three separate pairs and 7.6–7.8% for six consecutive LFs. For 256 consecutive LFs it fell by 88.8–89.2%. The 48-byte suffix, four pairs at the move limit and a 1 KiB gap took 2.1–4.8% longer. English screenshot wrapping had higher p95 in both runs. Across 56 same-version cases, p50 differences ranged from −4.7% to +6.0% and p95 from −19.1% to +44.1%. These are synthetic text timings only.
+Across both runs, p50 fell by 5.1–6.9% for three separate pairs, 6.8–7.7% for six consecutive LFs and 89.0–89.2% for 256 consecutive LFs. Four pairs at the move limit and a 1 KiB gap took 2.6–5.0% longer.
+
+To isolate the change to suffix handling, append `bdb235b73f74` after `--round10` or `--round10 --reverse`. The 48-byte case fell from 131.0 to 95.6 ns and from 130.4 to 95.0 ns at p50. In both same-version checks the p50 gap for this case was 0.2%. For `lens/odd-runs`, the same-version difference was +57.4% on the first run and +0.2% on a repeat. These are synthetic text timings only.
 
 Run `./scripts/bench-recognition.sh --selection --round9 28a8abd31769` to compare the working tree with the original round nine. The following table records the earlier round-nine revision. Omit the revision for the round eight baseline or use `--self` to compare two copies of the working tree. The script runs the text tests, checks exact screenshot and subtitle output on 2,048 synthetic inputs and times 48 cases. Each round alternates the two versions for 2 warm-up pairs and 21 timed pairs. The table reports the median across rounds of each round’s p50 and p95 batch averages in ns per call. Lower times are counted before rounding. Timing includes merging and dropping inputs and outputs. It excludes fixture setup, screen capture, Vision, language detection, subtitle deduplication, translation and display.
 
