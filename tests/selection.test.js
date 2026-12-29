@@ -187,6 +187,97 @@ function trackSize(node) {
   return () => writes;
 }
 
+function trackFrames(window) {
+  const request = window.requestAnimationFrame;
+  let count = 0;
+  window.requestAnimationFrame = cb => {
+    count++;
+    return request(cb);
+  };
+  return () => count;
+}
+
+test('a stationary or clipped pointer needs no more frames until either axis moves', async () => {
+  const { fire, id, window, renderFrame, sent } = await selector();
+  window.innerWidth = 960;
+  window.innerHeight = 600;
+  const frames = trackFrames(window);
+  fire('pointerdown', 500, 300);
+  fire('pointermove', 500, 300);
+  assert.equal(frames(), 0);
+  fire('pointermove', 1000, -20);
+  renderFrame();
+  assert.equal(id('size').textContent, '690 × 450 pt · 1380 × 900 px');
+  for (let i = 0; i < 16; i++) {
+    fire('pointermove', 960 + i, -i);
+    renderFrame();
+  }
+  assert.equal(frames(), 1);
+  fire('pointermove', 960, 10);
+  renderFrame();
+  assert.equal(id('box').style.top, '10px');
+  fire('pointermove', 900, 10);
+  renderFrame();
+  assert.equal(frames(), 3);
+  assert.equal(id('box').style.width, '400px');
+  fire('pointerup', 100, 400);
+  assert.deepEqual(sent, [{ revision: 4, x: 150, y: 450, w: 600, h: 150 }]);
+});
+
+test('a move back to the painted corner overrides a pending move and never masks bad input', async () => {
+  const { fire, id, window, renderFrame, sent } = await selector();
+  const frames = trackFrames(window);
+  fire('pointerdown', 100, 100);
+  fire('pointermove', -1, 999);
+  renderFrame();
+  fire('pointermove', 200, 200);
+  fire('pointermove', -2, 901);
+  renderFrame();
+  assert.equal(id('size').textContent, '100 × 800 pt · 200 × 1600 px');
+  fire('pointermove', 0, 900);
+  assert.equal(frames(), 2);
+  fire('pointermove', -Infinity, 902);
+  fire('pointerup', 0, 900);
+  assert.equal(id('box').style.display, 'none');
+  assert.deepEqual(sent, []);
+});
+
+test('previews reuse the viewport but release checks both dimensions before resize arrives', async () => {
+  const { fire, id, window, renderFrame, sent } = await selector();
+  const reads = [0, 0];
+  let height = 900;
+  Object.defineProperties(window, {
+    innerWidth: { get() { reads[0]++; return 1440; } },
+    innerHeight: { get() { reads[1]++; return height; } },
+  });
+  fire('pointerdown', 100, 100);
+  assert.deepEqual(reads, [1, 1]);
+  for (let i = 0; i < 16; i++) {
+    fire('pointermove', 200 + i, 150 + i);
+    renderFrame();
+  }
+  assert.deepEqual(reads, [1, 1]);
+  assert.equal(id('size').textContent, '115 × 65 pt · 230 × 130 px');
+  fire('pointermove', 400, 200);
+  height = 600;
+  fire('pointerup', 400, 200);
+  renderFrame();
+  assert.deepEqual(reads, [2, 2]);
+  assert.deepEqual(sent, []);
+  assert.equal(id('box').style.display, 'none');
+
+  fire('pointerdown', 100, 100);
+  fire('pointermove', 400, 200);
+  window.dispatchEvent({ type: 'resize' });
+  renderFrame();
+  fire('pointerup', 400, 200);
+  assert.equal(id('box').style.display, 'none');
+  assert.deepEqual(sent, []);
+  fire('pointerdown', 100, 100);
+  fire('pointerup', 400, 200);
+  assert.deepEqual(sent, [{ revision: 4, x: 100, y: 150, w: 300, h: 150 }]);
+});
+
 test('one preview per frame uses the last matching pointer, release is synchronous', async () => {
   const { fire, sent, id, renderFrame } = await selector();
   const writes = trackSize(id('size'));
@@ -388,6 +479,22 @@ test('reuses an unchanged rounded result while preserving the minimum boundary',
   const atMinimum = select(point(24, 12));
   assert.equal(atMinimum.valid, true);
   assert.notStrictEqual(atMinimum, below);
+});
+
+test('checking a clipped endpoint never advances the last mapping or rounds away sub-point moves', () => {
+  const select = selection.begin(point(0, 0), { width: 960, height: 600 }, display);
+  assert.equal(select.sameEndpoint(0, 0), false);
+  const first = select(point(1000, 8));
+  assert.equal(select.sameEndpoint(960, 8), true);
+  assert.equal(select.sameEndpoint(959.99, 8), false);
+  assert.equal(select.sameEndpoint(1000, 7.99), false);
+  assert.equal(select.sameEndpoint(1001, 8), true);
+  assert.strictEqual(select(point(960, 8)), first);
+  const below = select(point(960, 7.99));
+  assert.deepEqual(below.region, first.region);
+  assert.equal(below.valid, false);
+  assert.equal(first.valid, true);
+  assert.equal(select.sameEndpoint(960, 8), false);
 });
 
 test('each axis retains its own raw minimum when the other moves or clips', () => {

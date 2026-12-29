@@ -11,7 +11,7 @@ if (( $# )); then
     echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [COMMIT] | --self]' >&2
     exit 2
   fi
-  base=${2-2aeeada54079}
+  base=${2-0226b90634a6}
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   {
     git show "$base:ui/lib/selection.js"

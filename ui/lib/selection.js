@@ -31,7 +31,7 @@
     const right = min(ceil(ax), width), bottom = min(ceil(ay), height);
     const last = { x: NaN, y: NaN };
     let previous;
-    return ({ clientX, clientY }) => {
+    function select({ clientX, clientY }) {
       if (!finite(clientX) || !finite(clientY)) return null;
       const cx = clip(clientX, cssWidth), cy = clip(clientY, cssHeight);
       // Outside the viewport many different events clip to the same endpoint.
@@ -57,7 +57,10 @@
         },
       };
       return previous;
-    };
+    }
+    // The last mapped endpoint describes the preview, including any clipping.
+    select.sameEndpoint = (x, y) => clip(x, cssWidth) === last.x && clip(y, cssHeight) === last.y;
+    return select;
   }
   function selection(start, end, view, screen) {
     return begin(start, view, screen)?.(end) ?? null;

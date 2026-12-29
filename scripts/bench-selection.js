@@ -14,7 +14,8 @@ if (base !== '--self') {
   assert.ok(geometry && selector);
   before = { 'lib/selection.js': geometry, 'selector.js': selector };
 }
-const warmup = 32, samples = 50, frames = 16;
+// Allow the busy clipped path to warm up in each new VM before sampling.
+const warmup = 96, samples = 50, frames = 16;
 const primary = {
   revision: 1, monitor_count: 2, width: 1440, height: 900,
   scale: 2, min_width: 24, min_height: 12,
@@ -28,6 +29,8 @@ const cases = [
     zoom: 1.5, micro: true, lang: 'zh-CN' },
   { name: 'Tab 1× · ↔', moves: 4, screen: { width: 1920, height: 1080, scale: 1 },
     horizontal: true, lang: 'zh-TW' },
+  { name: 'Tab 1.5× · ↘↖', moves: 8, screen: { width: 1920, height: 1080, scale: 1.5 },
+    zoom: 1.5, reentry: true },
 ];
 
 function pointer(type, clientX, clientY) {
@@ -46,7 +49,7 @@ async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
   }, undefined, scripts);
   // vm contexts charge extra for global property lookups. Run a second pair
   // with identical lexical bindings on both sides to isolate that effect.
-  if (control) runInContext('const { Math, Number, Object, String } = globalThis;', ui.window);
+  if (control) runInContext('const { Math, Number, Object, String, window } = globalThis;', ui.window);
   const fire = ui.window.dispatchEvent;
   if (screen !== primary) {
     fire({ type: 'keydown', key: 'Tab', preventDefault() {} });
@@ -74,13 +77,24 @@ async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
       assert.equal(ui.locale(), lang);
       return this.snapshot();
     },
-    countLabels() {
-      let writes = 0;
+    countPreview() {
+      const counts = { writes: 0, requests: 0, viewport: 0 };
+      for (const name of ['innerWidth', 'innerHeight']) {
+        const value = ui.window[name];
+        Object.defineProperty(ui.window, name, {
+          get() { counts.viewport++; return value; },
+        });
+      }
+      const request = ui.window.requestAnimationFrame;
+      ui.window.requestAnimationFrame = cb => {
+        counts.requests++;
+        return request(cb);
+      };
       const { get, set } = Object.getOwnPropertyDescriptor(size, 'textContent');
       Object.defineProperty(size, 'textContent', {
-        get, set(text) { writes++; set.call(this, text); },
+        get, set(text) { counts.writes++; set.call(this, text); },
       });
-      return () => writes;
+      return counts;
     },
     release() {
       fire(pointer('pointermove', 750, 550));
@@ -113,6 +127,9 @@ function trajectory(config) {
   return Array.from({ length: frames }, (_, i) =>
     Array.from({ length: moves }, (_, j) => {
       const t = i + (j + 1) / moves;
+      // Hold the bottom-right corner for four frames, then pause just inside.
+      if (config.reentry) return i % 8 < 4 ? pointer('pointermove', 1280 + t, 720 + t)
+        : pointer('pointermove', 1279.25, 719.25);
       return clip ? pointer('pointermove', 1300 + t, 740 + t)
         : config.micro ? pointer('pointermove', 500 + t / 100, 300 + t / 100)
         : config.horizontal ? pointer('pointermove', 340 + t * 20, 240)
@@ -121,8 +138,8 @@ function trajectory(config) {
 }
 
 function verify(config, events, old, current) {
-  // Count writes only on the untimed replay, with the clipped edge already reached.
-  const was = old.countLabels(), now = current.countLabels();
+  // Instrument only the untimed replay, starting at the end of the previous batch.
+  const was = old.countPreview(), now = current.countPreview();
   const oldReads = countReads(), newReads = countReads();
   for (const group of events) {
     old.frame(group.map(oldReads.track));
@@ -130,14 +147,20 @@ function verify(config, events, old, current) {
     assert.deepEqual(current.snapshot(), old.snapshot());
   }
   assert.equal(newReads.total(), 2 * config.moves * frames);
-  assert.equal(now(), config.clip || config.micro ? 0 : frames);
-  const writes = was() + ' → ' + now();
+  const changes = config.clip ? 0 : config.reentry ? frames / 4 : frames;
+  assert.equal(now.writes, config.micro ? 0 : changes);
+  assert.equal(now.requests, changes);
+  assert.equal(now.viewport, 0);
+  if (base === '--self') assert.deepEqual(now, was);
+  const writes = was.writes + ' → ' + now.writes;
+  const requests = was.requests + ' → ' + now.requests;
+  const viewport = was.viewport + ' → ' + now.viewport;
   const reads = oldReads.total() + ' → ' + newReads.total();
   for (const lang of ['zh-CN', 'zh-TW', 'en']) {
     assert.deepEqual(current.language(lang), old.language(lang));
   }
   assert.deepEqual(current.release(), old.release());
-  return { writes, reads };
+  return { writes, reads, requests, viewport };
 }
 
 async function compare(config, events, control) {
@@ -172,16 +195,19 @@ async function compare(config, events, control) {
 
 async function main() {
   console.log(base === '--self' ? 'A/A' : base, '→ working tree / 工作区 / 工作區 |', process.version);
-  console.log(`2 × ${samples} × ${frames} · p50/p95 µs/frame / 每帧 / 每幀`);
-  console.log('* Math, Number, Object, String bound locally / 局部绑定 / 區域綁定');
-  console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取');
+  console.log(`Warm-up / 预热 / 暖機  ${warmup} · 2 × ${samples} × ${frames} · p50/p95 µs/frame / 每帧 / 每幀`);
+  console.log('* Math, Number, Object, String, window bound locally / 局部绑定 / 區域綁定');
+  console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取 | Frame requests / 帧请求 / 影格請求 | Viewport reads / 视口读取 / 視窗讀取');
   for (const config of cases) {
     const events = trajectory(config);
     const raw = await compare(config, events, false);
     const control = await compare(config, events, true);
     assert.equal(raw.writes, control.writes);
     assert.equal(raw.reads, control.reads);
-    console.log([config.name, config.moves, ...raw.times, ...control.times, raw.writes, raw.reads].join(' | '));
+    assert.equal(raw.requests, control.requests);
+    assert.equal(raw.viewport, control.viewport);
+    console.log([config.name, config.moves, ...raw.times, ...control.times,
+      raw.writes, raw.reads, raw.requests, raw.viewport].join(' | '));
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

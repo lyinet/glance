@@ -102,11 +102,14 @@ window.addEventListener('pointerdown', e => {
   dim.style.display = 'none';
   draw(latest);
 });
+
 window.addEventListener('pointermove', e => {
   const active = drag;
   if (!active || e.pointerId !== active.pointerId) return;
   const { clientX, clientY } = e;
   if (!finite(clientX) || !finite(clientY)) return reset();
+  // A queued frame must still receive a move back to the painted position.
+  if (!active.pending && active.select.sameEndpoint(clientX, clientY)) return;
   active.latest.clientX = clientX;
   active.latest.clientY = clientY;
   if (!active.pending) {
@@ -116,6 +119,10 @@ window.addEventListener('pointermove', e => {
 });
 window.addEventListener('pointerup', async e => {
   if (!drag || e.pointerId !== drag.pointerId) return;
+  // resize cancels previews. Recheck synchronously in case release arrives
+  // before the resize event for a changed display.
+  const { view } = drag;
+  if (view.width !== window.innerWidth || view.height !== window.innerHeight) return reset();
   // Always validate the release itself, even if its rounded box is unchanged.
   const selected = draw(e);
   if (e.button !== 0 || !selected?.valid) return reset();
@@ -141,9 +148,7 @@ for (const name of ['pointercancel', 'lostpointercapture', 'blur', 'resize']) {
 }
 
 function draw(e) {
-  const { select, view } = drag;
-  if (view.width !== window.innerWidth || view.height !== window.innerHeight) return reset();
-  const selected = select(e);
+  const selected = drag.select(e);
   if (!selected) return reset();
   const previous = drag.region;
   if (previous === selected.region) return selected;
