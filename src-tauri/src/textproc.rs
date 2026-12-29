@@ -156,27 +156,60 @@ fn trim_single(text: &mut String) {
 }
 
 #[inline(always)]
+fn read_word(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes[..8].try_into().unwrap())
+}
+
+#[inline(always)]
 fn lf_diff(bytes: &[u8]) -> u64 {
-    u64::from_le_bytes(bytes[..8].try_into().unwrap()) ^ u64::from_le_bytes([b'\n'; 8])
+    read_word(bytes) ^ u64::from_le_bytes([b'\n'; 8])
 }
 
 const BYTE_HIGH_BITS: u64 = u64::from_le_bytes([0x80; 8]);
 
 // 仅用各字节的最高位，可合并多个字再用 BYTE_HIGH_BITS 过滤。
-// 零字节必命中，减一借位可能多标后续字节，因此只按小端顺序取首个命中。
+// 低于阈值（1 或 11）的字节必命中，借位可能多标后续字节，只取小端首个命中。
 #[inline(always)]
-fn zero_byte_bits(word: u64) -> u64 {
-    const ONES: u64 = u64::from_le_bytes([1; 8]);
-    word.wrapping_sub(ONES) & !word
+fn byte_lt_bits(word: u64, limit: u8) -> u64 {
+    word.wrapping_sub(u64::from_le_bytes([limit; 8])) & !word
+}
+
+// 先精确检查近处的 32 个起点。长段中相邻两字节按位或大于 LF 即可排除，
+// 包括 CRLF。控制字符可能误命中，从首个可疑块起只做精确搜索。
+#[inline(always)]
+fn find_break_pair(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 65 {
+        return find_pair_exact(bytes);
+    }
+    if let Some(i) = find_pair_exact(&bytes[..33]) {
+        return Some(i);
+    }
+    let mut tail = &bytes[32..];
+    while let Some(chunk) = tail.first_chunk::<33>() {
+        let possible = |part: &[u8]| {
+            let either = read_word(part) | read_word(&part[1..]);
+            byte_lt_bits(either, b'\n' + 1)
+        };
+        let any = possible(chunk)
+            | possible(&chunk[8..])
+            | possible(&chunk[16..])
+            | possible(&chunk[24..]);
+        if any & BYTE_HIGH_BITS != 0 {
+            break;
+        }
+        // 保留末字节，覆盖跨块的一对 LF。
+        tail = &tail[32..];
+    }
+    find_pair_exact(tail).map(|i| bytes.len() - tail.len() + i)
 }
 
 // 每个 17 字节窗口分两组检查 16 个起点，末字节仍参与下一轮。
 // 短尾直接检查字节对。只在 LF 处切分字符串，不要求块边界对齐 UTF-8。
 #[inline(always)]
-fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
+fn find_pair_exact(mut bytes: &[u8]) -> Option<usize> {
     // 两次读取相差一个字节，对应同一组 8 个起点及各自的下一字节。
     let find_in_eight = |bytes: &[u8]| {
-        let hits = zero_byte_bits(lf_diff(bytes) | lf_diff(&bytes[1..])) & BYTE_HIGH_BITS;
+        let hits = byte_lt_bits(lf_diff(bytes) | lf_diff(&bytes[1..]), 1) & BYTE_HIGH_BITS;
         (hits != 0).then(|| hits.trailing_zeros() as usize / 8)
     };
 
@@ -209,7 +242,7 @@ fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
 fn find_sparse_lf(mut bytes: &[u8]) -> Option<usize> {
     let len = bytes.len();
     while let Some(chunk) = bytes.first_chunk::<32>() {
-        let bits = |part| zero_byte_bits(lf_diff(part));
+        let bits = |part| byte_lt_bits(lf_diff(part), 1);
         let any = bits(chunk) | bits(&chunk[8..]) | bits(&chunk[16..]) | bits(&chunk[24..]);
         if any & BYTE_HIGH_BITS != 0 {
             break;
@@ -217,7 +250,7 @@ fn find_sparse_lf(mut bytes: &[u8]) -> Option<usize> {
         bytes = &bytes[32..];
     }
     while let Some(chunk) = bytes.first_chunk::<8>() {
-        let hits = zero_byte_bits(lf_diff(chunk)) & BYTE_HIGH_BITS;
+        let hits = byte_lt_bits(lf_diff(chunk), 1) & BYTE_HIGH_BITS;
         if hits != 0 {
             return Some(len - bytes.len() + hits.trailing_zeros() as usize / 8);
         }
@@ -1105,6 +1138,51 @@ mod tests {
             assert_eq!(find_break_pair(&bytes), None);
             bytes[i + 1] = b'\n';
             assert_eq!(find_break_pair(&bytes), Some(i));
+        }
+    }
+
+    #[test]
+    fn subtitle_pair_filter_keeps_every_start_and_short_tail() {
+        // 首个精确窗口、各个 32 字节块和不足一块的尾部都保留跨界起点。
+        for len in 63..=162 {
+            let mut bytes = vec![0x0b; len];
+            assert_eq!(find_break_pair(&bytes), None);
+            for i in 0..len - 1 {
+                bytes[i..i + 2].fill(b'\n');
+                assert_eq!(find_break_pair(&bytes), Some(i), "len={len}, i={i}");
+                bytes[i..i + 2].fill(0x0b);
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_pair_filter_confirms_control_bytes_before_a_later_pair() {
+        // 穷举块末两字节。即使按位或不大于 LF，也必须精确核对，并保留后面的真命中。
+        let mut bytes = [b'x'; 131];
+        bytes[128..130].fill(b'\n');
+        for word in u16::MIN..=u16::MAX {
+            let pair = word.to_le_bytes();
+            bytes[63..65].copy_from_slice(&pair);
+            let expected = if pair == *b"\n\n" { 63 } else { 128 };
+            assert_eq!(find_break_pair(&bytes), Some(expected), "{pair:?}");
+        }
+    }
+
+    #[test]
+    fn subtitle_checks_for_a_fifth_pair_after_mixed_line_endings() {
+        for len in [1, 6, 7, 12, 13, 19, 26, 256] {
+            let body = "字\r\n".repeat(len);
+            for ending in [
+                "尾",
+                "\n尾",
+                "\0\n\u{8}尾",
+                "\t\t🙂\n\n\n尾",
+                "\n\n文\n\n末",
+            ] {
+                let raw = format!("甲\n\n乙\n\n三\n\n四\n\n{body}{ending}");
+                let expected = raw.replace("\n\n", "\n");
+                assert_eq!(collapse_subtitle_breaks(raw), expected);
+            }
         }
     }
 

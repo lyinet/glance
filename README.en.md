@@ -989,6 +989,26 @@ Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle de
 
 Run `./scripts/bench-recognition.sh --selection [REV]` for three short rounds of region OCR post-processing (Bash, Git and Rust). Round nine defaults to the revised round eight (`60545cae1e4e`). To compare earlier versions, use `7390d9efb2b6` for the original round eight, `864736549a6c` for the revised round seven, `44ab34115b2e` for the original round seven, `2b9fa6aa0f71` for round six, `e77c42612c6e` for round five or `eeb794571caa` for round four.
 
+**Region OCR round eleven revisited**
+
+Run `./scripts/bench-recognition.sh --selection --round11 07b2d74eedb0` against the original round eleven, `./scripts/bench-recognition.sh --selection --round11 --reverse 07b2d74eedb0` to swap the builds and `./scripts/bench-recognition.sh --selection --round11 --self` to measure variation between identical builds. Subtitle processing checks the first 32 possible pair positions exactly, then skips groups of 32 that cannot contain adjacent line feeds (LF). Exact matching resumes at the first candidate group. The 512-byte limit on repeated moves is unchanged.
+
+Linux x86_64, rustc 1.99.1, pinned to one CPU. Each run checks capture and subtitle output on 2,048 inputs before timing 66 cases. Each round alternates build order across 2 warm-up pairs and 21 timed pairs. Values are the medians of eleven rounds of batch-mean p50 and p95 in ns/call. The last column restores the original → revised order. Timing covers merging and dropping synthetic inputs and results.
+
+| Case | Original p50 / p95 | Revised p50 / p95 | Faster rounds p50 / p95 (of 11) | Swapped p50 |
+|---|---:|---:|---:|---:|
+| `lens/no-fifth` | 493.1 / 563.5 | 428.9 / 472.2 | 11 / 11 | 495.9 → 428.7 |
+| `lens/no-third` | 449.9 / 509.2 | 384.7 / 441.9 | 11 / 9 | 445.2 → 379.4 |
+| `lens/block` | 365.7 / 432.9 | 291.3 / 347.0 | 11 / 11 | 365.8 → 289.6 |
+| `lens/crlf` | 238.2 / 280.6 | 190.6 / 226.9 | 11 / 11 | 236.4 → 189.1 |
+| `lens/four512` | 135.0 / 165.9 | 135.0 / 170.5 | 5 / 4 | 134.0 → 135.5 |
+| `lens/four513` | 143.5 / 176.6 | 144.8 / 176.1 | 0 / 6 | 146.5 → 145.6 |
+| `lens/dense16` | 823.9 / 883.0 | 834.6 / 903.0 | 5 / 3 | 818.4 → 841.0 |
+
+In both orders, p50 fell by 13.0%–13.6% for `no-fifth`, where four LF pairs are followed by isolated line feeds. At the exact move limit, `four512` showed no consistent p95 improvement. It rose 2.8% in the first run, fell 2.3% with the builds swapped and differed by 12.8% between identical builds. At the precision shown, p50 fell in both runs for 12 cases and rose in both for 13, including a 1.3%–2.8% increase for `dense16`. These figures cover text processing alone.
+
+**Original round eleven comparison**
+
 Run `./scripts/bench-recognition.sh --selection --round11` against the reviewed round-ten code (`f8efd8d57512`), or append a local revision. Use `./scripts/bench-recognition.sh --selection --round11 --reverse` to swap the two builds and `./scripts/bench-recognition.sh --selection --round11 --self` to compare two copies of the working tree. The script checks capture and subtitle output byte for byte on 2,048 inputs before timing 66 cases.
 
 Round eleven skips long gaps without line feeds (LF) after the first run of two or more LFs. Only repeated moves caused by later pairs count toward the 512-byte budget. When a new string is needed, the copy loop handles each remaining run at once and keeps half its LFs, rounded up.
