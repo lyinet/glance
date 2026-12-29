@@ -163,23 +163,45 @@ async function mainWindow(scripts, count, operation) {
 
 async function lensWindow(scripts, action) {
   const revert = action === 'revert', limit = action === 'limit', duringSave = action === 'duringSave';
-  const steps = action === 'burst' ? 4 : 1;
-  const initial = Object.freeze({ font_size: limit ? 36 : 22, show_src: true, opacity: 0.9, interval_ms: 800 });
+  const sweep = action === 'sweep';
+  const steps = sweep ? 11 : action === 'burst' ? 4 : 1;
+  const spacing = sweep ? 30 : 50;
+  const startSize = limit ? 36 : sweep ? 14 : 22;
+  const initial = Object.freeze({ font_size: startSize, show_src: true, opacity: 0.9, interval_ms: 800 });
   let callback, scheduled, saves, writes, styles, lastSize, saved = initial;
+  let now = 0, due, expectedSave, invalidSaves, overlaps;
   const { id, window, document } = await start('lens', {}, {
     lens_get_prefs: () => saved,
-    lens_save_prefs: ({ prefs }) => { saves++; saved = prefs; return saved; },
+    lens_save_prefs: ({ prefs }) => {
+      const size = saves % 2 === 0 ? startSize + 2 * steps : startSize;
+      if (now !== expectedSave || prefs.font_size !== size) invalidSaves++;
+      saves++;
+      saved = prefs;
+      return saved;
+    },
   }, undefined, scripts ?? worktree);
   indexIds(document);
-  window.setTimeout = fn => { callback = fn; return ++scheduled; };
+  window.performance = { now: () => now };
+  window.setTimeout = (fn, delay) => {
+    if (callback) overlaps++;
+    due = now + delay;
+    callback = fn;
+    return ++scheduled;
+  };
   window.clearTimeout = id => { if (id === scheduled) callback = null; };
+  function tick() {
+    const fn = callback;
+    callback = null;
+    now = due;
+    return fn();
+  }
   window.localStorage.setItem = () => { writes++; };
   document.documentElement.style.setProperty = (key, value) => {
     if (key === '--size') { styles++; lastSize = value; }
   };
   const bigger = id('b-bigger'), smaller = id('b-smaller');
   return async () => {
-    scheduled = saves = writes = styles = 0;
+    scheduled = saves = writes = styles = invalidSaves = overlaps = 0;
     let extraTicks = 0;
     const t = clock();
     for (let i = 0; i < batch; i++) {
@@ -188,10 +210,12 @@ async function lensWindow(scripts, action) {
         smaller.click();
       } else {
         const button = limit || i % 2 === 0 ? bigger : smaller;
-        for (let step = 0; step < steps; step++) button.click();
+        for (let step = 0; step < steps; step++) {
+          if (step) now += spacing;
+          button.click();
+        }
       }
-      const tick = callback;
-      callback = null;
+      expectedSave = now + 350;
       if (duringSave) {
         const saving = tick();
         bigger.click();
@@ -200,13 +224,12 @@ async function lensWindow(scripts, action) {
         // Older versions still wake up once after the reply confirmed the preview.
         if (callback) {
           extraTicks++;
-          const extra = callback;
-          callback = null;
-          await extra();
+          await tick();
         }
-      } else if (tick || !fontOnly) {
-        // Preserve the full settings benchmark's per-iteration microtask.
-        await tick?.();
+      } else if (callback || !fontOnly) {
+        // Count both wake-ups in bursts, keeping one await per full settings operation.
+        const result = callback && tick();
+        await (callback ? tick() : result);
       }
     }
     const time = clock() - t;
@@ -220,12 +243,17 @@ async function lensWindow(scripts, action) {
     if (fontOnly) {
       const changes = limit ? 0 : duringSave ? 3 : steps;
       assert.equal(styles, batch * (revert ? 2 : changes));
-      // Earlier versions armed a second timer even on a clean reversal.
-      if (!scripts || !revert) assert.equal(scheduled, batch * changes);
+      assert.equal(invalidSaves, 0);
+      assert.equal(overlaps, 0);
+      assert.ok(!callback);
+      // Legacy baselines may restart on each edit or even arm a clean reversal.
+      const timers = batch * Math.min(changes, 2);
+      const legacyTimers = batch * (revert ? 2 : changes);
+      if (!scripts || scheduled !== legacyTimers) assert.equal(scheduled, timers);
       if (!scripts) assert.equal(extraTicks, 0);
     }
     assert.deepEqual({ ...saved }, initial);
-    if (!limit) assert.equal(lastSize, '22px');
+    if (!limit) assert.equal(lastSize, initial.font_size + 'px');
     return Number(time) / 1000 / batch;
   };
 }
@@ -272,6 +300,7 @@ async function compare(label, fixture, ...args) {
   if (fontOnly) {
     await compare('Single / 单次 / 單次', lensWindow, 'single');
     await compare('Burst ×4 / 连点四次 / 連按四次', lensWindow, 'burst');
+    await compare('Full range ×11 / 全程连点十一次 / 全程連按十一次', lensWindow, 'sweep');
     await compare('Revert / 改回原值 / 改回原值', lensWindow, 'revert');
     await compare('At maximum / 已达上限 / 已達上限', lensWindow, 'limit');
     await compare('Revert during save / 保存中改回 / 儲存中改回', lensWindow, 'duringSave');

@@ -1060,10 +1060,8 @@ test('failed reset leaves locale and edits unchanged and supports retry', async 
 const initial = { font_size: 22, interval_ms: 800, opacity: 0.9, show_src: true };
 const imported = { font_size: 30, interval_ms: 1100, opacity: 0.6, show_src: false };
 function timers(lens) {
-  let callback;
-  lens.window.setTimeout = fn => { callback = fn; return 1; };
-  lens.window.clearTimeout = () => { callback = undefined; };
-  return () => { const fn = callback; callback = undefined; return fn?.(); };
+  const { pending, tick } = fontTimers(lens);
+  return () => pending.size ? tick() : undefined;
 }
 
 test('Lens receives imports during startup and cancels pre-import debounce without losing subtitles', async () => {
@@ -1167,9 +1165,12 @@ test('Lens sends no save for a reverted edit or a clamped font size', async () =
 
 function fontTimers(lens) {
   const pending = new Map();
-  let scheduled = 0;
+  let scheduled = 0, now = 0, due;
+  lens.window.performance = { now: () => now };
   lens.window.setTimeout = (fn, delay) => {
-    assert.equal(delay, 350);
+    assert.equal(pending.size, 0);
+    assert.ok(Number.isInteger(delay) && delay > 0 && delay <= 350);
+    due = now + delay;
     pending.set(++scheduled, fn);
     return scheduled;
   };
@@ -1177,14 +1178,99 @@ function fontTimers(lens) {
   return {
     pending,
     get scheduled() { return scheduled; },
+    get due() { return pending.size ? due : undefined; },
+    advance(ms) { now += ms; },
     tick() {
       assert.deepEqual([...pending.keys()], [scheduled]);
+      now = Math.max(due, now);
       const fn = pending.get(scheduled);
       pending.delete(scheduled);
       return fn();
     },
   };
 }
+
+test('Lens shares a timer across font clicks and saves 350 ms after the last change', async () => {
+  const writes = [];
+  const lens = await start('lens', {}, {
+    lens_get_prefs: () => initial,
+    lens_save_prefs: args => { writes.push(structuredClone(args)); return args.prefs; },
+  });
+  const clock = fontTimers(lens);
+  const bigger = lens.id('b-bigger');
+  for (let i = 0; i < 4; i++) {
+    if (i) clock.advance(50);
+    bigger.click();
+  }
+  assert.equal(clock.scheduled, 1);
+  assert.equal(clock.due, 350);
+  await clock.tick();
+  assert.equal(clock.due, 500);
+  clock.advance(100);
+  bigger.click();
+  assert.equal(clock.due, 500);
+  await clock.tick();
+  assert.equal(clock.due, 800);
+  assert.equal(writes.length, 0);
+  await clock.tick();
+  assert.equal(clock.pending.size, 0);
+  assert.deepEqual(writes, [{ expected: initial, prefs: { ...initial, font_size: 32 } }]);
+});
+
+test('Lens drops deferred font deadlines on import and flushes late timers without a second wait', async () => {
+  const writes = [];
+  const lens = await start('lens', {}, {
+    lens_get_prefs: () => initial,
+    lens_save_prefs: args => { writes.push(structuredClone(args)); return args.prefs; },
+  });
+  const clock = fontTimers(lens);
+  const bigger = lens.id('b-bigger');
+  bigger.click();
+  clock.advance(100);
+  bigger.click();
+  lens.emit('lens-prefs', imported);
+  assert.equal(clock.pending.size, 0);
+  bigger.click();
+  assert.equal(clock.due, 450);
+  clock.advance(20);
+  lens.id('b-src').click();
+  clock.advance(400);
+  await clock.tick();
+  assert.equal(clock.pending.size, 0);
+  assert.equal(clock.scheduled, 2);
+  assert.deepEqual(writes, [{
+    expected: imported, prefs: { ...imported, font_size: 32, show_src: true },
+  }]);
+});
+
+test('Lens keeps the last edit deadline through a save reply and cancels a rearmed timer on reversal', async () => {
+  const writes = [];
+  let finish;
+  const lens = await start('lens', {}, {
+    lens_get_prefs: () => initial,
+    lens_save_prefs: args => {
+      writes.push(structuredClone(args));
+      return new Promise(resolve => { finish = () => resolve(args.prefs); });
+    },
+  });
+  const clock = fontTimers(lens);
+  const bigger = lens.id('b-bigger'), smaller = lens.id('b-smaller');
+  bigger.click();
+  const saving = clock.tick();
+  bigger.click();
+  clock.advance(12.25);
+  bigger.click();
+  finish();
+  await saving;
+  assert.equal(clock.due, 700);
+  await clock.tick();
+  // Round the fractional remainder up to avoid saving before 712.25 ms.
+  assert.equal(clock.due, 713);
+  smaller.click();
+  smaller.click();
+  assert.equal(clock.pending.size, 0);
+  assert.deepEqual(writes, [{ expected: initial, prefs: { ...initial, font_size: 24 } }]);
+});
 
 test('Lens font bursts preview each step, cancel clean reversals and keep other edits', async () => {
   for (const ui_lang of locales) {

@@ -68,7 +68,8 @@ applyPrefs({
 
 // Keep edits made during startup or an in-flight write, but discard edits
 // from before an explicit import. The Rust command checks the same snapshot.
-let savedPrefs = null, edits = null, saveT = 0, writing = false;
+const saveDelay = 350;
+let savedPrefs = null, edits = null, saveT = 0, saveAfter = 0, writing = false;
 function sameAppearance(a, b) {
   return a.font_size === b.font_size && a.show_src === b.show_src && a.opacity === b.opacity;
 }
@@ -76,6 +77,7 @@ function sameAppearance(a, b) {
 function discardEdits() {
   if (saveT) clearTimeout(saveT);
   saveT = 0;
+  saveAfter = 0;
   edits = null;
 }
 
@@ -121,6 +123,20 @@ async function savePrefs() {
   }
 }
 
+// A burst moves the deadline without cancelling a timer on every click.
+// Only the first wake-up after another edit needs to check the clock.
+const onSaveTimer = () => {
+  if (saveAfter) {
+    const remaining = Math.ceil(saveAfter - performance.now());
+    saveAfter = 0;
+    if (remaining > 0) {
+      saveT = setTimeout(onSaveTimer, remaining);
+      return;
+    }
+  }
+  return savePrefs();
+};
+
 const editPref = (field, value) => {
   preview[field](value);
   // Until startup or an in-flight save settles, even a reversal is an edit.
@@ -130,8 +146,8 @@ const editPref = (field, value) => {
   }
   if (!edits) edits = {};
   edits[field] = value;
-  if (saveT) clearTimeout(saveT);
-  saveT = setTimeout(savePrefs, 350);
+  if (saveT) saveAfter = performance.now() + saveDelay;
+  else saveT = setTimeout(onSaveTimer, saveDelay);
 };
 
 async function followPrefs() {
