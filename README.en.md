@@ -544,6 +544,8 @@ To measure selection validation and snapshot ID formatting, run `./scripts/bench
 
 Run `./scripts/bench-history-batch.sh --six` to measure sparse ID checks and batch JSON encoding against local commit `d6362d2b4c26`. Append a local commit hash to change the baseline. Each of six rounds starts with 2 warm-up pairs and measures 21 pairs per operation. The script reports the median of the six p50 values and the median of the six p95 values. The bracketed counts show how often the working tree was faster for each percentile.
 
+Run `./scripts/bench-history-batch.sh --seven` for a seven-round stability pass against the current commit `203675b0ad4e` by default. Append a compatible local revision, or use `--seven --self` for a same-source control. Each operation runs seven serial rounds with 2 warm-up pairs and 21 measured pairs per round. The script takes separate medians of the seven p50 and p95 values. On Linux x86_64 on 2026-12-29, both the default baseline path and `--self` passed 90/90 isolated tests. The four same-source p50 ratios in the default run ranged from 0.98× to 1.06×, which is measurement variation and does not establish an overall speedup.
+
 The first line measures the batch call in milliseconds, including snapshot creation, file serialization and the durable write when data changes. The next two lines subtract each sample’s `atomic_write` time and report microseconds. The last line also includes encoding the JSON response and releasing the snapshot. No line measures IPC or rendering.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.

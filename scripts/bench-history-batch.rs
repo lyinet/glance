@@ -202,10 +202,10 @@ fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
-    let rounds = if std::env::args().nth(2).as_deref() == Some("--six") {
-        6
-    } else {
-        1
+    let rounds = match std::env::args().nth(2).as_deref() {
+        Some("--six") => 6,
+        Some("--seven") => 7,
+        _ => 1,
     };
     let path = Path::new(&dir).join("fixture.json");
     println!("{ROWS} rows / {BATCH} selected | {WARM} warmups + {SAMPLES} pairs | p50/p95 ms");
