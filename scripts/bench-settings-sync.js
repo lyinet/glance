@@ -4,15 +4,56 @@ const { readFileSync } = require('node:fs');
 const { start, flush, read } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
+function stats(values) {
+  values.sort((x, y) => x - y);
+  return [0.5, 0.95].map(p => values[Math.ceil(p * values.length) - 1]);
+}
+
+function format(pair) {
+  return pair.map(x => x.toFixed(2)).join('/');
+}
+
+function summarize() {
+  const rounds = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(rounds.length, 9);
+  const { header, cases } = rounds[0];
+  const labels = Object.keys(cases);
+  assert.equal(labels.length, 14);
+  for (const round of rounds) {
+    assert.equal(round.header, header);
+    assert.deepEqual(Object.keys(round.cases), labels);
+    for (const pair of Object.values(round.cases)) {
+      assert.equal(pair.length, 2);
+      for (const side of pair) {
+        assert.equal(side.length, 2);
+        assert.ok(side.every(Number.isFinite) && side[0] >= 0 && side[1] >= side[0]);
+      }
+    }
+  }
+  console.log(header, '· ×9 · B<A p50/p95');
+  for (const label of labels) {
+    const pairs = rounds.map(round => round.cases[label]);
+    const medians = [0, 1].map(side => [0, 1].map(p => stats(pairs.map(pair => pair[side][p]))[0]));
+    const wins = [0, 1].map(p => pairs.filter(([a, b]) => b[p] < a[p]).length);
+    console.log([label, ...medians.map(format), wins.join('/')].join('\t'));
+  }
+}
+
+if (process.argv[2] === '--summarize' && process.argv.length === 3) {
+  summarize();
+  return;
+}
+const nine = process.argv[2] === '--nine';
+const cases = {};
 const fontOnly = process.argv[2] === '--font-size';
-const modeIndex = fontOnly ? 3 : 2;
+const modeIndex = fontOnly || nine ? 3 : 2;
 const reverse = process.argv[modeIndex] === '--reverse';
 const baseIndex = reverse ? modeIndex + 1 : modeIndex;
 const base = process.argv[baseIndex];
 const self = base === '--self';
 if (process.argv.length !== baseIndex + 1 ||
     (self ? reverse : !/^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | --font-size [COMMIT | --reverse [COMMIT] | --self]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --font-size) [COMMIT | --reverse [COMMIT] | --self]]');
   process.exit(2);
 }
 let before;
@@ -148,6 +189,9 @@ async function mainWindow(scripts, count, operation) {
     assert.equal(apply.textContent, messages.settingsApply[lang]);
     assert.equal(id('lex-review').textContent, messages.echo[lang] + ' 2');
     assert.equal(id('btn-speak-translation').title, messages.speakTranslationTip[lang]);
+    assert.equal(id('key-hint').textContent, messages.localHint[lang]);
+    assert.equal(id('hotkey-capture-record').textContent, messages.hotkeyRecord[lang]);
+    assert.ok(id('diag-stats').textContent.includes(messages.totalTranslations[lang].replace('{count}', 0)));
     assert.equal(menus[1].getAttribute('aria-label'), messages.quickLabel[lang]);
     assert.ok(document.activeElement === id('settings-import'));
     for (const [i, menu] of menus.entries()) {
@@ -283,6 +327,10 @@ async function compare(label, fixture, ...args) {
   // Only the historical scripts get the compatibility exceptions, even on the right.
   const versions = reverse ? [undefined, before] : [before, undefined];
   const times = [[], []];
+  // Compare the same execution position on both sides, using existing samples.
+  // Each position contains both VM creation orders and all three locale changes.
+  const positions = nine && (args[1] === 'reopen' || (args[1] === 'language' && args[0] === 1))
+    ? [[[], []], [[], []]] : null;
   // Reverse VM creation as well as execution order. In A/A mode both
   // independent windows load the worktree and run all the same checks.
   for (const first of [0, 1]) {
@@ -293,23 +341,30 @@ async function compare(label, fixture, ...args) {
       for (let j = 0; j < 2; j++) {
         const side = (first + i + j) % 2;
         const elapsed = await runs[side]();
-        if (i >= warm) times[side].push(elapsed);
+        if (i >= warm) {
+          times[side].push(elapsed);
+          if (positions) positions[j][side].push(elapsed);
+        }
       }
     }
   }
-  const stats = values => {
-    assert.equal(values.length, 2 * count);
-    values.sort((x, y) => x - y);
-    return [0.5, 0.95].map(p => values[Math.ceil(p * values.length) - 1].toFixed(2)).join('/');
-  };
+  for (const side of times) assert.equal(side.length, 2 * count);
   const sampling = fixture === firstLanguage ? ' · 2 × (' + warm + ' + ' + count + ')' : '';
-  console.log(label + sampling, stats(times[0]), '→', stats(times[1]));
+  const pair = times.map(stats);
+  if (!nine) return console.log(label + sampling, format(pair[0]), '→', format(pair[1]));
+  cases[label + sampling] = pair;
+  if (positions) {
+    for (const group of positions) for (const side of group) assert.equal(side.length, count);
+    cases[label + ' · First / 先测 / 先測'] = positions[0].map(stats);
+    cases[label + ' · Second / 后测 / 後測'] = positions[1].map(stats);
+  }
 }
 
 (async () => {
   const local = 'Worktree / 工作区 / 工作區';
   const source = self ? 'A/A ' + local : reverse ? local + ' → ' + base : base + ' → ' + local;
-  console.log('µs p50/p95 ·', source, '· 2 × (' + warmup + ' + ' + samples + ')');
+  const header = 'µs p50/p95 · ' + source + ' · 2 × (' + warmup + ' + ' + samples + ')';
+  if (!nine) console.log(header);
   if (fontOnly) {
     await compare('Single / 单次 / 單次', lensWindow, 'single');
     await compare('Burst ×4 / 连点四次 / 連按四次', lensWindow, 'burst');
@@ -329,4 +384,5 @@ async function compare(label, fixture, ...args) {
   await compare('Preview + discard / 预览并取消 / 預覽並取消 ×4', mainWindow, 1, 'options');
   await compare('Language after reopening / 重开后切换语言 / 重開後切換語言 ×12', mainWindow, 12, 'reopen');
   await compare('First language change / 新窗首次切换语言 / 新視窗首次切換語言 ×12', firstLanguage);
+  if (nine) console.log(JSON.stringify({ header, cases }));
 })();

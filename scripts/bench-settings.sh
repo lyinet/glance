@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 if (( $# )); then
   bench=(node --single-threaded scripts/bench-settings-sync.js)
   usage() {
-    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | --font-size [COMMIT | --reverse [COMMIT] | --self]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --font-size) [COMMIT | --reverse [COMMIT] | --self]]' >&2
     exit 2
   }
   mode=$1
@@ -15,32 +15,56 @@ if (( $# )); then
       (( $# == 0 )) || usage
       exec "${bench[@]}" --self ;;
     --compare) default=8e7fc62926f6 ;;
+    --nine)
+      bench+=(--nine)
+      default=9266ced06e42 ;;
     --font-size)
       bench+=(--font-size)
       if [[ ${1-} == --self && $# == 1 ]]; then exec "${bench[@]}" --self; fi
       default=9a90b7d86453 ;;
     *) usage ;;
   esac
-  if [[ ${1-} == --reverse ]]; then
-    bench+=(--reverse)
-    shift
+  if [[ $mode == --nine && ${1-} == --self && $# == 1 ]]; then
+    base=--self
+  else
+    if [[ ${1-} == --reverse ]]; then
+      bench+=(--reverse)
+      shift
+    fi
+    (( $# <= 1 )) || usage
+    base=${1-$default}
+    [[ $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
+    export GIT_NO_LAZY_FETCH=1
+    git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   fi
-  (( $# <= 1 )) || usage
-  base=${1-$default}
-  [[ $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
-  export GIT_NO_LAZY_FETCH=1
-  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   if [[ $mode == --font-size ]]; then
     git show "$base:ui/lens.js" | "${bench[@]}" "$base"
     exit
   fi
-  {
-    git show "$base:ui/main.js"
-    printf '\0'
-    git show "$base:ui/lens.js"
-    printf '\0'
-    git show "$base:ui/lib/i18n.js"
-  } | "${bench[@]}" "$base"
+  measure() {
+    if [[ $base == --self ]]; then
+      "${bench[@]}" --self
+    else
+      {
+        git show "$base:ui/main.js"
+        printf '\0'
+        git show "$base:ui/lens.js"
+        printf '\0'
+        git show "$base:ui/lib/i18n.js"
+      } | "${bench[@]}" "$base"
+    fi
+  }
+  if [[ $mode == --nine ]]; then
+    # Start each round with two cold VMs in a fresh Node process.
+    rounds=()
+    for ((i=0; i<9; i++)); do
+      sample=$(measure)
+      rounds+=("$sample")
+    done
+    printf '%s\n' "${rounds[@]}" | node --single-threaded scripts/bench-settings-sync.js --summarize
+  else
+    measure
+  fi
   exit
 fi
 mkdir -p src-tauri/target

@@ -324,6 +324,62 @@ test('language transfers only refresh localized review labels and idle speech bi
   }
 });
 
+test('language imports bind the live endpoint hint once and leave empty status regions alone', async () => {
+  let current = prefs(), next;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    import_settings: ({ preview }) => { current = preview.incoming; },
+    get_diagnostics: () => ({ version: 'test', total_translations: 17 }),
+  });
+  await flush();
+  const writes = [];
+  for (const name of ['key-hint', 'diag-error', 'releases-error', 'update-status']) {
+    const node = main.id(name);
+    const descriptor = Object.getOwnPropertyDescriptor(node, 'textContent');
+    Object.defineProperty(node, 'textContent', {
+      ...descriptor, set(value) { writes.push([name, value]); descriptor.set.call(this, value); },
+    });
+  }
+  const endpoint = main.form.elements.base_url;
+  for (const [column, local] of [[1, true], [2, false], [0, true]]) {
+    next = prefs(locales[column]);
+    await main.choose();
+    // Recheck silent edits too, without relying on an input event.
+    endpoint.value = local ? 'http://localhost:1234' : 'https://example.invalid';
+    writes.length = 0;
+    await main.id('settings-apply').click();
+    const label = local ? 'localHint' : 'keyHint';
+    assert.deepEqual(writes, [['key-hint', messages[label][column]]]);
+    assert.equal(main.id('key-hint').dataset.i18n, label);
+    assert.ok(main.id('diag-stats').textContent.includes(messages.totalTranslations[column].replace('{count}', 17)));
+    assert.equal(main.id('installed-version').textContent, messages.installedVersion[column].replace('{version}', 'test'));
+  }
+});
+
+test('language imports skip clean shortcut rows but recheck edits and translate outstanding issues', async () => {
+  let current = prefs(), next;
+  const main = await open(current, {
+    preview_settings: () => ({ current, incoming: next }),
+    import_settings: ({ preview }) => { current = preview.incoming; },
+  });
+  const input = main.form.elements.hotkey_capture;
+  const original = input.value;
+  const error = main.id('hotkey-capture-error');
+  let toggles = 0;
+  const toggle = error.classList.toggle;
+  error.classList.toggle = (...args) => { toggles++; return toggle(...args); };
+  for (const [column, invalid, checks] of [[1, false, 0], [2, true, 1], [0, true, 2], [1, false, 3], [2, false, 3]]) {
+    next = prefs(locales[column]);
+    await main.choose();
+    input.value = invalid ? 'invalid shortcut' : original;
+    await main.id('settings-apply').click();
+    assert.equal(error.textContent, invalid ? messages.hotkeyInvalid[column] : '');
+    assert.equal(input.getAttribute('aria-invalid'), String(invalid));
+    assert.equal(main.id('hotkey-capture-record').textContent, messages.hotkeyRecord[column]);
+    assert.equal(toggles, checks);
+  }
+});
+
 test('language transfers keep an occupied speech shortcut out of translated hints', async () => {
   const main = await open(prefs(), {}, { hotkey_capture: 'CommandOrControl+Shift+S' });
   await main.choose();

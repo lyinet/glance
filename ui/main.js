@@ -31,6 +31,8 @@ const el = {
   review: $('#view-review'), report: $('#view-report'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
+  diagStats: $('#diag-stats'), diagError: $('#diag-error'), dictionaryStatus: $('#dictionary-status'),
+  installedVersion: $('#installed-version'), releasesError: $('#releases-error'),
   lensButton: $('#btn-lens'), dueBadge: $('#due-badge'), dueBanner: $('#due-banner'), lexReview: $('#lex-review'),
   lexList: $('#lex-list'), lexStats: $('#lex-stats'), lexEmpty: $('#lex-empty'), lexSearch: $('#lex-search'),
   lexPages: $('#lex-pages'), lexPrev: $('#lex-prev'), lexNext: $('#lex-next'), lexRange: $('#lex-range'),
@@ -1311,10 +1313,16 @@ function renderHotkeys(config) {
     updateHotkeyHint(hint, key);
     changed = true;
   });
-  const relabel = hintLocale !== i18n.locale;
-  if (!changed && !relabel) return;
-  const wasBound = registeredHotkeys.has(speakHotkey);
+  const previousKeys = registeredHotkeys;
   if (changed) registeredHotkeys = new Set(hotkeyHints.map(hint => hint.canonical));
+  refreshHotkeyLabels(previousKeys, previousLens);
+}
+
+// A locale change doesn't register shortcuts or change their availability.
+function refreshHotkeyLabels(previousKeys, previousLens) {
+  const relabel = hintLocale !== i18n.locale;
+  if (!relabel && previousKeys === registeredHotkeys) return;
+  const wasBound = previousKeys.has(speakHotkey);
   if (curView === 'lexicon' && lexTab === 'history') syncHistoryKeys();
   // i18n.apply already translated the idle buttons. Reapply only the
   // overrides for playback or a shortcut claimed by a global binding.
@@ -1322,7 +1330,7 @@ function renderHotkeys(config) {
     syncSpeakBtn();
   }
   if (relabel || previousLens !== lensHint.key) {
-    el.lensButton.title = [msg('lens'), lensHint.label].filter(Boolean).join(' ');
+    el.lensButton.title = lensHint.label ? msg('lens') + ' ' + lensHint.label : msg('lens');
   }
   hintLocale = i18n.locale;
 }
@@ -2992,6 +3000,7 @@ const hotkeyRows = ['capture', 'clipboard', 'lens'].map(name => ({
 }));
 let recording = null;
 let recordingSession = 0;
+let validHotkeys = null;
 
 // Keep a native failure attached to the exact shortcut that was tried. Editing
 // another row must not erase it. A retry may now succeed without any edits.
@@ -3031,6 +3040,8 @@ function checkHotkeys({ focus = false, retry = false } = {}) {
     if (row.error.textContent !== error) row.error.textContent = error;
   });
   const first = issues.findIndex(Boolean);
+  // Only reuse a clean rendering. Errors and recording prompts need fresh translations.
+  validHotkeys = first === -1 && !recording ? values : null;
   if (focus && first !== -1) {
     clearSettingsSearch();
     hotkeyRows[first].input.focus();
@@ -3202,16 +3213,22 @@ function captureFormIntoProfile() {
   p.api_key = f.api_key.value.trim();
 }
 
+function bindKeyHint() {
+  const key = isLocalEndpoint(el.form.elements.base_url.value) ? 'localHint' : 'keyHint';
+  if (el.keyHint.dataset.i18n !== key) el.keyHint.dataset.i18n = key;
+  return key;
+}
 function updateKeyHint() {
-  el.keyHint.textContent = isLocalEndpoint(el.form.elements.base_url.value)
-    ? msg('localHint')
-    : msg('keyHint');
+  el.keyHint.textContent = msg(bindKeyHint());
 }
 
 function applyLanguage(code) {
   const next = i18n.normalize(code);
   el.uiLang.value = next;
   if (i18n.locale === next) return;
+  // Resolve the live draft before applying the page bindings. A local service
+  // should never briefly display the remote service hint during an import.
+  bindKeyHint();
   i18n.apply(next);
   localLabels = readLocalLabels();
   updateOcrLabel();
@@ -3219,8 +3236,11 @@ function applyLanguage(code) {
   // notices from the old locale, but keep any active shortcut warning.
   resetSettingsMessage();
   if (settingsSearch.value) filterSettings();
-  renderHotkeys();
-  checkHotkeys();
+  refreshHotkeyLabels(registeredHotkeys, lensHint.key);
+  // The page bindings already translated all idle Record buttons. Recheck
+  // even a silent form edit, but leave unchanged clean rows alone.
+  if (!validHotkeys || recording || hotkeyRows.some((row, i) =>
+    row.failure || row.input.value !== validHotkeys[i])) checkHotkeys();
   renderSourceLanguage();
   updateServiceTitle(activeProfile());
   renderPermission();
@@ -3231,10 +3251,9 @@ function applyLanguage(code) {
   if (lastHits) renderHits(lastHits);
   if (collectedCount !== undefined) renderCollected();
   renderStatus();
-  if (lastDiagnostics) renderDiag(lastDiagnostics);
+  if (lastDiagnostics) renderDiagnosticLabels(lastDiagnostics);
   renderUpdates();
-  if (packStatus) renderDictionary();
-  updateKeyHint();
+  if (packStatus) renderDictionaryLabel();
 }
 
 // Creating a profile also persists settings. Apply a pending language choice only on Save.
@@ -3655,9 +3674,13 @@ transferUI.apply.onclick = async () => {
 let packStatus = null;
 let packRequest = 0;
 function renderDictionary() {
-  const status = $('#dictionary-status');
+  el.dictionaryStatus.className = ['loading', 'ready', 'missing'].includes(packStatus.kind) ? 'diag-stats' : 'diag-error';
+  renderDictionaryLabel();
+}
+
+function renderDictionaryLabel() {
+  const status = el.dictionaryStatus;
   const { kind, count, line } = packStatus;
-  status.className = ['loading', 'ready', 'missing'].includes(kind) ? 'diag-stats' : 'diag-error';
   switch (kind) {
     case 'loading': status.textContent = msg('dictionaryLoading'); break;
     case 'ready': status.textContent = msg('dictionaryReady', { count }); break;
@@ -3693,17 +3716,17 @@ const updateButton = $('#btn-check-updates');
 const releasesButton = $('#btn-releases');
 const updateStatus = $('#update-status');
 let installedVersion = '';
-let updateNotice = () => '';
+let updateNotice = null;
 let checkingUpdates = false, openingReleases = false, releasesFailed = false;
 
 function renderInstalledVersion() {
-  $('#installed-version').textContent = installedVersion ? msg('installedVersion', { version: installedVersion }) : '';
+  el.installedVersion.textContent = installedVersion ? msg('installedVersion', { version: installedVersion }) : '';
 }
 
 function renderUpdates() {
-  renderInstalledVersion();
-  updateStatus.textContent = updateNotice();
-  $('#releases-error').textContent = releasesFailed ? msg('releasesFailed') : '';
+  if (installedVersion) renderInstalledVersion();
+  if (updateNotice) updateStatus.textContent = updateNotice();
+  if (releasesFailed) el.releasesError.textContent = msg('releasesFailed');
 }
 
 updateButton.onclick = async () => {
@@ -3750,11 +3773,11 @@ releasesButton.onclick = async () => {
   openingReleases = true;
   releasesButton.setAttribute('aria-disabled', 'true');
   releasesFailed = false;
-  $('#releases-error').textContent = '';
+  el.releasesError.textContent = '';
   try { await invoke('open_releases'); }
   catch {
     releasesFailed = true;
-    $('#releases-error').textContent = msg('releasesFailed');
+    el.releasesError.textContent = msg('releasesFailed');
   } finally {
     openingReleases = false;
     releasesButton.setAttribute('aria-disabled', 'false');
@@ -3769,15 +3792,19 @@ function renderDiag(d) {
     installedVersion = version;
     renderInstalledVersion();
   }
+  el.diagError.hidden = !last_error;
+  if (!last_error && el.diagError.textContent) el.diagError.textContent = '';
+  renderDiagnosticLabels(lastDiagnostics);
+}
+
+function renderDiagnosticLabels(d) {
   const stats = [];
   if (d.schema_version != null) stats.push(msg('schema', { version: d.schema_version }));
   stats.push(msg('ocrTime', { time: d.last_ocr_ms != null ? d.last_ocr_ms + ' ms' : '—' }));
   stats.push(msg('translationTime', { time: d.last_translate_ms != null ? d.last_translate_ms + ' ms' : '—' }));
   stats.push(msg('totalTranslations', { count: d.total_translations }));
-  $('#diag-stats').textContent = stats.join(' · ');
-  const err = $('#diag-error');
-  err.hidden = !d.last_error;
-  err.textContent = d.last_error ? msg('lastError', { error: errorText(d.last_error) }) : '';
+  el.diagStats.textContent = stats.join(' · ');
+  if (d.last_error) el.diagError.textContent = msg('lastError', { error: errorText(d.last_error) });
 }
 
 $('#btn-open-logs').onclick = async () => {
