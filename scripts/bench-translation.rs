@@ -76,7 +76,7 @@ fn other_model(cfg: &Config) -> Arc<Config> {
 enum Corpus {
     Standard,
     Extended,
-    #[cfg(round9)]
+    #[cfg(any(round9, round10))]
     Compact,
 }
 
@@ -133,7 +133,7 @@ fn fixture(corpus: Corpus) -> (Arc<Config>, AppState, Vec<String>) {
     }
     texts[OVERFLOW] = format!("{common}例文# ");
     // Preserve the original 1,000-row history and full-cache miss workloads.
-    #[cfg(round9)]
+    #[cfg(any(round9, round10))]
     if matches!(corpus, Corpus::Compact) {
         for (i, text) in texts[..512].iter_mut().enumerate() {
             *text = format!("{}{i:03}", "v".repeat(125));
@@ -143,13 +143,13 @@ fn fixture(corpus: Corpus) -> (Arc<Config>, AppState, Vec<String>) {
         }
     }
     if matches!(corpus, Corpus::Extended) {
-        if cfg!(any(round8, round9)) {
+        if cfg!(any(round8, round9, round10)) {
             for (i, text) in texts[WIDE_START..EXTRA_INNER].iter_mut().enumerate() {
                 *text = format!("{common}例文w{i}");
                 assert_eq!(text.len(), 4096);
             }
         }
-        if cfg!(round9) {
+        if cfg!(any(round9, round10)) {
             for (i, text) in texts[LARGE_START..WIDE_START].iter_mut().enumerate() {
                 *text = format!("{common}{i:08}");
             }
@@ -200,11 +200,11 @@ fn fixture(corpus: Corpus) -> (Arc<Config>, AppState, Vec<String>) {
     (Arc::new(cfg), state, texts)
 }
 
-#[cfg(any(round8, round9))]
+#[cfg(any(round8, round9, round10))]
 #[test]
 fn wide_traces_have_distinct_long_sources_in_one_model() {
     let (_, _, texts) = fixture(Corpus::Extended);
-    let start = if cfg!(round9) {
+    let start = if cfg!(any(round9, round10)) {
         LARGE_START
     } else {
         WIDE_START
@@ -216,8 +216,11 @@ fn wide_traces_have_distinct_long_sources_in_one_model() {
         assert_eq!(texts[i].len(), 4096);
         assert!(seen.insert(&texts[i]));
     }
-    assert_eq!(seen.len(), if cfg!(round9) { 512 } else { 128 });
-    if cfg!(round9) {
+    assert_eq!(
+        seen.len(),
+        if cfg!(any(round9, round10)) { 512 } else { 128 }
+    );
+    if cfg!(any(round9, round10)) {
         for text in &texts[CLASH_START..LARGE_START] {
             assert_eq!(text.len(), 4096);
             assert!(seen.insert(text));
@@ -226,7 +229,7 @@ fn wide_traces_have_distinct_long_sources_in_one_model() {
 }
 
 #[test]
-#[cfg(round9)]
+#[cfg(any(round9, round10))]
 fn compact_traces_have_distinct_sources_at_and_above_the_cutoff() {
     let (_, _, texts) = fixture(Corpus::Compact);
     let mut seen = std::collections::HashSet::new();
@@ -426,7 +429,9 @@ mod baseline {
     }
 }
 
-const ROUNDS: usize = if cfg!(round9) {
+const ROUNDS: usize = if cfg!(round10) {
+    10
+} else if cfg!(round9) {
     9
 } else if cfg!(round8) {
     8
@@ -479,6 +484,8 @@ fn paired_rounds_keep_ties_and_percentiles_separate() {
     assert_eq!(median(&mut eight), 4.5);
     let mut nine = [8., 4., 3., 9., 6., 7., 1., 5., 2.];
     assert_eq!(median(&mut nine), 5.0);
+    let mut ten = [8., 4., 3., 9., 6., 7., 1., 5., 2., 10.];
+    assert_eq!(median(&mut ten), 5.5);
 }
 
 // Validate the complete response and tier outside the timed region.
@@ -491,15 +498,17 @@ fn verify(trace: &[usize], from_history: Option<bool>, lookup: impl Fn(usize) ->
     }
 }
 
-#[cfg(round9)]
+#[cfg(any(round9, round10))]
 fn with_long_misses(hits: &[usize]) -> Vec<usize> {
-    hits.chunks_exact(8)
+    let (groups, _) = hits.as_chunks::<8>();
+    groups
+        .iter()
         .flat_map(|group| group.iter().copied().chain([LONG_MISS]))
         .take(COUNT)
         .collect()
 }
 
-#[cfg(round9)]
+#[cfg(any(round9, round10))]
 #[test]
 fn intermittent_misses_preserve_hit_order_and_batch_size() {
     let hits: Vec<_> = (0..COUNT).collect();
@@ -607,6 +616,50 @@ fn measure(corpus: Corpus, cases: &[(&str, Vec<usize>, Option<bool>)]) -> AppSta
     state
 }
 
+fn random_indices(shift: u32) -> Vec<usize> {
+    let mut seed = 42u32;
+    (0..COUNT)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> shift) as usize
+        })
+        .collect::<Vec<_>>()
+}
+
+#[cfg(round10)]
+fn shuffled(first: usize, width: usize) -> Vec<usize> {
+    // Use high bits for powers of two and the same seed at the 16/17 boundary.
+    random_indices(0)
+        .into_iter()
+        .map(|n| first + ((n as u64 * width as u64) >> 32) as usize)
+        .collect()
+}
+
+#[cfg(round10)]
+#[test]
+fn shuffled_passages_cover_the_requested_pool() {
+    let (_, _, texts) = fixture(Corpus::Extended);
+    for (first, width) in [
+        (EXTRA_INNER, 4),
+        (EXTRA_INNER, 16),
+        (EXTRA_INNER, 17),
+        (EXTRA_LONG, 8),
+        (EXTRA_LONG, 16),
+        (CLASH_START, 16),
+    ] {
+        let trace = shuffled(first, width);
+        assert_eq!(trace.len(), COUNT);
+        let mut seen = std::collections::HashSet::new();
+        for i in trace {
+            assert!((first..first + width).contains(&i));
+            assert!(!uses_other_model(i));
+            assert_eq!(texts[i].len(), 4096);
+            seen.insert(&texts[i]);
+        }
+        assert_eq!(seen.len(), width);
+    }
+}
+
 fn main() {
     println!("{COUNT} rows / 条 / 筆 | {WARMUP} warmups / 预热 / 預熱 + {SAMPLES} × {COUNT} | p50/p95 ns/op (batch means / 批均值 / 批次平均)");
     println!("memory / 内存 / 記憶體 · history / 历史 / 歷史 · miss / 未命中 / 未命中");
@@ -625,12 +678,14 @@ fn main() {
         println!("# {ROUNDS} rounds, median and faster rounds p50/p95 / 各轮中位数和下降轮数 / 各輪中位數和下降輪數");
         println!("# rand64 · 64 shuffled / 64 段乱序 / 64 段亂序 | 65, 128 · cycle / 轮换 / 輪替");
     }
-    if cfg!(round9) {
+    if cfg!(any(round9, round10)) {
         println!("# 256, 512 · cycle / 轮换 / 輪替 | rand128, rand512 · random draws / 随机抽取 / 隨機抽取");
         println!("# clash128 · 128 similar passages / 128 段近似原文 / 128 段近似原文");
         println!("# rand512-gap, clash-gap · 1 miss per 8 hits / 每命中 8 次后未命中 1 次 / 每命中 8 次後未命中 1 次");
         println!("# 128B · 128 bytes / 128 字节 / 128 位元組 | len-rand256 · 128–383 bytes / 128–383 字节 / 128–383 位元組");
     }
+    #[cfg(round10)]
+    println!("# inner, tail, clash · shuffled body edits, suffix edits, similar passages / 正文改动、末尾改动、近似原文乱序 / 正文改動、末尾改動、近似原文亂序");
     #[cfg(compare)]
     println!("path                   A p50     A p95     B p50     B p95    p50    p95");
     let cycle = |first, width| {
@@ -640,15 +695,6 @@ fn main() {
             .collect::<Vec<usize>>()
     };
     let pair = |a, b| [a, b].into_iter().cycle().take(COUNT).collect::<Vec<_>>();
-    let random_indices = |shift: u32| {
-        let mut seed = 42u32;
-        (0..COUNT)
-            .map(|_| {
-                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-                (seed >> shift) as usize
-            })
-            .collect::<Vec<_>>()
-    };
     let random = random_indices(27);
     // Keep the high four bits for the original traces.
     let short_random = random.iter().map(|i| (i >> 1) % 8).collect();
@@ -708,24 +754,24 @@ fn main() {
     let long64 = (INNER_START..COUNT)
         .chain(EXTRA_LONG..SHORT_EDGE)
         .collect::<Vec<_>>();
-    #[cfg(round9)]
+    #[cfg(any(round9, round10))]
     let large = (INNER_START..COUNT)
         .chain(WIDE_START..SHORT_EDGE)
         .chain(LARGE_START..WIDE_START)
         .collect::<Vec<_>>();
     // Fill the cache in order so the first hint after the final write is
     // the common reference. Then revisit its near-duplicates out of order.
-    #[cfg(round9)]
+    #[cfg(any(round9, round10))]
     let clashes: Vec<_> = (CLASH_START..LARGE_START)
         .chain([CLASH_START])
         .chain(random_indices(25).into_iter().map(|i| CLASH_START + i))
         .take(COUNT)
         .collect();
-    #[cfg(round9)]
+    #[cfg(any(round9, round10))]
     let random512: Vec<_> = random_indices(23).into_iter().map(|i| large[i]).collect();
-    #[cfg(round9)]
+    #[cfg(any(round9, round10))]
     let random_gap = with_long_misses(&random512);
-    #[cfg(round9)]
+    #[cfg(any(round9, round10))]
     let clash_gap = with_long_misses(&clashes);
     let extended_cases = [
         ("memory-4KiB-32", wide_cycle(INNER_START), Some(false)),
@@ -745,13 +791,13 @@ fn main() {
                 .collect(),
             Some(false),
         ),
-        #[cfg(any(round8, round9))]
+        #[cfg(any(round8, round9, round10))]
         (
             "memory-4KiB-rand64",
             random_indices(26).into_iter().map(|i| long64[i]).collect(),
             Some(false),
         ),
-        #[cfg(any(round8, round9))]
+        #[cfg(any(round8, round9, round10))]
         (
             "memory-4KiB-65",
             (OVERFLOW..COUNT)
@@ -761,7 +807,7 @@ fn main() {
                 .collect(),
             Some(false),
         ),
-        #[cfg(any(round8, round9))]
+        #[cfg(any(round8, round9, round10))]
         (
             "memory-4KiB-128",
             (INNER_START..COUNT)
@@ -771,35 +817,53 @@ fn main() {
                 .collect(),
             Some(false),
         ),
-        #[cfg(round9)]
+        #[cfg(any(round9, round10))]
         (
             "memory-4KiB-rand128",
             random_indices(25).into_iter().map(|i| large[i]).collect(),
             Some(false),
         ),
-        #[cfg(round9)]
+        #[cfg(any(round9, round10))]
         (
             "memory-4KiB-256",
             large[..256].iter().copied().cycle().take(COUNT).collect(),
             Some(false),
         ),
-        #[cfg(round9)]
+        #[cfg(any(round9, round10))]
         (
             "memory-4KiB-512",
             large.iter().copied().cycle().take(COUNT).collect(),
             Some(false),
         ),
-        #[cfg(round9)]
+        #[cfg(any(round9, round10))]
         ("memory-4KiB-rand512", random512, Some(false)),
-        #[cfg(round9)]
+        #[cfg(any(round9, round10))]
         ("memory-clash128", clashes, Some(false)),
-        #[cfg(round9)]
+        #[cfg(any(round9, round10))]
         ("memory-rand512-gap", random_gap, Some(false)),
-        #[cfg(round9)]
+        #[cfg(any(round9, round10))]
         ("memory-clash-gap", clash_gap, Some(false)),
+        #[cfg(round10)]
+        ("memory-inner-4r", shuffled(EXTRA_INNER, 4), Some(false)),
+        #[cfg(round10)]
+        ("memory-inner-16r", shuffled(EXTRA_INNER, 16), Some(false)),
+        #[cfg(round10)]
+        ("memory-inner-17r", shuffled(EXTRA_INNER, 17), Some(false)),
+        #[cfg(round10)]
+        (
+            "memory-inner-16gap",
+            with_long_misses(&shuffled(EXTRA_INNER, 16)),
+            Some(false),
+        ),
+        #[cfg(round10)]
+        ("memory-tail-8r", shuffled(EXTRA_LONG, 8), Some(false)),
+        #[cfg(round10)]
+        ("memory-tail-16r", shuffled(EXTRA_LONG, 16), Some(false)),
+        #[cfg(round10)]
+        ("memory-clash-16r", shuffled(CLASH_START, 16), Some(false)),
     ];
     measure(Corpus::Extended, &extended_cases);
-    #[cfg(round9)]
+    #[cfg(any(round9, round10))]
     measure(
         Corpus::Compact,
         &[

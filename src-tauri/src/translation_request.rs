@@ -166,7 +166,7 @@ impl LongHits {
 
     #[inline(always)]
     fn get(&mut self, entries: &mut Cache, text: &str) -> Option<(u64, String)> {
-        // Try the predicted next passage, then the previous hit (a repeat).
+        // Try the predicted next passage before scanning other candidates.
         // One miss may interrupt a sequence of random hits. After two
         // consecutive misses, keep the hints but try only the prediction.
         let predicted = self.hints.get(self.probe)?;
@@ -180,6 +180,24 @@ impl LongHits {
             collisions = 1;
         }
         if self.mode == LongProbe::PredictionOnly || self.hints.len() == 1 {
+            return None;
+        }
+        // Without a learned window, small sets can skip the check-byte scan.
+        // Count the prediction only once, so even a full pass fits the budget.
+        if self.hints.len() <= MAX_SAMPLE_COLLISIONS && self.window.is_none() {
+            for (i, hint) in self.hints.iter().enumerate().rev() {
+                if hint.matches(text) && i != self.probe {
+                    let slot = hint.slot();
+                    if let Some(hit) = entries.get_at(slot, text) {
+                        self.advance(i);
+                        return Some((slot.tag(), hit));
+                    }
+                    collisions += 1;
+                }
+            }
+            if collisions == MAX_SAMPLE_COLLISIONS {
+                self.mode = LongProbe::PredictionOnly;
+            }
             return None;
         }
         // Reverse both slices to visit the previous hit first, wrapping
@@ -822,6 +840,96 @@ mod tests {
         assert!(hints[1].matches(&texts[2]));
         assert!(!hints[2].matches(&texts[1]));
         assert!(hints[2].matches(&texts[2]));
+    }
+
+    #[test]
+    fn small_long_sets_find_every_slot_across_the_scan_boundary() {
+        let cfg = Arc::new(Config::default());
+        let tag = |s: &str| Mode::Translate.cache_tag(&cfg, "en", s);
+        let texts: Vec<_> = (0..=MAX_SAMPLE_COLLISIONS)
+            .map(|i| {
+                let mut text = "猫".repeat(128);
+                text.replace_range(i * 12..i * 12 + 3, "狗");
+                text
+            })
+            .collect();
+        let mut cache = TranslationCache::new(texts.len());
+        for (i, s) in texts.iter().enumerate() {
+            cache.put(tag(s), s.clone(), i.to_string());
+        }
+        for (i, s) in texts.iter().enumerate() {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", s).1,
+                Some(i.to_string())
+            );
+            let long = &mut cache.prefixes[cache.active].long;
+            let len = i + 1;
+            assert_eq!(long.hints.len(), len);
+            assert_eq!(long.checks.len(), len);
+            assert_eq!(long.window, None);
+            // Check the hint path directly so the tag lookup cannot hide a miss.
+            for probe in 0..len {
+                for (j, source) in texts[..len].iter().enumerate() {
+                    long.probe = probe;
+                    long.mode = LongProbe::OneMiss;
+                    assert_eq!(
+                        long.get(&mut cache.entries, source),
+                        Some((tag(source), j.to_string()))
+                    );
+                    assert_eq!(long.probe, (j + 1) % len);
+                    assert_eq!(long.mode, LongProbe::Full);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_long_sets_count_a_colliding_prediction_only_once() {
+        let cfg = Arc::new(Config::default());
+        let tag = |s: &str| Mode::Translate.cache_tag(&cfg, "en", s);
+        // All samples match. Only the full source beyond 64 KiB differs.
+        let prefix = "x".repeat(65_536);
+        let text = |i: usize| format!("{prefix}{i:03}same-end");
+        let miss = text(MAX_SAMPLE_COLLISIONS);
+        for (len, expected) in [
+            (MAX_SAMPLE_COLLISIONS - 1, LongProbe::OneMiss),
+            (MAX_SAMPLE_COLLISIONS, LongProbe::PredictionOnly),
+        ] {
+            let mut cache = TranslationCache::new(len);
+            for i in 0..len {
+                cache.put(tag(&text(i)), text(i), i.to_string());
+            }
+            for i in 0..len {
+                assert_eq!(
+                    cache.lookup_translation(&cfg, "en", &text(i)).1,
+                    Some(i.to_string())
+                );
+            }
+            let long = &mut cache.prefixes[cache.active].long;
+            assert_eq!(long.window, None);
+            assert!(long.hints.iter().all(|hint| hint.matches(&miss)));
+            // Make the last possible comparison a hit, then exhaust the scan.
+            long.probe = len / 2;
+            let first = text(0);
+            assert_eq!(
+                long.get(&mut cache.entries, &first),
+                Some((tag(&first), "0".into()))
+            );
+            let hints = long.hints.clone();
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", &miss),
+                (tag(&miss), None)
+            );
+            assert_eq!(cache.prefixes[cache.active].long.mode, expected);
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", &first),
+                (tag(&first), Some("0".into()))
+            );
+            let long = &cache.prefixes[cache.active].long;
+            assert!(long.hints == hints);
+            assert_eq!(long.mode, LongProbe::Full);
+            assert_eq!(long.probe, 1);
+        }
     }
 
     #[test]

@@ -333,6 +333,32 @@ On Linux x86_64, `TranslationCache` occupies 960 bytes. Each candidate uses 16 b
 
 The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
 
+**Ten rounds of shuffled long-text lookups**
+
+For 2–16 long passages without a shared sampling window, a failed prediction now leads to one backward pass through the hints. The prediction counts only once toward the limit of 16 slot checks. A hit still requires the slot tag and the full source to match. Larger sets and sets with a shared window retain the byte filter.
+
+Run `./scripts/bench-translation.sh --round10` against `0dac8be8da0a`, `./scripts/bench-translation.sh --round10 --reverse` to swap the compiled versions and `./scripts/bench-translation.sh --round10 --self` to measure variation within the working tree. Either comparison accepts a local revision. The forward repeat used `./scripts/bench-translation.sh --round10 bdb235b73f74` with identical lookup sources.
+
+The table shows selected results from 52 offline cases on one Linux x86_64 core with rustc 1.99.1. Each round resets both caches, warms up for two batches and times 21 batches of 1,000 queries, alternating which version goes first. Values are ns per lookup. For each batch-mean percentile, p50 and p95, the table averages the fifth and sixth sorted results across ten rounds. The reversed and repeat columns show baseline → working tree. The last column gives the p50 change between two builds of the working tree.
+
+| Case | Baseline p50 / p95 | Working tree p50 / p95 | Faster rounds p50 / p95 | Reversed p50 | Repeat p50 | Same-version p50 change |
+|---|---:|---:|---:|---:|---:|---:|
+| `memory-inner-4r` | 162.81 / 200.76 | 160.92 / 190.41 | 6/6 | 162.81 → 153.93 | 161.23 → 165.69 | +0.8% |
+| `memory-inner-rand` | 190.32 / 211.68 | 178.94 / 198.54 | 10/10 | 187.72 → 176.53 | 189.52 → 175.00 | +0.2% |
+| `memory-4KiB-random` | 216.38 / 237.81 | 194.07 / 214.68 | 10/10 | 213.86 → 194.55 | 224.31 → 197.56 | +0.8% |
+| `memory-inner-16r` | 215.29 / 253.36 | 197.61 / 228.86 | 10/9 | 213.08 → 196.78 | 215.28 → 196.20 | +0.4% |
+| `memory-inner-17r` | 217.64 / 241.69 | 216.25 / 245.15 | 7/5 | 222.86 → 240.28 | 222.02 → 219.37 | -0.3% |
+| `memory-inner-16gap` | 377.96 / 424.29 | 355.37 / 404.15 | 9/7 | 368.29 → 351.54 | 368.91 → 350.50 | +0.6% |
+| `memory-tail-8r` | 188.37 / 259.15 | 176.42 / 237.25 | 8/6 | 184.77 → 180.40 | 187.23 → 175.10 | +1.5% |
+| `memory-tail-16r` | 209.59 / 282.87 | 202.88 / 266.92 | 8/5 | 204.76 → 203.41 | 210.40 → 205.76 | +0.6% |
+| `memory-clash-16r` | 215.50 / 287.91 | 211.93 / 271.21 | 7/7 | 210.05 → 209.35 | 214.09 → 213.29 | +0.5% |
+| `memory` | 76.86 / 86.71 | 81.65 / 91.95 | 0/2 | 78.01 → 78.57 | 76.48 → 78.80 | +29.0% |
+| `memory-4KiB-rand512` | 454.69 / 564.78 | 462.82 / 629.44 | 5/4 | 438.60 → 436.23 | 694.55 → 629.88 | -0.1% |
+| `history` | 289.21 / 389.31 | 288.45 / 373.89 | 4/6 | 284.32 → 276.98 | 286.50 → 288.41 | +5.6% |
+| `miss-4KiB` | 1480.60 / 1600.72 | 1482.82 / 1575.70 | 4/4 | 1481.14 → 1477.37 | 1484.98 → 1476.98 | +0.0% |
+
+Across three comparisons, p50 fell 6.0–7.7% for eight passages with body edits, 7.6–8.9% for 16 with body edits and 9.0–11.9% for 16 with body or suffix edits. With one miss after every eight hits in the 16-passage body case, p50 fell 4.5–6.0%. Same-version p50 differences for the first nine rows ranged from −0.3% to +1.5%. Results for 17 passages varied by run. Repeated short queries took 0.7–6.2% longer, but even the same-version comparison differed by 29.0% for that case. These timings cover in-memory lookups only, excluding translation services and UI latency.
+
 **Nine-round review of long-text lookups**
 
 Run `./scripts/bench-translation.sh --round9 2993fe82e285` to compare with the original 512-candidate implementation. Use `./scripts/bench-translation.sh --round9 --reverse 2993fe82e285` to swap the compiled versions. The two new gap cases insert a miss after every eight hits in the random and near-duplicate traces. Each batch has 889 hits and 111 misses. The fixed random trace draws 448 distinct passages from the pool of 512 before gaps are added.
