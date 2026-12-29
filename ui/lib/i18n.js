@@ -202,6 +202,11 @@
       if (key === 'clipboardEmpty') return { text: msg(key), action: 'clipboard' };
       return { text: msg(key), action: key === 'canceled' ? 'cancel' : undefined };
     }
+    // Native connection and idle timeouts need no recovery action. Keep the
+    // original zh-CN detail and the older embedded shortcut diagnostic.
+    if (text.startsWith('流式响应静默超时') || text.startsWith('连接超时')) {
+      return { text: locales[column] === 'zh-CN' ? text : invalidShortcutLabel(text) ?? msg('timeout') };
+    }
     if (text.startsWith('尚未获得「屏幕录制」权限')) return { text: msg('permissionHelp'), action: 'permission' };
     if (text.startsWith('没有识别到文字')) return { text: msg('noText'), action: 'noText' };
     for (const [prefix, id, action] of errorPrefixes) {
@@ -222,6 +227,11 @@
     return { text: locales[column] === 'zh-CN' ? text : label, action: 'settings' };
   }
 
+  function invalidShortcutLabel(text) {
+    const badKey = text.match(/的快捷键 (.+?) 不是有效/);
+    if (badKey) return msg('invalidShortcut', { shortcut: badKey[1] });
+  }
+
   function legacyErrorText(text) {
     if (text === 'missingHome') return msg('missingHome');
     if (text === 'historyCapacity') return msg('historyCapacity');
@@ -239,9 +249,8 @@
     const shortcut = text.match(/^快捷键 (.+?) (注册失败|被重复设置)/);
     if (shortcut) return msg(shortcut[2] === '注册失败' ? 'shortcutFailed' : 'duplicateShortcut',
       { shortcut: shortcut[1] });
-    const badKey = text.match(/的快捷键 (.+?) 不是有效/);
-    if (badKey) return msg('invalidShortcut', { shortcut: badKey[1] });
-    if (/^(连接超时|流式响应静默超时)/.test(text)) return msg('timeout');
+    const invalid = invalidShortcutLabel(text);
+    if (invalid !== undefined) return invalid;
     if (/^(无法连接到服务|网络请求失败)/.test(text)) return msg('offline');
     if (/^(备份|解析备份)/.test(text)) return msg('invalidData');
     if (/^(接口响应超过|SSE 单行数据超过)/.test(text)) return msg('responseLimit');

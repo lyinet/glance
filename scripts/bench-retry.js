@@ -6,8 +6,9 @@ const { start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const { locales } = require('../ui/lib/i18n.js');
 const baseline = process.argv[2];
-const eight = process.argv[3] === '--eight';
-const sevenPlus = eight || process.argv[3] === '--seven';
+const nine = process.argv[3] === '--nine';
+const eightPlus = nine || process.argv[3] === '--eight';
+const sevenPlus = eightPlus || process.argv[3] === '--seven';
 const checkFrames = sevenPlus || process.argv[3] === '--six';
 const extended = checkFrames || process.argv[3] === '--five';
 const compare = extended || process.argv[3] === '--compare';
@@ -42,9 +43,9 @@ async function openPage(ui_lang, before) {
     if (sevenPlus) assert.ok(first);
     const timings = [];
     if (extended) words.scrollTop = 72;
-    for (const { message, expected, settings = false, flushed, whitespace, provider } of failures) {
+    for (const { message, expected, settings = false, flushed, whitespace, streamError } of failures) {
       const initial = calls;
-      if (message === 'translationIncomplete' || provider) {
+      if (message === 'translationIncomplete' || streamError) {
         emit('glance', { kind: 'delta', id: counter, text: 'partial' });
         if (flushed) {
           emit('glance', { kind: 'delta', id: counter, text: ' visible' });
@@ -71,7 +72,7 @@ async function openPage(ui_lang, before) {
       assert.equal(calls, initial);
       if (!legacy) assert.equal(retry.hidden, false);
       if (extended) assert.equal(id('btn-err-settings').hidden, !settings);
-      if (provider) {
+      if (streamError) {
         for (const name of ['error-perm-actions', 'btn-err-edit', 'btn-err-capture']) {
           assert.equal(id(name).hidden, true);
         }
@@ -98,14 +99,14 @@ async function openPage(ui_lang, before) {
         if (checkFrames) {
           emit('glance', { kind: 'delta', id: error.id, text: 'late' });
           // Carry queued frames across the timeout and the last recovery.
-          if (!sevenPlus || (!flushed && !provider)) renderFrame();
+          if (!sevenPlus || (!flushed && !streamError)) renderFrame();
         }
         emit('glance', { kind: 'done', id: error.id, localText: 'stale' });
         assert.equal(tr.textContent, '');
       }
       emit('glance', { kind: 'retranslating', id: counter });
       await response;
-      if (provider) {
+      if (streamError) {
         emit('glance', { ...error, message: 'dictionaryMissing' });
         assert.equal(alert.hidden, true);
         assert.equal(id('skeleton').hidden, false);
@@ -113,11 +114,11 @@ async function openPage(ui_lang, before) {
       timings.push([Number(alertTime) / 1000, Number(retryTime) / 1000]);
     }
     emit('glance', { kind: 'delta', id: counter, text: 'ok' });
-    if (eight) emit('glance', { kind: 'delta', id: counter, text: ' now' });
+    if (eightPlus) emit('glance', { kind: 'delta', id: counter, text: ' now' });
     if (compare) renderFrame();
-    if (eight) assert.equal(tr.textContent, 'ok now');
+    if (eightPlus) assert.equal(tr.textContent, 'ok now');
     emit('glance', { kind: 'done', id: counter, cached: true });
-    assert.equal(tr.textContent, eight ? 'ok now' : 'ok');
+    assert.equal(tr.textContent, eightPlus ? 'ok now' : 'ok');
     assert.equal(tr['aria-busy'], 'false');
     if (extended) assert.equal(alert.textContent, '');
     if (checkFrames) assert.equal(retry.hidden, true);
@@ -143,13 +144,20 @@ function scenarios(column, index) {
   if (sevenPlus) failures.push({
     ...http('服务端处理超时（408），请稍后再试', 'timeout', '408'), whitespace: true,
   });
-  if (eight) {
+  if (eightPlus) {
     // A service detail can look like a native heading. It must remain literal.
     const detail = '接口返回 401：sample ' + index + ' {error} $&';
     failures.push({
       message: '接口错误: ' + detail,
       expected: messages.providerError[column].replace('{error}', () => detail),
-      provider: true,
+      streamError: true,
+    });
+  }
+  if (nine) {
+    const message = '流式响应静默超时（120s 无新数据）';
+    failures.push({
+      message, expected: column === 1 ? message : messages.timeout[column],
+      flushed: true, streamError: true,
     });
   }
   return failures;
@@ -169,7 +177,7 @@ async function measure({ pages, reverse }, samples, text, warmup, count) {
     const column = (index + warmup) % locales.length;
     const failures = scenarios(column, index);
     // Do not let the first VM flatten or hash the other VM's provider detail.
-    const other = eight ? scenarios(column, index) : failures;
+    const other = eightPlus ? scenarios(column, index) : failures;
     const first = (index & 1) ^ Number(reverse);
     for (const version of [first, 1 - first]) {
       const timings = await pages[column][version](text, version === first ? failures : other);
@@ -194,7 +202,8 @@ async function run() {
   if (extended) names.push('404', '429');
   if (checkFrames) names.push('flushed');
   if (sevenPlus) names.push('408');
-  if (eight) names.push('provider');
+  if (eightPlus) names.push('provider');
+  if (nine) names.push('idle');
   names.push('retry');
   for (const length of [8, 512]) {
     const text = 'example '.repeat(length).trim();

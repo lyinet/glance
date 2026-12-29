@@ -576,6 +576,27 @@ test('provider details stay literal across retries and locale changes, even next
   }
 });
 
+test('native timeouts retain their original detail and shortcut precedence in each language', (t) => {
+  t.after(() => i18n.apply('en'));
+  for (const column of [0, 1, 2, 0]) {
+    i18n.apply(i18n.locales[column]);
+    for (const prefix of ['连接超时', '流式响应静默超时']) {
+      for (const suffix of ['', '（120s 无新数据）', '：接口返回 401', '\n{status}']) {
+        const input = prefix + suffix;
+        assert.deepEqual(i18n.errorInfo(input), { text: column === 1 ? input : messages.timeout[column] });
+      }
+      const nested = prefix + ' 的快捷键 Ctrl+X 不是有效组合';
+      const invalid = messages.invalidShortcut[column].replace('{shortcut}', 'Ctrl+X');
+      assert.deepEqual(i18n.errorInfo(nested), { text: column === 1 ? nested : invalid });
+      const external = '接口错误: ' + prefix;
+      assert.equal(i18n.errorText(external), messages.providerError[column].replace('{error}', prefix));
+      for (const input of [' ' + prefix, prefix.slice(0, -1), 'other ' + prefix]) {
+        assert.deepEqual(i18n.errorInfo(input), { text: input });
+      }
+    }
+  }
+});
+
 test('repeated HTTP failures reuse only catalog text across details and language changes', (t) => {
   t.after(() => i18n.apply('en'));
   const unused = { get status() { assert.fail('fixed label read status'); } };

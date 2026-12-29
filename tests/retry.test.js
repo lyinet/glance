@@ -118,7 +118,7 @@ test('a failure after a local result clears it without ending the busy state twi
   }
 });
 
-test('eight manual retries keep the source position and discard failed output in every locale', async () => {
+test('nine manual retries keep the source position and discard failed output in every locale', async () => {
   for (const [column, lang] of locales.entries()) {
     const { id, calls, source, event, fail, retry, renderFrame, keydown, document } = await setup(lang);
     const text = 'Read this sentence. '.repeat(40).trim();
@@ -132,11 +132,12 @@ test('eight manual retries keep the source position and discard failed output in
     words.scrollTop = 72;
     const rateLimit = '请求太频繁或额度不足（429），请稍后再试，或检查账户余额';
     const timeout = '服务端处理超时（408），请稍后再试';
+    const idle = '流式响应静默超时（120s 无新数据）';
     const detail = '接口返回 401：{error} $& <b>sample</b>';
     const provider = '接口错误: ' + detail;
     const failures = [
       'translationUnavailable', '服务端错误（503）', 'translationIncomplete',
-      'requestFailed', rateLimit, 'translationIncomplete', timeout, provider,
+      'requestFailed', rateLimit, 'translationIncomplete', timeout, provider, idle,
     ];
     for (const [index, message] of failures.entries()) {
       const current = index + 1;
@@ -147,9 +148,9 @@ test('eight manual retries keep the source position and discard failed output in
         assert.equal(translation.textContent, '');
         assert.equal(id('skeleton').hidden, false);
       }
-      if (message === 'translationIncomplete' || message === provider) {
+      if (message === 'translationIncomplete' || message === provider || message === idle) {
         event('delta', current, { text: 'partial' });
-        if (index === 5) {
+        if (index === 5 || message === idle) {
           event('delta', current, { text: ' visible' });
           renderFrame();
           assert.equal(translation.textContent, 'partial visible');
@@ -169,8 +170,8 @@ test('eight manual retries keep the source position and discard failed output in
           assert.equal(id(name).hidden, true);
         }
       }
-      if (message === timeout) {
-        assert.equal(id('error').textContent, lang === 'zh-CN' ? timeout : messages.timeout[column]);
+      if (message === timeout || message === idle) {
+        assert.equal(id('error').textContent, lang === 'zh-CN' ? message : messages.timeout[column]);
         assert.equal(id('btn-err-settings').hidden, true);
       }
       if (message === 'translationIncomplete') {
@@ -747,6 +748,33 @@ test('a provider detail replaces native recovery actions and follows the locale 
   assert.deepEqual(calls, [{ text: 'Example', mode: 'dict', context: null }]);
   fail('接口错误: another', 2);
   assert.equal(id('error').textContent, messages.providerError[0].replace('{error}', 'another'));
+  await retry.click();
+  event('done', 3, { localText: 'done' });
+  assert.equal(id('error').textContent, '');
+  assert.equal(id('translation').textContent, 'done');
+  assert.equal(calls.length, 2);
+});
+
+test('timeouts replace settings actions and follow the language without resending', async () => {
+  const { source, event, fail, id, calls, retry, emit, save, keydown } = await setup();
+  source();
+  fail('接口返回 404');
+  assert.equal(id('btn-err-settings').hidden, false);
+  const connection = '连接超时：服务没有及时响应，请检查网络或稍后再试';
+  fail(connection);
+  for (const column of [1, 2, 0]) {
+    await emit('open-settings');
+    id('ui-lang').value = locales[column];
+    await save();
+    keydown('Escape');
+    assert.equal(id('error').textContent, column === 1 ? connection : messages.timeout[column]);
+    assert.equal(id('btn-err-settings').hidden, true);
+    assert.equal(retry.hidden, false);
+    assert.equal(calls.length, 0);
+  }
+  await retry.click();
+  fail('流式响应静默超时（120s 无新数据）', 2);
+  assert.equal(id('error').textContent, messages.timeout[0]);
   await retry.click();
   event('done', 3, { localText: 'done' });
   assert.equal(id('error').textContent, '');
