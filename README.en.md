@@ -792,27 +792,30 @@ On macOS, quit any running instance, run `./scripts/bench-capture.sh --live` and
 
 Run `./scripts/bench-ocr.sh` with Bash, Git and Rust for a short offline OCR language benchmark. It alternates automatic and manual request setup against `4f7b9b35dabd` and separately checks language estimates on synthetic text. Each case warms up for 10 batches and measures 101 batches of 128 calls. Results are p50 / p95 of batch averages in nanoseconds. Capabilities and model candidates are simulated. Timings exclude capture, Vision OCR and system model inference.
 
-Run `./scripts/bench-ocr.sh --compare` against OCR language round six at `62a5493ed089`. `--reverse` swaps both the source modules and the output columns. `--self` uses the working tree on both sides. The first two modes accept a compatible local commit, such as `--compare 108e997711f1`.
+Run `./scripts/bench-ocr.sh --compare` against OCR language round seven at `42ecb504ba3a`. Use `--reverse` to swap both modules and columns or `--self` to use the working tree on both sides. For separate builds of the text detector, run `./scripts/bench-ocr.sh --text 42ecb504ba3a` and `./scripts/bench-ocr.sh --text`. Both `--compare` and `--reverse` also accept a compatible local commit.
 
-Round seven ran seven times in sequence on one pinned CPU under Linux x86_64 with Rust 1.99.1. Each timing is the median of seven forward p50 or p95 values in ns per call. Forward, reversed and separate builds divide the round-six median p50 by the round-seven median p50. The self comparison divides the left column by the right.
+Round eight used one pinned CPU on Linux x86_64 with Rust 1.99.1. The five commands ran sequentially in each of eight rounds, in reverse order on even rounds. Times are the medians of the per-run p50 and p95 batch averages in ns per call, measured in separate builds. Ratios divide the round seven median p50 by round eight's after restoring column order. The self comparison divides left by right.
 
-| Simulated text | Round 6 p50 / p95 | Round 7 p50 / p95 | Forward | Reversed | Self | Separate builds |
+| Synthetic text | Round seven p50 / p95 | Round eight p50 / p95 | Separate builds | Forward | Reverse | Self |
 |---|---:|---:|---:|---:|---:|---:|
-| Traditional Chinese notice with brackets | 3678.65/3927.38 | 2184.45/2440.22 | 1.68× | 1.81× | 1.16× | 2.05× |
-| Japanese with quotes and digits | 2079.53/2152.84 | 1667.03/1781.19 | 1.25× | 1.27× | 1.18× | 1.44× |
-| Short Japanese | 39.67/40.69 | 45.77/45.93 | 0.87× | 0.84× | 1.21× | 1.01× |
-| Short Korean | 29.11/31.30 | 33.34/36.46 | 0.87× | 0.90× | 1.13× | 0.99× |
-| Chinese with digits | 1411.89/1545.45 | 1618.05/1737.06 | 0.87× | 0.89× | 1.11× | 1.01× |
-| Long Japanese | 1727.51/1870.55 | 1952.07/2044.24 | 0.88× | 0.80× | 1.20× | 0.99× |
-| Long Korean | 1238.81/1414.86 | 1406.17/1581.44 | 0.88× | 0.91× | 1.15× | 1.00× |
-| Hangul at position 512 | 1715.54/1997.53 | 2005.51/2188.60 | 0.86× | 0.82× | 1.19× | 1.02× |
-| 8,000 Han characters | 1410.95/1660.38 | 1699.34/1900.04 | 0.83× | 0.74× | 1.26× | 1.00× |
-| French with emoji | 2794.59/3046.76 | 2802.17/3403.55 | 1.00× | 0.99× | 1.00× | 0.99× |
-| Digits only | 45.54/45.93 | 45.54/45.77 | 1.00× | 0.97× | 1.02× | 0.99× |
+| French with emoji | 2824.620/3193.695 | 1393.225/1691.870 | 2.03× | 2.02× | 2.01× | 0.99× |
+| German opening hours | 1874.375/2043.535 | 849.990/1105.365 | 2.21× | 2.30× | 2.33× | 0.98× |
+| Spanish paragraph | 2434.515/2728.975 | 1146.330/1383.715 | 2.12× | 2.14× | 2.13× | 0.99× |
+| Chinese and French | 2374.105/2637.160 | 1000.955/1312.395 | 2.37× | 2.37× | 1.93× | 1.01× |
+| Short Spanish sentence | 90.330/90.885 | 66.860/67.680 | 1.35× | 1.35× | 1.35× | 1.00× |
+| œ at position 512 | 13959.730/15938.405 | 2852.520/3363.210 | 4.89× | 4.87× | 4.32× | 1.06× |
+| Hangul at position 512 | 1317.760/1515.790 | 1347.765/1645.045 | 0.98× | 1.20× | 1.00× | 1.00× |
+| Japanese paragraph | 1364.900/1524.120 | 1359.660/1636.285 | 1.00× | 1.24× | 1.00× | 1.00× |
+| Korean paragraph | 1063.590/1297.340 | 1055.570/1284.935 | 1.01× | 1.17× | 1.00× | 0.97× |
+| Chinese with digits | 1155.835/1503.700 | 1143.630/1392.870 | 1.01× | 1.20× | 1.01× | 1.00× |
+| Traditional Chinese notice with brackets | 1755.175/2103.585 | 1775.085/2117.355 | 0.99× | 1.16× | 1.02× | 0.99× |
+| Japanese with quotes and digits | 1247.340/1410.125 | 1245.615/1521.975 | 1.00× | 1.20× | 1.00× | 1.00× |
+| 8,000 Han characters | 1035.225/1255.985 | 1032.915/1241.200 | 1.00× | 1.37× | 1.00× | 1.02× |
+| Digits only | 42.760/43.345 | 42.835/43.235 | 1.00× | 1.01× | 1.05× | 0.94× |
 
-When scanning the first 512 characters, the detector skips the alphabetic lookup for brackets, quotes and symbols from U+3008 through U+301F. Both p50 and p95 fell in all seven runs for the Chinese notice and mixed Japanese text in both module orders and in separate builds. The separate binaries measured only text detection and alternated which version ran first.
+Within U+00C0 through U+024F the detector skips × and ÷ and counts all remaining characters as letters. In the first four rows, both p50 and p95 fell in all eight runs in both module orders and in separate builds. The œ case places 508 multiplication and division signs between abc and œ to test the fourth letter at the model cutoff.
 
-Other long inputs may regress. For 8,000 Han characters, the forward and reversed ratios were 0.83× and 0.74×. Even the self comparison varied substantially. Separate builds gave 1.00×. These timings cannot predict total OCR latency or accuracy. Subtitle frames still expire when the raw language list changes, even if the normalized hints stay the same.
+In separate builds, Hangul at position 512 increased p50 by 2.3% and p95 by 8.5%. Japanese paragraph and quoted Japanese p95 rose by 7.4% and 7.9%, respectively. For 8,000 Han characters the forward ratio was 1.37×, while reversed and separate builds both measured 1.00×. These timings cannot predict total OCR latency or accuracy. Subtitle frames still expire when the raw language list changes.
 
 Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle deduplication with `5295cc07c75d` or a local revision passed as the first argument. It checks output equality and reports p50 and p95 of batch averages in ns per call over 3 × 101 alternating batches. Screen capture, Vision, translation and rendering are excluded.
 

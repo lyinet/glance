@@ -264,8 +264,10 @@ pub fn detect(
                 kana += 1
             }
             '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' => hangul += 1,
-            // CJK brackets, quotes and symbols in this range are all non-alphabetic.
-            '\u{3008}'..='\u{301f}' | '。' | '、' | '，' | '！' | '？' => {}
+            // Skip CJK punctuation and the only two non-letters in the Latin
+            // range below. Match × and ÷ before counting U+00C0 through U+024F.
+            '\u{3008}'..='\u{301f}' | '。' | '、' | '，' | '！' | '？' | '×' | '÷' => {}
+            '\u{00c0}'..='\u{024f}' => other += 1,
             _ if c.is_alphabetic() => other += 1,
             _ => {}
         }
@@ -626,6 +628,48 @@ mod tests {
             assert_eq!(s, "中🌐".repeat(256));
             None
         });
+    }
+
+    #[test]
+    fn latin_letters_match_unicode_at_the_model_gate() {
+        for c in '\u{00bf}'..='\u{0250}' {
+            let text = format!("aBc{c}");
+            let detected = detect(&text, |sample| {
+                assert_eq!(sample, text);
+                Some(("de".into(), 0.70))
+            });
+            assert_eq!(detected, c.is_alphabetic().then_some("de-DE"), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn latin_evidence_can_change_a_script_threshold() {
+        for (prefix, direct) in [("かな漢字漢字漢", "ja-JP"), ("한국어한국어한", "ko-KR")]
+        {
+            for mark in ['×', '÷', 'À', 'œ', '\u{024f}'] {
+                let text = format!("{prefix}aéß{mark}");
+                let expected = (!mark.is_alphabetic()).then_some(direct);
+                assert_eq!(
+                    detect(&text, |_| panic!("unexpected model call")),
+                    expected,
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fourth_latin_letter_must_be_inside_the_sample() {
+        let prefix = format!("abc{}", "×÷".repeat(254));
+        for last in ['×', '÷', 'œ', '\u{024f}'] {
+            let text = format!("{prefix}{last}é漢");
+            let detected = detect(&text, |sample| {
+                assert_eq!(sample.as_ptr(), text.as_ptr());
+                assert_eq!(sample, format!("{prefix}{last}"));
+                Some(("fr".into(), 0.9))
+            });
+            assert_eq!(detected, last.is_alphabetic().then_some("fr-FR"));
+        }
     }
 
     #[test]

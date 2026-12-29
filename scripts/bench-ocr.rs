@@ -1,8 +1,11 @@
 //! rustc-only microbenchmark. Keep the output alive and validate after timing.
 #[cfg_attr(not(compare), allow(dead_code))]
 mod language;
+#[cfg(not(text_only))]
 mod old;
-use language::{detect, Languages, Support};
+use language::detect;
+#[cfg(not(text_only))]
+use language::{Languages, Support};
 use std::{hint::black_box, time::Instant};
 
 const BATCH: usize = 128;
@@ -25,6 +28,7 @@ fn stats(mut times: Vec<f64>) -> String {
     format!("{:.2}/{:.2}", times[50], times[95])
 }
 
+#[cfg(not(text_only))]
 fn plan(label: &str, configured: &[&str], expected: &[&str], auto: bool) {
     let config: Vec<_> = configured.iter().map(|s| s.to_string()).collect();
     let support = Support::new(3, true, None);
@@ -65,6 +69,7 @@ fn plan(label: &str, configured: &[&str], expected: &[&str], auto: bool) {
     pair(label, before, after);
 }
 
+#[cfg(not(text_only))]
 fn pair(label: &str, mut before: impl FnMut() -> f64, mut after: impl FnMut() -> f64) {
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for i in 0..WARMUP + SAMPLES {
@@ -197,7 +202,8 @@ fn sample(label: &str, text: &str, model: Option<(&str, f64)>, expected: Option<
     }
 }
 
-fn main() {
+#[cfg(not(text_only))]
+fn plans() {
     println!("p50/p95 ns · {SAMPLES} × {BATCH} · plan / 语言选择 / 語言選擇");
     plan("auto", &["auto"], &old::AUTO_VISION_LANGUAGES, true);
     plan("manual", &["ja-JP", "en-US"], &["ja-JP", "en-US"], false);
@@ -264,6 +270,13 @@ fn main() {
             Some(&["en-US", "old-Xode1", "ja-JP"]),
         );
     }
+}
+
+fn main() {
+    #[cfg(not(text_only))]
+    plans();
+    #[cfg(text_only)]
+    println!("p50/p95 ns · {SAMPLES} × {BATCH}");
     println!("Simulated model / 模拟模型 / 模擬模型");
     sample("ja", "今日の天気は晴れです。", None, Some("ja-JP"));
     sample("ko", "지금 몇 시입니까?", None, Some("ko-KR"));
@@ -273,7 +286,7 @@ fn main() {
         Some(("fr", 0.91)),
         Some("fr-FR"),
     );
-    #[cfg(compare)]
+    #[cfg(any(compare, text_only))]
     {
         sample(
             "ASCII-8k",
@@ -336,6 +349,26 @@ fn main() {
             "UTF-8",
             &"Un café près du marché 🌐. ".repeat(24),
             Some(("fr", 0.91)),
+            Some("fr-FR"),
+        );
+        sample(
+            "de+ASCII",
+            &"Öffnungszeiten für Gäste: täglich von 8 bis 18 Uhr.\n".repeat(12),
+            Some(("de", 0.89)),
+            Some("de-DE"),
+        );
+        sample(
+            "es-long",
+            &"¿Dónde está la estación? A dos kilómetros de aquí. ".repeat(12),
+            Some(("es", 0.87)),
+            Some("es-ES"),
+        );
+        sample("zh+fr", &"中文說明 café\n".repeat(60), None, None);
+        // The fourth letter is a ligature at the sample boundary.
+        sample(
+            "fr@512",
+            &format!("abc{}œ漢", "×÷".repeat(254)),
+            Some(("fr", 0.90)),
             Some("fr-FR"),
         );
     }
