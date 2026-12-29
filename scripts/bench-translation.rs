@@ -57,6 +57,8 @@ const SHORT_EDGE: usize = SHORT_WORDS - 8;
 const EXTRA_LONG: usize = SHORT_EDGE - 48;
 const EXTRA_INNER: usize = EXTRA_LONG - 56;
 const WIDE_START: usize = EXTRA_INNER - 8;
+const LARGE_START: usize = WIDE_START - (512 - 128);
+const CLASH_START: usize = LARGE_START - 128;
 const LONG_MISS: usize = COUNT + 1;
 const SHORT_MISS: usize = COUNT + 2;
 
@@ -71,7 +73,14 @@ fn other_model(cfg: &Config) -> Arc<Config> {
     })
 }
 
-fn fixture(extended: bool) -> (Arc<Config>, AppState, Vec<String>) {
+enum Corpus {
+    Standard,
+    Extended,
+    #[cfg(round9)]
+    Compact,
+}
+
+fn fixture(corpus: Corpus) -> (Arc<Config>, AppState, Vec<String>) {
     let cfg = Config {
         active_profile_id: "default".into(),
         base_url: "https://example.invalid/v1".into(),
@@ -124,11 +133,31 @@ fn fixture(extended: bool) -> (Arc<Config>, AppState, Vec<String>) {
     }
     texts[OVERFLOW] = format!("{common}例文# ");
     // Preserve the original 1,000-row history and full-cache miss workloads.
-    if extended {
-        if cfg!(round8) {
+    #[cfg(round9)]
+    if matches!(corpus, Corpus::Compact) {
+        for (i, text) in texts[..512].iter_mut().enumerate() {
+            *text = format!("{}{i:03}", "v".repeat(125));
+        }
+        for (i, text) in texts[512..768].iter_mut().enumerate() {
+            *text = format!("{}!", "v".repeat(127 + i));
+        }
+    }
+    if matches!(corpus, Corpus::Extended) {
+        if cfg!(any(round8, round9)) {
             for (i, text) in texts[WIDE_START..EXTRA_INNER].iter_mut().enumerate() {
                 *text = format!("{common}例文w{i}");
                 assert_eq!(text.len(), 4096);
+            }
+        }
+        if cfg!(round9) {
+            for (i, text) in texts[LARGE_START..WIDE_START].iter_mut().enumerate() {
+                *text = format!("{common}{i:08}");
+            }
+            // The first reference differs at both ends of the variable region.
+            // All other passages share those two bytes, the middle and the tail.
+            for (i, text) in texts[CLASH_START..LARGE_START].iter_mut().enumerate() {
+                let edge = if i == 0 { 'a' } else { 'b' };
+                *text = format!("{}{edge}{i:06}{edge}{}", "a".repeat(4000), "z".repeat(88));
             }
         }
         // Stress replacement with edits away from the middle and suffix.
@@ -171,23 +200,46 @@ fn fixture(extended: bool) -> (Arc<Config>, AppState, Vec<String>) {
     (Arc::new(cfg), state, texts)
 }
 
-#[cfg(round8)]
+#[cfg(any(round8, round9))]
 #[test]
-fn wide_trace_has_128_distinct_long_sources_in_one_model() {
-    let (_, _, texts) = fixture(true);
-    let indices = (INNER_START..COUNT).chain(WIDE_START..SHORT_EDGE);
+fn wide_traces_have_distinct_long_sources_in_one_model() {
+    let (_, _, texts) = fixture(Corpus::Extended);
+    let start = if cfg!(round9) {
+        LARGE_START
+    } else {
+        WIDE_START
+    };
+    let indices = (INNER_START..COUNT).chain(start..SHORT_EDGE);
     let mut seen = std::collections::HashSet::new();
     for i in indices {
         assert!(!uses_other_model(i));
         assert_eq!(texts[i].len(), 4096);
         assert!(seen.insert(&texts[i]));
     }
-    assert_eq!(seen.len(), 128);
+    assert_eq!(seen.len(), if cfg!(round9) { 512 } else { 128 });
+    if cfg!(round9) {
+        for text in &texts[CLASH_START..LARGE_START] {
+            assert_eq!(text.len(), 4096);
+            assert!(seen.insert(text));
+        }
+    }
+}
+
+#[test]
+#[cfg(round9)]
+fn compact_traces_have_distinct_sources_at_and_above_the_cutoff() {
+    let (_, _, texts) = fixture(Corpus::Compact);
+    let mut seen = std::collections::HashSet::new();
+    for (i, text) in texts[..768].iter().enumerate() {
+        assert!(!uses_other_model(i));
+        assert_eq!(text.len(), 128 + i.saturating_sub(512));
+        assert!(seen.insert(text));
+    }
 }
 
 #[test]
 fn short_variants_promote_individually_and_a_near_miss_stays_absent() {
-    let (cfg, state, texts) = fixture(false);
+    let (cfg, state, texts) = fixture(Corpus::Standard);
     let lookup = |i: usize| state.lookup(&cfg, &texts[i]);
     assert_eq!(lookup(SHORT_MISS), None);
     for i in (SHORT_INNER..SECOND_MODEL).chain(SHORT_EDGE..SHORT_WORDS) {
@@ -205,7 +257,7 @@ fn short_variants_promote_individually_and_a_near_miss_stays_absent() {
 
 #[test]
 fn cold_replay_promotes_without_writing_history_and_clear_drops_hot_entry() {
-    let (cfg, state, texts) = fixture(false);
+    let (cfg, state, texts) = fixture(Corpus::Standard);
     let lookup = || state.lookup(&cfg, &texts[0]);
     assert_eq!(lookup(), Some((response(0), true)));
     assert_eq!(lookup(), Some((response(0), false)));
@@ -221,7 +273,7 @@ fn cold_replay_promotes_without_writing_history_and_clear_drops_hot_entry() {
 
 #[test]
 fn no_replay_with_wrong_source_mode_target_context_or_missing_metadata() {
-    let (mut cfg, state, texts) = fixture(false);
+    let (mut cfg, state, texts) = fixture(Corpus::Standard);
     let source = &texts[0];
     let lookup = |cfg: &Arc<Config>, mode: Mode, target: &'static str, source: &str, name: &str| {
         state.cached_translation(cfg, &mode, target, source, name).1
@@ -267,7 +319,7 @@ fn no_replay_with_wrong_source_mode_target_context_or_missing_metadata() {
 
 #[test]
 fn reloading_history_discards_both_models_long_hits() {
-    let (cfg, state, texts) = fixture(false);
+    let (cfg, state, texts) = fixture(Corpus::Standard);
     let other = other_model(&cfg);
     let source = &texts[COUNT - 1];
     assert_eq!(&texts[SECOND_LONG], source);
@@ -374,7 +426,13 @@ mod baseline {
     }
 }
 
-const ROUNDS: usize = if cfg!(round8) { 8 } else { 1 };
+const ROUNDS: usize = if cfg!(round9) {
+    9
+} else if cfg!(round8) {
+    8
+} else {
+    1
+};
 const SAMPLES: usize = 21;
 const WARMUP: usize = 2;
 
@@ -419,6 +477,8 @@ fn paired_rounds_keep_ties_and_percentiles_separate() {
     assert_eq!(decreases(&a, &b), (2, 2));
     let mut eight = [8., 4., 3., 6., 7., 1., 5., 2.];
     assert_eq!(median(&mut eight), 4.5);
+    let mut nine = [8., 4., 3., 9., 6., 7., 1., 5., 2.];
+    assert_eq!(median(&mut nine), 5.0);
 }
 
 // Validate the complete response and tier outside the timed region.
@@ -439,8 +499,8 @@ fn batch(trace: &[usize], lookup: impl Fn(usize) -> Hit) -> f64 {
     start.elapsed().as_nanos() as f64 / trace.len() as f64
 }
 
-fn measure(extended: bool, cases: &[(&str, Vec<usize>, Option<bool>)]) -> AppState {
-    let (cfg, state, texts) = fixture(extended);
+fn measure(corpus: Corpus, cases: &[(&str, Vec<usize>, Option<bool>)]) -> AppState {
+    let (cfg, state, texts) = fixture(corpus);
     let other = other_model(&cfg);
     let settings = |i| if uses_other_model(i) { &other } else { &cfg };
     #[cfg(compare)]
@@ -543,7 +603,12 @@ fn main() {
     println!("# short-127 · 8 texts with one character changed / 8 句各改一字 / 8 句各改一字 (127 bytes / 字节 / 位元組)");
     if ROUNDS > 1 {
         println!("# {ROUNDS} rounds, median and faster rounds p50/p95 / 各轮中位数和下降轮数 / 各輪中位數和下降輪數");
-        println!("# rand64 · 64 shuffled / 64 段乱序 / 64 段亂序 | 65, 128 · over capacity / 超出候选容量 / 超出候選容量");
+        println!("# rand64 · 64 shuffled / 64 段乱序 / 64 段亂序 | 65, 128 · cycle / 轮换 / 輪替");
+    }
+    if cfg!(round9) {
+        println!("# 256, 512 · cycle / 轮换 / 輪替 | rand128, rand512 · random draws / 随机抽取 / 隨機抽取");
+        println!("# clash128 · 128 similar passages / 128 段近似原文 / 128 段近似原文");
+        println!("# 128B · 128 bytes / 128 字节 / 128 位元組 | len-rand256 · 128–383 bytes / 128–383 字节 / 128–383 位元組");
     }
     #[cfg(compare)]
     println!("path                   A p50     A p95     B p50     B p95    p50    p95");
@@ -618,10 +683,23 @@ fn main() {
         ("miss", cycle(COUNT, 1), None),
         ("miss-4KiB", cycle(LONG_MISS, 1), None),
     ];
-    let state = measure(false, &cases);
+    let state = measure(Corpus::Standard, &cases);
     let long64 = (INNER_START..COUNT)
         .chain(EXTRA_LONG..SHORT_EDGE)
         .collect::<Vec<_>>();
+    #[cfg(round9)]
+    let large = (INNER_START..COUNT)
+        .chain(WIDE_START..SHORT_EDGE)
+        .chain(LARGE_START..WIDE_START)
+        .collect::<Vec<_>>();
+    // Fill the cache in order so the first hint after the final write is
+    // the common reference. Then revisit its near-duplicates out of order.
+    #[cfg(round9)]
+    let clashes = (CLASH_START..LARGE_START)
+        .chain([CLASH_START])
+        .chain(random_indices(25).into_iter().map(|i| CLASH_START + i))
+        .take(COUNT)
+        .collect();
     let extended_cases = [
         ("memory-4KiB-32", wide_cycle(INNER_START), Some(false)),
         ("memory-4KiB-rand32", random32, Some(false)),
@@ -640,13 +718,13 @@ fn main() {
                 .collect(),
             Some(false),
         ),
-        #[cfg(round8)]
+        #[cfg(any(round8, round9))]
         (
             "memory-4KiB-rand64",
             random_indices(26).into_iter().map(|i| long64[i]).collect(),
             Some(false),
         ),
-        #[cfg(round8)]
+        #[cfg(any(round8, round9))]
         (
             "memory-4KiB-65",
             (OVERFLOW..COUNT)
@@ -656,7 +734,7 @@ fn main() {
                 .collect(),
             Some(false),
         ),
-        #[cfg(round8)]
+        #[cfg(any(round8, round9))]
         (
             "memory-4KiB-128",
             (INNER_START..COUNT)
@@ -666,8 +744,47 @@ fn main() {
                 .collect(),
             Some(false),
         ),
+        #[cfg(round9)]
+        (
+            "memory-4KiB-rand128",
+            random_indices(25).into_iter().map(|i| large[i]).collect(),
+            Some(false),
+        ),
+        #[cfg(round9)]
+        (
+            "memory-4KiB-256",
+            large[..256].iter().copied().cycle().take(COUNT).collect(),
+            Some(false),
+        ),
+        #[cfg(round9)]
+        (
+            "memory-4KiB-512",
+            large.iter().copied().cycle().take(COUNT).collect(),
+            Some(false),
+        ),
+        #[cfg(round9)]
+        (
+            "memory-4KiB-rand512",
+            random_indices(23).into_iter().map(|i| large[i]).collect(),
+            Some(false),
+        ),
+        #[cfg(round9)]
+        ("memory-clash128", clashes, Some(false)),
     ];
-    measure(true, &extended_cases);
+    measure(Corpus::Extended, &extended_cases);
+    #[cfg(round9)]
+    measure(
+        Corpus::Compact,
+        &[
+            ("memory-128B", cycle(0, 128), Some(false)),
+            ("memory-128B-rand512", random_indices(23), Some(false)),
+            (
+                "memory-len-rand256",
+                random_indices(24).into_iter().map(|i| 512 + i).collect(),
+                Some(false),
+            ),
+        ],
+    );
 
     let mut history = state.history.lock();
     let mut rounds = Vec::with_capacity(ROUNDS);

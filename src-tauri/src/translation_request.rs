@@ -53,7 +53,10 @@ fn finish_tag(mut prefix: DefaultHasher, text: &str) -> u64 {
     prefix.finish()
 }
 
-const LONG_SLOTS: usize = 64;
+// Cover a complete rotation of the app's 512 entries. A larger test or
+// library cache must still have a fixed upper bound on auxiliary storage.
+const LONG_SLOTS: usize = 512;
+const MAX_SAMPLE_COLLISIONS: usize = 16;
 
 // Only a rejection filter. A matching sample still needs the exact slot's
 // tag and the entire source, even for edits outside the sampled window.
@@ -116,13 +119,25 @@ impl LongHint {
 struct LongHits {
     // Allocate only after a long memory hit. Retain capacity across writes.
     hints: Vec<LongHint>,
+    // Same indices as hints. Scan one byte per candidate before loading
+    // offsets or following the slot into the main cache.
+    checks: Vec<u8>,
     probe: usize,
     after_miss: bool,
 }
 
 impl LongHits {
+    // Long texts have at least 128 bytes. This filter is independent of
+    // the adaptive sample offsets, so resampling a hint never invalidates it.
+    fn check(text: &str) -> u8 {
+        let tail = u64::from_be_bytes(*text.as_bytes().last_chunk().unwrap());
+        let bits = tail ^ (tail >> 32) ^ text.len() as u64;
+        (bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8
+    }
+
     fn clear(&mut self) {
         self.hints.clear();
+        self.checks.clear();
         self.probe = 0;
         self.after_miss = false;
     }
@@ -137,19 +152,44 @@ impl LongHits {
     fn get(&mut self, entries: &mut Cache, text: &str) -> Option<(u64, String)> {
         // Try the predicted next passage, then the previous hit (a repeat).
         // After a miss keep the hints but try only the prediction.
-        let mut i = self.probe;
-        let count = self.hints.len();
-        let limit = if self.after_miss { count.min(1) } else { count };
-        for _ in 0..limit {
-            let hint = &self.hints[i];
-            if hint.matches(text) {
+        let predicted = self.hints.get(self.probe)?;
+        let mut collisions = 0;
+        if predicted.matches(text) {
+            let slot = predicted.slot();
+            if let Some(hit) = entries.get_at(slot, text) {
+                self.advance(self.probe);
+                return Some((slot.tag(), hit));
+            }
+            collisions = 1;
+        }
+        if self.after_miss || self.hints.len() == 1 {
+            return None;
+        }
+        // Reverse both slices to visit the previous hit first, wrapping
+        // once and excluding the prediction we already tried.
+        let check = Self::check(text);
+        for range in [0..self.probe, self.probe + 1..self.checks.len()] {
+            for i in range.rev() {
+                if self.checks[i] != check {
+                    continue;
+                }
+                let hint = &self.hints[i];
+                if !hint.matches(text) {
+                    continue;
+                }
                 let slot = hint.slot();
                 if let Some(hit) = entries.get_at(slot, text) {
                     self.advance(i);
                     return Some((slot.tag(), hit));
                 }
+                // Even the whole sampling window can be identical. Bound
+                // full comparisons and let remember reuse any skipped slot.
+                collisions += 1;
+                if collisions == MAX_SAMPLE_COLLISIONS {
+                    self.after_miss = true;
+                    return None;
+                }
             }
-            i = if i == 0 { count - 1 } else { i - 1 };
         }
         None
     }
@@ -168,11 +208,11 @@ impl LongHits {
             }
         }
 
-        // Use the first hint of the same byte length. Its initial edge
-        // sample can now use the same positions with its own source bytes.
+        // Search from the back so a single outlier at the front doesn't
+        // give a whole family of similar passages identical samples.
         let edges = LongHint::edges(text);
         let mut offsets = edges;
-        for anchor in &mut self.hints {
+        for anchor in self.hints.iter_mut().rev() {
             if let Some(other) = entries
                 .source_at(anchor.slot())
                 .filter(|s| s.len() == text.len())
@@ -185,7 +225,9 @@ impl LongHits {
             }
         }
         let hint = LongHint::new(index, slot.tag(), text, offsets);
+        let check = Self::check(text);
         let i = if self.hints.len() < LONG_SLOTS {
+            self.checks.push(check);
             self.hints.push(hint);
             self.hints.len() - 1
         } else {
@@ -193,6 +235,7 @@ impl LongHits {
             // Only the main LRU decides which translation is evicted.
             let offset = slot.tag() as usize % (LONG_SLOTS - 1);
             let i = (self.probe + offset) % LONG_SLOTS;
+            self.checks[i] = check;
             self.hints[i] = hint;
             i
         };
@@ -624,9 +667,9 @@ mod tests {
     fn long_hint_capacity_is_lazy_and_bounded() {
         assert_eq!(std::mem::size_of::<LongHint>(), 16);
         let cfg = Arc::new(Config::default());
-        let mut cache = TranslationCache::new(64);
-        let texts: Vec<_> = (0..64)
-            .map(|i| format!("{}{i:02}", "界".repeat(42)))
+        let mut cache = TranslationCache::new(LONG_SLOTS);
+        let texts: Vec<_> = (0..LONG_SLOTS)
+            .map(|i| format!("{}{i:03}", "界".repeat(42)))
             .collect();
         for text in &texts {
             cache.put(
@@ -635,7 +678,10 @@ mod tests {
                 text.clone(),
             );
         }
-        assert!(cache.prefixes.iter().all(|p| p.long.hints.capacity() == 0));
+        assert!(cache
+            .prefixes
+            .iter()
+            .all(|p| p.long.hints.capacity() == 0 && p.long.checks.capacity() == 0));
         for text in &texts {
             assert_eq!(
                 cache.lookup_translation(&cfg, "en", text).1.as_ref(),
@@ -643,14 +689,87 @@ mod tests {
             );
         }
         let hits = &cache.prefixes[cache.active].long;
-        assert_eq!(hits.hints.len(), 64);
+        assert_eq!(hits.hints.len(), LONG_SLOTS);
+        assert_eq!(hits.checks.len(), LONG_SLOTS);
         assert_eq!(hits.probe, 0);
         for (i, text) in texts.iter().enumerate() {
             let hint = hits.hints[i];
+            assert_eq!(hits.checks[i], LongHits::check(text));
             assert_eq!(cache.entries.source_at(hint.slot()), Some(text.as_str()));
             assert_eq!(hint.tag, Mode::Translate.cache_tag(&cfg, "en", text));
         }
         assert_eq!(cache.prefixes[cache.active ^ 1].long.hints.capacity(), 0);
+    }
+
+    #[test]
+    fn long_samples_distinguish_near_duplicates_after_an_outlier() {
+        let cfg = Arc::new(Config::default());
+        let mut cache = TranslationCache::new(3);
+        let texts =
+            ["a0a", "b1b", "b2b"].map(|part| format!("{}{part}{}", "x".repeat(96), "y".repeat(32)));
+        for text in &texts {
+            cache.put(
+                Mode::Translate.cache_tag(&cfg, "en", text),
+                text.clone(),
+                text.clone(),
+            );
+        }
+        for text in &texts {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", text).1.as_ref(),
+                Some(text)
+            );
+        }
+        let hints = &cache.prefixes[cache.active].long.hints;
+        assert!(hints[1].matches(&texts[2]));
+        assert!(!hints[2].matches(&texts[1]));
+        assert!(hints[2].matches(&texts[2]));
+    }
+
+    #[test]
+    fn long_collision_limit_resumes_from_the_exact_slot_without_duplicates() {
+        let cfg = Arc::new(Config::default());
+        let cap = MAX_SAMPLE_COLLISIONS + 2;
+        let mut cache = TranslationCache::new(cap);
+        // Only bytes beyond the sample window differ. The middle and tail
+        // probes in get_at also match, forcing full source comparisons.
+        let text = |i| format!("{}{i:03}same-end", "x".repeat(65_536));
+        let tag = |s: &str| Mode::Translate.cache_tag(&cfg, "en", s);
+        let read = |cache: &mut TranslationCache, i: usize| {
+            let source = text(i);
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", &source),
+                (tag(&source), Some(i.to_string()))
+            );
+        };
+        for i in 0..cap {
+            let source = text(i);
+            cache.put(tag(&source), source, i.to_string());
+        }
+        for i in 0..cap {
+            read(&mut cache, i);
+        }
+        let long = &mut cache.prefixes[cache.active].long;
+        let hints = long.hints.clone();
+        assert_eq!(hints.len(), cap);
+        // Starting at 0 and scanning backwards skips 1 and 2.
+        assert_eq!(long.get(&mut cache.entries, &text(1)), None);
+        assert!(long.after_miss);
+        read(&mut cache, 1);
+        read(&mut cache, 4);
+        let long = &cache.prefixes[cache.active].long;
+        assert!(long.hints == hints);
+        assert_eq!(long.probe, 5);
+        assert!(!long.after_miss);
+
+        let added = text(cap);
+        cache.put(tag(&added), added, "new".into());
+        assert!(cache
+            .prefixes
+            .iter()
+            .all(|p| p.long.hints.is_empty() && p.long.checks.is_empty()));
+        assert_eq!(cache.get(tag(&text(0)), &text(0)), None);
+        read(&mut cache, 1);
     }
 
     #[test]
@@ -744,7 +863,10 @@ mod tests {
         }
         // A collision must not promote its neighbor or change the eviction.
         cache.put(tag(&miss), miss, "new".into());
-        assert!(cache.prefixes.iter().all(|p| p.long.hints.is_empty()));
+        assert!(cache
+            .prefixes
+            .iter()
+            .all(|p| p.long.hints.is_empty() && p.long.checks.is_empty()));
         assert_eq!(cache.get(tag(&texts[1]), &texts[1]), None);
         assert_eq!(cache.get(tag(&texts[2]), &texts[2]).as_deref(), Some("2"));
     }
@@ -828,7 +950,7 @@ mod tests {
         let cap = LONG_SLOTS + 1;
         let mut cache = TranslationCache::new(cap);
         let texts: Vec<_> = (0..=cap)
-            .map(|i| format!("{}{i:02}{}", "a".repeat(200), "界".repeat(20)))
+            .map(|i| format!("{}{i:03}{}{i:03}", "a".repeat(200), "界".repeat(20)))
             .collect();
         let tag = |i: usize| Mode::Translate.cache_tag(&cfg, "en", &texts[i]);
         for (i, text) in texts.iter().take(cap).enumerate() {
@@ -839,6 +961,13 @@ mod tests {
                 cache.lookup_translation(&cfg, "en", &texts[i]),
                 (tag(i), Some(i.to_string()))
             );
+        }
+        let long = &cache.prefixes[cache.active].long;
+        assert_eq!(long.checks.len(), LONG_SLOTS);
+        assert_eq!(long.hints.len(), LONG_SLOTS);
+        for (hint, check) in long.hints.iter().zip(&long.checks) {
+            let source = cache.entries.source_at(hint.slot()).unwrap();
+            assert_eq!(*check, LongHits::check(source));
         }
         // Only the main LRU decides which source is displaced by a write.
         cache.put(tag(cap), texts[cap].clone(), cap.to_string());

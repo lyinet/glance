@@ -114,13 +114,17 @@ TOML
   exit
 fi
 flags=(--edition=2021 -D warnings)
-if [[ ${1:-} == --round8 && $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]]; then
-  flags+=(--cfg round8)
-  base=${2:-c30da7a71699}
+if [[ ( ${1:-} == --round8 || ${1:-} == --round9 ) && $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]]; then
+  flags+=(--cfg "${1#--}")
+  if [[ $1 == --round9 ]]; then
+    base=${2:-9ad4b0e814f1}
+  else
+    base=${2:-c30da7a71699}
+  fi
 elif [[ $# -le 1 && ( $# -eq 0 || ( -n "$1" && "$1" != -* ) ) ]]; then
   base=${1:-}
 else
-  echo "Usage / 用法 / 用法  $0 [REV | --round8 [REV | --self] | --write [REV] | --stream [REV | --self] | --offline [REV | --self]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --round9 [REV | --self] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self] | --offline [REV | --self]]" >&2
   exit 2
 fi
 if [[ -n $base ]]; then
