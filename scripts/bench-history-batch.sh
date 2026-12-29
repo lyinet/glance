@@ -3,22 +3,34 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export GIT_NO_LAZY_FETCH=1
-base=40410fe28cd9
 mode=${1:-}
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-history-batch)
-if [[ ( $mode == --compare || $mode == --six || $mode == --seven ) && ( $# == 1 ||
-      ( $# == 2 && ( $2 =~ ^[0-9a-fA-F]{7,40}$ || ( $mode == --seven && $2 == --self ) ) ) ) ]]; then
-  base=20baad62b1a5
-  if [[ $mode == --six ]]; then base=d6362d2b4c26; fi
-  if [[ $mode == --seven ]]; then base=203675b0ad4e; fi
-  base=${2:-$base}
+usage() {
+  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare [SHA] | --six [SHA] | --seven [SHA | --self] | --eight [SHA | --self]]' >&2
+  exit 2
+}
+case "$mode" in
+  '') (( $# == 0 )) || usage; base=40410fe28cd9 ;;
+  --compare) base=20baad62b1a5 ;;
+  --six) base=d6362d2b4c26 ;;
+  --seven) base=203675b0ad4e ;;
+  --eight) base=ddf0e5ad4096 ;;
+  *) usage ;;
+esac
+(( $# <= 2 )) || usage
+if (( $# == 2 )); then
+  if [[ $2 == --self ]]; then
+    [[ $mode == --seven || $mode == --eight ]] || usage
+  else
+    [[ $2 =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
+  fi
+  base=$2
+fi
+if [[ -n $mode ]]; then
   if [[ $base != --self ]]; then
-    git rev-parse --verify --end-of-options "$base^{commit}" >/dev/null || exit 2
+    git rev-parse --verify --quiet --end-of-options "$base^{commit}" >/dev/null || usage
   fi
   args+=(--features compare)
-elif (( $# )); then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare [SHA] | --six [SHA] | --seven [SHA | --self]]' >&2
-  exit 2
 fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/history-batch.XXXXXXXX")
@@ -63,10 +75,5 @@ echo 'serial / 逐条 / 逐筆  ·  batch / 批量 / 批次  ·  pin / 固定 / 
 if [[ -n $mode ]]; then
   echo 'repin / 重复固定 / 重複釘選  ·  excl. atomic_write / 扣除原子写入 / 扣除原子寫入'
   echo 'with response / including JSON encoding and snapshot drop / 含返回 JSON 编码和快照释放 / 含回傳 JSON 編碼和快照釋放'
-fi
-if [[ $mode == --six || $mode == --seven ]]; then
-  rounds=6
-  if [[ $mode == --seven ]]; then rounds=7; fi
-  echo "$rounds × (warmups + pairs), median p50 / p95, [faster rounds] / 各轮独立预热和计时，分位数取中位数，[耗时下降轮数] / 各輪獨立暖機和計時，分位數取中位數，[耗時下降輪數]"
 fi
 cargo run "${args[@]}" -- "$tmp" "$mode"

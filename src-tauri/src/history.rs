@@ -207,8 +207,19 @@ impl History {
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
-    // Write the fixed v1 keys directly. Serde still escapes every value. Destructure
-    // all fields so a schema change also requires reviewing this projection.
+    // Copy short, escape-free UTF-8 verbatim. Leave escaping and long scans to Serde.
+    fn write_batch_text(json: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
+        if text.len() > 64 || text.bytes().any(|b| b < b' ' || matches!(b, b'"' | b'\\')) {
+            return serde_json::to_writer(json, text);
+        }
+        json.push(b'"');
+        json.extend_from_slice(text.as_bytes());
+        json.push(b'"');
+        Ok(())
+    }
+
+    // Write the fixed v1 keys directly. Destructure all fields so a schema
+    // change also requires reviewing this projection.
     fn write_batch(&self, pins: &[Option<bool>], removed: usize) -> std::io::Result<()> {
         use serde_json::to_writer;
         let mut json = Vec::with_capacity(128 * (pins.len() - removed));
@@ -234,20 +245,22 @@ impl History {
             first = false;
             json.extend_from_slice(br#"{"id":"#);
             to_writer(&mut json, id)?;
-            json.extend_from_slice(br#","pinned":"#);
-            to_writer(&mut json, &pinned)?;
-            json.extend_from_slice(br#","source":"#);
-            to_writer(&mut json, source)?;
+            json.extend_from_slice(if pinned {
+                br#","pinned":true,"source":"#
+            } else {
+                br#","pinned":false,"source":"#
+            });
+            Self::write_batch_text(&mut json, source)?;
             json.extend_from_slice(br#","result":"#);
-            to_writer(&mut json, result)?;
+            Self::write_batch_text(&mut json, result)?;
             json.extend_from_slice(br#","mode":"#);
-            to_writer(&mut json, mode)?;
+            Self::write_batch_text(&mut json, mode)?;
             if let Some(tag) = cache_tag {
                 json.extend_from_slice(br#","cache_tag":"#);
                 to_writer(&mut json, tag)?;
             }
             json.extend_from_slice(br#","app":"#);
-            to_writer(&mut json, app)?;
+            Self::write_batch_text(&mut json, app)?;
             json.extend_from_slice(br#","ts":"#);
             to_writer(&mut json, ts)?;
             json.push(b'}');
@@ -883,6 +896,24 @@ mod tests {
         }
         assert_eq!(std::fs::read(&original).unwrap(), before);
         let _ = std::fs::remove_file(original);
+    }
+
+    #[test]
+    fn batch_text_matches_serde_at_short_string_and_escape_boundaries() {
+        let check = |text: &str| {
+            let mut json = vec![b'['];
+            History::write_batch_text(&mut json, text).unwrap();
+            json.push(b']');
+            assert_eq!(json, serde_json::to_vec(&[text]).unwrap());
+        };
+        check("");
+        for ch in (0..=127).map(char::from).chain(['中', '🌏', '\u{2028}']) {
+            for width in [4, 63, 64, 65] {
+                let pad = "x".repeat(width - ch.len_utf8());
+                check(&format!("{ch}{pad}"));
+                check(&format!("{pad}{ch}"));
+            }
+        }
     }
 
     #[test]

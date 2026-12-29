@@ -171,20 +171,30 @@ fn summarize(mut times: [Vec<f64>; 2]) -> ([[f64; 2]; 2], [usize; 2]) {
     (summary, faster)
 }
 
+#[cfg(test)]
+fn samples<const N: usize>(rows: [(u32, u32); N]) -> Vec<f64> {
+    rows.into_iter()
+        .flat_map(|(middle, tail)| {
+            let mut v = [f64::from(middle); SAMPLES];
+            v[..2].fill(f64::from(tail));
+            v
+        })
+        .collect()
+}
+
 #[test]
 fn six_rounds_use_paired_counts_and_separate_percentile_medians() {
-    let samples = |rows: [(u32, u32); 6]| {
-        rows.into_iter()
-            .flat_map(|(middle, tail)| {
-                let mut v = [f64::from(middle); SAMPLES];
-                v[..2].fill(f64::from(tail));
-                v
-            })
-            .collect()
-    };
     let old = samples([(1, 60), (2, 50), (3, 40), (4, 30), (5, 20), (6, 10)]);
     let new = samples([(3, 30), (4, 30), (5, 30), (6, 30), (1, 30), (2, 30)]);
     assert_eq!(summarize([old, new]), ([[3.5, 35.0], [3.5, 30.0]], [2, 3]));
+}
+
+#[test]
+fn eight_rounds_average_the_middle_two_and_exclude_ties_from_wins() {
+    // The fastest baseline rounds have the slowest tails.
+    let old = samples([1, 2, 3, 4, 5, 6, 7, 8].map(|p50| (p50, (9 - p50) * 10)));
+    let new = samples([4, 5, 6, 9, 1, 2, 7, 8].map(|p50| (p50, 40)));
+    assert_eq!(summarize([old, new]), ([[4.5, 45.0], [5.5, 40.0]], [2, 4]));
 }
 
 fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
@@ -200,14 +210,31 @@ fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
     println!();
 }
 
+fn round_count(mode: &str) -> usize {
+    match mode {
+        "" | "--compare" => 1,
+        "--six" => 6,
+        "--seven" => 7,
+        "--eight" => 8,
+        _ => panic!("Unknown mode / 未知模式 / 未知模式"),
+    }
+}
+
+#[test]
+fn benchmark_modes_select_the_requested_round_count() {
+    assert_eq!(
+        ["", "--compare", "--six", "--seven", "--eight"].map(round_count),
+        [1, 1, 6, 7, 8]
+    );
+}
+
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
-    let rounds = match std::env::args().nth(2).as_deref() {
-        Some("--six") => 6,
-        Some("--seven") => 7,
-        _ => 1,
-    };
+    let rounds = round_count(&std::env::args().nth(2).unwrap_or_default());
     let path = Path::new(&dir).join("fixture.json");
+    if rounds > 1 {
+        println!("{rounds} × (warmups + pairs), median p50 / p95, [faster rounds] / 各轮独立预热和计时，分位数取中位数，[耗时下降轮数] / 各輪獨立暖機和計時，分位數取中位數，[耗時下降輪數]");
+    }
     println!("{ROWS} rows / {BATCH} selected | {WARM} warmups + {SAMPLES} pairs | p50/p95 ms");
     let before = if cfg!(feature = "compare") {
         "baseline"
