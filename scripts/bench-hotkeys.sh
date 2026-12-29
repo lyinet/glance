@@ -11,7 +11,7 @@ case ${1-} in
   --compare) base=2cd8d49f1173 ;;
   --hints)   base=eeb794571caa ;;
   --plan)    base=49c1550cb470 ;;
-  --apply)   base=df7825e35a29 ;;
+  --apply)   base=ea239fb6d912 ;;
   *) (( $# == 0 )) || usage ;;
 esac
 if [[ $# == 2 && ($2 == -* || -z $2) ]]; then

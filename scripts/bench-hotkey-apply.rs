@@ -27,10 +27,10 @@ fn layout(text: &str) -> impl Iterator<Item = (u8, u8, String)> + '_ {
         })
 }
 
-type Slots = [Option<u8>; 6];
+type Slots = [Option<u8>; 10];
 
 fn slots(text: &str) -> Slots {
-    let mut result = [None; 6];
+    let mut result = Slots::default();
     for (slot, key, _) in layout(text) {
         assert!(result[(key - b'A') as usize].replace(slot).is_none());
     }
@@ -42,14 +42,16 @@ enum Failure {
     None,
     Call(usize),
     Disk,
+    // Disk error followed by failed undo calls (one-based), then expected live layout.
+    Undo(&'static [usize], &'static str),
 }
 
 #[derive(Clone)]
 struct Registry {
     slots: Slots,
-    trace: [u8; 12],
+    trace: [u8; 24],
     calls: usize,
-    fail: Failure,
+    failures: u32,
 }
 
 impl Registry {
@@ -58,7 +60,7 @@ impl Registry {
     fn change(&mut self, slot: u8, key: u8, bind: bool) -> bool {
         self.trace[self.calls] = if bind { key } else { key.to_ascii_lowercase() };
         self.calls += 1;
-        if matches!(self.fail, Failure::Call(n) if n == self.calls) {
+        if self.failures & (1 << self.calls) != 0 {
             return false;
         }
         let live = &mut self.slots[(key - b'A') as usize];
@@ -77,6 +79,12 @@ struct Trial<B> {
     result: Result<(), String>,
 }
 
+struct Fixture<B> {
+    input: Trial<B>,
+    expected: Vec<B>,
+    registered: Slots,
+}
+
 struct Case<'a> {
     name: &'a str,
     live: &'a str,
@@ -87,38 +95,44 @@ struct Case<'a> {
 }
 
 impl Case<'_> {
-    fn trial<B>(&self, make: impl Fn(u8, u8, String) -> B) -> Trial<B> {
+    fn fixture<B>(&self, make: impl Fn(u8, u8, String) -> B) -> Fixture<B> {
         let bindings = |text| layout(text).map(|(s, k, t)| make(s, k, t)).collect();
-        Trial {
+        let (failures, final_layout) = match self.fail {
+            Failure::None => (0, self.draft),
+            Failure::Call(i) => (1 << i, self.live),
+            Failure::Disk => (0, self.live),
+            Failure::Undo(calls, live) => (calls.iter().fold(0, |mask, i| mask | (1 << i)), live),
+        };
+        let input = Trial {
             active: bindings(self.live),
             next: bindings(self.draft),
             registry: Registry {
                 slots: slots(self.live),
-                trace: [0; 12],
+                trace: [0; 24],
                 calls: 0,
-                fail: self.fail,
+                failures,
             },
             persisted: false,
             result: Ok(()),
+        };
+        Fixture {
+            input,
+            expected: bindings(final_layout),
+            registered: slots(final_layout),
         }
     }
 
     fn measure<B: Clone + PartialEq + std::fmt::Debug>(
         &self,
-        input: &Trial<B>,
+        fixture: &Fixture<B>,
         run: impl Fn(&mut Trial<B>),
     ) -> f64 {
-        let mut batch = vec![input.clone(); BATCH];
+        let mut batch = vec![fixture.input.clone(); BATCH];
         let start = Instant::now();
         for t in &mut batch {
             run(black_box(t));
         }
         let ns = start.elapsed().as_nanos() as f64 / BATCH as f64;
-        let (bindings, registered) = if self.error.is_none() {
-            (&input.next, slots(self.draft))
-        } else {
-            (&input.active, slots(self.live))
-        };
         for t in &batch {
             assert_eq!(
                 t.result.as_ref().err().map(String::as_str),
@@ -127,8 +141,8 @@ impl Case<'_> {
                 self.name
             );
             assert_eq!(t.persisted, !matches!(self.fail, Failure::Call(_)));
-            assert_eq!(&t.active, bindings);
-            assert_eq!(t.registry.slots, registered);
+            assert_eq!(t.active, fixture.expected, "{}", self.name);
+            assert_eq!(t.registry.slots, fixture.registered, "{}", self.name);
             assert_eq!(
                 &t.registry.trace[..t.registry.calls],
                 self.trace.as_bytes(),
@@ -140,20 +154,19 @@ impl Case<'_> {
     }
 
     fn compare(&self) {
-        let old = self.trial(|slot, key, text| prior::Binding { slot, key, text });
-        let new = self.trial(|slot, key, text| current::Binding { slot, key, text });
+        let old = self.fixture(|slot, key, text| prior::Binding { slot, key, text });
+        let new = self.fixture(|slot, key, text| current::Binding { slot, key, text });
         // Both revisions use the same mock callbacks and owned input lifetimes.
         macro_rules! measure {
             ($trial:ident, $module:ident) => {
                 self.measure(&$trial, |t| {
-                    let fail = t.registry.fail;
                     t.result = $module::apply(
                         &mut t.active,
                         std::mem::take(&mut t.next),
                         |b, on| t.registry.change(b.slot, b.key, on),
                         || {
                             t.persisted = true;
-                            if matches!(fail, Failure::Disk) {
+                            if matches!(self.fail, Failure::Disk | Failure::Undo(..)) {
                                 Err("disk".into())
                             } else {
                                 Ok(())
@@ -194,7 +207,8 @@ fn main() {
         "Rust · {} → worktree / 工作区 / 工作區 · ns · p50/p95 · mock calls / 模拟调用 / 模擬呼叫",
         std::env::args().nth(1).unwrap()
     );
-    use Failure::{Call, Disk, None as Pass};
+    use Failure::{Call, Disk, None as Pass, Undo};
+    let restore = Some("hotkeyRestoreFailed");
     #[rustfmt::skip]
     let cases = [
         ("alias / 别名 / 別名", "ABC", "aBC", Pass, "", None),
@@ -209,6 +223,13 @@ fn main() {
         ("release / 释放失败 / 釋放失敗", "ABC", "DBA", Call(3), "DacAd", Some("shortcutReleaseFailed:2")),
         ("rebind / 重绑失败 / 重新綁定失敗", "ABC", "DBA", Call(4), "DacACAd", Some("shortcutFailed:2")),
         ("disk / 写盘失败 / 寫入失敗", "ABC", "DBA", Disk, "DacAaCAd", Some("disk")),
+        ("lost / 旧键丢失 / 舊鍵遺失", "ABC", "ABD", Undo(&[3], "AB-"), "DcCd", restore),
+        ("stuck / 新键残留 / 新鍵殘留", "ABC", "ABD", Undo(&[4], "ABC--D"), "DcCd", restore),
+        ("partial / 部分恢复 / 部分復原", "ABC", "DEF", Undo(&[7, 9], "-B-"), "DEFabcCBAfed", restore),
+        ("moved / 换槽残留 / 換欄殘留", "ABC", "DBA", Undo(&[5, 7, 8], "-BC--AD"), "DacAaCAd", restore),
+        ("triple / 三键残留 / 三鍵殘留", "ABC", "DEF", Undo(&[10, 11, 12], "ABC--F-E-D"), "DEFabcCBAfed", restore),
+        ("overflow / 九键回滚 / 九鍵復原", "ABCDEFGHI", "IEJ", Undo(&[12, 14, 16, 20], "ABC-EF-HJ"), "JabcdfghiIiIHGFDCBAj", restore),
+        ("repair / 九键重试 / 九鍵重試", "ABCDEFGHI", "IEJ", Pass, "JabcdfghiI", None),
     ];
     for (name, live, draft, fail, trace, error) in cases {
         Case {

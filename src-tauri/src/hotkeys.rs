@@ -188,7 +188,7 @@ pub fn prepare_update<K: Clone + PartialEq>(
 
 // Claim genuinely new combinations first. A conflict in another app should never
 // require giving up an existing key. For swaps, release both before reassignment.
-pub fn apply<K: Clone + PartialEq, T>(
+pub fn apply<K: PartialEq, T>(
     active: &mut Vec<Binding<K>>,
     next: Vec<Binding<K>>,
     mut change: impl FnMut(&Binding<K>, bool) -> bool,
@@ -214,7 +214,8 @@ pub fn apply<K: Clone + PartialEq, T>(
     // three rebinds. Repeated undo failures may leave still more live keys.
     let len = live.len() + 2 * requested.len();
     let releasing = requested.len()..requested.len() + live.len();
-    let mut local = [None; 3 + 6 + 3];
+    const LOCAL_STEPS: usize = 3 + 6 + 3;
+    let mut local = [None; LOCAL_STEPS];
     let mut overflow;
     let steps = if len <= local.len() {
         &mut local[..len]
@@ -243,43 +244,73 @@ pub fn apply<K: Clone + PartialEq, T>(
             .enumerate()
             .filter_map(|(i, step)| step.map(|item| (i, item, !releasing.contains(&i))))
     };
-    let mut applied_end = 0;
-    let result = (|| {
-        for (i, item, bind) in operations(len) {
-            if !change(item, bind) {
-                let cause = if bind {
-                    "shortcutFailed"
-                } else {
-                    "shortcutReleaseFailed"
-                };
-                return Err(format!("{cause}:{}", item.slot));
-            }
-            applied_end = i + 1;
+    // Stop at the first failed operation. Slots before it were either
+    // skipped or completed, so the same iterator can unwind that prefix.
+    let (result, applied_end) = match operations(len).find(|&(_, item, bind)| !change(item, bind)) {
+        None => (persist(), len),
+        Some((i, item, bind)) => {
+            let cause = if bind {
+                "shortcutFailed"
+            } else {
+                "shortcutReleaseFailed"
+            };
+            (Err(format!("{cause}:{}", item.slot)), i)
         }
-        persist()
-    })();
+    };
     if result.is_ok() {
         *active = next;
     } else {
         // Reverse only completed calls. If macOS refuses an undo, keep the actual
         // successful bindings so a retry can repair them instead of skipping work.
-        let mut recovered = None;
-        for (_, item, bind) in operations(applied_end).rev() {
-            if !change(item, !bind) {
-                let actual = recovered.get_or_insert_with(|| active.clone());
-                if bind {
-                    actual.push(item.clone());
-                } else {
-                    actual.retain(|old| old != item);
-                }
+        let mut missed = operations(applied_end)
+            .rev()
+            .filter_map(|(i, item, bind)| (!change(item, !bind)).then_some(i));
+        if let Some(first) = missed.next() {
+            // Don't allocate a second overflow buffer for a successful undo.
+            let mut local = [false; LOCAL_STEPS];
+            let mut overflow;
+            let failed = if len <= LOCAL_STEPS {
+                &mut local[..len]
+            } else {
+                overflow = vec![false; len];
+                &mut overflow[..]
+            };
+            failed[first] = true;
+            for i in missed {
+                failed[i] = true;
             }
-        }
-        if let Some(actual) = recovered {
-            *active = actual;
+            let (claim, rest) = failed.split_at(releasing.start);
+            let (release, rebind) = rest.split_at(releasing.len());
+            repair(active, next, prefix, claim, release, rebind);
             return Err("hotkeyRestoreFailed".into());
         }
     }
     result
+}
+
+// Undo has finished, so we can move the original bindings. Preserve the
+// order seen by retry and the tray: surviving old keys, then failed undos
+// of rebinds and finally failed undos of new claims, each in reverse order.
+#[cold]
+fn repair<K>(
+    active: &mut Vec<Binding<K>>,
+    next: Vec<Binding<K>>,
+    prefix: usize,
+    claim: &[bool],
+    release: &[bool],
+    rebind: &[bool],
+) {
+    let mut lost = std::iter::repeat_n(false, prefix).chain(release.iter().copied());
+    active.retain(|_| !lost.next().unwrap());
+    let mut first_claim = active.len();
+    for (i, item) in next.into_iter().skip(prefix).enumerate().rev() {
+        if rebind[i] {
+            active.insert(first_claim, item);
+            first_claim += 1;
+        } else if claim[i] {
+            active.push(item);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -711,6 +742,91 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mixed_undo_failures_move_bindings_in_reverse_phase_order() {
+        // No Clone implementation. The new spelling of B must survive the
+        // failed rebind undo even when D and E also remain registered.
+        #[derive(Debug, PartialEq)]
+        struct Key(char);
+        let bindings = |layout: &[(u8, char)]| {
+            layout
+                .iter()
+                .map(|&(slot, key)| Binding {
+                    text: format!("Alt+{key}"),
+                    key: Key(key.to_ascii_uppercase()),
+                    slot,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut active = bindings(&[(0, 'A'), (1, 'B'), (2, 'C')]);
+        let mut calls = String::new();
+        let result = apply(
+            &mut active,
+            bindings(&[(0, 'b'), (1, 'D'), (2, 'E')]),
+            |item, bind| {
+                let key = item.key.0;
+                calls.push(if bind { key } else { key.to_ascii_lowercase() });
+                // Only C can be restored after the failed save.
+                calls.len() <= 6 || (bind && key == 'C')
+            },
+            || Err::<(), _>("disk".into()),
+        );
+        assert_eq!(result.unwrap_err(), "hotkeyRestoreFailed");
+        assert_eq!(calls, "DEabcBbCBAed");
+        assert_eq!(active, bindings(&[(2, 'C'), (0, 'b'), (2, 'E'), (1, 'D')]));
+    }
+
+    #[test]
+    fn failed_rebind_and_partial_undo_leave_a_repairable_registry() {
+        let mut active = keys(["Alt+A", "Alt+B", "Alt+C"]);
+        let target = ["Alt+D", "Alt+B", "Alt+A"];
+        let mut calls = Vec::new();
+        let result = apply(
+            &mut active,
+            keys(target),
+            |item, bind| {
+                calls.push((item.slot, bind));
+                // Fail binding A in slot 2, restoring C and undoing D.
+                !matches!(calls.len(), 4 | 5 | 7)
+            },
+            || -> Result<(), String> { panic!("failed before persistence") },
+        );
+        assert_eq!(result.unwrap_err(), "hotkeyRestoreFailed");
+        assert_eq!(
+            calls,
+            [
+                (0, true),
+                (0, false),
+                (2, false),
+                (2, true),
+                (2, true),
+                (0, true),
+                (0, false)
+            ]
+        );
+        let mut expected = keys(["Alt+A", "Alt+B", ""]);
+        expected.extend(keys(["Alt+D", "", ""]));
+        assert_eq!(active, expected);
+
+        let retry = prepare_update(&active, target, |_| panic!(), &[])
+            .unwrap()
+            .unwrap();
+        calls.clear();
+        apply(
+            &mut active,
+            retry,
+            |item, bind| {
+                assert_eq!(item.key, "ALT+A");
+                calls.push((item.slot, bind));
+                true
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(calls, [(0, false), (2, true)]);
+        assert_eq!(active, keys(target));
     }
 
     #[test]
