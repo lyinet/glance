@@ -313,6 +313,31 @@ fn main() {
             None,
             Some("ko-KR"),
         );
+        sample(
+            "ja+ASCII",
+            &"第3話「カメラの使い方」12:30 公開です。\n".repeat(24),
+            None,
+            Some("ja-JP"),
+        );
+        sample(
+            "zh+quotes",
+            &"【公告】《第二章》已更新，請查看「說明」。".repeat(26),
+            Some(("zh-Hant", 0.94)),
+            Some("zh-Hant"),
+        );
+        // A conflicting script at character 512 vetoes the direct Japanese result.
+        sample(
+            "ja+ko@512",
+            &format!("{}한あ", "あ".repeat(511)),
+            Some(("ja", 0.69)),
+            None,
+        );
+        sample(
+            "UTF-8",
+            &"Un café près du marché 🌐. ".repeat(24),
+            Some(("fr", 0.91)),
+            Some("fr-FR"),
+        );
     }
     sample("mixed", "你好 hi", None, None);
     sample(

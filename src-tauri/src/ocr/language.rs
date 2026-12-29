@@ -264,7 +264,8 @@ pub fn detect(
                 kana += 1
             }
             '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' => hangul += 1,
-            '。' | '、' | '，' | '！' | '？' => {}
+            // CJK brackets, quotes and symbols in this range are all non-alphabetic.
+            '\u{3008}'..='\u{301f}' | '。' | '、' | '，' | '！' | '？' => {}
             _ if c.is_alphabetic() => other += 1,
             _ => {}
         }
@@ -625,6 +626,75 @@ mod tests {
             assert_eq!(s, "中🌐".repeat(256));
             None
         });
+    }
+
+    #[test]
+    fn cjk_brackets_and_quotes_do_not_change_script_evidence() {
+        for mark in '\u{3008}'..='\u{301f}' {
+            assert!(!mark.is_alphabetic());
+            let text = format!("{mark}カヺ{mark}");
+            assert_eq!(
+                detect(&text, |_| panic!("unexpected model call")),
+                Some("ja-JP")
+            );
+        }
+        // The ideographic zero immediately before the range is alphabetic.
+        assert_eq!(detect("カナ〇", |_| panic!("unexpected model call")), None);
+        assert_eq!(
+            detect("【한글】", |_| panic!("unexpected model call")),
+            Some("ko-KR")
+        );
+    }
+
+    #[test]
+    fn katakana_boundaries_and_quotes_preserve_script_counts() {
+        for (text, expected) in [
+            ("「ァヺ」", Some("ja-JP")),
+            ("「ㇰカ」", Some("ja-JP")),
+            ("「カﾃ」", Some("ja-JP")),
+            ("゠カ・", None),
+            ("カナー", None), // The long vowel mark counts as another alphabetic character.
+            ("カナ한", None),
+        ] {
+            assert_eq!(
+                detect(text, |_| panic!("unexpected model call")),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn last_scalar_can_veto_direct_detection_and_must_reach_the_model() {
+        let prefix = "カ".repeat(SAMPLE_LIMIT - 1);
+        for (last, expected) in [("한", Some("ko-KR")), ("カ", Some("ja-JP"))] {
+            let sample = format!("{prefix}{last}");
+            let text = format!("{sample}한");
+            let result = detect(&text, |s| {
+                assert_eq!(s, sample);
+                Some(("ko".into(), 0.70))
+            });
+            assert_eq!(result, expected);
+        }
+    }
+
+    #[test]
+    fn model_prefix_ends_after_the_last_complete_scalar() {
+        let prefix = format!("é{}", "a".repeat(SAMPLE_LIMIT - 2));
+        for last in ["x", "é", "漢", "🌐"] {
+            let sample = format!("{prefix}{last}");
+            for tail in ["", "短", "🌐extra"] {
+                let text = format!("{sample}{tail}");
+                assert_eq!(
+                    detect(&text, |s| {
+                        assert_eq!(s.as_ptr(), text.as_ptr());
+                        assert_eq!(s, sample);
+                        Some(("fr".into(), 0.90))
+                    }),
+                    Some("fr-FR")
+                );
+            }
+        }
     }
 
     #[test]

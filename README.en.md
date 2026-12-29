@@ -663,27 +663,27 @@ On macOS, quit any running instance, run `./scripts/bench-capture.sh --live` and
 
 Run `./scripts/bench-ocr.sh` with Bash, Git and Rust for a short offline OCR language benchmark. It alternates automatic and manual request setup against `4f7b9b35dabd` and separately checks language estimates on synthetic text. Each case warms up for 10 batches and measures 101 batches of 128 calls. Results are p50 / p95 of batch averages in nanoseconds. Capabilities and model candidates are simulated. Timings exclude capture, Vision OCR and system model inference.
 
-Run `./scripts/bench-ocr.sh --compare` against OCR language round five at `108e997711f1`, or select a compatible revision with `--compare e3f70dc93072`. Use `--self` to compare identical working tree sources. The table shows median p50 and p95 times in nanoseconds across six sequential runs pinned to one CPU core on Linux x86_64 with Rust 1.99.1. Speedup is the ratio of the two median p50 values.
+Run `./scripts/bench-ocr.sh --compare` against OCR language round six at `62a5493ed089`. `--reverse` swaps both the source modules and the output columns. `--self` uses the working tree on both sides. The first two modes accept a compatible local commit, such as `--compare 108e997711f1`.
 
-| Case | Round five p50 / p95 | Round six p50 / p95 | p50 speedup |
-|---|---:|---:|---:|
-| Auto frame | 15.730/15.800 | 11.070/11.150 | 1.42× |
-| Japanese frame | 15.020/15.100 | 10.330/10.520 | 1.45× |
-| Japanese/English frame | 20.660/20.660 | 14.670/14.750 | 1.41× |
-| Japanese/English/Korean frame | 34.820/34.900 | 27.540/27.620 | 1.26× |
-| All eight languages, frame | 58.210/58.375 | 36.930/37.160 | 1.58× |
-| Traditional/Simplified Chinese frame | 20.660/20.730 | 14.710/14.830 | 1.40× |
-| Legacy setting, frame | 34.820/34.900 | 34.820/34.900 | 1.00× |
-| Switch Chinese scripts during recognition | 22.225/22.455 | 14.625/14.710 | 1.52× |
-| Changed setting, same hints | 25.350/25.510 | 23.270/23.435 | 1.09× |
-| Japanese request | 17.095/17.175 | 17.300/17.415 | 0.99× |
-| Japanese/English request | 19.090/19.250 | 19.440/19.720 | 0.98× |
+Round seven ran seven times in sequence on one pinned CPU under Linux x86_64 with Rust 1.99.1. Each timing is the median of seven forward p50 or p95 values in ns per call. Forward, reversed and separate builds divide the round-six median p50 by the round-seven median p50. The self comparison divides the left column by the right.
 
-Subtitle frame timings include checking the raw language list before and after recognition, taking a snapshot, preparing the request and releasing the snapshot. For entries 4 to 8 bytes long, comparing the first and last four bytes covers the entire entry. For other lengths, a full comparison resumes at that entry. A change to the raw list invalidates a pending frame even when the language hints stay the same.
+| Simulated text | Round 6 p50 / p95 | Round 7 p50 / p95 | Forward | Reversed | Self | Separate builds |
+|---|---:|---:|---:|---:|---:|---:|
+| Traditional Chinese notice with brackets | 3678.65/3927.38 | 2184.45/2440.22 | 1.68× | 1.81× | 1.16× | 2.05× |
+| Japanese with quotes and digits | 2079.53/2152.84 | 1667.03/1781.19 | 1.25× | 1.27× | 1.18× | 1.44× |
+| Short Japanese | 39.67/40.69 | 45.77/45.93 | 0.87× | 0.84× | 1.21× | 1.01× |
+| Short Korean | 29.11/31.30 | 33.34/36.46 | 0.87× | 0.90× | 1.13× | 0.99× |
+| Chinese with digits | 1411.89/1545.45 | 1618.05/1737.06 | 0.87× | 0.89× | 1.11× | 1.01× |
+| Long Japanese | 1727.51/1870.55 | 1952.07/2044.24 | 0.88× | 0.80× | 1.20× | 0.99× |
+| Long Korean | 1238.81/1414.86 | 1406.17/1581.44 | 0.88× | 0.91× | 1.15× | 1.00× |
+| Hangul at position 512 | 1715.54/1997.53 | 2005.51/2188.60 | 0.86× | 0.82× | 1.19× | 1.02× |
+| 8,000 Han characters | 1410.95/1660.38 | 1699.34/1900.04 | 0.83× | 0.74× | 1.26× | 1.00× |
+| French with emoji | 2794.59/3046.76 | 2802.17/3403.55 | 1.00× | 0.99× | 1.00× | 0.99× |
+| Digits only | 45.54/45.93 | 45.54/45.77 | 1.00× | 0.97× | 1.02× | 0.99× |
 
-Eight of the nine frame cases beat the round five baseline on both p50 and p95 in all six runs. The legacy setting with extra spaces had unchanged medians. The switch cases time the check that rejects a stale result when recognition returns. They exclude rebuilding the language list for the next frame.
+When scanning the first 512 characters, the detector skips the alphabetic lookup for brackets, quotes and symbols from U+3008 through U+301F. Both p50 and p95 fell in all seven runs for the Chinese notice and mixed Japanese text in both module orders and in separate builds. The separate binaries measured only text detection and alternated which version ran first.
 
-Standalone Japanese and Japanese/English request setup was slightly slower. Language detection on long synthetic Japanese text also took longer, but swapping the baseline and working tree sources in the benchmark reversed the result. Identical sources also produced timing differences, so these measurements cannot establish the cause or predict end-to-end OCR latency or accuracy.
+Other long inputs may regress. For 8,000 Han characters, the forward and reversed ratios were 0.83× and 0.74×. Even the self comparison varied substantially. Separate builds gave 1.00×. These timings cannot predict total OCR latency or accuracy. Subtitle frames still expire when the raw language list changes, even if the normalized hints stay the same.
 
 Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle deduplication with `5295cc07c75d` or a local revision passed as the first argument. It checks output equality and reports p50 and p95 of batch averages in ns per call over 3 × 101 alternating batches. Screen capture, Vision, translation and rendering are excluded.
 
