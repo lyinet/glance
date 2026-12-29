@@ -1,5 +1,31 @@
 //! Time actual Rust queries, JSON responses and atomic rating saves, without Tauri.
 #![allow(dead_code)]
+
+// Expanded inside the two temporary modules, keeping cache internals private
+// in the application. BuildTimer stops before verification or deallocation.
+#[cfg(feature = "build")]
+macro_rules! bench_build {
+    () => {
+        impl Lexicon {
+            pub(crate) fn bench_build(&self, check: bool) -> usize {
+                let ReviewCache::Ready(rows) =
+                    ReviewRows::build(&self.entries, b"[", REVIEW_CACHE_MAX_BYTES).unwrap()
+                else {
+                    panic!("expected a cacheable book");
+                };
+                if check {
+                    let mut actual = rows.blocks.concat();
+                    actual.push(b']');
+                    let expected =
+                        serde_json::to_vec(&self.entries.values().collect::<Vec<_>>()).unwrap();
+                    assert!(actual == expected, "cached entries differ from derive");
+                }
+                std::hint::black_box(rows).bytes
+            }
+        }
+    };
+}
+
 mod baseline;
 #[cfg(feature = "grade")]
 #[path = "storage.rs"]
@@ -68,6 +94,18 @@ struct Books {
 }
 
 fn books(dir: &Path, size: usize, due: usize, prior_days: u64) -> Books {
+    synthetic_books(dir, size, due, prior_days, |word| {
+        format!("{word}\n{}", "An example definition. ".repeat(5))
+    })
+}
+
+fn synthetic_books(
+    dir: &Path,
+    size: usize,
+    due: usize,
+    prior_days: u64,
+    definition: impl Fn(&str) -> String,
+) -> Books {
     // A permutation with unique due times removes any dependency on HashMap tie order.
     let entries = (0..size)
         .map(|i| {
@@ -75,7 +113,7 @@ fn books(dir: &Path, size: usize, due: usize, prior_days: u64) -> Books {
             let word = format!("term{i:05}");
             json!({
                 "word": word, "added": 1, "gloss": format!("meaning {i}"),
-                "definition": format!("{word}\n{}", "An example definition. ".repeat(5)),
+                "definition": definition(&word),
                 "encounters": i % 30 + 1, "ease": 2.5, "reviews": i % 5,
                 "interval_days": i % 11 + 1, "due": if rank < due {rank as u64} else {u64::MAX},
                 "sightings": [{"sentence": format!("Some {word} here."), "app":"Reader", "ts":3}],
@@ -406,7 +444,61 @@ fn grades(dir: &Path, size: usize, cold: bool, prior_days: u64) {
     }
 }
 
-#[cfg(feature = "grade")]
+#[cfg(feature = "build")]
+fn builds(label: &str, Books { a, b, .. }: Books) {
+    // Validate each map in its native iteration order before warming up.
+    let expected = a.bench_build(true);
+    assert_eq!(expected, b.bench_build(true));
+    let mut times = [Vec::new(), Vec::new()];
+    for i in 0..(5 + 21) {
+        for side in [i % 2, 1 - i % 2] {
+            storage::BUILD.set(None);
+            let bytes = if side == 0 {
+                a.bench_build(false)
+            } else {
+                b.bench_build(false)
+            };
+            let time = storage::BUILD.take().expect("missing build timer");
+            assert_eq!(bytes, expected);
+            if i >= 5 {
+                times[side].push(time.as_secs_f64() * 1e6);
+            }
+        }
+    }
+    report(label, times);
+}
+
+#[cfg(feature = "build")]
+fn main() {
+    let dir = PathBuf::from(std::env::args_os().nth(1).unwrap());
+    println!("Cache build / 建缓存 / 建立快取 · 5+21 · A/B ↔ B/A");
+    for size in [1000, 5000] {
+        builds(
+            &format!("{size:5} standard / 标准 / 標準"),
+            books(&dir, size, size * 9 / 10, 0),
+        );
+    }
+    for (label, text) in [
+        (
+            "plain / 单行 / 單行",
+            "A sample gloss of a word with a basic definition. ".repeat(3),
+        ),
+        (
+            "multiline / 多行 / 多行",
+            "原文翻译，一段中文定义。→ My example. 🦀 No changes in this sentence.\n".repeat(8),
+        ),
+        ("dense / 密集转义 / 密集跳脫", "\"\\\n\t\r".repeat(48)),
+        (
+            "control / 控制字符 / 控制字元",
+            "🦀\n\r\\\"\u{0000}\u{1f}a\t".repeat(24),
+        ),
+    ] {
+        let book = synthetic_books(&dir, 1000, 900, 0, |_| text.clone());
+        builds(&format!(" 1000 {label}"), book);
+    }
+}
+
+#[cfg(all(feature = "grade", not(feature = "build")))]
 fn main() {
     let dir = PathBuf::from(std::env::args_os().nth(1).unwrap());
     println!("First / 首次 1+21 · Next / 连续 / 連續 3+21 · A/B ↔ B/A");

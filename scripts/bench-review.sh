@@ -4,14 +4,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export GIT_NO_LAZY_FETCH=1
 base=78c3b07c20fe
+candidate=workspace
 mode=round
 if (( $# )); then
-  if (( $# <= 2 )) && [[ $1 == --grade && -n ${2-HEAD} && ( ${2-HEAD} != -* || ${2-} == --self ) ]]; then
-    mode=grade
-    base=${2-42fefc19a468}
-  else
-    echo 'Usage / 用法 / 用法  ./scripts/bench-review.sh [--grade [REV | --self]]' >&2
+  if (( $# > 2 )) || [[ $1 != --grade && $1 != --build ]] ||
+     [[ -z ${2-HEAD} || ( ${2-} == -* && ${2-} != --self && ${2-} != --reverse ) ]]; then
+    echo 'Usage / 用法 / 用法  ./scripts/bench-review.sh [--grade [REV | --self | --reverse] | --build [REV | --self | --reverse]]' >&2
     exit 2
+  fi
+  mode=${1#--}
+  base=88932f1c37bd
+  if [[ ${2-} != --reverse ]]; then
+    base=${2-$base}
   fi
 fi
 if [[ $base == --self ]]; then
@@ -19,6 +23,10 @@ if [[ $base == --self ]]; then
 elif ! base=$(git rev-parse --verify --quiet --short=12 --end-of-options "${base}^{commit}"); then
   echo 'Unknown local revision / 本地版本不存在 / 本機版本不存在' >&2
   exit 2
+fi
+if [[ ${2-} == --reverse ]]; then
+  candidate=$base
+  base=workspace
 fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/review.XXXXXXXX")
@@ -37,15 +45,28 @@ prepare() {
 #[cfg(test)]
 '
 }
-prepare < src-tauri/src/lexicon.rs > "$tmp/lexicon.rs"
-if [[ $base == workspace ]]; then
-  prepare < src-tauri/src/lexicon.rs
-else
-  git show "$base:src-tauri/src/lexicon.rs" | prepare
-fi | sed \
+prepare_side() {
+  if [[ $1 == workspace ]]; then
+    prepare < src-tauri/src/lexicon.rs
+  else
+    git show "$1:src-tauri/src/lexicon.rs" | prepare
+  fi
+}
+prepare_side "$candidate" > "$tmp/lexicon.rs"
+prepare_side "$base" | sed \
   -e '/^#\[path = "wordbook.rs"\]/d' -e '/^pub mod wordbook;/d' \
   -e '/^mod tests {/,$d' > "$tmp/baseline.rs"
 echo 'mod tests {}' >> "$tmp/baseline.rs"
+if [[ $mode == build ]]; then
+  if ! grep -q '^impl ReviewRows {' "$tmp/baseline.rs" ||
+     ! grep -q 'blocks: Vec<Vec<u8>>' "$tmp/baseline.rs"; then
+    echo 'REV needs block-based ReviewRows / 基线需有分块缓存 / 基準需有分塊快取' >&2
+    exit 2
+  fi
+  for side in baseline lexicon; do
+    echo 'bench_build!();' >> "$tmp/$side.rs"
+  done
+fi
 if [[ $mode == grade ]] && ! grep -q 'pub fn grade_due(' "$tmp/baseline.rs"; then
   echo 'REV needs grade_due / 基线需有 grade_due / 基準需有 grade_due' >&2
   exit 2
@@ -63,6 +84,7 @@ name = "glance-review-bench"
 path = "main.rs"
 [features]
 grade = []
+build = ["grade"]
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
@@ -73,9 +95,9 @@ codegen-units = 1
 TOML
 export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-review --manifest-path "$tmp/Cargo.toml")
-if [[ $mode == grade ]]; then
-  args+=(--features grade)
+if [[ $mode != round ]]; then
+  args+=(--features "$mode")
 fi
 cargo test "${args[@]}" -- --test-threads=1
-echo "A $base / B workspace · µs p50/p95 · Rating / 评分 / 評分 · Synthetic data / 合成数据 / 合成資料"
+echo "A $base / B $candidate · µs p50/p95 · Synthetic data / 合成数据 / 合成資料"
 cargo run "${args[@]}" -- "$tmp"

@@ -554,24 +554,53 @@ impl ReviewRows {
     fn write_entry(out: &mut Vec<u8>, entry: &Entry) -> serde_json::Result<()> {
         use serde_json::to_writer as json;
 
-        // JSON strings without control bytes, quotes or backslashes can be copied
-        // verbatim from &str. Leave all escaping to serde_json.
-        fn write_text(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
-            let (chunks, tail) = text.as_bytes().as_chunks::<8>();
-            let escape = chunks.iter().any(|chunk| {
-                let word = u64::from_ne_bytes(*chunk);
-                // A borrow across bytes already implies a match. All three
-                // comparisons are ASCII, so they share the high-bit mask.
+        // Little-endian puts the first byte in the lowest bits. A borrow can
+        // mark a later byte only after an actual match, so use only the first
+        // hit and restart after consuming the escape run.
+        fn first_escape(bytes: &[u8]) -> Option<usize> {
+            let (chunks, tail) = bytes.as_chunks::<8>();
+            for (i, chunk) in chunks.iter().enumerate() {
+                let word = u64::from_le_bytes(*chunk);
                 let control = word.wrapping_sub(0x2020_2020_2020_2020);
                 let quote = (word ^ 0x2222_2222_2222_2222).wrapping_sub(0x0101_0101_0101_0101);
                 let backslash = (word ^ 0x5c5c_5c5c_5c5c_5c5c).wrapping_sub(0x0101_0101_0101_0101);
-                (control | quote | backslash) & !word & 0x8080_8080_8080_8080 != 0
-            }) || tail.iter().any(|&b| b < 0x20 || matches!(b, b'"' | b'\\'));
-            if escape {
-                return serde_json::to_writer(out, text);
+                let hits = (control | quote | backslash) & !word & 0x8080_8080_8080_8080;
+                if hits != 0 {
+                    return Some(i * 8 + hits.trailing_zeros() as usize / 8);
+                }
             }
+            tail.iter()
+                .position(|&b| b < 0x20 || matches!(b, b'"' | b'\\'))
+                .map(|i| chunks.len() * 8 + i)
+        }
+
+        fn write_text(out: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
+            let start = out.len();
             out.push(b'"');
-            out.extend_from_slice(text.as_bytes());
+            let mut bytes = text.as_bytes();
+            while let Some(i) = first_escape(bytes) {
+                out.extend_from_slice(&bytes[..i]);
+                bytes = &bytes[i..];
+                // Consume adjacent escapes together, including CRLF.
+                while let Some((&byte, tail)) = bytes.split_first() {
+                    let pair = match byte {
+                        b'\n' => b"\\n",
+                        b'\r' => b"\\r",
+                        b'\t' => b"\\t",
+                        b'"' => b"\\\"",
+                        b'\\' => b"\\\\",
+                        0..=31 => {
+                            // Retry just this field, keeping previous rows and list items.
+                            out.truncate(start);
+                            return json(out, text);
+                        }
+                        _ => break,
+                    };
+                    out.extend_from_slice(pair);
+                    bytes = tail;
+                }
+            }
+            out.extend_from_slice(bytes);
             out.push(b'"');
             Ok(())
         }
@@ -602,12 +631,28 @@ impl ReviewRows {
             }};
         }
 
-        fn write_sightings(out: &mut Vec<u8>, items: &[Sighting]) -> serde_json::Result<()> {
+        fn write_list<T>(
+            out: &mut Vec<u8>,
+            items: &[T],
+            item_json: impl Fn(&mut Vec<u8>, &T) -> serde_json::Result<()>,
+        ) -> serde_json::Result<()> {
             out.push(b'[');
             for (i, item) in items.iter().enumerate() {
                 if i != 0 {
                     out.push(b',');
                 }
+                item_json(out, item)?;
+            }
+            out.push(b']');
+            Ok(())
+        }
+
+        fn write_tags(out: &mut Vec<u8>, items: &[String]) -> serde_json::Result<()> {
+            write_list(out, items, |out, item| write_text(out, item))
+        }
+
+        fn write_sightings(out: &mut Vec<u8>, items: &[Sighting]) -> serde_json::Result<()> {
+            write_list(out, items, |out, item| {
                 fields!(
                     out,
                     item,
@@ -617,9 +662,8 @@ impl ReviewRows {
                         ts: write_uint,
                     }
                 );
-            }
-            out.push(b']');
-            Ok(())
+                Ok(())
+            })
         }
 
         fields!(
@@ -638,7 +682,7 @@ impl ReviewRows {
                 reviews: write_uint,
                 echoes: write_uint,
                 note: write_text,
-                tags: json,
+                tags: write_tags,
                 starred: json,
                 archived: json,
                 ease: json,
@@ -2359,6 +2403,46 @@ mod tests {
             let start = bytes.len();
             ReviewRows::write_entry(&mut bytes, &entry).unwrap();
             assert!(bytes[start..] == serde_json::to_vec(&entry).unwrap());
+        }
+    }
+
+    #[test]
+    fn review_row_preserves_escape_runs_unicode_and_field_fallback() {
+        let mut out = b"[{}, ".to_vec();
+        let prefix = out.len();
+        for offset in 0..16 {
+            let plain = "x".repeat(offset);
+            // These neighbours can also be flagged by a borrow in the
+            // preceding lane. They must survive a restart as ordinary text.
+            let common = format!("{plain}\n \"#\\]詞彙🦀\r\n\t\"\\{plain}");
+            for control in 0..32u8 {
+                let unusual = format!("{common}{}尾巴\n{plain}", char::from(control));
+                let entry = Entry {
+                    definition: common.repeat(3),
+                    tags: vec![common.clone(), unusual.clone(), String::new(), "尾".into()],
+                    sightings: vec![
+                        Sighting {
+                            sentence: common.clone(),
+                            app: unusual.clone(),
+                            ts: 1,
+                        },
+                        Sighting {
+                            sentence: unusual,
+                            app: common.clone(),
+                            ts: 2,
+                        },
+                    ],
+                    ..Entry::default()
+                };
+                out.truncate(prefix);
+                ReviewRows::write_entry(&mut out, &entry).unwrap();
+                assert_eq!(&out[..prefix], b"[{}, ");
+                assert_eq!(
+                    &out[prefix..],
+                    serde_json::to_vec(&entry).unwrap(),
+                    "offset {offset}, control {control}"
+                );
+            }
         }
     }
 
