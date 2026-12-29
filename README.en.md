@@ -458,37 +458,41 @@ Each case uses two warm-up batches and 21 timed batches of 1,000 lookups. The re
 
 Run `./scripts/bench-translation.sh --write` for a short write benchmark with 200 and 1,000 synthetic records. It measures index rebuilds and one complete history write. The default baseline is `9930b74d8774`, just before round four. Pass a local revision after `--write` to change it. Each version uses its own history index and both use the working tree's atomic writer. The two paths alternate for 2 warm-up pairs and 21 measured pairs. Serialization, syncing and atomic replacement are included, then the file is reloaded and checked. This short benchmark does not represent whole-system performance.
 
-Run `./scripts/bench-translation.sh --offline` with Bash, Git and Node.js to compare the pre-round-seven commit `8f48dcf83e56` with the working tree. Append a compatible local revision to change the baseline. Use `--offline --reverse [REV]` to swap page creation, timing and output order, or `--offline --self` to estimate variation with two independent sets of working-tree pages. Each case alternates order for 21 warm-up pairs and 101 timed pairs. Each sample averages English, Simplified Chinese and Traditional Chinese. The timer covers synchronous handling of one local completion or error in a simulated main window. Source text, edits, earlier failures, retries and stream chunks are prepared beforehand. Native lookups, network, IPC, subsequent frames and painting are excluded.
+Run `./scripts/bench-translation.sh --offline` with Bash, Git and Node.js to compare the pre-round-eight commit `0123ba636cfd` with the working tree. Append a compatible local revision to change the baseline. Use `--offline --reverse [REV]` to swap page creation, timing and output order, or `--offline --self` to estimate variation with two independent sets of working-tree pages. Each case alternates order for 21 warm-up pairs and 101 timed pairs. Each sample averages English, Simplified Chinese and Traditional Chinese. The timer covers synchronous handling of one local completion or error in a simulated main window. Source text, edits, earlier failures, retries and stream chunks are prepared beforehand. Native lookups, network, IPC, subsequent frames and painting are excluded.
 
-Seven serial rounds ran on CPU 2 with Linux x86_64 and Node.js 24.22.1. Each column shows the median of the seven p50 or p95 values, from baseline to working tree. The ratio divides baseline p50 by working-tree p50. Median p50 fell in 20 of 23 cases and median p95 in 15. Across 161 individual comparisons, p50 fell 120 times and p95 fell 103 times. Same-version p50 ratios ranged from 0.92× to 1.01×.
+Eight serial rounds ran on CPU 2 with Linux x86_64 and Node.js 24.22.1. Each column shows the median of the eight p50 or p95 values, from baseline to working tree. The ratio divides the baseline median p50 by the working-tree median p50. Across 27 cases, 14 median p50s and 16 median p95s fell in the forward run. With the order reversed and the columns realigned, the counts were 25 and 16. Comparing the working tree with itself gave p50 ratios of 0.95× to 1.02×.
 
 | Simulated event | p50 (µs) | p95 (µs) | p50 ratio |
 |---|---:|---:|---:|
-| Memory hit | 1.729 → 1.623 | 3.412 → 3.515 | 1.07× |
-| 4 KiB history hit | 1.462 → 1.312 | 3.042 → 2.998 | 1.11× |
-| Dictionary hit | 1.392 → 1.279 | 2.377 → 1.996 | 1.09× |
-| Offline before the first chunk | 1.529 → 1.516 | 3.365 → 3.499 | 1.01× |
-| Disconnect with a pending frame | 1.419 → 1.472 | 3.339 → 2.514 | 0.96× |
-| No match in strict offline mode | 1.419 → 1.382 | 3.465 → 2.825 | 1.03× |
-| Missing dictionary | 1.342 → 1.279 | 3.085 → 3.195 | 1.05× |
-| Invalid dictionary | 1.209 → 1.205 | 2.514 → 2.517 | 1.00× |
-| History hit with OCR timing | 1.789 → 1.693 | 4.016 → 3.753 | 1.06× |
-| Dictionary hit on retry after a missing file | 1.646 → 1.545 | 3.128 → 2.520 | 1.07× |
-| Invalid dictionary on retry after a missing file | 1.108 → 1.085 | 1.796 → 1.949 | 1.02× |
-| 4 KiB multibyte history hit | 1.526 → 1.436 | 3.348 → 3.579 | 1.06× |
-| Incomplete stream | 1.803 → 1.826 | 3.505 → 4.113 | 0.99× |
-| History hit on retry after disconnect | 1.753 → 1.583 | 4.036 → 2.958 | 1.11× |
-| Dictionary hit with OCR timing | 1.522 → 1.405 | 3.512 → 3.091 | 1.08× |
-| Memory hit on retry after disconnect | 1.769 → 1.643 | 5.031 → 4.433 | 1.08× |
-| Miss after editing the query while waiting | 1.726 → 1.652 | 3.439 → 3.983 | 1.04× |
-| Missing then invalid dictionary on the same request | 0.888 → 0.881 | 1.369 → 1.259 | 1.01× |
-| 4 KiB multibyte history hit on retry after disconnect | 1.893 → 1.723 | 3.973 → 3.836 | 1.10× |
-| Dictionary miss on retry after a missing file | 1.355 → 1.345 | 2.194 → 1.843 | 1.01× |
-| Incomplete stream on retry after disconnect | 1.459 → 1.506 | 2.480 → 2.320 | 0.97× |
-| Missing dictionary then no match on the same request | 1.282 → 0.988 | 1.899 → 1.629 | 1.30× |
-| Repeated incomplete stream error on the same request | 0.794 → 0.367 | 1.015 → 0.574 | 2.16× |
+| Memory hit | 1.8040 → 1.8095 | 3.9080 → 4.5885 | 1.00× |
+| 4 KiB history hit | 1.3550 → 1.3955 | 2.9445 → 2.6560 | 0.97× |
+| Dictionary hit | 1.3820 → 1.3640 | 2.2685 → 2.1350 | 1.01× |
+| Offline before the first chunk | 1.4990 → 1.5035 | 3.3795 → 3.7210 | 1.00× |
+| Disconnect with a pending frame | 1.4175 → 1.3805 | 2.2250 → 2.1985 | 1.03× |
+| No match in strict offline mode | 1.4725 → 1.4785 | 2.8590 → 2.4125 | 1.00× |
+| Missing dictionary | 1.3840 → 1.3850 | 2.3265 → 2.2115 | 1.00× |
+| Invalid dictionary | 1.2555 → 1.2755 | 2.4900 → 1.8875 | 0.98× |
+| History hit with OCR timing | 1.7205 → 1.7825 | 3.4755 → 3.6140 | 0.97× |
+| Dictionary hit on retry after a missing file | 1.5630 → 1.5710 | 2.7395 → 2.5975 | 0.99× |
+| Invalid dictionary on retry after a missing file | 1.0930 → 1.0995 | 1.3920 → 1.5975 | 0.99× |
+| 4 KiB multibyte history hit | 1.4055 → 1.4840 | 3.3985 → 4.4035 | 0.95× |
+| Incomplete stream | 1.8030 → 1.7715 | 3.6555 → 3.7905 | 1.02× |
+| History hit on retry after disconnect | 1.6085 → 1.6410 | 3.7860 → 3.3470 | 0.98× |
+| Dictionary hit with OCR timing | 1.4220 → 1.4100 | 2.7225 → 2.2965 | 1.01× |
+| Memory hit on retry after disconnect | 1.6315 → 1.6655 | 3.4585 → 3.0480 | 0.98× |
+| Miss after editing the query while waiting | 1.6060 → 1.5970 | 2.9330 → 3.0345 | 1.01× |
+| Missing then invalid dictionary on the same request | 0.9015 → 0.8080 | 1.1885 → 1.0720 | 1.12× |
+| 4 KiB multibyte history hit on retry after disconnect | 1.7210 → 1.7010 | 3.5265 → 4.4150 | 1.01× |
+| Dictionary miss on retry after a missing file | 1.3655 → 1.3305 | 1.9880 → 2.1765 | 1.03× |
+| Incomplete stream on retry after disconnect | 1.4855 → 1.4405 | 2.5940 → 2.2100 | 1.03× |
+| Missing dictionary then no match on the same request | 1.0065 → 0.9560 | 1.6490 → 1.4255 | 1.05× |
+| Repeated incomplete stream error on the same request | 0.3955 → 0.3740 | 0.5710 → 0.4960 | 1.06× |
+| Incomplete stream after whitespace only | 1.1890 → 1.2200 | 2.0765 → 2.2600 | 0.97× |
+| Disconnect after the last frame was flushed | 1.4675 → 1.4270 | 2.1885 → 2.0715 | 1.03× |
+| Disconnect on retry with a pending frame | 1.2450 → 1.2320 | 1.9750 → 1.4705 | 1.01× |
+| Incomplete stream with a 4 KiB multibyte first chunk and a pending frame | 1.4975 → 1.4840 | 2.4470 → 3.0215 | 1.01× |
 
-The last two cases simulate two errors on one request and time only the second. Changing recovery actions updates only controls whose visibility changes. A duplicate error reuses the current alert. With the order reversed, p50 speedups for these cases were 1.24× and 2.15×. A disconnect with a pending frame, an incomplete stream and an incomplete stream on retry had higher p50 in all seven forward rounds, but lower median p50 in reverse. Only seven cases had lower median p95 in reverse. The p95 gains for a strict offline miss and a history hit on retry disappeared. Incomplete stream p95 rose in both orders. Tail latency may regress. These timings do not measure end-to-end translation speed.
+For consecutive errors on the same request, only the second is timed. When a missing dictionary error was followed by an invalid dictionary error, p50 and p95 fell in all eight forward rounds. The reverse p50 ratio was 1.07×. For an incomplete stream on retry, p50 fell in all eight rounds in both orders. Eight cases had lower median p50 and p95 in both orders. The 4 KiB multibyte history hit and interrupted multibyte stream had higher p95 in both orders. The simulation excludes CSS style calculation and painting, so these figures cannot predict end-to-end speedups.
 
 Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round seven (`61d4e7c475d5`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
 

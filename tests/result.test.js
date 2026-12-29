@@ -363,7 +363,8 @@ test('back replaces a completed lookup directly with the completed or partial tr
     id('btn-back').click();
     assert.deepEqual(text, ['完整譯文']);
     assert.deepEqual(disabled, [[false], [!complete], [false]]);
-    assert.ok(!tr.classList.contains('streaming') && tr.classList.contains('fade'));
+    assert.equal(tr['aria-busy'], 'false');
+    assert.equal(tr.classList.contains('fade'), true);
     emit('source', 'Next', 3);
     assert.equal(tr.textContent, '');
     assert.ok(disabled.every(list => list.at(-1) === true));

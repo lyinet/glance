@@ -41,6 +41,10 @@ const cases = [
   ['retry-incomplete', 'translationIncomplete'],
   ['replace-miss', 'dictionaryMiss'],
   ['duplicate-incomplete', 'translationIncomplete'],
+  ['incomplete-whitespace', 'translationIncomplete'],
+  ['interrupted-frame', 'translationUnavailable'],
+  ['retry-interrupted', 'translationUnavailable'],
+  ['incomplete-utf8', 'translationIncomplete'],
 ];
 
 async function open(column, before) {
@@ -88,10 +92,20 @@ async function open(column, before) {
       assert.equal(retry.hidden, true);
       assert.equal(tr['aria-busy'], 'true');
     }
-    if (name === 'interrupted' || label === 'translationIncomplete') {
-      emit('glance', { kind: 'delta', id, text: 'partial' });
-      emit('glance', { kind: 'delta', id, text: ' pending' });
-      assert.equal(tr.textContent, 'partial');
+    if (name === 'incomplete-whitespace') {
+      emit('glance', { kind: 'delta', id, text: ' \n\u3000' });
+      assert.equal(tr.textContent, '');
+      assert.equal(skeleton.hidden, false);
+    } else if (name.startsWith('interrupted') || name === 'retry-interrupted' || label === 'translationIncomplete') {
+      const first = name === 'incomplete-utf8' ? unicode : 'partial';
+      emit('glance', { kind: 'delta', id, text: first });
+      emit('glance', { kind: 'delta', id, text: ' tail' });
+      const flushed = name === 'interrupted-frame' || name === 'incomplete-utf8';
+      if (flushed) renderFrame();
+      if (name === 'incomplete-utf8') emit('glance', { kind: 'delta', id, text: ' pending' });
+      assert.equal(tr.textContent, flushed ? first + ' tail' : first);
+      assert.equal(tr['aria-busy'], 'true');
+      assert.equal(skeleton.hidden, true);
     }
     if (name === 'edited-miss') {
       editor.click();
@@ -122,7 +136,6 @@ async function open(column, before) {
     assert.equal(sourceBox.hidden, false);
     assert.equal(tr.textContent, text ?? '');
     assert.equal(tr['aria-busy'], 'false');
-    assert.equal(tr.classList.contains('streaming'), false);
     assert.equal(tr.classList.contains('fade'), !failed && !dict);
     assert.equal(skeleton.hidden, true);
     assert.equal(error.hidden, !failed);

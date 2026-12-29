@@ -58,6 +58,66 @@ test('manual retry clears a failed stream, ignores old frames and runs only once
   }
 });
 
+test('offline interruption clears the cursor and queued tail without changing classes in every locale', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, source, event, fail, renderFrame, retry } = await setup(lang);
+    const tr = id('translation');
+    source();
+    for (const method of ['add', 'remove', 'toggle']) {
+      tr.classList[method] = () => assert.fail('unexpected translation class change');
+    }
+    for (const request of [1, 2]) {
+      const delta = text => event('delta', request, { text });
+      delta(' \n\u3000');
+      renderFrame();
+      assert.equal(tr.textContent, '');
+      assert.equal(tr['aria-busy'], 'true');
+      delta('東京');
+      delta('駅');
+      renderFrame();
+      assert.equal(tr.textContent, ' \n\u3000東京駅');
+      assert.equal(tr['aria-busy'], 'true');
+      delta(' pending');
+      const message = request === 1 ? 'translationUnavailable' : 'translationIncomplete';
+      fail(message, request);
+      assert.equal(tr.textContent, '');
+      assert.equal(tr['aria-busy'], 'false');
+      assert.equal(id('error').textContent, messages[message][column]);
+      assert.equal(retry.hidden, false);
+      delta(' late');
+      event('done', request, { localText: 'late' });
+      renderFrame();
+      assert.equal(tr.textContent, '');
+      assert.equal(tr['aria-busy'], 'false');
+      if (request === 1) await retry.click();
+    }
+  }
+});
+
+test('a failure after a local result clears it without ending the busy state twice', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { source, event, fail, id, retry } = await setup(lang);
+    source('Tokyo', 'dict');
+    const tr = id('translation');
+    event('done', 1, { localText: '東京', fromDictionary: true });
+    assert.equal(tr['aria-busy'], 'false');
+    Object.defineProperty(tr, 'aria-busy', {
+      get: () => 'false', set: () => assert.fail('redundant busy state change'),
+    });
+    fail('dictionaryInvalid');
+    assert.equal(tr.textContent, '');
+    assert.equal(id('btn-copy').disabled, true);
+    assert.equal(id('btn-speak-translation').disabled, true);
+    assert.equal(id('error').textContent, messages.dictionaryInvalid[column]);
+    assert.equal(id('btn-err-settings').hidden, false);
+    assert.equal(retry.hidden, false);
+    fail('dictionaryMiss');
+    assert.equal(id('error').textContent, messages.dictionaryMiss[column]);
+    assert.equal(id('btn-err-edit').hidden, false);
+    assert.equal(retry.hidden, true);
+  }
+});
+
 test('eight manual retries keep the source position and discard failed output in every locale', async () => {
   for (const [column, lang] of locales.entries()) {
     const { id, calls, source, event, fail, retry, renderFrame, keydown, document } = await setup(lang);
@@ -105,7 +165,6 @@ test('eight manual retries keep the source position and discard failed output in
       assert.equal(retry.hidden, false);
       if (message === provider) {
         assert.equal(id('error').textContent, messages.providerError[column].replace('{error}', () => detail));
-        assert.equal(translation.classList.contains('streaming'), false);
         for (const name of ['btn-err-settings', 'btn-err-edit', 'btn-err-capture', 'error-perm-actions']) {
           assert.equal(id(name).hidden, true);
         }
@@ -116,7 +175,6 @@ test('eight manual retries keep the source position and discard failed output in
       }
       if (message === 'translationIncomplete') {
         assert.equal(id('error').textContent, messages.translationIncomplete[column]);
-        assert.equal(translation.classList.contains('streaming'), false);
       }
       if (message === rateLimit) {
         assert.equal(id('error').textContent, lang === 'zh-CN' ? message : messages.rateLimit[column].replace('{status}', '429'));
@@ -133,7 +191,6 @@ test('eight manual retries keep the source position and discard failed output in
       assert.equal(id('error').hidden, true);
       assert.equal(document.activeElement, translation);
       assert.equal(translation['aria-busy'], 'true');
-      assert.equal(translation.classList.contains('streaming'), false);
       for (const name of ['copy', 'speak-translation', 'explain']) assert.equal(id('btn-' + name).disabled, true);
       event('delta', current, { text: 'late' });
       event('done', current, { localText: 'stale' });

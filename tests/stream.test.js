@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { start } = require('./ui-harness.js');
+const { start, read } = require('./ui-harness.js');
 const { locales } = require('../ui/lib/i18n.js');
 const messages = require('../ui/lib/messages.js');
 
@@ -22,7 +22,6 @@ test('a local completion publishes the exact text, source and actions in one eve
         get ms() { assert.fail('local result read the service duration'); } });
       assert.equal(tr.textContent, text);
       assert.equal(tr['aria-busy'], 'false');
-      assert.equal(tr.classList.contains('streaming'), false);
       assert.equal(tr.classList.contains('fade'), flags.cached);
       assert.equal(id('skeleton').hidden, true);
       assert.equal(id('status').textContent, messages[label][column]);
@@ -117,7 +116,7 @@ test('a direct local hit skips stream cleanup, but a visible partial reply and i
   local(2);
   main.renderFrame();
   assert.equal(tr.textContent, 'Complete');
-  assert.equal(tr.classList.contains('streaming'), false);
+  assert.equal(tr['aria-busy'], 'false');
   assert.equal(tr.classList.contains('fade'), true);
 });
 
@@ -184,6 +183,11 @@ async function setup() {
   return { main, emit, tr: main.id('translation'), skeleton: main.id('skeleton') };
 }
 
+test('the cursor requires a busy translation with visible text', () => {
+  const cursor = /\.translation\[aria-busy="true"\]:not\(:empty\)::after\s*\{[^}]*content:\s*""/;
+  assert.ok(cursor.test(read('style.css')));
+});
+
 test('the first nonblank delta is in the DOM immediately, later deltas share a frame', async () => {
   const { main, emit, tr, skeleton } = await setup();
   emit('delta', 1, '');
@@ -193,7 +197,7 @@ test('the first nonblank delta is in the DOM immediately, later deltas share a f
   assert.equal(tr.textContent, '');
   emit('delta', 1, '译');
   assert.equal(skeleton.hidden, true);
-  assert.equal(tr.classList.contains('streaming'), true);
+  assert.equal(tr['aria-busy'], 'true');
   assert.equal(tr.textContent, ' \n译');
   assert.equal(main.id('btn-copy').disabled, true);
   emit('delta', 1, '文');
@@ -204,7 +208,7 @@ test('the first nonblank delta is in the DOM immediately, later deltas share a f
   emit('delta', 1, '!');
   emit('done', 1);
   assert.equal(tr.textContent, ' \n译文。!');
-  assert.equal(tr.classList.contains('streaming'), false);
+  assert.equal(tr['aria-busy'], 'false');
   assert.equal(main.id('btn-copy').disabled, false);
   main.renderFrame();
   assert.equal(tr.textContent, ' \n译文。!');

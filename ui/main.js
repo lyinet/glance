@@ -399,7 +399,7 @@ const resultText = () => completedResult?.text ?? el.tr.textContent.trim();
 
 function clearTranslation(restoring = false) {
   if (completedResult && speech.channel === 'translation') speech.stop();
-  el.tr.classList.remove('streaming', 'fade');
+  el.tr.classList.remove('fade');
   clearCopyFeedback();
   // restoreResult 会在同一轮直接写回译文和按钮状态，跳过中间的空白状态。
   if (restoring) return;
@@ -530,26 +530,26 @@ const renderError = (first = false) => {
 
 const showError = error => {
   const previous = lastError;
-  const first = previous === null;
   lastError = typeof error === 'string' ? error : String(error);
-  hiddenErrorText = false;
-  pending = '';
   if (!editing) el.result.scrollTop = 0;
-  if (completedResult || restoredResult) clearTranslation();
-  else if (first && !waitingForText) {
-    el.tr.textContent = '';
-    el.tr.classList.toggle('streaming', false);
-  }
-  if (first) {
-    el.tr.setAttribute('aria-busy', 'false');
-    setWaiting(false);
+  if (previous === null) {
+    hiddenErrorText = false;
+    pending = '';
+    if (completedResult || restoredResult) {
+      // A completed or restored result has already left the busy state.
+      clearTranslation();
+    } else {
+      if (!waitingForText) el.tr.textContent = '';
+      el.tr.setAttribute('aria-busy', 'false');
+      setWaiting(false);
+    }
     // A source request already revealed the box in resetResult.
     if (!activeRequest) setHidden(el.sourceBox, true);
     // Replace any hidden text left by a retry before revealing the alert.
     renderError(true);
     el.err.hidden = false;
   } else if (previous !== lastError) {
-    // A duplicate on the same request should not announce the alert again.
+    // Late deltas and completions are blocked until resetResult.
     renderError();
   }
   if (statusLabel || statusNotice) setStatus();
@@ -603,9 +603,7 @@ const finishTranslation = e => {
     flush();
   }
   el.tr.setAttribute('aria-busy', 'false');
-  // Only a visible first delta has replaced the skeleton with a stream.
-  if (waitingForText) setWaiting(false);
-  else el.tr.classList.remove('streaming');
+  setWaiting(false);
   if (cached) el.tr.classList.add('fade');
   setResultActions(localText ?? el.tr.textContent, targetLang);
   el.explain.disabled = mode === 'explain' || !sourceHasText;
@@ -681,7 +679,6 @@ listen('glance', ({ payload: e }) => {
         // Preserve leading whitespace without replacing the skeleton with a blank line.
         if (!e.text.trim()) return;
         setWaiting(false);
-        el.tr.classList.add('streaming');
         // The skeleton covers a fresh result. Only later frames have a tail to merge.
         el.tr.append(pending);
         pending = '';

@@ -149,7 +149,8 @@ button[aria-disabled="true"] { opacity: .65; }
 .translation { font-size: 21px; line-height: 1.55; font-weight: 600; letter-spacing: -.005em; margin-top: 8px;
   white-space: pre-wrap; word-break: break-word; user-select: text; cursor: text; min-height: 1.55em; }
 .translation.explain { font-size: 15px; line-height: 1.8; font-weight: 400; }
-.translation.streaming::after { content: ""; display: inline-block; width: 3px; height: 1.05em; margin-left: 3px; vertical-align: -3px; border-radius: 2px; background: var(--hot); animation: blink 1s steps(2) infinite; }
+/* Leading whitespace stays buffered until the first visible delta. */
+.translation[aria-busy="true"]:not(:empty)::after { content: ""; display: inline-block; width: 3px; height: 1.05em; margin-left: 3px; vertical-align: -3px; border-radius: 2px; background: var(--hot); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 .translation.fade { animation: fadein .25s ease; }
 @keyframes fadein { from { opacity: 0; transform: translateY(3px); } }
