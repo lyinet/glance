@@ -90,6 +90,8 @@ window.addEventListener('pointerdown', e => {
   // even if the pointer ID is reused after Tab, cancellation or a quick retry.
   const active = {
     pointerId: e.pointerId, view, select, latest, pending: false,
+    // Both CSSStyleDeclarations stay live for the whole drag.
+    boxStyle: box.style, sizeStyle: size.style,
     preview() {
       if (drag !== active) return;
       active.pending = false;
@@ -109,7 +111,7 @@ window.addEventListener('pointermove', e => {
   const { clientX, clientY } = e;
   if (!finite(clientX) || !finite(clientY)) return reset();
   // A queued frame must still receive a move back to the painted position.
-  if (!active.pending && active.select.sameEndpoint(clientX, clientY)) return;
+  if (!active.pending && active.select.samePreview(clientX, clientY)) return;
   active.latest.clientX = clientX;
   active.latest.clientY = clientY;
   if (!active.pending) {
@@ -147,7 +149,7 @@ for (const name of ['pointercancel', 'lostpointercapture', 'blur', 'resize']) {
   });
 }
 
-function draw(e) {
+const draw = e => {
   const selected = drag.select(e);
   if (!selected) return reset();
   const previous = drag.region;
@@ -157,28 +159,29 @@ function draw(e) {
   if (!resized && previous.x === x && previous.y === y) return selected;
   drag.region = selected.region;
   const { left, top, width, height } = selected.box;
-  if (!previous) box.style.display = 'block';
-  if (previous?.x !== x) box.style.left = left + 'px';
-  if (previous?.y !== y) box.style.top = top + 'px';
-  if (previous?.w !== w) box.style.width = width + 'px';
-  if (previous?.h !== h) box.style.height = height + 'px';
+  const { boxStyle, sizeStyle } = drag;
+  if (!previous) boxStyle.display = 'block';
+  if (previous?.x !== x) boxStyle.left = left + 'px';
+  if (previous?.y !== y) boxStyle.top = top + 'px';
+  if (previous?.w !== w) boxStyle.width = width + 'px';
+  if (previous?.h !== h) boxStyle.height = height + 'px';
   if (resized) renderSize(selected.region);
   // Avoid forcing layout on every pointer event just to read the label width.
   const inside = top < 24, alignLeft = left + width < 220;
   if (drag.inside !== inside) {
-    size.style.top = inside ? '2px' : '-24px';
+    sizeStyle.top = inside ? '2px' : '-24px';
     drag.inside = inside;
   }
   if (drag.alignLeft !== alignLeft) {
-    size.style.left = alignLeft ? '0' : 'auto';
-    size.style.right = alignLeft ? 'auto' : '0';
+    sizeStyle.left = alignLeft ? '0' : 'auto';
+    sizeStyle.right = alignLeft ? 'auto' : '0';
     drag.alignLeft = alignLeft;
   }
   return selected;
-}
+};
 
-function renderSize({ w, h }) {
+const renderSize = ({ w, h }) => {
   const scale = meta.scale;
   size.textContent = formatSize(w, h, round(w * scale), round(h * scale));
-}
+};
 window.focus();

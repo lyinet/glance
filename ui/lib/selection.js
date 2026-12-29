@@ -13,6 +13,13 @@
     return value <= 0 ? 0 : min(value, limit);
   }
 
+  function lower(b, a, low) {
+    return b < a ? floor(b) : low;
+  }
+  function upper(b, a, high, limit) {
+    return b < a ? high : min(ceil(b), limit);
+  }
+
   // Freeze the viewport and anchor for this drag. Switching screens or
   // resizing the viewport discards the whole mapping.
   function begin(start, view, screen) {
@@ -40,9 +47,9 @@
       last.x = cx;
       last.y = cy;
       const bx = point(cx, xRatio, dx), by = point(cy, yRatio, dy);
-      const x = bx < ax ? floor(bx) : left, y = by < ay ? floor(by) : top;
-      const w = (bx < ax ? right : min(ceil(bx), width)) - x;
-      const h = (by < ay ? bottom : min(ceil(by), height)) - y;
+      const x = lower(bx, ax, left), y = lower(by, ay, top);
+      const w = upper(bx, ax, right, width) - x;
+      const h = upper(by, ay, bottom, height) - y;
       const valid = abs(ax - bx) + dx >= min_width && abs(ay - by) + dy >= min_height;
       if (previous && previous.region.x === x && previous.region.y === y &&
         previous.region.w === w && previous.region.h === h && previous.valid === valid) {
@@ -58,8 +65,24 @@
       };
       return previous;
     }
-    // The last mapped endpoint describes the preview, including any clipping.
+    // Exact endpoint equality includes clipping and preserves minimum-size validity.
     select.sameEndpoint = (x, y) => clip(x, cssWidth) === last.x && clip(y, cssHeight) === last.y;
+    // A preview has no validity indicator. Leave the exact endpoint alone
+    // so select() still checks the unrounded distance on release.
+    select.samePreview = (x, y) => {
+      if (!previous) return false;
+      const cx = clip(x, cssWidth), r = previous.region;
+      // Crossing a fractional anchor can preserve both edges. Check the
+      // origin as well as the span so a reversal never hides a moved box.
+      if (cx !== last.x) {
+        const bx = point(cx, xRatio, dx);
+        if (lower(bx, ax, left) !== r.x || upper(bx, ax, right, width) - r.x !== r.w) return false;
+      }
+      const cy = clip(y, cssHeight);
+      if (cy === last.y) return true;
+      const by = point(cy, yRatio, dy);
+      return lower(by, ay, top) === r.y && upper(by, ay, bottom, height) - r.y === r.h;
+    };
     return select;
   }
   function selection(start, end, view, screen) {

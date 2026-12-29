@@ -2,13 +2,14 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { runInContext } = require('node:vm');
-const { start, flush } = require('../tests/ui-harness.js');
+const { start, flush, read } = require('../tests/ui-harness.js');
 const base = process.argv[2];
 if (process.argv.length !== 3 || !(base === '--self' || /^[0-9a-f]{7,40}$/i.test(base))) {
   console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [COMMIT] | --self]');
   process.exit(2);
 }
-let before;
+const working = { 'lib/selection.js': read('lib/selection.js'), 'selector.js': read('selector.js') };
+let before = working;
 if (base !== '--self') {
   const [geometry, selector] = readFileSync(0, 'utf8').split('\0');
   assert.ok(geometry && selector);
@@ -31,6 +32,8 @@ const cases = [
     horizontal: true, lang: 'zh-TW' },
   { name: 'Tab 1.5× · ↘↖', moves: 8, screen: { width: 1920, height: 1080, scale: 1.5 },
     zoom: 1.5, reentry: true },
+  { name: 'Tab 1.5× · ←Δ', moves: 1, screen: { width: 1920, height: 1080, scale: 1.5 },
+    zoom: 1.5, reverseJitter: true, lang: 'zh-TW' },
 ];
 
 function pointer(type, clientX, clientY) {
@@ -38,6 +41,9 @@ function pointer(type, clientX, clientY) {
 }
 
 async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
+  // Keep top-level selector functions local on both sides in the control.
+  // Node vm global lookups can otherwise dominate short pointer handlers.
+  if (control) scripts = { ...scripts, 'selector.js': '(function () {\n' + scripts['selector.js'] + '\n})();' };
   const sent = [];
   const ui = await start('selector', { ui_lang: lang }, {
     lens_selector_meta: () => primary,
@@ -62,15 +68,17 @@ async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
   assert.equal(ui.locale(), lang);
   fire(pointer('pointerdown', 500, 300));
   const size = ui.id('size'), box = ui.id('box');
+  // Inspect the live styles directly so snapshots do not count as selector reads.
+  const boxStyle = box.style, sizeStyle = size.style;
   return {
     frame(events) {
       for (const e of events) fire(e);
       ui.renderFrame();
     },
     snapshot() {
-      const { display, left, top, width, height } = box.style;
+      const { display, left, top, width, height } = boxStyle;
       return [display, left, top, width, height, size.textContent,
-        size.style.top, size.style.left, size.style.right];
+        sizeStyle.top, sizeStyle.left, sizeStyle.right];
     },
     language(lang) {
       ui.emit('ui-language', lang);
@@ -78,7 +86,13 @@ async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
       return this.snapshot();
     },
     countPreview() {
-      const counts = { writes: 0, requests: 0, viewport: 0 };
+      const counts = { writes: 0, requests: 0, viewport: 0, styles: 0 };
+      for (const node of [box, size]) {
+        const style = node.style;
+        Object.defineProperty(node, 'style', {
+          get() { counts.styles++; return style; },
+        });
+      }
       for (const name of ['innerWidth', 'innerHeight']) {
         const value = ui.window[name];
         Object.defineProperty(ui.window, name, {
@@ -127,6 +141,12 @@ function trajectory(config) {
   return Array.from({ length: frames }, (_, i) =>
     Array.from({ length: moves }, (_, j) => {
       const t = i + (j + 1) / moves;
+      // Alternate 24 and 25 pt bounds. Jitter within the 24 pt box takes
+      // the raw width just below the minimum while preserving the preview.
+      if (config.reverseJitter) {
+        const width = (i % 8 < 4 ? 24 : 25) - (i % 4) / 8;
+        return pointer('pointermove', 500 - width / config.zoom, 300 - 12 / config.zoom);
+      }
       // Hold the bottom-right corner for four frames, then pause just inside.
       if (config.reentry) return i % 8 < 4 ? pointer('pointermove', 1280 + t, 720 + t)
         : pointer('pointermove', 1279.25, 719.25);
@@ -147,20 +167,26 @@ function verify(config, events, old, current) {
     assert.deepEqual(current.snapshot(), old.snapshot());
   }
   assert.equal(newReads.total(), 2 * config.moves * frames);
-  const changes = config.clip ? 0 : config.reentry ? frames / 4 : frames;
-  assert.equal(now.writes, config.micro ? 0 : changes);
+  const changes = config.clip || config.micro ? 0
+    : config.reentry || config.reverseJitter ? frames / 4 : frames;
+  assert.equal(now.writes, changes);
   assert.equal(now.requests, changes);
   assert.equal(now.viewport, 0);
-  if (base === '--self') assert.deepEqual(now, was);
+  assert.equal(now.styles, 0);
+  if (base === '--self') {
+    assert.deepEqual(now, was);
+    assert.equal(newReads.total(), oldReads.total());
+  }
   const writes = was.writes + ' → ' + now.writes;
   const requests = was.requests + ' → ' + now.requests;
   const viewport = was.viewport + ' → ' + now.viewport;
+  const styles = was.styles + ' → ' + now.styles;
   const reads = oldReads.total() + ' → ' + newReads.total();
   for (const lang of ['zh-CN', 'zh-TW', 'en']) {
     assert.deepEqual(current.language(lang), old.language(lang));
   }
   assert.deepEqual(current.release(), old.release());
-  return { writes, reads, requests, viewport };
+  return { writes, reads, requests, viewport, styles };
 }
 
 async function compare(config, events, control) {
@@ -174,8 +200,8 @@ async function compare(config, events, control) {
   // Swap creation order as well as alternating which selector runs first.
   let counts;
   for (const reverse of [false, true]) {
-    const first = await fixture(config, reverse ? undefined : before, control);
-    const second = await fixture(config, reverse ? before : undefined, control);
+    const first = await fixture(config, reverse ? working : before, control);
+    const second = await fixture(config, reverse ? before : working, control);
     const [old, current] = reverse ? [second, first] : [first, second];
     for (let i = 0; i < warmup + samples; i++) {
       if (i % 2 === 0) time(old, a, i);
@@ -196,8 +222,8 @@ async function compare(config, events, control) {
 async function main() {
   console.log(base === '--self' ? 'A/A' : base, '→ working tree / 工作区 / 工作區 |', process.version);
   console.log(`Warm-up / 预热 / 暖機  ${warmup} · 2 × ${samples} × ${frames} · p50/p95 µs/frame / 每帧 / 每幀`);
-  console.log('* Math, Number, Object, String, window bound locally / 局部绑定 / 區域綁定');
-  console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取 | Frame requests / 帧请求 / 影格請求 | Viewport reads / 视口读取 / 視窗讀取');
+  console.log('* Local selector functions / 选区函数使用局部作用域 / 選區函式使用區域作用域 · Math, Number, Object, String, window bound locally / 局部绑定 / 區域綁定');
+  console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取 | Frame requests / 帧请求 / 影格請求 | Viewport reads / 视口读取 / 視窗讀取 | Style reads / 样式读取 / 樣式讀取');
   for (const config of cases) {
     const events = trajectory(config);
     const raw = await compare(config, events, false);
@@ -206,8 +232,9 @@ async function main() {
     assert.equal(raw.reads, control.reads);
     assert.equal(raw.requests, control.requests);
     assert.equal(raw.viewport, control.viewport);
+    assert.equal(raw.styles, control.styles);
     console.log([config.name, config.moves, ...raw.times, ...control.times,
-      raw.writes, raw.reads, raw.requests, raw.viewport].join(' | '));
+      raw.writes, raw.reads, raw.requests, raw.viewport, raw.styles].join(' | '));
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -224,6 +224,62 @@ test('a stationary or clipped pointer needs no more frames until either axis mov
   assert.deepEqual(sent, [{ revision: 4, x: 150, y: 450, w: 600, h: 150 }]);
 });
 
+test('zoomed reverse jitter skips identical previews but release still checks each raw minimum', async () => {
+  const { fire, id, window, renderFrame, sent, emit } = await selector();
+  window.innerWidth = 960;
+  window.innerHeight = 600;
+  const frames = trackFrames(window);
+  const end = (type, w, h) => fire(type, 500 - w / 1.5, 300 - h / 1.5);
+  for (const [w, h] of [[23.999, 12], [24, 11.999], [24, 12]]) {
+    fire('pointerdown', 500, 300);
+    const count = frames();
+    end('pointermove', 24, 12);
+    renderFrame();
+    for (const delta of [0.2, 0.5, 0.999, 0]) {
+      end('pointermove', 24 - delta, 12 - delta);
+      renderFrame();
+    }
+    assert.equal(frames(), count + 1);
+    emit('ui-language', 'zh-CN');
+    assert.equal(id('size').textContent, '24 × 12 点 · 48 × 24 像素');
+    end('pointerup', w, h);
+    if (w < 24 || h < 12) assert.deepEqual(sent, []);
+  }
+  assert.deepEqual(sent, [{ revision: 4, x: 726, y: 438, w: 24, h: 12 }]);
+});
+
+test('sub-point reversals respect both edges, pending moves and invalid samples', async () => {
+  const { fire, id, window, renderFrame, sent } = await selector();
+  const frames = trackFrames(window);
+  fire('pointerdown', 100.5, 30.5);
+  for (const x of [100.25, 100.75, 100, 101]) {
+    fire('pointermove', x, 30.25);
+    renderFrame();
+  }
+  assert.equal(frames(), 0);
+  fire('pointermove', 99.99, 30.25);
+  renderFrame();
+  assert.equal(id('box').style.left, '99px');
+  fire('pointermove', 101.01, 30.25);
+  renderFrame();
+  assert.equal(id('box').style.left, '100px');
+  assert.equal(id('box').style.width, '2px');
+  fire('pointermove', 150, 80);
+  fire('pointermove', 101.75, 30.75);
+  renderFrame();
+  assert.equal(id('box').style.width, '2px');
+  assert.equal(frames(), 3);
+  fire('pointermove', 101.5, 31.01);
+  renderFrame();
+  assert.equal(id('box').style.height, '2px');
+  fire('pointermove', 101.8, 31.2);
+  assert.equal(frames(), 4);
+  fire('pointermove', 101.8, NaN);
+  fire('pointerup', 150, 80);
+  assert.deepEqual(sent, []);
+  assert.equal(id('box').style.display, 'none');
+});
+
 test('a move back to the painted corner overrides a pending move and never masks bad input', async () => {
   const { fire, id, window, renderFrame, sent } = await selector();
   const frames = trackFrames(window);
@@ -276,6 +332,39 @@ test('previews reuse the viewport but release checks both dimensions before resi
   fire('pointerdown', 100, 100);
   fire('pointerup', 400, 200);
   assert.deepEqual(sent, [{ revision: 4, x: 100, y: 150, w: 300, h: 150 }]);
+});
+
+test('each drag reads the live box and label styles once, including a retry on another display', async () => {
+  const { fire, id, key, renderFrame, sent } = await selector({
+    lens_selector_next_monitor: () => ({ ...display, revision: 5, scale: 1 }),
+  });
+  const reads = [0, 0];
+  const [box, label] = ['box', 'size'].map((name, i) => {
+    const node = id(name), style = node.style;
+    Object.defineProperty(node, 'style', { get() { reads[i]++; return style; } });
+    return style;
+  });
+  for (const scale of [2, 1]) {
+    reads.fill(0);
+    fire('pointerdown', 200, 60);
+    for (const [x, y] of [[310, 90], [100, 10], [200, 60], [224, 72]]) {
+      fire('pointermove', x, y);
+      renderFrame();
+      assert.equal(box.left, Math.min(200, x) + 'px');
+      assert.equal(label.top, y < 24 ? '2px' : '-24px');
+      assert.equal(label.left, x < 220 ? '0' : 'auto');
+    }
+    assert.deepEqual(reads, [1, 1]);
+    assert.equal(id('size').textContent, '24 × 12 pt · ' + 24 * scale + ' × ' + 12 * scale + ' px');
+    if (scale === 2) {
+      key('Tab');
+      await flush();
+      renderFrame();
+      await flush();
+    }
+  }
+  fire('pointerup', 224, 72);
+  assert.deepEqual(sent, [{ revision: 5, x: 200, y: 60, w: 24, h: 12 }]);
 });
 
 test('one preview per frame uses the last matching pointer, release is synchronous', async () => {
@@ -495,6 +584,29 @@ test('checking a clipped endpoint never advances the last mapping or rounds away
   assert.equal(below.valid, false);
   assert.equal(first.valid, true);
   assert.equal(select.sameEndpoint(960, 8), false);
+});
+
+test('preview equality agrees with full mapping across fractional anchors, rounding noise and clipping', () => {
+  for (const width of [853, 960, 1440, 1919]) {
+    const view = { width, height: 701 };
+    const at = (x, y) => point(x * width / display.width, y * view.height / display.height);
+    for (const anchor of [at(0, 0), at(60, 45), at(60.5, 45.75), at(1440, 900)]) {
+      const select = selection.begin(anchor, view, display);
+      assert.equal(select.samePreview(0, 0), false);
+      for (const [x, y] of [[0, 0], [36, 33], [60.5, 45.5], [84, 57], [1440, 900]]) {
+        const end = at(x, y), painted = select(end);
+        for (const delta of [-1.001, -1, -0.75, -1e-13, 0, 1e-13, 0.75, 1, 1.001]) {
+          for (const next of [at(x + delta, y), at(x, y - delta), at(x - delta, y + delta)]) {
+            const { region } = selection(anchor, next, view, display);
+            const same = ['x', 'y', 'w', 'h'].every(k => region[k] === painted.region[k]);
+            assert.equal(select.samePreview(next.clientX, next.clientY), same);
+          }
+        }
+        assert.equal(select.sameEndpoint(end.clientX, end.clientY), true);
+        assert.strictEqual(select(end), painted);
+      }
+    }
+  }
 });
 
 test('each axis retains its own raw minimum when the other moves or clips', () => {

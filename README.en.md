@@ -630,11 +630,26 @@ This lower-level benchmark precomputes tags by hashing 48-byte synthetic sources
 
 **Selecting a Subtitle Lens area across displays.** Press Tab to switch displays. Reselect starts on the previous display. Esc keeps the previous area and pause state. The label shows points and backing pixels. Each selection stays on one display. Glance clips the drag to that display, checks the 24 × 12 pt minimum, then rounds the edges outward. On a 2× Retina display, 300 × 60 pt covers 600 × 120 backing pixels. Capture coordinates stay in points.
 
-Pressing the pointer records the viewport size, scale ratios and anchor bounds. The preview reads each coordinate once per move and uses the last move in each frame. If the clipped endpoint matches the preview, the selector skips requesting a new frame. A pending frame still receives the latest position. Switching displays, resizing the window or canceling discards pending previews. On release, the selector immediately rechecks the viewport and applies the 24 × 12 pt minimum to the final position before rounding.
+On pointer down, the selector records the viewport, scale ratios and anchor bounds and keeps references to the box and label styles. It reads each coordinate once per move and skips a new frame if all four edges stay the same after clipping and rounding outward. A pending frame still uses the latest position. Switching displays, resizing the window or canceling discards pending previews. On release, the selector rechecks the viewport and tests the unrounded distances at the release position against the 24 × 12 pt minimum.
 
-Run `./scripts/bench-selection.sh --compare` offline to compare local baseline `0226b90634a6` with the working tree. Pass a local hexadecimal commit ID after `--compare` to change the baseline. Run `./scripts/bench-selection.sh --self` to estimate timing variation with the working tree on both sides.
+Run `./scripts/bench-selection.sh --compare` offline to compare local baseline `3a962139b8a2` with the working tree. Pass a local hexadecimal commit ID after `--compare` to change the baseline. Run `./scripts/bench-selection.sh --self` to estimate timing variation with the working tree on both sides.
 
-Seven paths cover the primary display, Tab switching, zoom, clipped edges, sub-point moves, horizontal reversals and moving back in from a corner at 1, 4 or 8 moves per frame. Each path runs with both window creation orders. Each order uses 96 warm-up pairs and 50 timed pairs of 16-frame batches, alternating which side runs first. The report pools 100 pairs and gives p50 / p95 of batch mean JS time per frame in microseconds. A/B run the original scripts. `A*/B*` bind `Math`, `Number`, `Object`, `String` and `window` locally on both sides to reduce the effect of global lookups in Node’s VM. An untimed replay checks every preview, size labels in all three languages and the submitted region. It counts label writes, pointer coordinate reads, frame requests and viewport dimension reads per batch. The mock DOM excludes switching time, frame waits, layout, painting and IPC.
+Eight paths use 1, 4 or 8 moves per frame. Reverse jitter alternates between 24 and 25 pt previews. A 24 pt box can still represent a drag just below the minimum. Each path runs in both window creation orders. Each order uses 96 warm-up pairs and 50 timed pairs of 16-frame batches, alternating which side runs first. The report pools 100 pairs to compute p50 and p95 of mean JS time per frame in each batch. A/B run the original scripts. The `A*/B*` controls put each selector script in its own function scope and bind `Math`, `Number`, `Object`, `String` and `window` locally to reduce global lookup costs in Node’s VM. An untimed replay checks every preview, size labels in all three languages and the submitted region. It counts label writes, coordinate reads, frame requests, viewport reads and style object reads.
+
+Seven serial runs on Linux with Node.js v24.22.1 each compared the baseline and working tree, then ran the working tree on both sides. The table shows the medians of the control p50/p95 values in µs and counts per 16 frames. Mock DOM timing covers moves and frame callbacks only. It excludes press, release, display switching, frame waits, layout, painting and IPC.
+
+| Path | Baseline | Working tree | Same code A → B | Frame requests | `style` reads |
+|---|---:|---:|---:|---:|---:|
+| Primary 2× | 1.15/1.33 | 1.07/1.20 | 1.09/1.35 → 1.09/1.71 | 16 → 16 | 64 → 0 |
+| Tab 1× | 2.13/7.39 | 2.10/6.95 | 1.86/6.80 → 1.91/6.85 | 16 → 16 | 64 → 0 |
+| Zoom 1.5× | 2.49/6.13 | 2.48/6.84 | 2.76/7.45 → 2.78/8.35 | 16 → 16 | 64 → 0 |
+| Clipped 2× | 0.55/0.58 | 0.47/0.51 | 0.48/0.50 → 0.47/0.50 | 0 → 0 | 0 → 0 |
+| Sub-point 1.5× | 0.72/0.84 | 0.52/0.60 | 0.51/0.62 → 0.51/0.61 | 16 → 0 | 0 → 0 |
+| Horizontal reversal 1× | 1.23/1.34 | 1.22/1.38 | 1.23/1.75 → 1.25/1.39 | 16 → 16 | 24 → 0 |
+| Re-entry 1.5× | 0.84/1.70 | 0.86/1.73 | 1.00/2.32 → 1.00/2.31 | 4 → 4 | 8 → 0 |
+| Reverse jitter 1.5× | 0.77/0.84 | 0.61/0.69 | 0.73/1.24 → 0.73/1.04 | 16 → 4 | 8 → 0 |
+
+Both sub-point paths had lower p50 in all seven runs. Re-entry had a slightly higher p50 in every run. Median p95 also rose for zoom, horizontal reversal and re-entry. The same-code runs show timing variation. Latency on real displays still needs testing.
 
 Run `./scripts/bench-selection.sh` with Bash, Git, Rust and Node.js for a short offline benchmark. It runs the selection tests and checks capture arguments for a 2× primary display and displays to the right, left and above. Each case warms up for 10 batches and times 101 batches of 128 operations. It reports p50 / p95 batch means in nanoseconds for display lookup and clipping, formatting and copying the argument each frame at `d68354f434c0`, and copying the cached argument. It uses synthetic data and excludes desktop access, IPC, screen capture and OCR.
 
