@@ -429,7 +429,9 @@ mod baseline {
     }
 }
 
-const ROUNDS: usize = if cfg!(round10) {
+const ROUNDS: usize = if cfg!(round11) {
+    11
+} else if cfg!(round10) {
     10
 } else if cfg!(round9) {
     9
@@ -486,6 +488,8 @@ fn paired_rounds_keep_ties_and_percentiles_separate() {
     assert_eq!(median(&mut nine), 5.0);
     let mut ten = [8., 4., 3., 9., 6., 7., 1., 5., 2., 10.];
     assert_eq!(median(&mut ten), 5.5);
+    let mut eleven = [8., 4., 3., 9., 11., 6., 7., 1., 5., 2., 10.];
+    assert_eq!(median(&mut eleven), 6.0);
 }
 
 // Validate the complete response and tier outside the timed region.
@@ -636,12 +640,32 @@ fn shuffled(first: usize, width: usize) -> Vec<usize> {
 }
 
 #[cfg(round10)]
-fn repeated_first_passage() -> Vec<usize> {
-    // Fill the table in order, then revisit the slot farthest from the tail.
-    (EXTRA_INNER..EXTRA_LONG)
-        .chain(std::iter::repeat(EXTRA_INNER))
+fn repeated_passage(first: usize, width: usize, offset: usize) -> Vec<usize> {
+    // Prime in order, then keep reading one slot, including across batches.
+    assert!(offset < width && width < COUNT);
+    (first..first + width)
+        .chain(std::iter::repeat(first + offset))
         .take(COUNT)
         .collect()
+}
+
+#[cfg(round11)]
+#[test]
+fn repeat_traces_prime_the_pool_before_reusing_one_slot() {
+    for (first, width, offset) in [
+        (EXTRA_INNER, 16, 0),
+        (EXTRA_INNER, 17, 0),
+        (EXTRA_INNER, 56, 0),
+        (EXTRA_INNER, 56, 28),
+        (EXTRA_INNER, 56, 55),
+        (EXTRA_LONG, 32, 0),
+        (0, 512, 0),
+    ] {
+        let trace = repeated_passage(first, width, offset);
+        assert_eq!(trace.len(), COUNT);
+        assert!(trace[..width].iter().copied().eq(first..first + width));
+        assert!(trace[width..].iter().all(|&i| i == first + offset));
+    }
 }
 
 #[cfg(round10)]
@@ -700,6 +724,8 @@ fn main() {
     }
     #[cfg(round10)]
     println!("# inner, tail, clash · shuffled body edits, suffix edits, similar passages / 正文改动、末尾改动、近似原文乱序 / 正文改動、末尾改動、近似原文亂序");
+    #[cfg(round11)]
+    println!("# hot, mid, end · repeat first, middle or last after a cycle / 轮换后重复首段、中间段或末段 / 輪替後重複首段、中間段或末段");
     #[cfg(compare)]
     println!("path                   A p50     A p95     B p50     B p95    p50    p95");
     let cycle = |first, width| {
@@ -868,7 +894,11 @@ fn main() {
         #[cfg(round10)]
         ("memory-inner-56r", shuffled(EXTRA_INNER, 56), Some(false)),
         #[cfg(round10)]
-        ("memory-inner-56hot", repeated_first_passage(), Some(false)),
+        (
+            "memory-inner-56hot",
+            repeated_passage(EXTRA_INNER, 56, 0),
+            Some(false),
+        ),
         #[cfg(round10)]
         (
             "memory-inner-32gap",
@@ -897,6 +927,36 @@ fn main() {
         ("memory-tail-16r", shuffled(EXTRA_LONG, 16), Some(false)),
         #[cfg(round10)]
         ("memory-clash-16r", shuffled(CLASH_START, 16), Some(false)),
+        #[cfg(round11)]
+        (
+            "memory-inner-16hot",
+            repeated_passage(EXTRA_INNER, 16, 0),
+            Some(false),
+        ),
+        #[cfg(round11)]
+        (
+            "memory-inner-17hot",
+            repeated_passage(EXTRA_INNER, 17, 0),
+            Some(false),
+        ),
+        #[cfg(round11)]
+        (
+            "memory-inner-56mid",
+            repeated_passage(EXTRA_INNER, 56, 28),
+            Some(false),
+        ),
+        #[cfg(round11)]
+        (
+            "memory-inner-56end",
+            repeated_passage(EXTRA_INNER, 56, 55),
+            Some(false),
+        ),
+        #[cfg(round11)]
+        (
+            "memory-tail-32hot",
+            repeated_passage(EXTRA_LONG, 32, 0),
+            Some(false),
+        ),
     ];
     measure(Corpus::Extended, &extended_cases);
     #[cfg(any(round9, round10))]
@@ -905,6 +965,18 @@ fn main() {
         &[
             ("memory-128B", cycle(0, 128), Some(false)),
             ("memory-128B-rand512", random_indices(23), Some(false)),
+            #[cfg(round11)]
+            (
+                "memory-128B-512hot",
+                repeated_passage(0, 512, 0),
+                Some(false),
+            ),
+            #[cfg(round11)]
+            ("memory-128B-rand64", random_indices(26), Some(false)),
+            #[cfg(round11)]
+            ("memory-128B-rand128", random_indices(25), Some(false)),
+            #[cfg(round11)]
+            ("memory-128B-rand256", random_indices(24), Some(false)),
             (
                 "memory-len-rand256",
                 random_indices(24).into_iter().map(|i| 512 + i).collect(),

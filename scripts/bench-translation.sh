@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 usage() {
-  echo "Usage / 用法 / 用法  $0 [REV | --round10 [REV | --self | --reverse [REV]] | --round9 [REV | --self | --reverse [REV]] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --round11 [REV | --self | --reverse [REV]] | --round10 [REV | --self | --reverse [REV]] | --round9 [REV | --self | --reverse [REV]] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
   exit 2
 }
 
@@ -149,15 +149,19 @@ TOML
 fi
 flags=(--edition=2021 -D warnings -C codegen-units=1)
 reverse=false
-if [[ ( ${1:-} == --round9 || ${1:-} == --round10 ) && ${2:-} == --reverse ]]; then
+if [[ ( ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 ) && ${2:-} == --reverse ]]; then
   [[ ${3:-} != --self ]] || usage
   reverse=true
   set -- "$1" "${@:3}"
 fi
-if [[ ${1:-} == --round8 || ${1:-} == --round9 || ${1:-} == --round10 ]]; then
+if [[ ${1:-} == --round8 || ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 ]]; then
   [[ $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]] || usage
   flags+=(--cfg "${1#--}")
-  if [[ $1 == --round10 ]]; then
+  if [[ $1 == --round11 ]]; then
+    # Include the complete round-ten corpus and controls.
+    flags+=(--cfg round10)
+    base=${2:-9215730a0c62}
+  elif [[ $1 == --round10 ]]; then
     base=${2:-0dac8be8da0a}
   elif [[ $1 == --round9 ]]; then
     base=${2:-9ad4b0e814f1}

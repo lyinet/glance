@@ -136,6 +136,8 @@ struct LongHits {
     // Once checks diverge, keep using the index until the next clear.
     // A replacement need not rescan the whole table to prove uniformity.
     mixed_checks: bool,
+    // Keep probe pointing to the successor for replacement and miss recovery.
+    repeated: bool,
 }
 
 impl LongHits {
@@ -160,25 +162,64 @@ impl LongHits {
         self.window = None;
         self.mode = LongProbe::Full;
         self.mixed_checks = false;
+        self.repeated = false;
     }
 
     #[inline]
     fn advance(&mut self, i: usize) {
-        self.probe = if i + 1 == self.hints.len() { 0 } else { i + 1 };
+        let next = if i + 1 == self.hints.len() { 0 } else { i + 1 };
+        self.repeated = self.mode == LongProbe::Full && next == self.probe;
+        self.probe = next;
         self.mode = LongProbe::Full;
+    }
+
+    #[inline]
+    fn prediction(&self) -> usize {
+        if !self.repeated || self.mode != LongProbe::Full {
+            return self.probe;
+        }
+        // Only a confirmed hit in a nonempty table can arm a repeat.
+        if self.probe == 0 {
+            self.hints.len() - 1
+        } else {
+            self.probe - 1
+        }
+    }
+
+    // Read big-endian words so the last byte in memory is the least
+    // significant one. Borrow across lanes can only mark earlier bytes,
+    // never change the rightmost match.
+    #[inline(always)]
+    fn last_check(mut checks: &[u8], check: u8) -> Option<usize> {
+        const ONES: u64 = u64::from_ne_bytes([1; 8]);
+        const HIGH: u64 = u64::from_ne_bytes([0x80; 8]);
+        if checks.last() == Some(&check) {
+            return Some(checks.len() - 1);
+        }
+        let repeated = u64::from_ne_bytes([check; 8]);
+        while let Some((rest, word)) = checks.split_last_chunk::<8>() {
+            let diff = u64::from_be_bytes(*word) ^ repeated;
+            let matches = diff.wrapping_sub(ONES) & !diff & HIGH;
+            if matches != 0 {
+                return Some(checks.len() - 1 - matches.trailing_zeros() as usize / 8);
+            }
+            checks = rest;
+        }
+        checks.iter().rposition(|&byte| byte == check)
     }
 
     #[inline(always)]
     fn get(&mut self, entries: &mut Cache, text: &str) -> Option<(u64, String)> {
-        // Try the predicted next passage before scanning other candidates.
-        // One miss may interrupt a sequence of random hits. After two
-        // consecutive misses, keep the hints but try only the prediction.
-        let predicted = self.hints.get(self.probe)?;
+        // After consecutive hits on one passage, predict it again. A miss
+        // restores the usual next-slot prediction. Two consecutive misses
+        // suspend the scan without discarding any hints.
+        let probe = self.prediction();
+        let predicted = self.hints.get(probe)?;
         let mut collisions = 0;
         if predicted.matches(text) {
             let slot = predicted.slot();
             if let Some(hit) = entries.get_at(slot, text) {
-                self.advance(self.probe);
+                self.advance(probe);
                 return Some((slot.tag(), hit));
             }
             collisions = 1;
@@ -186,21 +227,19 @@ impl LongHits {
         if self.mode == LongProbe::PredictionOnly || self.hints.len() == 1 {
             return None;
         }
-        // Unwindowed small sets fit the comparison budget. For larger
-        // sets identical checks cannot narrow a scan, but keep the indexed
-        // order when the previous hit looks like a repeat. It may be far
-        // from the end of the table and past the collision limit.
+        // Skip the index for small or uniform sets unless the slot
+        // immediately before the prediction might match. The indexed
+        // scan checks that slot first, even if the table is very large.
         let small = self.hints.len() <= MAX_SAMPLE_COLLISIONS;
         if self.window.is_none()
-            && (small
-                || (!self.mixed_checks
-                    && (self.probe == 0 || !self.hints[self.probe - 1].matches(text))))
+            && (small || !self.mixed_checks)
+            && (probe == 0 || !self.hints[probe - 1].matches(text))
         {
             if !small && self.check(text) != self.checks[0] {
                 return None;
             }
             for (i, hint) in self.hints.iter().enumerate().rev() {
-                if hint.matches(text) && i != self.probe {
+                if hint.matches(text) && i != probe {
                     let slot = hint.slot();
                     if let Some(hit) = entries.get_at(slot, text) {
                         self.advance(i);
@@ -215,24 +254,24 @@ impl LongHits {
             }
             return None;
         }
-        // Reverse both slices to visit the previous hit first, wrapping
-        // once and excluding the prediction we already tried.
+        self.get_indexed(entries, text, probe, collisions)
+    }
+
+    fn get_indexed(
+        &mut self,
+        entries: &mut Cache,
+        text: &str,
+        probe: usize,
+        mut collisions: usize,
+    ) -> Option<(u64, String)> {
+        // Search backwards from the prediction, wrapping once. Shrink the
+        // slice past each matching byte so no slot is compared twice.
         let check = self.check(text);
-        for range in [0..self.probe, self.probe + 1..self.checks.len()] {
+        for range in [0..probe, probe + 1..self.checks.len()] {
             let start = range.start;
-            // Skip blocks without a match. From there keep
-            // the simple reverse scan even for a run of identical checks.
             let mut checks = &self.checks[range];
-            while let Some((rest, block)) = checks.split_last_chunk::<32>() {
-                if block.contains(&check) {
-                    break;
-                }
-                checks = rest;
-            }
-            for (offset, &value) in checks.iter().enumerate().rev() {
-                if value != check {
-                    continue;
-                }
+            while let Some(offset) = Self::last_check(checks, check) {
+                checks = &checks[..offset];
                 let i = start + offset;
                 let hint = &self.hints[i];
                 if !hint.matches(text) {
@@ -314,6 +353,8 @@ impl LongHits {
             i
         };
         self.advance(i);
+        // Two different appends can both wrap the successor to zero.
+        self.repeated = false;
     }
 }
 
@@ -741,6 +782,81 @@ mod tests {
     }
 
     #[test]
+    fn reverse_checks_find_the_last_byte_across_words_and_borrows() {
+        for check in [0u8, 1, 0x7f, 0x80, 0xfe, 0xff] {
+            // XOR with the needle leaves a run of ones. Borrow from a
+            // matching zero can set the high bit in all preceding lanes.
+            let mut bytes = [check ^ 1; 41];
+            for len in 0..=bytes.len() {
+                assert_eq!(LongHits::last_check(&bytes[..len], check), None);
+                for i in 0..len {
+                    bytes[i] = check;
+                    assert_eq!(LongHits::last_check(&bytes[..len], check), Some(i));
+                    bytes[i] = check ^ 1;
+                }
+                bytes[..len].fill(check);
+                let mut rest = &bytes[..len];
+                for i in (0..len).rev() {
+                    assert_eq!(LongHits::last_check(rest, check), Some(i));
+                    rest = &rest[..i];
+                }
+                bytes.fill(check ^ 1);
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_long_hits_predict_the_same_slot_until_a_miss_or_write() {
+        let cfg = Arc::new(Config::default());
+        let tag = |s: &str| Mode::Translate.cache_tag(&cfg, "en", s);
+        let texts: Vec<_> = (0..17)
+            .map(|i| format!("{}{i:02}", "a".repeat(128)))
+            .collect();
+        let mut cache = TranslationCache::new(texts.len());
+        for s in &texts {
+            cache.put(tag(s), s.clone(), s.clone());
+        }
+        let read = |cache: &mut TranslationCache, i: usize| {
+            let s = &texts[i];
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", s),
+                (tag(s), Some(s.clone()))
+            );
+        };
+        let prediction = |cache: &TranslationCache| cache.prefixes[cache.active].long.prediction();
+        for i in 0..texts.len() {
+            read(&mut cache, i);
+            assert_eq!(prediction(&cache), 0);
+        }
+        for i in [16, 0, 8] {
+            read(&mut cache, i);
+            read(&mut cache, i);
+            assert_eq!(prediction(&cache), i);
+            read(&mut cache, i);
+            assert_eq!(prediction(&cache), i);
+            let next = (i + 1) % texts.len();
+            for _ in 0..2 {
+                assert_eq!(
+                    cache.lookup_translation(&cfg, "en", &"x".repeat(130)).1,
+                    None
+                );
+                assert_eq!(prediction(&cache), next);
+            }
+            read(&mut cache, next);
+            assert_eq!(prediction(&cache), (next + 1) % texts.len());
+        }
+        read(&mut cache, 8);
+        read(&mut cache, 8);
+        assert_eq!(prediction(&cache), 8);
+        cache.put(tag(&texts[8]), texts[8].clone(), "new".into());
+        assert_eq!(prediction(&cache), 0);
+        assert_eq!(
+            cache.lookup_translation(&cfg, "en", &texts[8]).1.as_deref(),
+            Some("new")
+        );
+    }
+
+    #[test]
     fn long_hint_capacity_is_lazy_and_bounded() {
         assert_eq!(std::mem::size_of::<LongHint>(), 16);
         let cfg = Arc::new(Config::default());
@@ -783,6 +899,7 @@ mod tests {
         for probe in [0, 1, 31, 32, 33, 255, 479, 480, 481, LONG_SLOTS - 1] {
             for (i, text) in texts.iter().enumerate() {
                 hits.probe = probe;
+                hits.repeated = false;
                 let expected = (hits.hints[i].tag, text.clone());
                 assert_eq!(hits.get(&mut cache.entries, text), Some(expected));
                 assert_eq!(hits.probe, (i + 1) % LONG_SLOTS);
@@ -992,8 +1109,10 @@ mod tests {
             long.get(&mut cache.entries, &text(0)),
             Some((tag(&text(0)), "0".into()))
         );
-        long.probe = 0;
-        // The prediction counts as comparison one. Allow exactly 15 more.
+        // Repeating slot zero makes it the prediction despite probe == 1.
+        // Its full comparison counts as one. Allow exactly 15 more.
+        assert_eq!(long.probe, 1);
+        assert_eq!(long.prediction(), 0);
         let last = cap + 1 - MAX_SAMPLE_COLLISIONS;
         assert_eq!(
             long.get(&mut cache.entries, &text(last)),

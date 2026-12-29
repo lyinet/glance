@@ -332,11 +332,39 @@ Sources under 128 bytes use eight sets of up to two candidates each. For 8 to 12
 
 Short inputs cover one repeated sentence, cycles of 2, 3 or 8 sentences, a seeded shuffle and 8 two-character words. Eight equal-length sentences with identical ends run in order (`memory-short-same`), shuffled (`memory-same-rand`) and with a similar but absent sentence after every 8 hits (`memory-same-gap`). In `memory-short-127`, each of 8 Chinese texts is 127 bytes long and changes one character at a different position.
 
-Each configuration and target language pair keeps up to 512 long-text candidates. The cache tries the predicted passage first. It then skips blocks of 32 check bytes that contain no match. Each check uses the source length and last eight bytes. If the first two equal-length candidates have the same check and all their differences in the first 64 KiB fit within eight bytes, the cache also samples that window. Two further byte samples help reject similar texts. A hit requires the full tag and source. After 16 failed comparisons the cache falls back to the regular lookup. A single miss leaves the full search available. Two consecutive long-text misses limit probing to the prediction until a hit.
+Each configuration and target language pair keeps up to 512 long-text candidates. The cache predicts the next slot. After two consecutive hits on the same passage it tries that passage first until a miss. When searching the index, it scans check bytes backwards in groups of eight and verifies each candidate in turn. Each check uses the source length and last eight bytes. If the first two equal-length candidates have the same check and all their differences in the first 64 KiB fit within eight bytes, the cache also samples that window. Two further byte samples help reject similar texts. A hit requires the full tag and source. After 16 failed comparisons the cache falls back to the regular lookup. A single miss leaves the full search available. Two consecutive long-text misses limit probing to the prediction until a hit.
 
 On Linux x86_64, `TranslationCache` occupies 960 bytes. Each candidate uses 16 bytes plus one check byte. Both lists grow on demand and retain their capacity across writes. With both lists fully allocated, the structure and lists total 18,368 bytes, up from 2,960, excluding allocator overhead and the main cache. The main cache still holds 512 entries.
 
 The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
+
+**Eleven rounds of repeated and shuffled lookups**
+
+Run `./scripts/bench-translation.sh --round11`, `./scripts/bench-translation.sh --round11 --reverse` and `./scripts/bench-translation.sh --round11 --self`. The baseline is round ten (`9215730a0c62`). Append a local revision to either of the first two commands to change it. The 68 cases include 59 earlier controls. Each batch in the repeat cases cycles through the pool once and then repeats its first (`hot`), middle (`mid`) or last (`end`) passage for the remaining lookups.
+
+On Linux x86_64 with rustc 1.99.1 and CPU 2, the two builds alternated the first run. Each round used two warm-up batches and 21 timed batches of 1,000 lookups per build. Values are medians of 11 rounds of batch-mean percentiles in ns/lookup. The reverse column lists the baseline first. The last column compares two builds of the working tree.
+
+| Case | Baseline p50 / p95 | Working tree p50 / p95 | Reverse p50 | Same build p50 change |
+|---|---:|---:|---:|---:|
+| `memory-inner-16r` | 203.63 / 248.93 | 201.18 / 316.07 | 197.40 → 197.98 | +0.5% |
+| `memory-inner-16hot` | 163.27 / 179.10 | 150.85 / 164.44 | 168.25 → 151.80 | -4.4% |
+| `memory-inner-17hot` | 149.28 / 170.77 | 133.78 / 154.04 | 176.17 → 158.55 | +4.5% |
+| `memory-inner-56r` | 234.95 / 261.08 | 239.17 / 264.05 | 346.25 → 351.32 | +0.8% |
+| `memory-inner-56hot` | 141.31 / 158.82 | 135.77 / 158.24 | 144.96 → 137.27 | +1.4% |
+| `memory-inner-56mid` | 140.63 / 154.88 | 134.95 / 145.74 | 143.81 → 137.14 | +0.1% |
+| `memory-inner-56end` | 146.74 / 171.61 | 159.46 / 184.95 | 161.22 → 139.40 | +14.1% |
+| `memory-tail-32hot` | 156.45 / 168.48 | 135.70 / 146.45 | 148.32 → 157.92 | -7.8% |
+| `memory-4KiB-rand128` | 327.34 / 388.56 | 351.82 / 386.04 | 339.89 → 352.02 | +0.7% |
+| `memory-4KiB-rand512` | 441.84 / 502.84 | 377.13 / 422.26 | 431.12 → 368.17 | +1.9% |
+| `memory-rand512-gap` | 633.97 / 853.53 | 570.13 / 630.88 | 627.39 → 565.64 | +0.1% |
+| `memory-128B-rand64` | 116.40 / 129.32 | 99.05 / 110.30 | 121.18 → 93.99 | +5.6% |
+| `memory-128B-rand128` | 135.67 / 160.98 | 104.28 / 118.97 | 136.63 → 100.97 | +4.0% |
+| `memory-128B-rand256` | 177.56 / 227.06 | 120.07 / 138.32 | 181.22 → 116.31 | +4.6% |
+| `memory-128B-rand512` | 210.28 / 250.68 | 134.33 / 158.53 | 217.99 → 129.36 | +2.9% |
+| `memory-128B-512hot` | 93.65 / 106.82 | 94.16 / 104.42 | 93.28 → 93.16 | +1.9% |
+| `memory-switch` | 78.80 / 99.05 | 84.25 / 93.06 | 82.68 → 91.59 | +5.7% |
+
+For random draws from 512 passages, p50 fell in all 11 rounds in both orders, by 14.6% at 4 KiB and 36.1–40.7% at 128 bytes across the two runs. Repeating the first of 56 passages improved p50 by 3.9–5.3%. Shuffling those 56 slowed it by 1.5–1.8%. The 128-passage 4 KiB case and model switching also slowed in both orders. The last-passage repeat changed direction, with a 14.1% difference between identical builds. These figures cover synthetic in-memory lookups only.
 
 **Follow-up on 17 or more passages**
 
