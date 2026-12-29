@@ -236,6 +236,11 @@ fn main() {
         ("lens/sparse", ("x".repeat(256) + "\n").repeat(8) + "end"),
         ("lens/dense", "a\n\n文\n\n".repeat(64) + "end"),
         ("lens/crlf", "字幕\r\n".repeat(128) + "end"),
+        // Distinguish the gap between pairs from the suffix moved after the second pair.
+        ("lens/wide1k", format!("甲\n\n{}\n\n乙", "🙂".repeat(256))),
+        ("lens/wide4k", format!("A\n\n{}\n\nB", "x".repeat(4096))),
+        ("lens/wide3", format!("A\n\n{}\n\nB\n\nC", "x".repeat(4096))),
+        ("lens/over", "A\n\nB\n\n".to_owned() + &"x".repeat(513)),
     ]
     .map(|(name, raw)| {
         let lines = column(&[&raw]);

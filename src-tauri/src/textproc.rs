@@ -157,6 +157,7 @@ fn trim_single(text: &mut String) {
 
 // 找第一对相邻 LF。按小端读入，低位对应较早的字节。每块前进 15 字节，
 // 留下末字节与下一块配对。只在 LF 处切分字符串，不要求块边界对齐 UTF-8。
+#[inline(always)]
 fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
     const LF: u128 = u128::from_le_bytes([b'\n'; 16]);
     const ONES: u128 = u128::from_le_bytes([1; 16]);
@@ -179,6 +180,8 @@ fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
         .map(|i| len - bytes.len() + i)
 }
 
+const SPARSE_GAP_BYTES: usize = 128;
+
 // 常见的零或单个 LF 直接返回，不进入双换行的扫描与复制逻辑。
 #[inline(always)]
 fn collapse_subtitle_breaks(text: String) -> String {
@@ -191,12 +194,11 @@ fn collapse_subtitle_breaks(text: String) -> String {
     };
     // 稀疏换行用标准库跳过长间隔。相距 128 字节以内再分块查找，
     // 范围始终包含最后一个 LF，即使它已由 next_back 取出。
-    const SPARSE_GAP: usize = 128;
-    while last - start >= SPARSE_GAP {
+    while last - start >= SPARSE_GAP_BYTES {
         let Some((next, _)) = breaks.next() else {
             return text;
         };
-        if next - start <= SPARSE_GAP {
+        if next - start <= SPARSE_GAP_BYTES {
             break;
         }
         start = next;
@@ -205,15 +207,24 @@ fn collapse_subtitle_breaks(text: String) -> String {
 }
 
 #[inline(never)]
-fn collapse_pairs_in_range(mut text: String, mut start: usize, end: usize) -> String {
-    // 每次越过整对，只删除第二个 LF，保留与 replace("\n\n", "\n") 相同的非重叠语义。
-    let mut removals = std::iter::from_fn(|| {
-        start += find_break_pair(&text.as_bytes()[start..end])? + 2;
-        Some(start - 1)
-    });
-    let Some(first) = removals.next() else {
+fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String {
+    let bytes = text.as_bytes();
+    let Some(offset) = find_break_pair(&bytes[start..end]) else {
         return text;
     };
+    let first = start + offset + 1;
+    let mut cursor = first + 1;
+    // 第一对之后可能隔着整段正文。只跳过不含 LF 的前缀，保留下一个 LF 参与配对。
+    // 只在这里查找一次，避免密集字幕每对都重复查找。
+    if end - cursor >= SPARSE_GAP_BYTES {
+        let rest = &text[cursor..end];
+        cursor += rest.find('\n').unwrap_or(rest.len());
+    }
+    // 每次越过整对，只删除第二个 LF，保留与 replace("\n\n", "\n") 相同的非重叠语义。
+    let mut removals = std::iter::from_fn(|| {
+        cursor += find_break_pair(&bytes[cursor..end])? + 2;
+        Some(cursor - 1)
+    });
     let Some(second) = removals.next() else {
         text.remove(first);
         return text;
@@ -974,6 +985,26 @@ mod tests {
             let result = merge_subtitle(vec![line]);
             assert_eq!(result, raw.replace("\n\n", "\n"));
             assert_eq!(result.as_ptr(), allocation);
+        }
+    }
+
+    #[test]
+    fn subtitle_keeps_the_next_lf_after_a_long_gap() {
+        // 最后一对也计入待查区间，125/126/127 字节正文分别对应 127/128/129。
+        for len in [125, 126, 127, 128, 129, 1024, 4096] {
+            let middle = "字".repeat(len / 3) + &"x".repeat(len % 3);
+            for ending in ["\n尾", "\n\n尾", "\n间\n\n尾", "\n\n\n\n尾", "\r\n\n尾"] {
+                let raw = format!("🙂\n引\n\n{middle}{ending}");
+                let allocation = raw.as_ptr();
+                let pairs = raw.matches("\n\n").count();
+                let expected = raw.replace("\n\n", "\n");
+                let result = collapse_subtitle_breaks(raw);
+                assert_eq!(result, expected, "gap={len}, ending={ending:?}");
+                // 长间隔不计入第二对之后的后缀长度。
+                if pairs <= 2 {
+                    assert_eq!(result.as_ptr(), allocation);
+                }
+            }
         }
     }
 
