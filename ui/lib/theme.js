@@ -37,12 +37,13 @@
   }
   apply(mode === 'system' ? followSystem() : mode);
 
+  // Share the script's scope with the change handler. Look up the hints only on failure.
+  let hint, warning, showingWarning = false;
   document.addEventListener('DOMContentLoaded', () => {
     // Native radios clear their peers. Also correct a selection restored by the WebView.
     const id = mode === 'dark' ? 'theme-dark' : mode === 'light' ? 'theme-light' : 'theme-system';
     const selected = document.getElementById(id);
     if (!selected.checked) selected.checked = true;
-    let hint, warning, showingWarning = false;
     document.getElementById('ui-theme').onchange = ({ target }) => {
       const value = target.value;
       const next = value === 'dark' || value === 'light' ? value : 'system';

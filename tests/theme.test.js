@@ -262,6 +262,45 @@ test('the save warning is untouched until failure and updates only when the outc
   }
 });
 
+test('a same-color choice keeps its save warning across system and language changes', async () => {
+  const state = { model: 'example', base_url: 'http://localhost:1234', temperature: 0.2 };
+  const app = await openTheme({ dark: true, state });
+  await app.emit('open-settings');
+  const hint = app.id('theme-hint'), warning = app.id('theme-warning');
+  const dark = app.id('theme-dark');
+  assert.equal(app.locale(), 'en');
+  app.storage.blocked = true;
+  dark.focus();
+  app.select('dark');
+  assert.equal(app.document.activeElement, dark);
+  assert.equal(app.stats.listeners, 0);
+  assert.equal(app.stats.changes, 0);
+  assert.equal(warning.textContent, messages.themeWarning[0]);
+  assert.equal(warning.hidden, false);
+  app.system(false);
+  for (const [i, locale] of [[1, 'zh-CN'], [2, 'zh-TW'], [0, 'en']]) {
+    app.id('ui-lang').value = locale;
+    await app.save();
+    await app.emit('open-settings');
+    assert.equal(app.locale(), locale);
+    assert.equal(state.ui_lang, locale);
+    assert.equal(warning.textContent, messages.themeWarning[i]);
+    assert.equal(warning.hidden, false);
+    assert.equal(hint.hidden, true);
+    assert.equal(dark.checked, true);
+    assert.equal(app.theme(), 'dark');
+    assert.equal(app.storage.value, null);
+  }
+  app.storage.blocked = false;
+  app.select('system');
+  assert.equal(app.theme(), 'light');
+  assert.equal(app.stats.listeners, 1);
+  assert.equal(app.stats.writes, 1);
+  assert.equal(app.storage.value, 'system');
+  assert.equal(warning.hidden, true);
+  assert.equal(hint.hidden, false);
+});
+
 test('a blocked storage getter recovers on a manual choice even without matchMedia', () => {
   let reads = 0, saved;
   const group = {}, hint = {}, warning = { hidden: true };

@@ -4,7 +4,7 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { compileFunction, createContext } = require('node:vm');
 const { openTheme, themeControls, initialTheme, themeStartup } = require('../tests/theme-harness.js');
 
-const [base, output, oldRoot] = process.argv.slice(2);
+const [base, output, oldRoot, order] = process.argv.slice(2);
 const controls = output === '--controls';
 const windowBench = output === '--window';
 const switches = output === '--switch';
@@ -322,11 +322,14 @@ async function browser(styles, base) {
 }
 
 async function run() {
+  // Swap compilation, page setup, timing and reporting together.
+  const baselineFirst = order !== '--reverse';
+  const sides = [baselineFirst, !baselineFirst];
   if (switches) {
     // Alternating batches alone still leaves one version creating its pages first.
     // Pool the raw samples from two independent pairs in opposite orders.
-    const forward = [startupScript(true), startupScript(false)];
-    const reverse = [startupScript(false), startupScript(true)];
+    const forward = sides.map(startupScript);
+    const reverse = [...sides].reverse().map(startupScript);
     console.log({ warmup, samples, batch, orders: 2 });
     console.log('version\tchoice\tscenario\tp50_ns\tp95_ns\troot_writes/event\tmedia_reads/event');
     const cases = [['light', 'dark', false], ['dark', 'light', true],
@@ -347,7 +350,7 @@ async function run() {
   if (startup || controls) {
     console.log(windowBench ? { warmup, samples, startupBatch, batch } : { warmup, samples, batch });
     if (startup) {
-      const versions = [startupScript(true), startupScript(false)];
+      const versions = sides.map(startupScript);
       console.log('version\tscenario\tp50_ns\tp95_ns\tdataset_accesses/start\troot_writes/start\tmedia_reads/start');
       // Interleave all four cases so a slow stretch cannot fall on just the last color.
       const cases = [[null, false], [null, true], ['light', true], ['dark', false]];
@@ -355,7 +358,7 @@ async function run() {
     }
     console.log('version\tscenario\tp50_ns\tp95_ns\tlookups/event\tchecked_writes/event\tstatus_reads/event\tstorage_writes/event');
     for (const scenario of ['system', 'light', 'dark', 'manual']) {
-      compare([controlsRun(scenario, true), controlsRun(scenario, false)]);
+      compare(sides.map(baseline => controlsRun(scenario, baseline)));
     }
     return;
   }

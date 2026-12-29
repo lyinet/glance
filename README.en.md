@@ -597,6 +597,17 @@ Run `./scripts/bench-theme.sh --switch` to compare with local commit `19dcd1ca59
 
 Round eight used `./scripts/bench-theme.sh --switch d2c99277623f` for the baseline and `./scripts/bench-theme.sh --switch --self` to check variation between identical builds. Each page creation order gets 80 warmup pairs and 101 timed pairs, giving 202 batch averages per version. On Linux with Node.js v24.22.1 and CPU 2, the medians of seven serial runs for p50 / p95 (ns per choice) on repeated switches from Dark to System were 76.36 / 100.23 → 73.39 / 93.42 with the same colors and 82.39 / 124.25 → 76.76 / 100.07 when colors changed. The first same-color switch went from 140.21 to 144.75 ns at p50. Swapping inputs reversed that result, so the first switch showed no clear gain. These timings cover only handlers on simulated pages.
 
+Round nine moved the save warning state into the theme script’s scope. Controls still bind when the page is ready. Run `./scripts/bench-theme.sh --switch 9f17bd2c07ff` against the starting revision, use `--switch --reverse 9f17bd2c07ff` to create worktree pages first, or use `--switch --self` to compare two worktree copies. The same options work with `--window`. Each column shows the median of each percentile over five serial runs with round eight’s sampling method on Linux, Node.js v24.22.1, CPU 2. Both orders show baseline → worktree in ns per choice.
+
+| System → fixed dark | Forward p50 / p95 | Reverse p50 / p95 | Same version p50 |
+|---|---:|---:|---:|
+| First, same color | 62.20 / 102.27 → 59.70 / 109.30 | 62.91 / 101.01 → 59.38 / 91.46 | 54.53 → 53.20 |
+| First, color change | 61.89 / 67.05 → 59.78 / 68.93 | 59.62 / 74.80 → 58.05 / 71.82 | 59.39 → 59.08 |
+| Repeat, same color | 50.31 / 55.09 → 48.66 / 53.68 | 50.23 / 54.77 → 48.04 / 52.66 | 50.39 → 49.29 |
+| Repeat, color change | 57.35 / 65.09 → 53.98 / 59.62 | 57.98 / 64.23 → 52.58 / 56.41 | 53.20 → 54.38 |
+
+For repeat choices, forward p50 fell by 3.3% and 5.9%, respectively. First-choice p95 varied with order. In `--window`, p95 for binding the controls in system mode rose from 88.02 to 165.48 ns in forward order and from 105.55 to 151.16 ns in reverse order. An isolated binding check went the other way, so the tail latency result is inconclusive. Simulated pages exclude disk writes, layout and paint.
+
 Run `./scripts/bench-theme.sh --window` to compare with local commit `a86c6c1e95d7`. The first table times the pre-CSS script in batches of 16 simulated pages, each with its own Node VM globals for `window` and `document`. The second times radio setup and repeated manual switches in batches of 128. VM creation and compilation happen before timing. Global access costs depend on the JavaScript engine, so these numbers describe the Node simulation only.
 
 Run `./scripts/bench-theme.sh --startup` to compare the working tree with local commit `22945c885a28`. The first table measures the script before CSS loads, using each version’s initial HTML attributes. It covers both system colors and both fixed modes, counting accesses to `dataset`, root attribute writes and system appearance reads. The second table measures radio setup and manual switching separately. Timings exclude HTML parsing, script compilation and full window startup.
