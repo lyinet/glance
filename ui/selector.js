@@ -84,7 +84,9 @@ window.addEventListener('pointerdown', e => {
   if (closed || busy || drag || e.button !== 0 || e.isPrimary === false) return;
   const view = { width: window.innerWidth, height: window.innerHeight };
   const latest = { clientX: e.clientX, clientY: e.clientY };
-  const select = window.GlanceSelection.begin(latest, view, meta);
+  // draw compares only the current and previous frames. The submitted
+  // region is copied before this drag ends, so two reusable slots suffice.
+  const select = window.GlanceSelection.begin(latest, view, meta, { reuseSlots: true });
   if (!select) return;
   // Keep only coordinates between frames. A new drag gets its own callback
   // even if the pointer ID is reused after Tab, cancellation or a quick retry.
@@ -154,7 +156,7 @@ const draw = (active, e) => {
   const selected = active.select(e);
   if (!selected) return reset();
   const previous = active.region;
-  // The mapper preserves region identity even if only validity changed.
+  // A queued move may return to the exact endpoint already on screen.
   if (previous === selected.region) return selected;
   const { x, y, w, h } = selected.region;
   const resizeW = previous?.w !== w, resizeH = previous?.h !== h;

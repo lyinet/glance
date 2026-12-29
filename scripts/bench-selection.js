@@ -3,16 +3,20 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { runInContext } = require('node:vm');
 const { start, flush, read } = require('../tests/ui-harness.js');
-const base = process.argv[2];
-const swap = process.argv[3] === '--reverse';
-if (process.argv.length !== (swap ? 4 : 3) ||
-  !(base === '--self' ? !swap : /^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self]');
+const [base, ...args] = process.argv.slice(2);
+const summary = base === '--summary';
+const swap = args[0] === '--reverse';
+if (swap) args.shift();
+const nine = summary || args[0] === '--nine';
+if (!summary && nine) args.shift();
+const localOnly = summary || base === '--self';
+if (args.length || (localOnly ? swap : !/^[0-9a-f]{7,40}$/i.test(base))) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | --nine [--self | [--reverse] [COMMIT]]]');
   process.exit(2);
 }
 const working = { 'lib/selection.js': read('lib/selection.js'), 'selector.js': read('selector.js') };
 let before = working;
-if (base !== '--self') {
+if (!localOnly) {
   const [geometry, selector] = readFileSync(0, 'utf8').split('\0');
   assert.ok(geometry && selector);
   before = { 'lib/selection.js': geometry, 'selector.js': selector };
@@ -39,12 +43,14 @@ const cases = [
   { name: 'Tab 1.5× · ↘↖+', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
     zoom: 1.5, drift: true, lang: 'zh-CN' },
 ];
+if (nine) cases.push({ name: 'Tab 1.5× · 24×12', moves: 8,
+  screen: { width: 1920, height: 1080, scale: 1.5 }, zoom: 1.5, minimum: true });
 
 function pointer(type, clientX, clientY) {
   return { type, clientX, clientY, button: 0, pointerId: 1 };
 }
 
-async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
+async function fixture({ screen, zoom = 1, lang = 'en', minimum }, scripts, control) {
   // Keep top-level selector functions local on both sides in the control.
   // Node vm global lookups can otherwise dominate short pointer handlers.
   if (control) scripts = { ...scripts, 'selector.js': '(function () {\n' + scripts['selector.js'] + '\n})();' };
@@ -116,6 +122,14 @@ async function fixture({ screen, zoom = 1, lang = 'en' }, scripts, control) {
     },
     release() {
       fire(pointer('pointermove', 750, 550));
+      if (minimum) {
+        // The last move reached both minima. Release just below one of them.
+        fire(pointer('pointerup', 484, 292.01));
+        ui.renderFrame();
+        assert.deepEqual(sent, []);
+        assert.equal(boxStyle.display, 'none');
+        return this.snapshot();
+      }
       fire(pointer('pointerup', 200, 240));
       ui.renderFrame();
       assert.deepEqual(sent, [{
@@ -145,6 +159,9 @@ function trajectory(config) {
   return Array.from({ length: frames }, (_, i) =>
     Array.from({ length: moves }, (_, j) => {
       const t = i + (j + 1) / moves;
+      // Both axes cross the raw minima inside a single rounded rectangle.
+      if (config.minimum) return pointer('pointermove', 484 + ((j + 1) % 4) / 8,
+        292 + ((i + 1) * (j + 1) % 8) / 16);
       // Alternate 24 and 25 pt bounds. Jitter within the 24 pt box takes
       // the raw width just below the minimum while preserving the preview.
       if (config.reverseJitter) {
@@ -174,7 +191,7 @@ function verify(config, events, old, current) {
     assert.deepEqual(current.snapshot(), old.snapshot());
   }
   assert.equal(newReads.total(), 2 * config.moves * frames);
-  const changes = config.clip || config.micro ? 0
+  const changes = config.clip || config.micro || config.minimum ? 0
     : config.reentry || config.reverseJitter ? frames / 4 : frames;
   assert.equal(now.writes, changes);
   assert.equal(now.requests, changes);
@@ -224,17 +241,64 @@ async function compare(config, events, control) {
   }
   const stats = times => {
     times.sort((x, y) => x - y);
-    return [0.5, 0.95].map(p => times[Math.ceil(times.length * p) - 1].toFixed(2)).join('/');
+    return [0.5, 0.95].map(p => times[Math.ceil(times.length * p) - 1]);
   };
   return { times: [stats(a), stats(b)], ...counts };
 }
 
-async function main() {
-  const tree = 'working tree / 工作区 / 工作區';
-  console.log(swap ? tree + ' → ' + base : (base === '--self' ? 'A/A' : base) + ' → ' + tree, '|', process.version);
+function header(label) {
+  console.log(label, '|', process.version);
   console.log(`Warm-up / 预热 / 暖機  ${warmup} · 2 × ${samples} × ${frames} · p50/p95 µs/frame / 每帧 / 每幀`);
   console.log('* Local selector functions / 选区函数使用局部作用域 / 選區函式使用區域作用域 · Math, Number, Object, String, window bound locally / 局部绑定 / 區域綁定');
-  console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取 | Frame requests / 帧请求 / 影格請求 | Viewport reads / 视口读取 / 視窗讀取 | Style reads / 样式读取 / 樣式讀取');
+  if (nine) console.log('Medians and strict wins / 中位数与严格胜次 / 中位數與嚴格勝次 · ×9 · p50/p95');
+  console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | ' +
+    (nine ? 'B<A | B*<A* | ' : '') +
+    'Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取 | Frame requests / 帧请求 / 影格請求 | Viewport reads / 视口读取 / 視窗讀取 | Style reads / 样式读取 / 樣式讀取');
+}
+
+function printRow({ name, moves, times, counts }, wins = []) {
+  const format = pair => pair.map(value => value.toFixed(nine ? 3 : 2)).join('/');
+  console.log([name, moves, ...times.map(format), ...wins, ...counts].join(' | '));
+}
+
+function summarize() {
+  const rounds = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(rounds.length, 9);
+  const { label, rows } = rounds[0];
+  assert.ok(typeof label === 'string' && label.length);
+  for (const round of rounds) {
+    assert.equal(round.label, label);
+    assert.equal(round.rows.length, cases.length);
+    for (const [i, row] of round.rows.entries()) {
+      assert.equal(row.name, cases[i].name);
+      assert.equal(row.moves, cases[i].moves);
+      assert.equal(row.counts.length, 5);
+      assert.ok(row.counts.every(count => /^\d+ → \d+$/.test(count)));
+      assert.deepEqual(row.counts, rows[i].counts);
+      assert.equal(row.times.length, 4);
+      for (const pair of row.times) {
+        assert.equal(pair.length, 2);
+        assert.ok(pair.every(Number.isFinite) && pair[0] >= 0 && pair[0] <= pair[1]);
+      }
+    }
+  }
+  header(label);
+  for (const [i, row] of rows.entries()) {
+    const samples = rounds.map(round => round.rows[i].times);
+    const times = row.times.map((pair, c) => pair.map((_, p) =>
+      samples.map(s => s[c][p]).sort((a, b) => a - b)[4]));
+    // Use unrounded values in the printed column order, including --reverse.
+    const wins = [0, 2].map(c => [0, 1].map(p =>
+      samples.filter(s => s[c + 1][p] < s[c][p]).length).join('/'));
+    printRow({ ...row, times }, wins);
+  }
+}
+
+async function main() {
+  const tree = 'working tree / 工作区 / 工作區';
+  const label = swap ? tree + ' → ' + base : (base === '--self' ? 'A/A' : base) + ' → ' + tree;
+  const rows = [];
+  if (!nine) header(label);
   for (const config of cases) {
     const events = trajectory(config);
     const raw = await compare(config, events, false);
@@ -244,8 +308,12 @@ async function main() {
     assert.equal(raw.requests, control.requests);
     assert.equal(raw.viewport, control.viewport);
     assert.equal(raw.styles, control.styles);
-    console.log([config.name, config.moves, ...raw.times, ...control.times,
-      raw.writes, raw.reads, raw.requests, raw.viewport, raw.styles].join(' | '));
+    const row = { name: config.name, moves: config.moves, times: [...raw.times, ...control.times],
+      counts: [raw.writes, raw.reads, raw.requests, raw.viewport, raw.styles] };
+    if (nine) rows.push(row);
+    else printRow(row);
   }
+  if (nine) console.log(JSON.stringify({ label, rows }));
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+if (summary) summarize();
+else main().catch(error => { console.error(error); process.exitCode = 1; });

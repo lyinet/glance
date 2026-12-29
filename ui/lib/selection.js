@@ -20,9 +20,21 @@
     return b < a ? high : min(ceil(b), limit);
   }
 
+  // The moving point must stay inside the painted interval. At an edge
+  // not supplied by the anchor it must also stay in the outermost point.
+  // Compare distances just as point() does, without rounding the tolerance
+  // into the boundary. A fractional display edge caps the last whole cell.
+  function sameSpan(p, tolerance, low, span, anchorLow, anchorHigh) {
+    const high = ceil(low + span);
+    return low - p <= tolerance && p - high <= tolerance &&
+      (low === anchorLow || low + 1 - p > tolerance) &&
+      (high === anchorHigh || p - (high - 1) > tolerance);
+  }
+
   // Freeze the viewport and anchor for this drag. Switching screens or
-  // resizing the viewport discards the whole mapping.
-  function begin(start, view, screen) {
+  // resizing the viewport discards the whole mapping. With reuseSlots the
+  // returned result is borrowed until the next distinct endpoint is drawn.
+  function begin(start, view, screen, { reuseSlots = false } = {}) {
     const { width, height, min_width, min_height } = screen;
     const { width: cssWidth, height: cssHeight } = view;
     if (![width, height, cssWidth, cssHeight, min_width, min_height]
@@ -35,7 +47,8 @@
     const ay = point(clip(clientY, cssHeight), yRatio, dy);
     // Precompute both outward edges of the fixed anchor for direction changes.
     const left = floor(ax), top = floor(ay);
-    const right = min(ceil(ax), width), bottom = min(ceil(ay), height);
+    const anchorRight = ceil(ax), anchorBottom = ceil(ay);
+    const right = min(anchorRight, width), bottom = min(anchorBottom, height);
     // A pointer can move back and forth across a screen edge. Keep the
     // last two distinct clipped endpoints for this drag, including validity.
     let last = { x: NaN, y: NaN, result: null };
@@ -46,7 +59,7 @@
       // Outside the viewport many different events clip to the same endpoint.
       // Comparing rounded bounds here would miss changes in minimum-size validity.
       if (cx === last.x && cy === last.y) return last.result;
-      // Rotate the slots, never mutate a result held by the preview.
+      // Rotate before writing so the currently displayed result stays intact.
       const next = prior;
       prior = last;
       last = next;
@@ -59,22 +72,28 @@
       const h = upper(by, ay, bottom, height) - y;
       const valid = abs(ax - bx) + dx >= min_width && abs(ay - by) + dy >= min_height;
       const previous = prior.result;
-      if (previous && previous.region.x === x && previous.region.y === y &&
+      if (!reuseSlots && previous && previous.region.x === x && previous.region.y === y &&
         previous.region.w === w && previous.region.h === h) {
         // Crossing a minimum can change validity without changing the preview.
         last.result = previous.valid === valid ? previous
           : { region: previous.region, valid, box: previous.box };
         return last.result;
       }
-      last.result = {
-        region: { x, y, w, h },
-        valid,
-        box: {
-          left: x * cssWidth / width, top: y * cssHeight / height,
-          width: w * cssWidth / width, height: h * cssHeight / height,
-        },
-      };
-      return last.result;
+      // Only the live overlay borrows these objects. Other callers keep
+      // permanent snapshots, even after both endpoint slots have rotated.
+      const result = (reuseSlots && last.result) || { region: {}, valid: false, box: {} };
+      const { region, box } = result;
+      region.x = x;
+      region.y = y;
+      region.w = w;
+      region.h = h;
+      result.valid = valid;
+      box.left = x * cssWidth / width;
+      box.top = y * cssHeight / height;
+      box.width = w * cssWidth / width;
+      box.height = h * cssHeight / height;
+      last.result = result;
+      return result;
     }
     // Exact endpoint equality includes clipping and preserves minimum-size validity.
     select.sameEndpoint = (x, y) => clip(x, cssWidth) === last.x && clip(y, cssHeight) === last.y;
@@ -83,16 +102,9 @@
     select.samePreview = (x, y) => {
       if (!last.result) return false;
       const cx = clip(x, cssWidth), r = last.result.region;
-      // Crossing a fractional anchor can preserve both edges. Check the
-      // origin as well as the span so a reversal never hides a moved box.
-      if (cx !== last.x) {
-        const bx = point(cx, xRatio, dx);
-        if (lower(bx, ax, left) !== r.x || upper(bx, ax, right, width) - r.x !== r.w) return false;
-      }
+      if (cx !== last.x && !sameSpan(cx * xRatio, dx, r.x, r.w, left, anchorRight)) return false;
       const cy = clip(y, cssHeight);
-      if (cy === last.y) return true;
-      const by = point(cy, yRatio, dy);
-      return lower(by, ay, top) === r.y && upper(by, ay, bottom, height) - r.y === r.h;
+      return cy === last.y || sameSpan(cy * yRatio, dy, r.y, r.h, top, anchorBottom);
     };
     return select;
   }

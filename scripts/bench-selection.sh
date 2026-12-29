@@ -4,28 +4,56 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export GIT_NO_LAZY_FETCH=1
 if (( $# )); then
-  if [[ $# == 1 && $1 == --self ]]; then
-    exec node --single-threaded scripts/bench-selection.js --self
-  fi
+  bench=(node --single-threaded scripts/bench-selection.js)
   usage() {
-    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | --nine [--self | [--reverse] [COMMIT]]]' >&2
     exit 2
   }
-  [[ $1 == --compare ]] || usage
+  mode=$1
   shift
-  reverse=
-  if [[ ${1-} == --reverse ]]; then
-    reverse=--reverse
-    shift
+  case $mode in
+    --self) (( $# == 0 )) || usage; exec "${bench[@]}" --self ;;
+    --compare) default=eb94b030d9b6 ;;
+    --nine) default=ad86c3912e2d ;;
+    *) usage ;;
+  esac
+  if [[ $mode == --nine && $# == 1 && $1 == --self ]]; then
+    base=--self
+    args=(--self)
+  else
+    if [[ ${1-} == --reverse ]]; then
+      shift
+      args=("${1-$default}" --reverse)
+    else
+      args=("${1-$default}")
+    fi
+    base=${args[0]}
+    [[ $# -le 1 && $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
+    git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   fi
-  base=${1-eb94b030d9b6}
-  [[ $# -le 1 && $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
-  git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
-  {
-    git show "$base:ui/lib/selection.js"
-    printf '\0'
-    git show "$base:ui/selector.js"
-  } | node --single-threaded scripts/bench-selection.js "$base" ${reverse:+"$reverse"}
+  measure() {
+    if [[ $base == --self ]]; then
+      "${bench[@]}" "${args[@]}"
+    else
+      {
+        git show "$base:ui/lib/selection.js"
+        printf '\0'
+        git show "$base:ui/selector.js"
+      } | "${bench[@]}" "${args[@]}"
+    fi
+  }
+  if [[ $mode == --compare ]]; then
+    measure
+  else
+    # A fresh VM process per round. Aggregate only complete, successful runs.
+    args+=(--nine)
+    rounds=()
+    for ((i=0; i<9; i++)); do
+      sample=$(measure)
+      rounds+=("$sample")
+    done
+    printf '%s\n' "${rounds[@]}" | "${bench[@]}" --summary
+  fi
   exit
 fi
 base=d68354f434c0

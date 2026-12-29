@@ -600,6 +600,44 @@ test('returning to either clipped endpoint reuses its snapshot without advancing
   assert.deepEqual(inside, selection(start, point(959.25, 599.25), view, display));
 });
 
+test('the live selector rotates just two results without overwriting the displayed frame', async () => {
+  const scripts = { 'lib/selection.js': `
+    ${read('lib/selection.js')}
+    const originalBegin = GlanceSelection.begin;
+    window.mappings = [];
+    GlanceSelection.begin = (...args) => {
+      const map = originalBegin(...args);
+      return Object.assign(event => {
+        const result = map(event);
+        window.mappings.push(result);
+        return result;
+      }, map);
+    };
+  ` };
+  const { fire, window, renderFrame, sent } = await selector({}, scripts);
+  const { mappings } = window;
+  fire('pointerdown', 100, 100);
+  for (const [x, y] of [[76, 88], [60, 50], [20, 20], [60, 50], [124, 112], [76, 88]]) {
+    const previous = mappings.at(-1), snapshot = structuredClone(previous);
+    fire('pointermove', x, y);
+    renderFrame();
+    assert.deepEqual(structuredClone(previous), snapshot);
+    const mapped = mappings.at(-1);
+    assert.deepEqual(structuredClone(mapped), selection(point(100, 100), point(x, y), display, display));
+  }
+  // Same rounded bounds but a different validity. Mutating the previous
+  // slot here would also corrupt a subsequent hit on that exact endpoint.
+  const atMinimum = mappings.at(-1);
+  fire('pointerup', 76.01, 88);
+  assert.equal(mappings.at(-1).valid, false);
+  assert.equal(atMinimum.valid, true);
+  assert.deepEqual(sent, []);
+  assert.equal(mappings.length, 8);
+  for (const get of [m => m, m => m.region, m => m.box]) {
+    assert.equal(new Set(mappings.map(get)).size, 2);
+  }
+});
+
 test('a return across the minimum checks both raw axes even with a pending frame', async () => {
   const { fire, id, window, renderFrame, sent } = await selector();
   window.innerWidth = 960;
@@ -656,6 +694,57 @@ test('preview equality agrees with full mapping across fractional anchors, round
       }
     }
   }
+});
+
+test('preview cells cover both sides of the rounding tolerance and clipped fractional edges', () => {
+  const view = { width: 853, height: 701 };
+  for (const screen of [display, { ...display, width: 1440.5, height: 900.25 }]) {
+    const at = (x, y) => point(x * view.width / screen.width, y * view.height / screen.height);
+    const dx = 4 * Number.EPSILON * screen.width, dy = 4 * Number.EPSILON * screen.height;
+    for (const anchor of [at(24, 12), at(24.25, 12.75), at(screen.width, screen.height)]) {
+      const select = selection.begin(anchor, view, screen);
+      for (const [x, y] of [[0, 0], [23, 11], [24, 12], [25, 13], [48, 24], [1440, 900]]) {
+        for (const offset of [-0.25, 0, 0.25, 1]) {
+          const end = at(x + offset, y + offset);
+          const painted = select(end);
+          for (const step of [-2, -1, -0.5, 0, 0.5, 1, 2]) {
+            const near = at(x + step * dx, y - step * dy);
+            for (const next of [point(near.clientX, end.clientY), point(end.clientX, near.clientY), near]) {
+              const r = selection(anchor, next, view, screen).region;
+              const same = ['x', 'y', 'w', 'h'].every(k => r[k] === painted.region[k]);
+              assert.equal(select.samePreview(next.clientX, next.clientY), same);
+            }
+          }
+          assert.strictEqual(select(end), painted);
+        }
+      }
+    }
+  }
+});
+
+test('micro-moves can skip rounding without accepting a release below either minimum', async () => {
+  const scripts = { 'lib/selection.js': `
+    window.roundCalls = 0;
+    const roundPoint = Math.round;
+    Math.round = value => { window.roundCalls++; return roundPoint(value); };
+    ${read('lib/selection.js')}
+    Math.round = roundPoint;
+  ` };
+  const { window, fire, renderFrame, sent } = await selector({}, scripts);
+  const frames = trackFrames(window);
+  for (const [x, y] of [[75.99, 87], [75, 87.99], [75, 87]]) {
+    fire('pointerdown', 99, 99);
+    fire('pointermove', 75, 87);
+    renderFrame();
+    const calls = window.roundCalls, before = frames();
+    assert.ok(calls > 0);
+    for (let i = 1; i <= 16; i++) fire('pointermove', 75 + i / 20, 87 + i / 20);
+    assert.equal(frames(), before);
+    assert.equal(window.roundCalls, calls);
+    fire('pointerup', x, y);
+    if (x !== 75 || y !== 87) assert.deepEqual(sent, []);
+  }
+  assert.deepEqual(sent, [{ revision: 4, x: 75, y: 87, w: 24, h: 12 }]);
 });
 
 test('each axis retains its own raw minimum when the other moves or clips', () => {

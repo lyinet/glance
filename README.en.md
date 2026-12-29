@@ -963,29 +963,30 @@ This lower-level benchmark precomputes tags by hashing 48-byte synthetic sources
 
 On pointer down, the selector records the viewport, scale ratios and anchor bounds and keeps references to the box and label styles. It reads each coordinate once per move and skips a new frame if all four edges stay the same after clipping and rounding outward. A pending frame still uses the latest position. Switching displays, resizing the window or canceling discards pending previews. On release, the selector rechecks the viewport and tests the unrounded distances at the release position against the 24 × 12 pt minimum.
 
-Each drag keeps the two most recent distinct clipped endpoints. When the pointer returns to a recent position, the selector reuses the full result only if both coordinates match. Even when two positions produce identical previews, only one may meet the minimum size.
+During a drag, the overlay alternates between two sets of objects for the two most recent distinct clipped endpoints. It reuses a complete result only when both coordinates match exactly. Small moves are checked directly against the painted bounds. Two positions can show the same preview even if only one meets the minimum size on release.
 
-Run `./scripts/bench-selection.sh --compare` offline to compare round seven (`eb94b030d9b6`) with the working tree. Use `./scripts/bench-selection.sh --compare --reverse` to swap sides. Both accept a local hexadecimal commit ID as the last argument. Run `./scripts/bench-selection.sh --self` to estimate variation with the working tree on both sides.
+Run `./scripts/bench-selection.sh --nine` offline to compare round eight (`ad86c3912e2d`) with the working tree. Use `./scripts/bench-selection.sh --nine --reverse` to swap sides and `./scripts/bench-selection.sh --nine --self` to measure variation with identical code. The first two commands accept a local hexadecimal commit ID at the end. The single-round commands `./scripts/bench-selection.sh --compare` and `./scripts/bench-selection.sh --compare --reverse` still default to round seven (`eb94b030d9b6`). Use `./scripts/bench-selection.sh --self` for a single round with identical code.
 
-Nine paths use 1, 4 or 8 moves per frame. Fixed re-entry returns to the same spot, while varying re-entry lands farther from the corner each time. Reverse jitter alternates between 24 and 25 pt previews. Each window creation order uses 96 warm-up pairs and 50 timed pairs of 16 frames per batch. The two sides take turns going first. We pool 100 pairs to calculate p50/p95 of the mean JS time per frame in each batch. An untimed replay compares previews frame by frame, labels in all three languages, submitted regions, frame requests, reads and writes.
+The nine-round mode adds a tenth trajectory with tiny moves on both axes. The box stays at 24 × 12 pt. Releasing just below the minimum height must cancel submission. Outside the timed loop, the replay compares every preview and checks labels in all three languages, submissions, frame requests, reads and writes. After warm-up, new mapping results per 16 frames fell from 16 to 0 on the primary display, Tab 1×, zoom and horizontal reversal, and from 8 to 0 on varying re-entry. This count covers distinct result objects only.
 
-Eight serial rounds ran on Linux with Node.js v24.22.1. Odd rounds ran forward, swapped and same-code comparisons in that order. Even rounds reversed it. A/B uses the original scripts. The table shows the median of each control percentile (`A*/B*`, µs) across the eight rounds. The control wraps each selector in a function and binds `Math`, `Number`, `Object`, `String` and `window` locally to reduce VM global lookup costs. Both comparison columns read baseline → working tree.
+Linux x86_64, Node.js v24.22.1, pinned to CPU 2. Nine processes ran sequentially. Each round used both window creation orders, each with 96 warm-up pairs and 50 timed pairs alternating which side ran first. Each batch covered 16 frames with 1, 4 or 8 moves per frame. We pooled the 100 pairs of batch averages and report the nine-round medians of p50/p95 JS time per frame (µs). A/B use the original scripts. The table shows `A*/B*` with local bindings for selector functions and common globals to reduce VM lookup costs. The reverse column is shown as baseline → working tree. The script counts strict `B < A` and `B* < A*` wins before rounding, in printed order.
 
-| Path | Forward | Swapped | Same code A → B |
+| Trajectory | Forward | Reversed | Identical code A → B |
 |---|---:|---:|---:|
-| Primary 2× | 1.065/1.365 → 1.070/1.195 | 1.080/1.820 → 1.035/1.200 | 1.030/1.420 → 1.040/1.455 |
-| Tab 1× | 2.120/7.055 → 2.090/7.290 | 2.095/6.795 → 2.095/6.980 | 2.085/6.980 → 2.075/7.485 |
-| Zoom 1.5× | 2.480/6.785 → 2.460/5.955 | 2.480/6.800 → 2.470/6.645 | 2.440/6.170 → 2.460/5.720 |
-| Clipped 2× | 0.470/0.580 → 0.470/0.575 | 0.470/0.610 → 0.470/0.495 | 0.470/0.500 → 0.470/0.530 |
-| Sub-point 1.5× | 0.510/0.660 → 0.520/0.620 | 0.510/0.690 → 0.520/0.630 | 0.520/0.620 → 0.520/0.540 |
-| Horizontal reversal 1× | 1.220/1.625 → 1.200/1.300 | 1.250/1.505 → 1.215/1.370 | 1.220/1.385 → 1.200/1.295 |
-| Fixed re-entry 1.5× | 0.975/3.210 → 0.820/1.770 | 0.980/2.080 → 0.830/1.935 | 0.855/2.310 → 0.855/1.850 |
-| Reverse jitter 1.5× | 0.850/1.175 → 0.610/0.820 | 0.860/1.410 → 0.610/0.810 | 0.590/0.755 → 0.580/0.665 |
-| Varying re-entry 1.5× | 1.665/1.965 → 1.630/2.110 | 1.455/2.070 → 1.445/2.075 | 1.485/2.435 → 1.440/2.330 |
+| Primary 2× | 1.055/1.771 → 1.036/1.732 | 1.065/1.259 → 1.027/1.291 | 1.067/1.126 → 1.036/1.116 |
+| Tab 1× | 1.907/6.925 → 1.701/5.708 | 1.899/6.072 → 1.732/6.105 | 1.437/6.522 → 1.438/5.814 |
+| Zoom 1.5× | 2.705/8.108 → 2.327/8.253 | 2.698/8.129 → 2.314/6.905 | 2.297/6.662 → 2.308/6.884 |
+| Clipped 2× | 0.475/0.502 → 0.476/0.544 | 0.472/0.531 → 0.483/0.526 | 0.482/0.794 → 0.479/0.817 |
+| Small moves 1.5× | 0.516/0.536 → 0.504/0.622 | 0.516/0.556 → 0.505/0.518 | 0.503/0.523 → 0.504/0.586 |
+| Horizontal reversal 1× | 1.227/1.465 → 1.201/1.374 | 1.218/1.368 → 1.194/1.278 | 1.194/1.532 → 1.206/1.669 |
+| Fixed re-entry 1.5× | 0.818/2.182 → 0.811/2.135 | 0.829/1.703 → 0.804/2.179 | 0.699/2.113 → 0.702/1.024 |
+| Reverse jitter 1.5× | 0.610/0.812 → 0.606/0.795 | 0.614/0.765 → 0.614/0.784 | 0.466/0.492 → 0.465/0.496 |
+| Varying re-entry 1.5× | 1.831/2.437 → 1.774/2.695 | 1.825/2.371 → 1.751/2.397 | 1.423/1.969 → 1.397/1.977 |
+| Both axes at minimum 1.5× | 0.606/1.422 → 0.543/1.204 | 0.582/1.058 → 0.544/0.860 | 0.547/0.640 → 0.544/0.634 |
 
-Fixed re-entry and reverse jitter had lower p50 in all eight rounds in both orders, down 15.3%–15.9% and 28.2%–29.1% respectively. Varying re-entry fell just 0.7%–2.1%, within the variation seen with identical code. Sub-point p50 rose by 0.010 µs and Tab 1× p95 rose by 2.7%–3.3%. A separate count of object identities after warm-up showed that new mapping results per 16 frames fell from 4 to 0 for both fixed re-entry and reverse jitter, and from 16 to 8 for varying re-entry. Frame requests stayed the same.
+Across both orders, control p50 fell 14.0%–14.2% for zoom, 2.1%–2.3% for small moves and 6.5%–10.4% near both minima. Tab 1× p50 fell 8.8%–10.8% in the control. With the original scripts it fell 1.2% forward and rose 0.3% in reverse. Clipped p50 rose 0.2%–2.3%. Varying re-entry p95 rose 1.1%–10.6%. For small moves, p95 rose 16.0% forward and fell 6.8% in reverse, with a 12.0% difference on identical code.
 
-The simulated DOM measures only moves and frame callbacks. It excludes pointer down and up, screen changes, frame waits, layout, painting and IPC. Real multi-display latency still needs measurement on macOS.
+The simulated DOM times only pointer moves and frame callbacks. It excludes pointer down, release, display switching, frame waits, layout, painting and IPC. Real multi-display latency still needs measurement on macOS.
 
 Run `./scripts/bench-selection.sh` with Bash, Git, Rust and Node.js for a short offline benchmark. It runs the selection tests and checks capture arguments for a 2× primary display and displays to the right, left and above. Each case warms up for 10 batches and times 101 batches of 128 operations. It reports p50 / p95 batch means in nanoseconds for display lookup and clipping, formatting and copying the argument each frame at `d68354f434c0`, and copying the cached argument. It uses synthetic data and excludes desktop access, IPC, screen capture and OCR.
 
