@@ -519,6 +519,69 @@ test('replacement errors with the same action update the alert without touching 
   }
 });
 
+test('only a new failure updates the live alert, including after a manual retry', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, source, fail, retry, event, renderFrame } = await setup(lang);
+    const alert = id('error'), writes = [], reveals = [];
+    let text = '', hidden = true;
+    Object.defineProperties(alert, {
+      textContent: { get: () => text, set(value) { writes.push(value); text = value; } },
+      hidden: { get: () => hidden, set(value) { if (!value) reveals.push(text); hidden = value; } },
+    });
+    source();
+    event('delta', 1, { text: 'partial' });
+    event('delta', 1, { text: ' queued' });
+    fail('translationIncomplete');
+    fail('translationIncomplete');
+    renderFrame();
+    assert.equal(id('translation').textContent, '');
+    const incomplete = messages.translationIncomplete[column];
+    const offline = messages.translationUnavailable[column];
+    assert.deepEqual(writes, [incomplete]);
+    await retry.click();
+    fail('translationIncomplete', 2);
+    await retry.click();
+    fail('translationUnavailable', 3);
+    assert.deepEqual(writes, [incomplete, incomplete, offline]);
+    assert.deepEqual(reveals, writes);
+    assert.equal(retry.hidden, false);
+  }
+});
+
+test('changing offline recovery actions and resetting the request touch only changed visibility', async () => {
+  for (const lang of locales) {
+    const { id, source, fail, keydown, calls } = await setup(lang);
+    const changes = [];
+    for (const name of ['error-actions', 'error-perm-actions', 'btn-err-retry']) {
+      Object.defineProperty(id(name), 'hidden', {
+        get() { assert.fail('read ' + name); },
+        set(hidden) { changes.push([name, hidden]); },
+      });
+    }
+    source('Tokyo', 'dict');
+    fail('dictionaryMissing');
+    fail('dictionaryMiss');
+    assert.deepEqual(changes.splice(0), [
+      ['btn-err-retry', false], ['error-actions', false], ['btn-err-retry', true],
+    ]);
+    assert.equal(id('btn-err-settings').hidden, true);
+    assert.equal(id('btn-err-edit').hidden, false);
+    keydown('Enter', { metaKey: true });
+    assert.equal(calls.length, 0);
+    fail('没有识别到文字');
+    assert.deepEqual(changes.splice(0), [['error-perm-actions', false]]);
+    assert.equal(id('btn-err-capture').hidden, false);
+    source('New input', 'translate', 2);
+    assert.deepEqual(changes.splice(0).sort(), [['error-actions', true], ['error-perm-actions', true]]);
+    fail('translationUnavailable', 2);
+    assert.equal(id('btn-err-capture').hidden, true);
+    assert.deepEqual(changes.splice(0), [['btn-err-retry', false], ['error-actions', false]]);
+    assert.equal(keydown('Enter', { metaKey: true }), true);
+    assert.deepEqual(calls, [{ text: 'New input', mode: 'translate', context: null }]);
+    assert.deepEqual(changes.sort(), [['btn-err-retry', true], ['error-actions', true]]);
+  }
+});
+
 test('history completion uses the current OCR language and the next input clears the time', async () => {
   const { source, event, id, emit, save } = await setup('en');
   source();

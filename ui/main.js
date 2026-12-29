@@ -77,7 +77,7 @@ let permissionRequest = 0, permissionRevision = 0;
 let manualCheck = null;
 
 const i18n = window.GlanceI18n;
-const { msg, errorText } = i18n;
+const { msg, errorInfo, errorText } = i18n;
 const modeLabel = (id) => msg(id === 'subtitle' ? 'lens' : id === 'dict' || id === 'explain' ? id : 'translate');
 const busyLabel = (id) => msg(id === 'dict' ? 'lookingUp' : id === 'explain' ? 'explaining' : 'translating');
 // The busy and completed states share the same localized capture time.
@@ -413,23 +413,18 @@ const resetResult = ({ keepHits = false, restored = false, retry = false } = {})
   }
   el.tr.setAttribute('aria-busy', restored ? 'false' : 'true');
   pending = '';
+  if (failed) {
+    el.err.hidden = true;
+    setRecoveryVisibility(false, false, false);
+  }
   if (retry) {
-    // Only a failed request with Retry visible reaches this path. Permission
-    // controls are mutually exclusive with Retry and the translation is empty.
-    el.err.hidden = el.errorActions.hidden = el.retry.hidden = true;
+    // The translation is already empty. Replace the hidden alert on the next outcome.
     hiddenErrorText = true;
     return;
   }
-  if (hiddenErrorText) {
+  if (failed || hiddenErrorText) {
     el.err.textContent = '';
     hiddenErrorText = false;
-  }
-  if (failed) {
-    el.err.hidden = true;
-    el.err.textContent = '';
-    setHidden(el.errorActions, true);
-    setHidden(el.permissionActions, true);
-    setHidden(el.retry, true);
   }
   el.empty.hidden = true;
   el.result.hidden = false;
@@ -457,15 +452,31 @@ const setHidden = (node, hidden) => {
   if (node.hidden !== hidden) node.hidden = hidden;
 };
 
-// Capture, settings and edit share one slot. Reset hides the group but leaves
-// its selected child in place, including across a manual retry.
+// These controls start hidden and have one writer. Keep the selected child
+// across resets, independently of whether its group is visible.
+const recovery = { permission: false, retry: false, actions: false };
+const setRecoveryVisibility = (permission, retry, actions) => {
+  if (permission !== recovery.permission) {
+    recovery.permission = permission;
+    el.permissionActions.hidden = !permission;
+  }
+  if (retry !== recovery.retry) {
+    recovery.retry = retry;
+    el.retry.hidden = !retry;
+  }
+  if (actions !== recovery.actions) {
+    recovery.actions = actions;
+    el.errorActions.hidden = !actions;
+  }
+};
+
 let selectedRecoveryButton = null;
 let recoveryAction;
-const renderRecovery = (first = false) => {
+const renderRecovery = () => {
   const action = recoveryAction;
   let retry = false, permission = false, button = null;
   if (action == null || action === 'settings') {
-    retry = activeRequest && !editing && sourceHasText;
+    retry = !!activeRequest && !editing && sourceHasText;
     if (action === 'settings') button = el.fixSettings;
   } else if (action === 'edit') {
     if (activeRequest && !editing) {
@@ -481,31 +492,22 @@ const renderRecovery = (first = false) => {
     if (button) button.hidden = false;
     selectedRecoveryButton = button;
   }
-  // resetResult hides these three controls. Only edits and changes of
-  // recovery action need to reconcile existing visibility.
-  if (first) {
-    if (permission) el.permissionActions.hidden = false;
-    if (retry) el.retry.hidden = false;
-    if (retry || button) el.errorActions.hidden = false;
-  } else {
-    setHidden(el.permissionActions, !permission);
-    setHidden(el.retry, !retry);
-    setHidden(el.errorActions, !retry && !button);
-  }
+  setRecoveryVisibility(permission, retry, retry || !!button);
 };
 
 // Reuse the live alert while editing. Refresh its text on a new error or language change.
 const renderError = (first = false) => {
-  const { text, action } = i18n.errorInfo(lastError);
+  const { action, text } = errorInfo(lastError);
   el.err.textContent = action === 'clipboard' ? text + ' ' + msg('clipboardHint') : text;
   if (first || recoveryAction !== action) {
     recoveryAction = action;
-    renderRecovery(first);
+    renderRecovery();
   }
 };
 
 const showError = error => {
-  const first = lastError === null;
+  const previous = lastError;
+  const first = previous === null;
   lastError = typeof error === 'string' ? error : String(error);
   hiddenErrorText = false;
   pending = '';
@@ -518,11 +520,15 @@ const showError = error => {
   if (first) {
     el.tr.setAttribute('aria-busy', 'false');
     setWaiting(false);
+    // A source request already revealed the box in resetResult.
+    if (!activeRequest) setHidden(el.sourceBox, true);
+    // Replace any hidden text left by a retry before revealing the alert.
+    renderError(true);
     el.err.hidden = false;
+  } else if (previous !== lastError) {
+    // A duplicate on the same request should not announce the alert again.
+    renderError();
   }
-  // A source request already revealed the box in resetResult.
-  if (!activeRequest) setHidden(el.sourceBox, true);
-  renderError(first);
   if (statusLabel || statusNotice) setStatus();
 };
 
@@ -560,10 +566,45 @@ function renderHits(hits) {
   el.hits.hidden = false;
 }
 
+const finishTranslation = e => {
+  if (hiddenErrorText) {
+    el.err.textContent = '';
+    hiddenErrorText = false;
+  }
+  // A local hit is complete in one event. Only streams need the queued tail.
+  const { localText, cached, fromDictionary, fromHistory, targetLang } = e;
+  if (localText != null) {
+    pending = '';
+    el.tr.textContent = localText;
+  } else {
+    flush();
+  }
+  el.tr.setAttribute('aria-busy', 'false');
+  // Only a visible first delta has replaced the skeleton with a stream.
+  if (waitingForText) setWaiting(false);
+  else el.tr.classList.remove('streaming');
+  if (cached) el.tr.classList.add('fade');
+  setResultActions(localText ?? el.tr.textContent, targetLang);
+  el.explain.disabled = mode === 'explain' || !sourceHasText;
+  setStatus(fromDictionary ? dictionaryStatus : fromHistory ? historyStatus
+    : cached ? cachedStatus : timedStatus(e.ms));
+};
+
+const failTranslation = (e, sameRequest) => {
+  if (curView !== 'main') showView('main');
+  // An active request already revealed the result in resetResult.
+  if (!sameRequest || (!activeRequest && el.result.hidden)) {
+    beginInput(e.id);
+    setSource('', '');
+  }
+  showError(e.message);
+};
+
 listen('glance', ({ payload: e }) => {
   // Between clicking Retry and the new ID arriving, the old stream may
   // still have queued events. A restored card also rejects its old stream.
-  if (e.id < current || (e.id === current && (restoredResult || activeRequest?.id === null))) return;
+  const sameRequest = e.id === current;
+  if (sameRequest ? restoredResult || activeRequest?.id === null : e.id < current) return;
   switch (e.kind) {
     case 'retranslating':
       // Back can win the race with the first event of a word lookup.
@@ -600,10 +641,10 @@ listen('glance', ({ payload: e }) => {
       setStatus(() => withOcr(busyLabel(mode)));
       break;
     case 'hits':
-      if (e.id === current) renderHits(e.hits);
+      if (sameRequest) renderHits(e.hits);
       break;
     case 'collected':
-      if (e.id !== current) return;
+      if (!sameRequest) return;
       rememberWord(e.word);
       collectedCount = e.isNew ? null : e.encounters ?? null;
       renderCollected();
@@ -611,7 +652,7 @@ listen('glance', ({ payload: e }) => {
       el.collected.hidden = false;
       break;
     case 'delta':
-      if (e.id !== current || lastError !== null || completedResult) return;
+      if (!sameRequest || lastError !== null || completedResult) return;
       pending += e.text;
       if (waitingForText) {
         // Preserve leading whitespace without replacing the skeleton with a blank line.
@@ -626,39 +667,11 @@ listen('glance', ({ payload: e }) => {
         requestAnimationFrame(flushFrame);
       }
       break;
-    case 'done': {
-      if (e.id !== current || lastError !== null || completedResult) return;
-      if (hiddenErrorText) {
-        el.err.textContent = '';
-        hiddenErrorText = false;
-      }
-      // A local hit is complete in one event. Only streams need the queued tail.
-      const { localText, cached, fromDictionary, fromHistory, targetLang } = e;
-      if (localText != null) {
-        pending = '';
-        el.tr.textContent = localText;
-      } else {
-        flush();
-      }
-      el.tr.setAttribute('aria-busy', 'false');
-      // Only a visible first delta has replaced the skeleton with a stream.
-      if (waitingForText) setWaiting(false);
-      else el.tr.classList.remove('streaming');
-      if (cached) el.tr.classList.add('fade');
-      setResultActions(localText ?? el.tr.textContent, targetLang);
-      el.explain.disabled = mode === 'explain' || !sourceHasText;
-      setStatus(fromDictionary ? dictionaryStatus : fromHistory ? historyStatus
-        : cached ? cachedStatus : timedStatus(e.ms));
+    case 'done':
+      if (sameRequest && lastError === null && !completedResult) finishTranslation(e);
       break;
-    }
     case 'error':
-      if (curView !== 'main') showView('main');
-      // An active request already revealed the result in resetResult.
-      if (e.id !== current || (!activeRequest && el.result.hidden)) {
-        beginInput(e.id);
-        setSource('', '');
-      }
-      showError(e.message);
+      failTranslation(e, sameRequest);
       break;
   }
 });
@@ -698,7 +711,7 @@ const retranslate = (forceMode) => {
 };
 
 function retryRequest() {
-  if (lastError === null || curView !== 'main' || !activeRequest || el.retry.hidden) return;
+  if (lastError === null || curView !== 'main' || !activeRequest || !recovery.retry) return;
   const { text, mode, context } = activeRequest;
   const result = sourceText === text ? request(text, mode, context, { retry: true }) : retranslate();
   el.tr.focus({ preventScroll: true });
@@ -1098,7 +1111,7 @@ function handleViewKey(e, active, activeTag, meta) {
     navigateLibrary(e, active);
     return;
   }
-  if (meta && e.key === 'Enter' && curView === 'main' && (active === el.src || !el.retry.hidden)) {
+  if (meta && e.key === 'Enter' && curView === 'main' && (active === el.src || recovery.retry)) {
     e.preventDefault();
     if (e.repeat) return;
     if (active === el.src) { toggleEdit(false); retranslate(); }

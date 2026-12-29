@@ -6,6 +6,7 @@ const { locales } = require('../ui/lib/i18n.js');
 const messages = require('../ui/lib/messages.js');
 
 const baseline = process.argv[2];
+const reverse = process.argv[3] === '--reverse';
 if (!baseline) throw new Error('./scripts/bench-translation.sh --offline');
 let previous;
 if (baseline !== '--self') {
@@ -35,6 +36,11 @@ const cases = [
   ['retry-memory', 'cached', 'Saved text.'],
   ['edited-miss', 'dictionaryMiss'],
   ['replace-invalid', 'dictionaryInvalid'],
+  ['retry-history-utf8', 'fromHistory', unicode],
+  ['retry-miss', 'dictionaryMiss'],
+  ['retry-incomplete', 'translationIncomplete'],
+  ['replace-miss', 'dictionaryMiss'],
+  ['duplicate-incomplete', 'translationIncomplete'],
 ];
 
 async function open(column, before) {
@@ -82,7 +88,7 @@ async function open(column, before) {
       assert.equal(retry.hidden, true);
       assert.equal(tr['aria-busy'], 'true');
     }
-    if (name === 'interrupted' || name === 'incomplete') {
+    if (name === 'interrupted' || label === 'translationIncomplete') {
       emit('glance', { kind: 'delta', id, text: 'partial' });
       emit('glance', { kind: 'delta', id, text: ' pending' });
       assert.equal(tr.textContent, 'partial');
@@ -93,11 +99,16 @@ async function open(column, before) {
       editor.click();
       assert.equal(source.hidden, true);
     }
-    if (name === 'replace-invalid') {
+    if (name.startsWith('replace-')) {
       emit('glance', { kind: 'error', id, message: 'dictionaryMissing' });
       assert.equal(error.textContent, messages.dictionaryMissing[column]);
       assert.equal(settings.hidden, false);
       assert.equal(retry.hidden, false);
+    }
+    if (name === 'duplicate-incomplete') {
+      emit('glance', { kind: 'error', id, message: label });
+      assert.equal(error.textContent, messages[label][column]);
+      assert.equal(tr.textContent, '');
     }
     const failed = text === undefined;
     const event = failed ? { kind: 'error', id, message: label }
@@ -117,12 +128,13 @@ async function open(column, before) {
     assert.equal(error.hidden, !failed);
     if (!failed) assert.equal(error.textContent, '');
     assert.equal(actions.hidden, !failed);
-    assert.equal(retry.hidden, !failed || name === 'miss');
+    const needsEdit = label === 'dictionaryMiss' && name !== 'edited-miss';
+    assert.equal(retry.hidden, !failed || needsEdit);
+    assert.equal(permissions.hidden, true);
     if (failed) {
-      assert.equal(edit.hidden, name !== 'miss');
+      assert.equal(edit.hidden, !needsEdit);
       assert.equal(settings.hidden, label !== 'dictionaryMissing' && label !== 'dictionaryInvalid');
       assert.equal(capture.hidden, true);
-      assert.equal(permissions.hidden, true);
       assert.equal(status.textContent, '');
     }
     assert.equal(copy.disabled, failed);
@@ -137,8 +149,10 @@ async function open(column, before) {
 
 async function run() {
   const pages = [];
-  for (const index of locales.keys()) pages.push([await open(index, true), await open(index, false)]);
-  console.log(previous ? baseline : 'worktree', '-> worktree | p50/p95 µs | 21 warmup + 101 pairs | mean over en/zh-CN/zh-TW');
+  for (const index of locales.keys()) pages.push([await open(index, !reverse), await open(index, reverse)]);
+  const columns = [previous ? baseline : 'worktree', 'worktree'];
+  if (reverse) columns.reverse();
+  console.log(columns.join(' -> '), '| p50/p95 µs | 21 warmup + 101 pairs | mean over en/zh-CN/zh-TW');
   // Exercise transitions between different error actions and result sources on both sides.
   const results = new Map(cases.map(scenario => [scenario, [[], []]]));
   for (let i = -21; i < 101; i++) {
