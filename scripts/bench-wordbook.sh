@@ -47,7 +47,7 @@ export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-wordbook --manifest-path "$tmp/Cargo.toml")
 if (( $# )); then
   export GIT_NO_LAZY_FETCH=1
-  base=20f6659c2da9
+  base=9dedc1afcd74
   if [[ $1 == --self ]]; then base=working-tree; fi
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
   if [[ $1 == --self ]]; then
@@ -67,8 +67,10 @@ pub mod prior;
 impl Lexicon {
 RS
     git show "$base:src-tauri/src/lexicon.rs" |
-      sed -n -e '/^    fn phrase_order(/,/^    }$/p' -e '/^    fn sort_phrases(/,/^    }$/p' -e '/^    fn index_import(/,/^    }$/p' |
-      sed -e 's/phrase_order(/prior_phrase_order(/g' -e 's/sort_phrases(/prior_sort_phrases(/g' -e 's/fn index_import(/fn prior_index_import(/' >> "$tmp/lexicon.rs"
+      sed -n -e '/^    fn phrase_order(/,/^    }$/p' -e '/^    fn sort_phrases(/,/^    }$/p' \
+        -e '/^    fn merge_import(/,/^    }$/p' -e '/^    fn index_import(/,/^    }$/p' |
+      sed -e 's/phrase_order(/prior_phrase_order(/g' -e 's/sort_phrases(/prior_sort_phrases(/g' \
+        -e 's/merge_import(/prior_merge_import(/g' -e 's/fn index_import(/fn prior_index_import(/' >> "$tmp/lexicon.rs"
     echo '}' >> "$tmp/lexicon.rs"
   fi
   cat >> "$tmp/lexicon.rs" <<'RS'

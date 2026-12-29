@@ -5,6 +5,7 @@ use std::path::Path;
 
 type Times = [f64; 3];
 const LARGE: usize = 10_000;
+const TAGS: [&str; 4] = ["reading", "旅行", "everyday", "日本語"];
 
 // Both versions retain the decoded batch. Keep the timed protocol identical.
 macro_rules! measure_import {
@@ -33,6 +34,7 @@ fn sample(
     local: &str,
     overlap: usize,
     expected: &[(String, String)],
+    tagged: bool,
     path: Option<&Path>,
 ) -> Times {
     let mut book = path
@@ -66,6 +68,11 @@ fn sample(
         let entry = &entries[key];
         assert_eq!(&entry.word, key);
         assert_eq!(&entry.gloss, gloss);
+        if tagged && gloss != "local" {
+            assert_eq!(entry.tags, TAGS);
+        } else {
+            assert!(entry.tags.is_empty());
+        }
     }
     if let Some(path) = path {
         let reload = Lexicon::load_at(path.to_owned());
@@ -112,6 +119,15 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         _ => format!("word {n}"),
     });
     let existing = WORDS * 9 / 10;
+    // Keep the same words, schedules and sightings as the native export.
+    let mut package: serde_json::Value = serde_json::from_str(json).unwrap();
+    let entries = package["entries"].as_array_mut().unwrap();
+    for entry in entries {
+        entry["tags"] = serde_json::json!(TAGS);
+    }
+    let tagged = package.to_string();
+    package["entries"].as_array_mut().unwrap().reverse();
+    let reverse = package.to_string();
     let mut local = String::from(HEADER);
     for n in 0..existing {
         local.push_str(&format!("word {n},local\n"));
@@ -123,17 +139,27 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         dense.push_str(&format!("word local{n},local\n"));
     }
     println!("p50 / p95 · baseline → current · p50 ratio / 中位数比值 / 中位數比值");
-    for (label, input, seed, overlap, path) in [
-        ("JSON", json, "", 0, None),
-        ("CSV-6", csv, "", 0, None),
-        ("CSV-2", &simple, "", 0, None),
-        ("CSV-2 Unicode", &unicode, "", 0, None),
-        ("JSON-90% local", json, local.as_str(), existing, None),
-        ("CSV-2 + 10k", &mixed, &large, 0, None),
-        ("CSV-2 1×10k", &simple, &dense, 0, None),
-        ("CSV-2 alternate", &alternating, &dense, 0, None),
-        ("CSV-2 overlap", &interleaved, &dense, 0, None),
-        ("JSON + disk", json, "", 0, Some(disk)),
+    for (label, input, seed, overlap, has_tags, path) in [
+        ("JSON", json, "", 0, false, None),
+        ("CSV-6", csv, "", 0, false, None),
+        ("CSV-2", &simple, "", 0, false, None),
+        ("CSV-2 Unicode", &unicode, "", 0, false, None),
+        (
+            "JSON-90% local",
+            json,
+            local.as_str(),
+            existing,
+            false,
+            None,
+        ),
+        ("JSON tags", &tagged, "", 0, true, None),
+        ("JSON tags-90%", &tagged, &local, existing, true, None),
+        ("JSON reverse", &reverse, "", 0, true, None),
+        ("CSV-2 + 10k", &mixed, &large, 0, false, None),
+        ("CSV-2 1×10k", &simple, &dense, 0, false, None),
+        ("CSV-2 alternate", &alternating, &dense, 0, false, None),
+        ("CSV-2 overlap", &interleaved, &dense, 0, false, None),
+        ("JSON + disk", json, "", 0, false, Some(disk)),
     ] {
         let expected: Vec<_> = if let Some(rows) = input.strip_prefix(HEADER) {
             // These synthetic two-column inputs never use quoting.
@@ -161,7 +187,7 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         let mut baseline = Vec::with_capacity(SAMPLES);
         let mut current = Vec::with_capacity(SAMPLES);
         for i in 0..WARM + SAMPLES {
-            let measure = |old| sample(input, old, seed, overlap, &expected, path);
+            let measure = |old| sample(input, old, seed, overlap, &expected, has_tags, path);
             let (old, new) = if i % 2 == 0 {
                 (measure(true), measure(false))
             } else {

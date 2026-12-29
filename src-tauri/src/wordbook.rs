@@ -168,36 +168,28 @@ impl Batch {
         if total > MAX_IMPORT_ENTRIES {
             return Err(Error::Limit);
         }
-        let mut seen = HashSet::with_capacity(total);
-        let mut duplicates = Vec::new();
-        for (index, e) in entries.iter_mut().enumerate() {
+        for e in &mut entries {
             match validate(e)? {
                 WordShape::Ascii => e.word.make_ascii_lowercase(),
                 WordShape::Unicode => e.word = e.word.to_lowercase(),
                 WordShape::FoldSpaces => e.word = key(&e.word),
             }
             // Unicode lowercasing can expand one scalar into several.
-            if e.word.len() > IMPORT_WORD_MAX && e.word.chars().count() > IMPORT_WORD_MAX {
+            if !fits_length(&e.word, IMPORT_WORD_MAX) {
                 return Err(Error::Invalid);
             }
             if json {
-                e.tags = normalize_tags(&e.tags);
+                // Validation already bounded the count and scalar lengths.
+                // Keep the owned tag strings from native exports when possible.
+                if !e.tags.is_empty() && !tags_are_normalized(&e.tags) {
+                    e.tags = normalize_tags(&e.tags);
+                }
                 e.migrate_schedule();
             }
-            if !seen.insert(e.word.as_str()) {
-                duplicates.push(index);
-            }
         }
-        // Borrow the normalized keys until validation is complete, then compact
-        // only if necessary. Even a discarded duplicate must be valid.
-        if !duplicates.is_empty() {
-            let mut duplicates = duplicates.into_iter().peekable();
-            let mut index = 0;
-            entries.retain(|_| {
-                let keep = duplicates.next_if_eq(&index).is_none();
-                index += 1;
-                keep
-            });
+        // Native exports are sorted. Only *normalized* keys prove uniqueness.
+        if !entries.is_sorted_by(|a, b| a.word < b.word) {
+            deduplicate(&mut entries);
         }
         Ok(Self {
             entries,
@@ -258,6 +250,43 @@ impl Batch {
     }
 }
 
+// Only called after validate. Fall back to whole-string lowercasing for
+// case changes, including context-sensitive and expanding Unicode mappings.
+fn tags_are_normalized(tags: &[String]) -> bool {
+    tags.iter().enumerate().all(|(i, tag)| {
+        !tag.is_empty()
+            && tag.trim().len() == tag.len()
+            && tag.chars().all(|c| {
+                if c.is_ascii() {
+                    !c.is_ascii_uppercase()
+                } else {
+                    c.to_lowercase().eq([c])
+                }
+            })
+            && !tags[..i].contains(tag)
+    })
+}
+
+// Every row has passed validation, including any duplicates we discard here.
+fn deduplicate(entries: &mut Vec<Entry>) {
+    let mut seen = HashSet::with_capacity(entries.len());
+    let mut duplicates = Vec::new();
+    for (index, e) in entries.iter().enumerate() {
+        if !seen.insert(e.word.as_str()) {
+            duplicates.push(index);
+        }
+    }
+    if !duplicates.is_empty() {
+        let mut duplicates = duplicates.into_iter().peekable();
+        let mut index = 0;
+        entries.retain(|_| {
+            let keep = duplicates.next_if_eq(&index).is_none();
+            index += 1;
+            keep
+        });
+    }
+}
+
 enum WordShape {
     Ascii,
     Unicode,
@@ -269,19 +298,25 @@ enum WordShape {
 fn word_shape(word: &str) -> Result<WordShape, Error> {
     let mut previous_space = true;
     let mut fold = false;
-    let mut ascii = true;
-    for c in word.chars() {
-        if c.is_control() {
-            return Err(Error::Invalid);
+    let ascii = word.is_ascii();
+    if ascii {
+        for b in word.bytes() {
+            if b.is_ascii_control() {
+                return Err(Error::Invalid);
+            }
+            let space = b == b' ';
+            fold |= space && previous_space;
+            previous_space = space;
         }
-        let space = if c.is_ascii() {
-            c == ' '
-        } else {
-            ascii = false;
-            c.is_whitespace()
-        };
-        fold |= space && (previous_space || c != ' ');
-        previous_space = space;
+    } else {
+        for c in word.chars() {
+            if c.is_control() {
+                return Err(Error::Invalid);
+            }
+            let space = c.is_whitespace();
+            fold |= space && (previous_space || c != ' ');
+            previous_space = space;
+        }
     }
     if previous_space && word.trim().is_empty() {
         return Err(Error::Invalid);
@@ -293,6 +328,10 @@ fn word_shape(word: &str) -> Result<WordShape, Error> {
     } else {
         WordShape::Unicode
     })
+}
+
+fn fits_length(s: &str, max: usize) -> bool {
+    s.len() <= max || (s.len() <= 4 * max && s.chars().count() <= max)
 }
 
 // Reject invalid fields as a unit. Never truncate a word into another word's key.
@@ -313,9 +352,10 @@ fn validate(e: &Entry) -> Result<WordShape, Error> {
         return Err(Error::Invalid);
     }
     fn fits(s: &str, max: usize) -> bool {
-        (s.len() <= max || (s.len() <= 4 * max && s.chars().count() <= max)) && !s.contains('\0')
+        fits_length(s, max) && !s.contains('\0')
     }
-    if !fits(&e.word, IMPORT_WORD_MAX)
+    // word_shape already rejected every control character, including NUL.
+    if !fits_length(&e.word, IMPORT_WORD_MAX)
         || !fits(&e.gloss, IMPORT_GLOSS_MAX)
         || !fits(&e.note, IMPORT_NOTE_MAX)
         || !fits(&e.definition, IMPORT_DEF_MAX)
@@ -559,6 +599,83 @@ mod tests {
         assert!(matches!(Batch::decode(&bad), Err(Error::Invalid)));
         let expanded = format!("word,meaning\n{},x", "İ".repeat(IMPORT_WORD_MAX));
         assert!(matches!(Batch::decode(&expanded), Err(Error::Invalid)));
+    }
+
+    #[test]
+    fn order_is_checked_after_normalization_and_must_be_strict() {
+        for words in [
+            ["a", "a", "b", "b"],
+            ["A", "B", "a", "b"],
+            [" A", " b", "a", "b "],
+        ] {
+            let rows = words
+                .iter()
+                .enumerate()
+                .map(|(i, word)| {
+                    serde_json::json!({"word": word, "gloss": i.to_string()}).to_string()
+                })
+                .collect::<Vec<_>>();
+            let batch = Batch::decode(&package(&rows.join(","))).unwrap();
+            assert_eq!(batch.total, 4);
+            let mut book = Lexicon::default();
+            let report = batch.apply(&mut book).unwrap();
+            assert_eq!(
+                report,
+                Report {
+                    added: 2,
+                    skipped: 2
+                }
+            );
+            assert_eq!(book.entries["a"].gloss, "0");
+            let first_b = words.iter().position(|word| key(word) == "b").unwrap();
+            assert_eq!(book.entries["b"].gloss, first_b.to_string());
+        }
+        let invalid = package(r#"{"word":"a"},{"word":"b"},{"word":"b","tags":["\u0000"]}"#);
+        assert!(matches!(Batch::decode(&invalid), Err(Error::Limit)));
+    }
+
+    #[test]
+    fn validated_tags_match_full_normalization_including_unicode_expansion() {
+        let cases = [
+            vec!["travel", "日本語", "阅读", "café", "ος", "i\u{307}"],
+            vec!["travel", "travel", "日本語", "travel"],
+            vec!["", " ", " Travel\u{3000}", "travel", "TRAVEL"],
+            vec!["ΟΣ", "ος", "İ", "i\u{307}", "ǅ", "ǆ"],
+            vec!["\u{a0}中文", "中文", "abc def", "\t"],
+        ];
+        for tags in cases {
+            let tags: Vec<_> = tags.into_iter().map(str::to_owned).collect();
+            let expected = normalize_tags(&tags);
+            assert_eq!(tags_are_normalized(&tags), tags == expected);
+            let row = serde_json::json!({"word":"a", "tags": tags});
+            let batch = Batch::decode(&package(&row.to_string())).unwrap();
+            assert_eq!(batch.entries[0].tags, expected);
+        }
+        let tag = "İ".repeat(MAX_TAG_LEN);
+        let row = serde_json::json!({"word":"a", "tags": [tag]});
+        let batch = Batch::decode(&package(&row.to_string())).unwrap();
+        assert_eq!(batch.entries[0].tags, normalize_tags(&[tag]));
+        let row = serde_json::json!({"word":"a", "tags": ["字".repeat(MAX_TAG_LEN + 1)]});
+        assert!(matches!(
+            Batch::decode(&package(&row.to_string())),
+            Err(Error::Limit)
+        ));
+    }
+
+    #[test]
+    fn ascii_controls_are_rejected_in_both_word_paths() {
+        for prefix in ["A", "字"] {
+            for byte in 0..=127u8 {
+                let word = format!("{prefix}{}B", char::from(byte));
+                let row = serde_json::json!({"word": word});
+                let result = Batch::decode(&package(&row.to_string()));
+                if byte.is_ascii_control() {
+                    assert!(matches!(result, Err(Error::Invalid)));
+                } else {
+                    assert_eq!(result.unwrap().entries[0].word, key(&word));
+                }
+            }
+        }
     }
 
     #[test]
