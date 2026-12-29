@@ -94,9 +94,10 @@
     if (!changed) update(initial);
   }
 
+  const providerPrefix = '接口错误: ';
   const errorPrefixes = [
     ['截图失败：', 'captureFailed', 'capture'], ['读取剪贴板失败：', 'clipboardFailed', 'clipboard'],
-    ['Vision 识别失败: ', 'visionFailed', 'capture'], ['接口错误: ', 'providerError'],
+    ['Vision 识别失败: ', 'visionFailed', 'capture'],
   ];
 
   const profileErrors = new Set(['missingProfile', 'missingUrl', 'urlSpace', 'invalidUrl', 'urlControl', 'host', 'protocol']);
@@ -113,12 +114,12 @@
   ]);
   const serviceError = { key: 'serviceError' };
 
-  function httpLabel(key, code) {
+  function errorLabel(key, field, value) {
     const parts = formatParts(key);
     if (parts.length === 1) return parts[0];
-    // Native headings provide exactly three digits. Reuse only catalog fragments.
-    if (parts.length === 4 && parts[2] === 'status') return parts[0] + code + parts[3];
-    return msg(key, { status: code });
+    // Status codes and details are strings. Cache only catalog fragments.
+    if (parts.length === 4 && parts[2] === field) return parts[0] + value + parts[3];
+    return msg(key, { [field]: value });
   }
 
   const namedStatus = /^(?:请求被拒绝|API Key 无效或权限不足|接口地址或模型不存在|服务端处理超时|请求太频繁或额度不足|服务端错误)（(\d{3})）/;
@@ -152,13 +153,16 @@
       case '文本超过 50,000 字上限，请分段翻译': return { text: msg('sourceTooLong'), action: 'edit' };
       case '接口地址不是合法的 URL': return { text: msg('invalidUrl'), action: 'settings' };
     }
-    // Both patterns are anchored. Classify the native heading before hashing
-    // a potentially long provider detail or walking unrelated recovery prefixes.
+    // Both patterns are anchored. Only the native heading selects an action.
     const status = namedStatus.exec(text) || numericStatus.exec(text);
     if (status) {
       const code = status[1];
       const { key, action } = httpErrors.get(code) ?? serviceError;
-      return { text: locales[column] === 'zh-CN' ? text : httpLabel(key, code), action };
+      return { text: locales[column] === 'zh-CN' ? text : errorLabel(key, 'status', code), action };
+    }
+    // Keep the whole provider detail out of the legacy map and recovery checks.
+    if (text.startsWith(providerPrefix)) {
+      return { text: errorLabel('providerError', 'error', text.slice(providerPrefix.length)), action: undefined };
     }
     const key = legacyErrors.get(text);
     if (key) {
@@ -169,7 +173,7 @@
     if (text.startsWith('尚未获得「屏幕录制」权限')) return { text: msg('permissionHelp'), action: 'permission' };
     if (text.startsWith('没有识别到文字')) return { text: msg('noText'), action: 'noText' };
     for (const [prefix, id, action] of errorPrefixes) {
-      if (text.startsWith(prefix)) return { text: msg(id, { error: text.slice(prefix.length) }), action };
+      if (text.startsWith(prefix)) return { text: errorLabel(id, 'error', text.slice(prefix.length)), action };
     }
     if (text.startsWith('明文 HTTP 会暴露')) return { text: msg('remoteHttp'), action: 'settings' };
     if (text.startsWith('还没有设置 API Key')) return { text: msg('checkProfile'), action: 'settings' };

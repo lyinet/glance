@@ -497,6 +497,26 @@ test('only native HTTP headings select a recovery action in each language', (t) 
   }
 });
 
+test('provider details stay literal across retries and locale changes, even next to native headings', (t) => {
+  t.after(() => i18n.apply('en'));
+  for (const column of [0, 1, 2, 0]) {
+    i18n.apply(i18n.locales[column]);
+    for (const detail of [
+      '', '接口返回 401：sample', '尚未获得「屏幕录制」权限', 'dictionaryMiss',
+      '接口错误: {error} $& $1\n<sample>', '🙂'.repeat(2048),
+    ]) {
+      const input = '接口错误: ' + detail;
+      const expected = messages.providerError[column].replace('{error}', () => detail);
+      assert.deepEqual(i18n.errorInfo(input), { text: expected, action: undefined });
+      assert.equal(i18n.errorText(input), expected);
+    }
+    for (const input of ['接口错误:', '接口错误： example', 'other 接口错误: sample']) {
+      assert.equal(i18n.errorText(input), input);
+    }
+    assert.equal(i18n.errorInfo('接口返回 401').action, 'settings');
+  }
+});
+
 test('repeated HTTP failures reuse only catalog text across details and language changes', (t) => {
   t.after(() => i18n.apply('en'));
   const unused = { get status() { assert.fail('fixed label read status'); } };

@@ -58,7 +58,7 @@ test('manual retry clears a failed stream, ignores old frames and runs only once
   }
 });
 
-test('seven manual retries keep the source position and discard failed output in every locale', async () => {
+test('eight manual retries keep the source position and discard failed output in every locale', async () => {
   for (const [column, lang] of locales.entries()) {
     const { id, calls, source, event, fail, retry, renderFrame, keydown, document } = await setup(lang);
     const text = 'Read this sentence. '.repeat(40).trim();
@@ -72,9 +72,11 @@ test('seven manual retries keep the source position and discard failed output in
     words.scrollTop = 72;
     const rateLimit = '请求太频繁或额度不足（429），请稍后再试，或检查账户余额';
     const timeout = '服务端处理超时（408），请稍后再试';
+    const detail = '接口返回 401：{error} $& <b>sample</b>';
+    const provider = '接口错误: ' + detail;
     const failures = [
       'translationUnavailable', '服务端错误（503）', 'translationIncomplete',
-      'requestFailed', rateLimit, 'translationIncomplete', timeout,
+      'requestFailed', rateLimit, 'translationIncomplete', timeout, provider,
     ];
     for (const [index, message] of failures.entries()) {
       const current = index + 1;
@@ -85,7 +87,7 @@ test('seven manual retries keep the source position and discard failed output in
         assert.equal(translation.textContent, '');
         assert.equal(id('skeleton').hidden, false);
       }
-      if (message === 'translationIncomplete') {
+      if (message === 'translationIncomplete' || message === provider) {
         event('delta', current, { text: 'partial' });
         if (index === 5) {
           event('delta', current, { text: ' visible' });
@@ -93,6 +95,7 @@ test('seven manual retries keep the source position and discard failed output in
           assert.equal(translation.textContent, 'partial visible');
         }
         event('delta', current, { text: ' queued' });
+        if (message === provider) assert.equal(translation.textContent, 'partial');
       }
       fail(message, current);
       assert.equal(calls.length, index);
@@ -100,6 +103,13 @@ test('seven manual retries keep the source position and discard failed output in
       assert.equal(translation['aria-busy'], 'false');
       assert.equal(id('skeleton').hidden, true);
       assert.equal(retry.hidden, false);
+      if (message === provider) {
+        assert.equal(id('error').textContent, messages.providerError[column].replace('{error}', () => detail));
+        assert.equal(translation.classList.contains('streaming'), false);
+        for (const name of ['btn-err-settings', 'btn-err-edit', 'btn-err-capture', 'error-perm-actions']) {
+          assert.equal(id(name).hidden, true);
+        }
+      }
       if (message === timeout) {
         assert.equal(id('error').textContent, lang === 'zh-CN' ? timeout : messages.timeout[column]);
         assert.equal(id('btn-err-settings').hidden, true);
@@ -135,6 +145,7 @@ test('seven manual retries keep the source position and discard failed output in
     event('delta', finalId, { text: 'fresh' });
     event('delta', finalId, { text: ' result' });
     renderFrame();
+    assert.equal(translation.textContent, 'fresh result');
     event('done', finalId);
     assert.equal(translation.textContent, 'fresh result');
     assert.equal(id('error').textContent, '');
@@ -656,6 +667,34 @@ test('only actionable errors offer settings, editing or capture, independent of 
   id('btn-err-edit').click();
   assert.equal(id('source').hidden, false);
   assert.equal(calls.length, 0);
+});
+
+test('a provider detail replaces native recovery actions and follows the locale without resending', async () => {
+  const { source, event, fail, id, calls, retry, emit, save, keydown } = await setup();
+  source('Example', 'dict');
+  fail('接口返回 401');
+  assert.equal(id('btn-err-settings').hidden, false);
+  const detail = '接口返回 401：$& {error}';
+  fail('接口错误: ' + detail);
+  for (const column of [1, 2, 0]) {
+    await emit('open-settings');
+    id('ui-lang').value = locales[column];
+    await save();
+    keydown('Escape');
+    assert.equal(id('error').textContent, messages.providerError[column].replace('{error}', () => detail));
+    assert.equal(id('btn-err-settings').hidden, true);
+    assert.equal(retry.hidden, false);
+    assert.equal(calls.length, 0);
+  }
+  await retry.click();
+  assert.deepEqual(calls, [{ text: 'Example', mode: 'dict', context: null }]);
+  fail('接口错误: another', 2);
+  assert.equal(id('error').textContent, messages.providerError[0].replace('{error}', 'another'));
+  await retry.click();
+  event('done', 3, { localText: 'done' });
+  assert.equal(id('error').textContent, '');
+  assert.equal(id('translation').textContent, 'done');
+  assert.equal(calls.length, 2);
 });
 
 test('settings relabel a failed request without resending, then allow an explicit retry', async () => {

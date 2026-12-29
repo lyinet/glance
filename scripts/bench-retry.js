@@ -6,8 +6,9 @@ const { start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const { locales } = require('../ui/lib/i18n.js');
 const baseline = process.argv[2];
-const seven = process.argv[3] === '--seven';
-const checkFrames = seven || process.argv[3] === '--six';
+const eight = process.argv[3] === '--eight';
+const sevenPlus = eight || process.argv[3] === '--seven';
+const checkFrames = sevenPlus || process.argv[3] === '--six';
 const extended = checkFrames || process.argv[3] === '--five';
 const compare = extended || process.argv[3] === '--compare';
 if (!baseline) throw new Error('./scripts/bench-retry.sh');
@@ -38,12 +39,12 @@ async function openPage(ui_lang, before) {
   return async (text, failures) => {
     emit('glance', { kind: 'source', id: ++counter, text, mode: 'translate' });
     const first = words.firstElementChild;
-    if (seven) assert.ok(first);
+    if (sevenPlus) assert.ok(first);
     const timings = [];
     if (extended) words.scrollTop = 72;
-    for (const { message, expected, settings = false, flushed = false, whitespace = false } of failures) {
+    for (const { message, expected, settings = false, flushed, whitespace, provider } of failures) {
       const initial = calls;
-      if (message === 'translationIncomplete') {
+      if (message === 'translationIncomplete' || provider) {
         emit('glance', { kind: 'delta', id: counter, text: 'partial' });
         if (flushed) {
           emit('glance', { kind: 'delta', id: counter, text: ' visible' });
@@ -70,8 +71,13 @@ async function openPage(ui_lang, before) {
       assert.equal(calls, initial);
       if (!legacy) assert.equal(retry.hidden, false);
       if (extended) assert.equal(id('btn-err-settings').hidden, !settings);
+      if (provider) {
+        for (const name of ['error-perm-actions', 'btn-err-edit', 'btn-err-capture']) {
+          assert.equal(id(name).hidden, true);
+        }
+      }
       if (checkFrames) assert.equal(tr.classList.contains('streaming'), false);
-      if (seven) assert.equal(id('skeleton').hidden, true);
+      if (sevenPlus) assert.equal(id('skeleton').hidden, true);
 
       const startRetry = clock();
       const response = click();
@@ -85,25 +91,33 @@ async function openPage(ui_lang, before) {
       if (extended) {
         assert.equal(words.scrollTop, 72);
         assert.equal(page.document.activeElement, tr);
-        if (seven) {
+        if (sevenPlus) {
           assert.equal(id('status').textContent, busy);
           assert.equal(retry.hidden, true);
         }
         if (checkFrames) {
           emit('glance', { kind: 'delta', id: error.id, text: 'late' });
-          if (!seven || !flushed) renderFrame();
+          // Carry queued frames across the timeout and the last recovery.
+          if (!sevenPlus || (!flushed && !provider)) renderFrame();
         }
         emit('glance', { kind: 'done', id: error.id, localText: 'stale' });
         assert.equal(tr.textContent, '');
       }
       emit('glance', { kind: 'retranslating', id: counter });
       await response;
+      if (provider) {
+        emit('glance', { ...error, message: 'dictionaryMissing' });
+        assert.equal(alert.hidden, true);
+        assert.equal(id('skeleton').hidden, false);
+      }
       timings.push([Number(alertTime) / 1000, Number(retryTime) / 1000]);
     }
     emit('glance', { kind: 'delta', id: counter, text: 'ok' });
+    if (eight) emit('glance', { kind: 'delta', id: counter, text: ' now' });
     if (compare) renderFrame();
+    if (eight) assert.equal(tr.textContent, 'ok now');
     emit('glance', { kind: 'done', id: counter, cached: true });
-    assert.equal(tr.textContent, 'ok');
+    assert.equal(tr.textContent, eight ? 'ok now' : 'ok');
     assert.equal(tr['aria-busy'], 'false');
     if (extended) assert.equal(alert.textContent, '');
     if (checkFrames) assert.equal(retry.hidden, true);
@@ -126,9 +140,18 @@ function scenarios(column, index) {
     http('请求太频繁或额度不足（429），请稍后再试，或检查账户余额', 'rateLimit', '429'),
   );
   if (checkFrames) failures.push({ ...partial, flushed: true });
-  if (seven) failures.push({
+  if (sevenPlus) failures.push({
     ...http('服务端处理超时（408），请稍后再试', 'timeout', '408'), whitespace: true,
   });
+  if (eight) {
+    // A service detail can look like a native heading. It must remain literal.
+    const detail = '接口返回 401：sample ' + index + ' {error} $&';
+    failures.push({
+      message: '接口错误: ' + detail,
+      expected: messages.providerError[column].replace('{error}', () => detail),
+      provider: true,
+    });
+  }
   return failures;
 }
 
@@ -145,9 +168,11 @@ async function measure({ pages, reverse }, samples, text, warmup, count) {
   for (let index = -warmup; index < count; index++) {
     const column = (index + warmup) % locales.length;
     const failures = scenarios(column, index);
+    // Do not let the first VM flatten or hash the other VM's provider detail.
+    const other = eight ? scenarios(column, index) : failures;
     const first = (index & 1) ^ Number(reverse);
     for (const version of [first, 1 - first]) {
-      const timings = await pages[column][version](text, failures);
+      const timings = await pages[column][version](text, version === first ? failures : other);
       if (index < 0) continue;
       for (const [step, [alertTime, retryTime]] of timings.entries()) {
         samples[step][version].push(alertTime);
@@ -158,17 +183,18 @@ async function measure({ pages, reverse }, samples, text, warmup, count) {
 }
 
 async function run() {
-  const shortWarmup = seven ? 60 : checkFrames ? 84 : 21;
-  const longWarmup = seven ? 15 : 21;
-  const count = seven ? 51 : 101;
+  const shortWarmup = sevenPlus ? 60 : checkFrames ? 84 : 21;
+  const longWarmup = sevenPlus ? 15 : 21;
+  const count = sevenPlus ? 51 : 101;
   const groups = [await openPairs(false)];
-  if (seven) groups.push(await openPairs(true));
+  if (sevenPlus) groups.push(await openPairs(true));
   console.log(baseline, '-> worktree | p50/p95 µs |', checkFrames ? shortWarmup + '/' + longWarmup : shortWarmup,
-    'warmup +', count, 'paired samples' + (seven ? ' x 2' : ''), '| en/zh-CN/zh-TW');
+    'warmup +', count, 'paired samples' + (sevenPlus ? ' x 2' : ''), '| en/zh-CN/zh-TW');
   const names = compare ? ['offline', '503', 'partial'] : ['error'];
   if (extended) names.push('404', '429');
   if (checkFrames) names.push('flushed');
-  if (seven) names.push('408');
+  if (sevenPlus) names.push('408');
+  if (eight) names.push('provider');
   names.push('retry');
   for (const length of [8, 512]) {
     const text = 'example '.repeat(length).trim();
