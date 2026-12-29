@@ -147,8 +147,22 @@ const FOLD: [u8; 256] = {
 // fit in the supplied buffer because none of the substitutions expand UTF-8.
 fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8]) -> &'a [u8] {
     scratch[0] = target;
-    let mut len = 1;
+    // Until a Unicode candidate or repeated space, each input byte yields
+    // exactly one key byte. Bound the output once for that common case.
     let mut i = 0;
+    let mut last = target;
+    for (byte, out) in term.bytes().zip(&mut scratch[1..=term.len()]) {
+        let folded = FOLD[byte as usize];
+        if folded == DECODE || (folded == b' ' && last == b' ') {
+            break;
+        }
+        *out = folded;
+        last = folded;
+        i += 1;
+    }
+
+    // Resume at the first exceptional byte, keeping the folded prefix.
+    let mut len = i + 1;
     while i < term.len() {
         let b = term.as_bytes()[i];
         let mut folded = FOLD[b as usize];
@@ -591,6 +605,28 @@ mod tests {
         );
         let duplicate = format!("ja\t{term}\tx\nja\t¡가のᚠ—カ a's Ｂ'z\ty");
         assert_eq!(Pack::parse(&duplicate).unwrap_err(), LoadError::Invalid(2));
+    }
+
+    #[test]
+    fn folding_resumes_at_every_prefix_length_in_an_exact_size_buffer() {
+        let mut scratch = [0; MAX_TERM + 1];
+        for (suffix, expected) in [
+            ("Z", "z"),
+            ("X \t Y", "x y"),
+            ("\u{a0} \u{3000}Y", " y"),
+            ("’S", "'s"),
+            ("。A", "。a"),
+            ("猫🦀  Y", "猫🦀 y"),
+        ] {
+            for n in 0..=MAX_TERM - suffix.len() {
+                let input = format!("{}{suffix}", "A".repeat(n));
+                let term = input.trim();
+                let key = normalize(3, term, &mut scratch[..=term.len()]);
+                let want = format!("{}{expected}", "a".repeat(n));
+                assert_eq!(key[0], 3);
+                assert_eq!(&key[1..], want.trim().as_bytes(), "{input:?}");
+            }
+        }
     }
 
     #[test]
