@@ -491,6 +491,25 @@ fn verify(trace: &[usize], from_history: Option<bool>, lookup: impl Fn(usize) ->
     }
 }
 
+#[cfg(round9)]
+fn with_long_misses(hits: &[usize]) -> Vec<usize> {
+    hits.chunks_exact(8)
+        .flat_map(|group| group.iter().copied().chain([LONG_MISS]))
+        .take(COUNT)
+        .collect()
+}
+
+#[cfg(round9)]
+#[test]
+fn intermittent_misses_preserve_hit_order_and_batch_size() {
+    let hits: Vec<_> = (0..COUNT).collect();
+    let trace = with_long_misses(&hits);
+    assert_eq!(trace.len(), COUNT);
+    for (n, &index) in trace.iter().enumerate() {
+        assert_eq!(index, if n % 9 == 8 { LONG_MISS } else { n - n / 9 });
+    }
+}
+
 fn batch(trace: &[usize], lookup: impl Fn(usize) -> Hit) -> f64 {
     let start = Instant::now();
     for &i in trace {
@@ -510,6 +529,7 @@ fn measure(corpus: Corpus, cases: &[(&str, Vec<usize>, Option<bool>)]) -> AppSta
     let baseline = |i: usize| old.lookup(black_box(settings(i)), black_box(&texts[i]));
 
     for &(name, ref trace, tier) in cases {
+        assert_eq!(trace.len(), COUNT, "{name}");
         let mut current = Vec::with_capacity(ROUNDS);
         #[cfg(compare)]
         let mut reference = Vec::with_capacity(ROUNDS);
@@ -596,7 +616,7 @@ fn main() {
     );
     println!("# inner-rand, random, rand32 · 8, 16 or 32 in random order / 8、16 或 32 段乱序 / 8、16 或 32 段亂序");
     println!("# mixed · 16 long + 2 short / 16 长 2 短 / 16 長 2 短");
-    println!("# gap · 8 inner hits + 1 miss / 8 段命中后 1 次未命中 / 8 段命中後 1 次未命中");
+    println!("# 4KiB-gap · 8 inner hits + 1 miss / 8 段命中后 1 次未命中 / 8 段命中後 1 次未命中");
     println!("# short · 3 or 8 in rotation, 8 in random order / 3 或 8 句轮换、8 句乱序 / 3 或 8 句輪替、8 句亂序");
     println!("# words · 8 two-character words / 8 个双字词 / 8 個雙字詞 | same · 8 sentences with identical ends / 8 句首尾相同 / 8 句首尾相同");
     println!("# same-rand, same-gap · shuffled or 1 miss per 8 hits / 乱序或每 8 次命中后 1 次未命中 / 亂序或每 8 次命中後 1 次未命中");
@@ -608,6 +628,7 @@ fn main() {
     if cfg!(round9) {
         println!("# 256, 512 · cycle / 轮换 / 輪替 | rand128, rand512 · random draws / 随机抽取 / 隨機抽取");
         println!("# clash128 · 128 similar passages / 128 段近似原文 / 128 段近似原文");
+        println!("# rand512-gap, clash-gap · 1 miss per 8 hits / 每命中 8 次后未命中 1 次 / 每命中 8 次後未命中 1 次");
         println!("# 128B · 128 bytes / 128 字节 / 128 位元組 | len-rand256 · 128–383 bytes / 128–383 字节 / 128–383 位元組");
     }
     #[cfg(compare)]
@@ -695,11 +716,17 @@ fn main() {
     // Fill the cache in order so the first hint after the final write is
     // the common reference. Then revisit its near-duplicates out of order.
     #[cfg(round9)]
-    let clashes = (CLASH_START..LARGE_START)
+    let clashes: Vec<_> = (CLASH_START..LARGE_START)
         .chain([CLASH_START])
         .chain(random_indices(25).into_iter().map(|i| CLASH_START + i))
         .take(COUNT)
         .collect();
+    #[cfg(round9)]
+    let random512: Vec<_> = random_indices(23).into_iter().map(|i| large[i]).collect();
+    #[cfg(round9)]
+    let random_gap = with_long_misses(&random512);
+    #[cfg(round9)]
+    let clash_gap = with_long_misses(&clashes);
     let extended_cases = [
         ("memory-4KiB-32", wide_cycle(INNER_START), Some(false)),
         ("memory-4KiB-rand32", random32, Some(false)),
@@ -763,13 +790,13 @@ fn main() {
             Some(false),
         ),
         #[cfg(round9)]
-        (
-            "memory-4KiB-rand512",
-            random_indices(23).into_iter().map(|i| large[i]).collect(),
-            Some(false),
-        ),
+        ("memory-4KiB-rand512", random512, Some(false)),
         #[cfg(round9)]
         ("memory-clash128", clashes, Some(false)),
+        #[cfg(round9)]
+        ("memory-rand512-gap", random_gap, Some(false)),
+        #[cfg(round9)]
+        ("memory-clash-gap", clash_gap, Some(false)),
     ];
     measure(Corpus::Extended, &extended_cases);
     #[cfg(round9)]

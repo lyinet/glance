@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 usage() {
-  echo "Usage / 用法 / 用法  $0 [REV | --round9 [REV | --self] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --round9 [REV | --self | --reverse [REV]] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
   exit 2
 }
 
@@ -147,7 +147,13 @@ TOML
   cargo run "${args[@]}" -- "$tmp" "${base:0:12}"
   exit
 fi
-flags=(--edition=2021 -D warnings)
+flags=(--edition=2021 -D warnings -C codegen-units=1)
+reverse=false
+if [[ ${1:-} == --round9 && ${2:-} == --reverse ]]; then
+  [[ ${3:-} != --self ]] || usage
+  reverse=true
+  set -- --round9 "${@:3}"
+fi
 if [[ ( ${1:-} == --round8 || ${1:-} == --round9 ) && $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]]; then
   flags+=(--cfg "${1#--}")
   if [[ $1 == --round9 ]]; then
@@ -160,17 +166,27 @@ elif [[ $# -le 1 && ( $# -eq 0 || ( -n "$1" && "$1" != -* ) ) ]]; then
 else
   usage
 fi
+current=''
 if [[ -n $base ]]; then
   export GIT_NO_LAZY_FETCH=1
+  worktree='working tree / 工作区 / 工作區'
+  right=$worktree
   if [[ $base == --self ]]; then
     base=''
-    label='working tree / 工作区 / 工作區'
+    label=$worktree
   else
     base=$(git rev-parse --verify --end-of-options "${base}^{commit}")
     label=${base:0:12}
   fi
+  # Exchange the compiled modules as well as the labels.
+  if [[ $reverse == true ]]; then
+    current=$base
+    base=''
+    right=$label
+    label=$worktree
+  fi
   flags+=(--cfg compare)
-  printf 'A = %s | B = working tree / 工作区 / 工作區 | %s\n' "$label" "$(rustc --version)"
+  printf 'A = %s | B = %s | %s\n' "$label" "$right" "$(rustc --version)"
 fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d ./src-tauri/target/translation.XXXXXXXX)
@@ -216,7 +232,7 @@ stage_lookup() {
     source_file "$rev" main | sed -n '/^const CACHE_CAP:/p'
   } > "$dir/lookup.rs"
 }
-stage_lookup "$tmp" ''
+stage_lookup "$tmp" "$current"
 if [[ $# -ne 0 ]]; then
   stage_lookup "$tmp/baseline" "$base"
   if grep -q 'pub fn cache_tag(' "$tmp/baseline/translation_request.rs"; then
@@ -228,5 +244,5 @@ if [[ $# -ne 0 ]]; then
 fi
 rustc "${flags[@]}" --test "$tmp/bench.rs" -o "$tmp/tests"
 "$tmp/tests" --test-threads=1 --quiet
-rustc "${flags[@]}" -C opt-level=s -C codegen-units=1 -C panic=abort "$tmp/bench.rs" -o "$tmp/bench"
+rustc "${flags[@]}" -C opt-level=s -C panic=abort "$tmp/bench.rs" -o "$tmp/bench"
 "$tmp/bench"

@@ -327,15 +327,39 @@ Sources under 128 bytes use eight sets of up to two candidates each. For 8 to 12
 
 Short inputs cover one repeated sentence, cycles of 2, 3 or 8 sentences, a seeded shuffle and 8 two-character words. Eight equal-length sentences with identical ends run in order (`memory-short-same`), shuffled (`memory-same-rand`) and with a similar but absent sentence after every 8 hits (`memory-same-gap`). In `memory-short-127`, each of 8 Chinese texts is 127 bytes long and changes one character at a different position.
 
-Each configuration and target language pair keeps up to 512 long-text candidates. The cache tries the predicted passage first. For other candidates, a one-byte check derived from the byte length and final eight bytes precedes the two sampled bytes. The samples come from the first and last differences within the first 64 KiB of two equal-length texts. After 16 failed candidate comparisons the cache falls back to the regular lookup. Every hit still requires the full tag and source.
+Each configuration and target language pair keeps up to 512 long-text candidates. The cache tries the predicted passage first. It then skips blocks of 32 check bytes that contain no match. Each check uses the source length and last eight bytes. If the first two equal-length candidates have the same check and all their differences in the first 64 KiB fit within eight bytes, the cache also samples that window. Two further byte samples help reject similar texts. A hit requires the full tag and source. After 16 failed comparisons the cache falls back to the regular lookup. A single miss leaves the full search available. Two consecutive long-text misses limit probing to the prediction until a hit.
 
 On Linux x86_64, `TranslationCache` occupies 960 bytes. Each candidate uses 16 bytes plus one check byte. Both lists grow on demand and retain their capacity across writes. With both lists fully allocated, the structure and lists total 18,368 bytes, up from 2,960, excluding allocator overhead and the main cache. The main cache still holds 512 entries.
 
 The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
 
-**Nine rounds against the 64-candidate version**
+**Nine-round review of long-text lookups**
 
-Run `./scripts/bench-translation.sh --round9` to compare with `9ad4b0e814f1`. Append a compatible local revision to change the baseline or use `./scripts/bench-translation.sh --round9 --self` to compare two builds of the working tree. The 43 cases include 256- and 512-passage cycles, seeded random draws with replacement from pools of 128 or 512 passages, and 128 near-duplicates with a common middle and suffix (`clash128`). A separate fixture covers 128-byte texts and lengths from 128 to 383 bytes.
+Run `./scripts/bench-translation.sh --round9 2993fe82e285` to compare with the original 512-candidate implementation. Use `./scripts/bench-translation.sh --round9 --reverse 2993fe82e285` to swap the compiled versions. The two new gap cases insert a miss after every eight hits in the random and near-duplicate traces. Each batch has 889 hits and 111 misses. The fixed random trace draws 448 distinct passages from the pool of 512 before gaps are added.
+
+The table shows median p50 / p95 batch means in ns per lookup across nine paired rounds on one Linux x86_64 core. Each round starts with fresh caches and two warmup batches, then times 21 batches of 1,000 lookups. The last column puts the original version first even in the reversed run.
+
+| Case | Original | Revised | Faster rounds p50 / p95 | Reversed p50 |
+|---|---:|---:|---:|---:|
+| `memory-4KiB-rand128` | 349.50 / 426.32 | 340.05 / 399.50 | 7 / 7 | 367.61 → 328.73 |
+| `memory-4KiB-rand512` | 561.42 / 874.71 | 476.39 / 683.86 | 9 / 9 | 609.09 → 440.29 |
+| `memory-clash128` | 807.51 / 953.19 | 470.70 / 530.65 | 9 / 9 | 604.91 → 307.24 |
+| `memory-rand512-gap` | 871.86 / 1218.82 | 685.79 / 1100.59 | 9 / 7 | 818.10 → 636.68 |
+| `memory-clash-gap` | 845.06 / 1116.70 | 473.58 / 560.54 | 9 / 9 | 831.86 → 467.66 |
+| `memory-128B-rand512` | 315.20 / 343.06 | 214.81 / 241.12 | 9 / 9 | 317.37 → 216.54 |
+| `memory-len-rand256` | 240.61 / 264.19 | 177.98 / 216.25 | 9 / 9 | 242.17 → 177.25 |
+| `memory-4KiB-512` | 276.25 / 326.10 | 278.56 / 343.21 | 3 / 6 | 264.23 → 265.21 |
+| `memory-inner-rand` | 178.75 / 203.53 | 184.96 / 207.66 | 0 / 4 | 177.65 → 184.23 |
+| `memory-4KiB-random` | 211.34 / 237.69 | 216.99 / 242.69 | 0 / 2 | 212.86 → 217.56 |
+| `memory-short-127` | 83.20 / 111.10 | 82.73 / 95.46 | 8 / 5 | 84.34 → 85.75 |
+| `history` | 283.38 / 330.05 | 284.75 / 331.08 | 3 / 1 | 280.16 → 279.92 |
+| `miss-4KiB` | 1483.27 / 1547.84 | 1483.59 / 1541.94 | 5 / 5 | 1473.76 → 1471.78 |
+
+For random draws from 512 passages and for the 128 near-duplicates, p50 fell in all nine forward rounds. The original version never ran faster at p50 in the reversed rounds. Across the two runs, p50 fell by 15.1–27.7% and 41.7–49.2%, respectively. Shuffling eight or 16 passages took 2.2–3.7% longer at p50. Short texts, history hits and consecutive misses showed no consistent gain. These measurements exclude network and translation service time.
+
+**Earlier nine-round comparison with 64 candidates**
+
+Run `./scripts/bench-translation.sh --round9` to compare with `9ad4b0e814f1`. Append a compatible local revision to change the baseline or use `./scripts/bench-translation.sh --round9 --self` to compare two builds of the working tree. The 45 cases include 256- and 512-passage cycles, seeded random draws with replacement from pools of 128 or 512 passages, and 128 near-duplicates with a common middle and suffix (`clash128`). A separate fixture covers 128-byte texts and lengths from 128 to 383 bytes.
 
 The table shows median p50 / p95 in ns per lookup across nine paired rounds on one Linux x86_64 core. Each round resets both caches and takes the percentiles of 21 batch means after two warmups, with 1,000 lookups per batch. The first version alternates by batch and round. The last column counts rounds with lower times before rounding.
 

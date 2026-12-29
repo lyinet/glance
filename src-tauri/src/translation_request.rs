@@ -115,6 +115,14 @@ impl LongHint {
     }
 }
 
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum LongProbe {
+    #[default]
+    Full,
+    OneMiss,
+    PredictionOnly,
+}
+
 #[derive(Default)]
 struct LongHits {
     // Allocate only after a long memory hit. Retain capacity across writes.
@@ -123,15 +131,22 @@ struct LongHits {
     // offsets or following the slot into the main cache.
     checks: Vec<u8>,
     probe: usize,
-    after_miss: bool,
+    window: Option<u16>,
+    mode: LongProbe,
 }
 
 impl LongHits {
-    // Long texts have at least 128 bytes. This filter is independent of
-    // the adaptive sample offsets, so resampling a hint never invalidates it.
-    fn check(text: &str) -> u8 {
-        let tail = u64::from_be_bytes(*text.as_bytes().last_chunk().unwrap());
-        let bits = tail ^ (tail >> 32) ^ text.len() as u64;
+    // The window is shared by the whole table. A shorter query may not
+    // reach it, in which case its length and tail still participate.
+    fn check(&self, text: &str) -> u8 {
+        let bytes = text.as_bytes();
+        let mut sample = u64::from_be_bytes(*bytes.last_chunk().unwrap());
+        if let Some(start) = self.window {
+            if let Some(word) = bytes.get(start as usize..).and_then(<[u8]>::first_chunk) {
+                sample ^= u64::from_be_bytes(*word).rotate_left(17);
+            }
+        }
+        let bits = sample ^ (sample >> 32) ^ text.len() as u64;
         (bits.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 56) as u8
     }
 
@@ -139,19 +154,21 @@ impl LongHits {
         self.hints.clear();
         self.checks.clear();
         self.probe = 0;
-        self.after_miss = false;
+        self.window = None;
+        self.mode = LongProbe::Full;
     }
 
     #[inline]
     fn advance(&mut self, i: usize) {
         self.probe = if i + 1 == self.hints.len() { 0 } else { i + 1 };
-        self.after_miss = false;
+        self.mode = LongProbe::Full;
     }
 
     #[inline(always)]
     fn get(&mut self, entries: &mut Cache, text: &str) -> Option<(u64, String)> {
         // Try the predicted next passage, then the previous hit (a repeat).
-        // After a miss keep the hints but try only the prediction.
+        // One miss may interrupt a sequence of random hits. After two
+        // consecutive misses, keep the hints but try only the prediction.
         let predicted = self.hints.get(self.probe)?;
         let mut collisions = 0;
         if predicted.matches(text) {
@@ -162,17 +179,28 @@ impl LongHits {
             }
             collisions = 1;
         }
-        if self.after_miss || self.hints.len() == 1 {
+        if self.mode == LongProbe::PredictionOnly || self.hints.len() == 1 {
             return None;
         }
         // Reverse both slices to visit the previous hit first, wrapping
         // once and excluding the prediction we already tried.
-        let check = Self::check(text);
+        let check = self.check(text);
         for range in [0..self.probe, self.probe + 1..self.checks.len()] {
-            for i in range.rev() {
-                if self.checks[i] != check {
+            let start = range.start;
+            // Skip blocks without a match. From there keep
+            // the simple reverse scan even for a run of identical checks.
+            let mut checks = &self.checks[range];
+            while let Some((rest, block)) = checks.split_last_chunk::<32>() {
+                if block.contains(&check) {
+                    break;
+                }
+                checks = rest;
+            }
+            for (offset, &value) in checks.iter().enumerate().rev() {
+                if value != check {
                     continue;
                 }
+                let i = start + offset;
                 let hint = &self.hints[i];
                 if !hint.matches(text) {
                     continue;
@@ -186,7 +214,7 @@ impl LongHits {
                 // full comparisons and let remember reuse any skipped slot.
                 collisions += 1;
                 if collisions == MAX_SAMPLE_COLLISIONS {
-                    self.after_miss = true;
+                    self.mode = LongProbe::PredictionOnly;
                     return None;
                 }
             }
@@ -197,11 +225,11 @@ impl LongHits {
     fn remember(&mut self, slot: HitSlot, entries: &Cache, text: &str) {
         let Some(index) = slot.compact_index() else {
             // A confirmed hit can still be returned without saving a hint.
-            self.after_miss = false;
+            self.mode = LongProbe::Full;
             return;
         };
         // A shortened scan may have skipped this exact slot.
-        if self.after_miss {
+        if self.mode == LongProbe::PredictionOnly {
             if let Some(i) = self.hints.iter().position(|h| h.slot() == slot) {
                 self.advance(i);
                 return;
@@ -221,11 +249,21 @@ impl LongHits {
                 if anchor.offsets == edges {
                     *anchor = LongHint::new(anchor.index, anchor.tag, other, offsets);
                 }
+                // A common suffix can hide a varying field. Learn one window
+                // only if it covers all edits in the first pair. This needs
+                // just one old check to be recomputed, even in a large table.
+                if self.checks.len() == 1
+                    && offsets[1] - offsets[0] < 8
+                    && self.checks[0] == self.check(text)
+                {
+                    self.window = Some(offsets[1].saturating_sub(7));
+                    self.checks[0] = self.check(other);
+                }
                 break;
             }
         }
         let hint = LongHint::new(index, slot.tag(), text, offsets);
-        let check = Self::check(text);
+        let check = self.check(text);
         let i = if self.hints.len() < LONG_SLOTS {
             self.checks.push(check);
             self.hints.push(hint);
@@ -346,7 +384,10 @@ impl TranslationPrefix {
         }
         let tag = finish_tag(self.hash.clone(), text);
         let Some((slot, hit)) = entries.get_with_slot(tag, text) else {
-            self.long.after_miss = true;
+            self.long.mode = match self.long.mode {
+                LongProbe::Full => LongProbe::OneMiss,
+                _ => LongProbe::PredictionOnly,
+            };
             return (tag, None);
         };
         self.long.remember(slot, entries, text);
@@ -694,11 +735,68 @@ mod tests {
         assert_eq!(hits.probe, 0);
         for (i, text) in texts.iter().enumerate() {
             let hint = hits.hints[i];
-            assert_eq!(hits.checks[i], LongHits::check(text));
+            assert_eq!(hits.checks[i], hits.check(text));
             assert_eq!(cache.entries.source_at(hint.slot()), Some(text.as_str()));
             assert_eq!(hint.tag, Mode::Translate.cache_tag(&cfg, "en", text));
         }
         assert_eq!(cache.prefixes[cache.active ^ 1].long.hints.capacity(), 0);
+
+        // Exercise both slices, full blocks and remainders without allowing
+        // a normal tag lookup to hide a skipped candidate.
+        let hits = &mut cache.prefixes[cache.active].long;
+        for probe in [0, 1, 31, 32, 33, 255, 479, 480, 481, LONG_SLOTS - 1] {
+            for (i, text) in texts.iter().enumerate() {
+                hits.probe = probe;
+                let expected = (hits.hints[i].tag, text.clone());
+                assert_eq!(hits.get(&mut cache.entries, text), Some(expected));
+                assert_eq!(hits.probe, (i + 1) % LONG_SLOTS);
+            }
+        }
+    }
+
+    #[test]
+    fn shared_window_rechecks_the_first_hint_and_handles_shorter_texts() {
+        let cfg = Arc::new(Config::default());
+        for (start, edit, window) in [
+            (0, 0, Some(0)),
+            (250, 257, Some(250)),
+            (249, 257, None),
+            (65_535, 65_535, Some(65_528)),
+        ] {
+            let mut cache = TranslationCache::new(3);
+            let first = "x".repeat(edit + 256);
+            let mut second = first.clone();
+            second.replace_range(start..=start, "y");
+            second.replace_range(edit..=edit, "y");
+            let texts = [first, second, "z".repeat(128)];
+            let tag = |s: &str| Mode::Translate.cache_tag(&cfg, "en", s);
+            for (i, text) in texts.iter().enumerate() {
+                cache.put(tag(text), text.clone(), i.to_string());
+            }
+            for (i, text) in texts.iter().enumerate() {
+                assert_eq!(
+                    cache.lookup_translation(&cfg, "en", text).1,
+                    Some(i.to_string())
+                );
+            }
+            let hits = &mut cache.prefixes[cache.active].long;
+            assert_eq!(hits.window, window);
+            assert_eq!(hits.checks[0] != hits.checks[1], window.is_some());
+            for i in [2, 1, 0] {
+                let text = &texts[i];
+                assert_eq!(hits.checks[i], hits.check(text));
+                assert_eq!(
+                    hits.get(&mut cache.entries, text),
+                    Some((tag(text), i.to_string()))
+                );
+            }
+            cache.put(tag(&texts[1]), texts[1].clone(), "updated".into());
+            assert!(cache.prefixes.iter().all(|p| p.long.window.is_none()));
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", &texts[1]).1.as_deref(),
+                Some("updated")
+            );
+        }
     }
 
     #[test]
@@ -729,7 +827,7 @@ mod tests {
     #[test]
     fn long_collision_limit_resumes_from_the_exact_slot_without_duplicates() {
         let cfg = Arc::new(Config::default());
-        let cap = MAX_SAMPLE_COLLISIONS + 2;
+        let cap = MAX_SAMPLE_COLLISIONS + 32 + 2;
         let mut cache = TranslationCache::new(cap);
         // Only bytes beyond the sample window differ. The middle and tail
         // probes in get_at also match, forcing full source comparisons.
@@ -752,15 +850,15 @@ mod tests {
         let long = &mut cache.prefixes[cache.active].long;
         let hints = long.hints.clone();
         assert_eq!(hints.len(), cap);
-        // Starting at 0 and scanning backwards skips 1 and 2.
+        // Starting at 0 and scanning backwards stops before reaching 1.
         assert_eq!(long.get(&mut cache.entries, &text(1)), None);
-        assert!(long.after_miss);
+        assert_eq!(long.mode, LongProbe::PredictionOnly);
         read(&mut cache, 1);
         read(&mut cache, 4);
         let long = &cache.prefixes[cache.active].long;
         assert!(long.hints == hints);
         assert_eq!(long.probe, 5);
-        assert!(!long.after_miss);
+        assert_eq!(long.mode, LongProbe::Full);
 
         let added = text(cap);
         cache.put(tag(&added), added, "new".into());
@@ -927,19 +1025,34 @@ mod tests {
         assert_eq!(prefix.long.hints.len(), LONG_SLOTS);
         let hints = prefix.long.hints.clone();
         let miss = long(LONG_SLOTS);
-        for _ in 0..3 {
+        assert_eq!(
+            cache.lookup_translation(&cfg, "en", &miss),
+            (tag(&miss), None)
+        );
+        let hits = &mut cache.prefixes[cache.active].long;
+        assert_eq!(hits.mode, LongProbe::OneMiss);
+        let last = long(LONG_SLOTS - 1);
+        assert_eq!(
+            hits.get(&mut cache.entries, &last),
+            Some((tag(&last), last))
+        );
+        assert_eq!(hits.mode, LongProbe::Full);
+        for _ in 0..2 {
             assert_eq!(
                 cache.lookup_translation(&cfg, "en", &miss),
                 (tag(&miss), None)
             );
         }
         read(&mut cache, short(0));
-        assert!(cache.prefixes[cache.active].long.after_miss);
+        assert_eq!(
+            cache.prefixes[cache.active].long.mode,
+            LongProbe::PredictionOnly
+        );
         // The prediction is slot 0. A full-tag hit at slot 7 must not evict
         // another hint, and the next lookup should start at slot 8.
         read(&mut cache, long(7));
         let hits = &cache.prefixes[cache.active].long;
-        assert!(!hits.after_miss);
+        assert_eq!(hits.mode, LongProbe::Full);
         assert_eq!(hits.probe, 8);
         assert!(hits.hints == hints);
     }
@@ -967,7 +1080,7 @@ mod tests {
         assert_eq!(long.hints.len(), LONG_SLOTS);
         for (hint, check) in long.hints.iter().zip(&long.checks) {
             let source = cache.entries.source_at(hint.slot()).unwrap();
-            assert_eq!(*check, LongHits::check(source));
+            assert_eq!(*check, long.check(source));
         }
         // Only the main LRU decides which source is displaced by a write.
         cache.put(tag(cap), texts[cap].clone(), cap.to_string());
