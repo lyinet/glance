@@ -7,17 +7,25 @@ if (( $# )); then
   if [[ $# == 1 && $1 == --self ]]; then
     exec node --single-threaded scripts/bench-selection.js --self
   fi
-  if (( $# > 2 )) || [[ $1 != --compare || ( $# == 2 && ! ${2-} =~ ^[0-9a-fA-F]{7,40}$ ) ]]; then
-    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [COMMIT] | --self]' >&2
+  usage() {
+    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self]' >&2
     exit 2
+  }
+  [[ $1 == --compare ]] || usage
+  shift
+  reverse=
+  if [[ ${1-} == --reverse ]]; then
+    reverse=--reverse
+    shift
   fi
-  base=${2-3a962139b8a2}
+  base=${1-eb94b030d9b6}
+  [[ $# -le 1 && $base =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
   git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   {
     git show "$base:ui/lib/selection.js"
     printf '\0'
     git show "$base:ui/selector.js"
-  } | node --single-threaded scripts/bench-selection.js "$base"
+  } | node --single-threaded scripts/bench-selection.js "$base" ${reverse:+"$reverse"}
   exit
 fi
 base=d68354f434c0

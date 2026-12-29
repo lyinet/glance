@@ -756,24 +756,29 @@ This lower-level benchmark precomputes tags by hashing 48-byte synthetic sources
 
 On pointer down, the selector records the viewport, scale ratios and anchor bounds and keeps references to the box and label styles. It reads each coordinate once per move and skips a new frame if all four edges stay the same after clipping and rounding outward. A pending frame still uses the latest position. Switching displays, resizing the window or canceling discards pending previews. On release, the selector rechecks the viewport and tests the unrounded distances at the release position against the 24 × 12 pt minimum.
 
-Run `./scripts/bench-selection.sh --compare` offline to compare local baseline `3a962139b8a2` with the working tree. Pass a local hexadecimal commit ID after `--compare` to change the baseline. Run `./scripts/bench-selection.sh --self` to estimate timing variation with the working tree on both sides.
+Each drag keeps the two most recent distinct clipped endpoints. When the pointer returns to a recent position, the selector reuses the full result only if both coordinates match. Even when two positions produce identical previews, only one may meet the minimum size.
 
-Eight paths use 1, 4 or 8 moves per frame. Reverse jitter alternates between 24 and 25 pt previews. A 24 pt box can still represent a drag just below the minimum. Each path runs in both window creation orders. Each order uses 96 warm-up pairs and 50 timed pairs of 16-frame batches, alternating which side runs first. The report pools 100 pairs to compute p50 and p95 of mean JS time per frame in each batch. A/B run the original scripts. The `A*/B*` controls put each selector script in its own function scope and bind `Math`, `Number`, `Object`, `String` and `window` locally to reduce global lookup costs in Node’s VM. An untimed replay checks every preview, size labels in all three languages and the submitted region. It counts label writes, coordinate reads, frame requests, viewport reads and style object reads.
+Run `./scripts/bench-selection.sh --compare` offline to compare round seven (`eb94b030d9b6`) with the working tree. Use `./scripts/bench-selection.sh --compare --reverse` to swap sides. Both accept a local hexadecimal commit ID as the last argument. Run `./scripts/bench-selection.sh --self` to estimate variation with the working tree on both sides.
 
-Seven serial runs on Linux with Node.js v24.22.1 each compared the baseline and working tree, then ran the working tree on both sides. The table shows the medians of the control p50/p95 values in µs and counts per 16 frames. Mock DOM timing covers moves and frame callbacks only. It excludes press, release, display switching, frame waits, layout, painting and IPC.
+Nine paths use 1, 4 or 8 moves per frame. Fixed re-entry returns to the same spot, while varying re-entry lands farther from the corner each time. Reverse jitter alternates between 24 and 25 pt previews. Each window creation order uses 96 warm-up pairs and 50 timed pairs of 16 frames per batch. The two sides take turns going first. We pool 100 pairs to calculate p50/p95 of the mean JS time per frame in each batch. An untimed replay compares previews frame by frame, labels in all three languages, submitted regions, frame requests, reads and writes.
 
-| Path | Baseline | Working tree | Same code A → B | Frame requests | `style` reads |
-|---|---:|---:|---:|---:|---:|
-| Primary 2× | 1.15/1.33 | 1.07/1.20 | 1.09/1.35 → 1.09/1.71 | 16 → 16 | 64 → 0 |
-| Tab 1× | 2.13/7.39 | 2.10/6.95 | 1.86/6.80 → 1.91/6.85 | 16 → 16 | 64 → 0 |
-| Zoom 1.5× | 2.49/6.13 | 2.48/6.84 | 2.76/7.45 → 2.78/8.35 | 16 → 16 | 64 → 0 |
-| Clipped 2× | 0.55/0.58 | 0.47/0.51 | 0.48/0.50 → 0.47/0.50 | 0 → 0 | 0 → 0 |
-| Sub-point 1.5× | 0.72/0.84 | 0.52/0.60 | 0.51/0.62 → 0.51/0.61 | 16 → 0 | 0 → 0 |
-| Horizontal reversal 1× | 1.23/1.34 | 1.22/1.38 | 1.23/1.75 → 1.25/1.39 | 16 → 16 | 24 → 0 |
-| Re-entry 1.5× | 0.84/1.70 | 0.86/1.73 | 1.00/2.32 → 1.00/2.31 | 4 → 4 | 8 → 0 |
-| Reverse jitter 1.5× | 0.77/0.84 | 0.61/0.69 | 0.73/1.24 → 0.73/1.04 | 16 → 4 | 8 → 0 |
+Eight serial rounds ran on Linux with Node.js v24.22.1. Odd rounds ran forward, swapped and same-code comparisons in that order. Even rounds reversed it. A/B uses the original scripts. The table shows the median of each control percentile (`A*/B*`, µs) across the eight rounds. The control wraps each selector in a function and binds `Math`, `Number`, `Object`, `String` and `window` locally to reduce VM global lookup costs. Both comparison columns read baseline → working tree.
 
-Both sub-point paths had lower p50 in all seven runs. Re-entry had a slightly higher p50 in every run. Median p95 also rose for zoom, horizontal reversal and re-entry. The same-code runs show timing variation. Latency on real displays still needs testing.
+| Path | Forward | Swapped | Same code A → B |
+|---|---:|---:|---:|
+| Primary 2× | 1.065/1.365 → 1.070/1.195 | 1.080/1.820 → 1.035/1.200 | 1.030/1.420 → 1.040/1.455 |
+| Tab 1× | 2.120/7.055 → 2.090/7.290 | 2.095/6.795 → 2.095/6.980 | 2.085/6.980 → 2.075/7.485 |
+| Zoom 1.5× | 2.480/6.785 → 2.460/5.955 | 2.480/6.800 → 2.470/6.645 | 2.440/6.170 → 2.460/5.720 |
+| Clipped 2× | 0.470/0.580 → 0.470/0.575 | 0.470/0.610 → 0.470/0.495 | 0.470/0.500 → 0.470/0.530 |
+| Sub-point 1.5× | 0.510/0.660 → 0.520/0.620 | 0.510/0.690 → 0.520/0.630 | 0.520/0.620 → 0.520/0.540 |
+| Horizontal reversal 1× | 1.220/1.625 → 1.200/1.300 | 1.250/1.505 → 1.215/1.370 | 1.220/1.385 → 1.200/1.295 |
+| Fixed re-entry 1.5× | 0.975/3.210 → 0.820/1.770 | 0.980/2.080 → 0.830/1.935 | 0.855/2.310 → 0.855/1.850 |
+| Reverse jitter 1.5× | 0.850/1.175 → 0.610/0.820 | 0.860/1.410 → 0.610/0.810 | 0.590/0.755 → 0.580/0.665 |
+| Varying re-entry 1.5× | 1.665/1.965 → 1.630/2.110 | 1.455/2.070 → 1.445/2.075 | 1.485/2.435 → 1.440/2.330 |
+
+Fixed re-entry and reverse jitter had lower p50 in all eight rounds in both orders, down 15.3%–15.9% and 28.2%–29.1% respectively. Varying re-entry fell just 0.7%–2.1%, within the variation seen with identical code. Sub-point p50 rose by 0.010 µs and Tab 1× p95 rose by 2.7%–3.3%. A separate count of object identities after warm-up showed that new mapping results per 16 frames fell from 4 to 0 for both fixed re-entry and reverse jitter, and from 16 to 8 for varying re-entry. Frame requests stayed the same.
+
+The simulated DOM measures only moves and frame callbacks. It excludes pointer down and up, screen changes, frame waits, layout, painting and IPC. Real multi-display latency still needs measurement on macOS.
 
 Run `./scripts/bench-selection.sh` with Bash, Git, Rust and Node.js for a short offline benchmark. It runs the selection tests and checks capture arguments for a 2× primary display and displays to the right, left and above. Each case warms up for 10 batches and times 101 batches of 128 operations. It reports p50 / p95 batch means in nanoseconds for display lookup and clipping, formatting and copying the argument each frame at `d68354f434c0`, and copying the cached argument. It uses synthetic data and excludes desktop access, IPC, screen capture and OCR.
 

@@ -95,14 +95,14 @@ window.addEventListener('pointerdown', e => {
     preview() {
       if (drag !== active) return;
       active.pending = false;
-      draw(latest);
+      draw(active, latest);
     },
   };
   drag = active;
   document.body.setPointerCapture?.(e.pointerId);
   document.body.classList.add('dragging');
   dim.style.display = 'none';
-  draw(latest);
+  draw(active, latest);
 });
 
 window.addEventListener('pointermove', e => {
@@ -111,10 +111,11 @@ window.addEventListener('pointermove', e => {
   const { clientX, clientY } = e;
   if (!finite(clientX) || !finite(clientY)) return reset();
   // A queued frame must still receive a move back to the painted position.
-  if (!active.pending && active.select.samePreview(clientX, clientY)) return;
+  const pending = active.pending;
+  if (!pending && active.select.samePreview(clientX, clientY)) return;
   active.latest.clientX = clientX;
   active.latest.clientY = clientY;
-  if (!active.pending) {
+  if (!pending) {
     active.pending = true;
     requestAnimationFrame(active.preview);
   }
@@ -126,7 +127,7 @@ window.addEventListener('pointerup', async e => {
   const { view } = drag;
   if (view.width !== window.innerWidth || view.height !== window.innerHeight) return reset();
   // Always validate the release itself, even if its rounded box is unchanged.
-  const selected = draw(e);
+  const selected = draw(drag, e);
   if (e.button !== 0 || !selected?.valid) return reset();
   drag = null;
   busy = true;
@@ -149,33 +150,33 @@ for (const name of ['pointercancel', 'lostpointercapture', 'blur', 'resize']) {
   });
 }
 
-const draw = e => {
-  const selected = drag.select(e);
+const draw = (active, e) => {
+  const selected = active.select(e);
   if (!selected) return reset();
-  const previous = drag.region;
+  const previous = active.region;
+  // The mapper preserves region identity even if only validity changed.
   if (previous === selected.region) return selected;
   const { x, y, w, h } = selected.region;
-  const resized = previous?.w !== w || previous?.h !== h;
-  if (!resized && previous.x === x && previous.y === y) return selected;
-  drag.region = selected.region;
+  const resizeW = previous?.w !== w, resizeH = previous?.h !== h;
+  active.region = selected.region;
   const { left, top, width, height } = selected.box;
-  const { boxStyle, sizeStyle } = drag;
+  const { boxStyle, sizeStyle } = active;
   if (!previous) boxStyle.display = 'block';
   if (previous?.x !== x) boxStyle.left = left + 'px';
   if (previous?.y !== y) boxStyle.top = top + 'px';
-  if (previous?.w !== w) boxStyle.width = width + 'px';
-  if (previous?.h !== h) boxStyle.height = height + 'px';
-  if (resized) renderSize(selected.region);
+  if (resizeW) boxStyle.width = width + 'px';
+  if (resizeH) boxStyle.height = height + 'px';
+  if (resizeW || resizeH) renderSize(selected.region);
   // Avoid forcing layout on every pointer event just to read the label width.
   const inside = top < 24, alignLeft = left + width < 220;
-  if (drag.inside !== inside) {
+  if (active.inside !== inside) {
     sizeStyle.top = inside ? '2px' : '-24px';
-    drag.inside = inside;
+    active.inside = inside;
   }
-  if (drag.alignLeft !== alignLeft) {
+  if (active.alignLeft !== alignLeft) {
     sizeStyle.left = alignLeft ? '0' : 'auto';
     sizeStyle.right = alignLeft ? 'auto' : '0';
-    drag.alignLeft = alignLeft;
+    active.alignLeft = alignLeft;
   }
   return selected;
 };

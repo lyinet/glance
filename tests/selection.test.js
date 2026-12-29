@@ -568,6 +568,55 @@ test('reuses an unchanged rounded result while preserving the minimum boundary',
   const atMinimum = select(point(24, 12));
   assert.equal(atMinimum.valid, true);
   assert.notStrictEqual(atMinimum, below);
+  assert.strictEqual(atMinimum.region, below.region);
+  assert.strictEqual(atMinimum.box, below.box);
+  assert.strictEqual(select(point(23.75, 11.75)), below);
+  assert.equal(below.valid, false);
+  assert.strictEqual(select(point(24, 12)), atMinimum);
+  assert.equal(atMinimum.valid, true);
+});
+
+test('returning to either clipped endpoint reuses its snapshot without advancing on probes', () => {
+  const view = { width: 960, height: 600 };
+  const start = point(500, 300);
+  const select = selection.begin(start, view, display);
+  const corner = select(point(1000, 610));
+  const inside = select(point(959.25, 599.25));
+  assert.notDeepEqual(inside.region, corner.region);
+  assert.equal(select.samePreview(960, 600), false);
+  assert.equal(select.sameEndpoint(960, 600), false);
+  assert.equal(select(point(NaN, 0)), null);
+  assert.strictEqual(select(point(959.25, 599.25)), inside);
+  for (let i = 0; i < 8; i++) {
+    assert.strictEqual(select(point(960 + i, 600 + i)), corner);
+    assert.equal(select.sameEndpoint(1000, 610), true);
+    assert.strictEqual(select(point(959.25, 599.25)), inside);
+  }
+  // Recycling a slot must not change an earlier result or its nested objects.
+  for (const end of [point(959.25, 0), point(-1, 600), point(0, 0)]) {
+    assert.deepEqual(select(end), selection(start, end, view, display));
+  }
+  assert.deepEqual(corner, selection(start, point(960, 600), view, display));
+  assert.deepEqual(inside, selection(start, point(959.25, 599.25), view, display));
+});
+
+test('a return across the minimum checks both raw axes even with a pending frame', async () => {
+  const { fire, id, window, renderFrame, sent } = await selector();
+  window.innerWidth = 960;
+  window.innerHeight = 600;
+  for (const [x, y] of [[484.01, 292], [484, 292.01], [484, 292]]) {
+    fire('pointerdown', 500, 300);
+    fire('pointermove', x, y);
+    renderFrame();
+    assert.equal(id('size').textContent, '24 × 12 pt · 48 × 24 px');
+    fire('pointermove', 460, 270);
+    renderFrame();
+    fire('pointermove', 400, 260);
+    fire('pointerup', x, y);
+    renderFrame();
+    if (x !== 484 || y !== 292) assert.deepEqual(sent, []);
+  }
+  assert.deepEqual(sent, [{ revision: 4, x: 726, y: 438, w: 24, h: 12 }]);
 });
 
 test('checking a clipped endpoint never advances the last mapping or rounds away sub-point moves', () => {

@@ -10,7 +10,7 @@
     return abs(pts - nearest) <= tolerance ? nearest : pts;
   }
   function clip(value, limit) {
-    return value <= 0 ? 0 : min(value, limit);
+    return value <= 0 ? 0 : value > limit ? limit : value;
   }
 
   function lower(b, a, low) {
@@ -36,14 +36,21 @@
     // Precompute both outward edges of the fixed anchor for direction changes.
     const left = floor(ax), top = floor(ay);
     const right = min(ceil(ax), width), bottom = min(ceil(ay), height);
-    const last = { x: NaN, y: NaN };
-    let previous;
+    // A pointer can move back and forth across a screen edge. Keep the
+    // last two distinct clipped endpoints for this drag, including validity.
+    let last = { x: NaN, y: NaN, result: null };
+    let prior = { x: NaN, y: NaN, result: null };
     function select({ clientX, clientY }) {
       if (!finite(clientX) || !finite(clientY)) return null;
       const cx = clip(clientX, cssWidth), cy = clip(clientY, cssHeight);
       // Outside the viewport many different events clip to the same endpoint.
       // Comparing rounded bounds here would miss changes in minimum-size validity.
-      if (cx === last.x && cy === last.y) return previous;
+      if (cx === last.x && cy === last.y) return last.result;
+      // Rotate the slots, never mutate a result held by the preview.
+      const next = prior;
+      prior = last;
+      last = next;
+      if (cx === last.x && cy === last.y) return last.result;
       last.x = cx;
       last.y = cy;
       const bx = point(cx, xRatio, dx), by = point(cy, yRatio, dy);
@@ -51,11 +58,15 @@
       const w = upper(bx, ax, right, width) - x;
       const h = upper(by, ay, bottom, height) - y;
       const valid = abs(ax - bx) + dx >= min_width && abs(ay - by) + dy >= min_height;
+      const previous = prior.result;
       if (previous && previous.region.x === x && previous.region.y === y &&
-        previous.region.w === w && previous.region.h === h && previous.valid === valid) {
-        return previous;
+        previous.region.w === w && previous.region.h === h) {
+        // Crossing a minimum can change validity without changing the preview.
+        last.result = previous.valid === valid ? previous
+          : { region: previous.region, valid, box: previous.box };
+        return last.result;
       }
-      previous = {
+      last.result = {
         region: { x, y, w, h },
         valid,
         box: {
@@ -63,15 +74,15 @@
           width: w * cssWidth / width, height: h * cssHeight / height,
         },
       };
-      return previous;
+      return last.result;
     }
     // Exact endpoint equality includes clipping and preserves minimum-size validity.
     select.sameEndpoint = (x, y) => clip(x, cssWidth) === last.x && clip(y, cssHeight) === last.y;
     // A preview has no validity indicator. Leave the exact endpoint alone
     // so select() still checks the unrounded distance on release.
     select.samePreview = (x, y) => {
-      if (!previous) return false;
-      const cx = clip(x, cssWidth), r = previous.region;
+      if (!last.result) return false;
+      const cx = clip(x, cssWidth), r = last.result.region;
       // Crossing a fractional anchor can preserve both edges. Check the
       // origin as well as the span so a reversal never hides a moved box.
       if (cx !== last.x) {

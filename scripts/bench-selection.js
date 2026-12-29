@@ -4,8 +4,10 @@ const { readFileSync } = require('node:fs');
 const { runInContext } = require('node:vm');
 const { start, flush, read } = require('../tests/ui-harness.js');
 const base = process.argv[2];
-if (process.argv.length !== 3 || !(base === '--self' || /^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [COMMIT] | --self]');
+const swap = process.argv[3] === '--reverse';
+if (process.argv.length !== (swap ? 4 : 3) ||
+  !(base === '--self' ? !swap : /^[0-9a-f]{7,40}$/i.test(base))) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self]');
   process.exit(2);
 }
 const working = { 'lib/selection.js': read('lib/selection.js'), 'selector.js': read('selector.js') };
@@ -34,6 +36,8 @@ const cases = [
     zoom: 1.5, reentry: true },
   { name: 'Tab 1.5× · ←Δ', moves: 1, screen: { width: 1920, height: 1080, scale: 1.5 },
     zoom: 1.5, reverseJitter: true, lang: 'zh-TW' },
+  { name: 'Tab 1.5× · ↘↖+', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
+    zoom: 1.5, drift: true, lang: 'zh-CN' },
 ];
 
 function pointer(type, clientX, clientY) {
@@ -150,6 +154,9 @@ function trajectory(config) {
       // Hold the bottom-right corner for four frames, then pause just inside.
       if (config.reentry) return i % 8 < 4 ? pointer('pointermove', 1280 + t, 720 + t)
         : pointer('pointermove', 1279.25, 719.25);
+      // Only the clipped corner repeats. Every return lands farther inside.
+      if (config.drift) return i % 2 === 0 ? pointer('pointermove', 1280 + t, 720 + t)
+        : pointer('pointermove', 1279 - t, 719 - t / 2);
       return clip ? pointer('pointermove', 1300 + t, 740 + t)
         : config.micro ? pointer('pointermove', 500 + t / 100, 300 + t / 100)
         : config.horizontal ? pointer('pointermove', 340 + t * 20, 240)
@@ -177,16 +184,17 @@ function verify(config, events, old, current) {
     assert.deepEqual(now, was);
     assert.equal(newReads.total(), oldReads.total());
   }
-  const writes = was.writes + ' → ' + now.writes;
-  const requests = was.requests + ' → ' + now.requests;
-  const viewport = was.viewport + ' → ' + now.viewport;
-  const styles = was.styles + ' → ' + now.styles;
-  const reads = oldReads.total() + ' → ' + newReads.total();
+  const change = (a, b) => swap ? b + ' → ' + a : a + ' → ' + b;
+  const counts = {
+    writes: change(was.writes, now.writes), reads: change(oldReads.total(), newReads.total()),
+    requests: change(was.requests, now.requests), viewport: change(was.viewport, now.viewport),
+    styles: change(was.styles, now.styles),
+  };
   for (const lang of ['zh-CN', 'zh-TW', 'en']) {
     assert.deepEqual(current.language(lang), old.language(lang));
   }
   assert.deepEqual(current.release(), old.release());
-  return { writes, reads, requests, viewport, styles };
+  return counts;
 }
 
 async function compare(config, events, control) {
@@ -198,17 +206,19 @@ async function compare(config, events, control) {
     if (i >= warmup) results.push(ns / frames / 1000);
   }
   // Swap creation order as well as alternating which selector runs first.
+  const [left, right] = swap ? [working, before] : [before, working];
   let counts;
   for (const reverse of [false, true]) {
-    const first = await fixture(config, reverse ? working : before, control);
-    const second = await fixture(config, reverse ? before : working, control);
-    const [old, current] = reverse ? [second, first] : [first, second];
+    const first = await fixture(config, reverse ? right : left, control);
+    const second = await fixture(config, reverse ? left : right, control);
+    const [pageA, pageB] = reverse ? [second, first] : [first, second];
     for (let i = 0; i < warmup + samples; i++) {
-      if (i % 2 === 0) time(old, a, i);
-      time(current, b, i);
-      if (i % 2 !== 0) time(old, a, i);
+      if (i % 2 === 0) time(pageA, a, i);
+      time(pageB, b, i);
+      if (i % 2 !== 0) time(pageA, a, i);
     }
-    const replay = verify(config, events, old, current);
+    // Keep the stricter assertions on the working tree in both directions.
+    const replay = swap ? verify(config, events, pageB, pageA) : verify(config, events, pageA, pageB);
     if (counts) assert.deepEqual(replay, counts);
     counts = replay;
   }
@@ -220,7 +230,8 @@ async function compare(config, events, control) {
 }
 
 async function main() {
-  console.log(base === '--self' ? 'A/A' : base, '→ working tree / 工作区 / 工作區 |', process.version);
+  const tree = 'working tree / 工作区 / 工作區';
+  console.log(swap ? tree + ' → ' + base : (base === '--self' ? 'A/A' : base) + ' → ' + tree, '|', process.version);
   console.log(`Warm-up / 预热 / 暖機  ${warmup} · 2 × ${samples} × ${frames} · p50/p95 µs/frame / 每帧 / 每幀`);
   console.log('* Local selector functions / 选区函数使用局部作用域 / 選區函式使用區域作用域 · Math, Number, Object, String, window bound locally / 局部绑定 / 區域綁定');
   console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取 | Frame requests / 帧请求 / 影格請求 | Viewport reads / 视口读取 / 視窗讀取 | Style reads / 样式读取 / 樣式讀取');
