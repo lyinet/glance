@@ -853,6 +853,10 @@ Run `./scripts/bench-history-batch.sh --eight` to compare short-text batch encod
 
 Two runs on 2026-12-29 used Linux x86_64. Excluding atomic writes, p50 fell by 32.4–33.4% for pin, 33.0–35.2% for unpin and 27.6–34.6% for delete. All three improved in every round. Same-source p50 ratios for the four actions ranged from 0.98× to 1.02×. Repinning made no writes. With writes included, unpin p95 rose by 7.1–9.3% and total times showed no consistent gain.
 
+Run `./scripts/bench-history-batch.sh --nine` to compare with the eighth-round commit `54ef3b3e45b2`. Append a compatible local commit hash or use `--nine --self` for a same-source control. The 200 synthetic rows share a mode and source app, and each row has a distinct cache tag. The benchmark selects 8 rows. Each action runs for 9 serial rounds of 2 warm-up pairs and 21 measured pairs, alternating which version runs first. The script reports separate medians of the 9 p50 and 9 p95 values. Brackets count rounds in which the working tree was strictly faster for each percentile.
+
+In two runs on 2026-12-29 on Linux x86_64, p50 excluding atomic writes fell by 8.2–9.0% for pin, 7.2–11.5% for unpin and 2.4–9.6% for delete. The four same-source p50 ratios were 0.99–1.02×. Pinning already pinned rows caused no writes. Including writes, unpin p95 rose by 4.8–42.2%. Total latency showed no consistent improvement.
+
 The first line measures the batch call in milliseconds, including snapshot creation, file serialization and the durable write when data changes. The next two lines subtract each sample’s `atomic_write` time and report microseconds. The last line also includes encoding the JSON response and releasing the snapshot. No line measures IPC or rendering.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.

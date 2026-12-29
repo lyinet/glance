@@ -197,6 +197,13 @@ fn eight_rounds_average_the_middle_two_and_exclude_ties_from_wins() {
     assert_eq!(summarize([old, new]), ([[4.5, 45.0], [5.5, 40.0]], [2, 4]));
 }
 
+#[test]
+fn nine_rounds_take_the_fifth_value_and_count_strict_wins_before_sorting() {
+    let old = samples([1, 2, 3, 4, 5, 6, 7, 8, 9].map(|p50| (p50, (10 - p50) * 10)));
+    let new = samples([6, 7, 8, 9, 1, 2, 3, 4, 9].map(|p50| (p50, 40)));
+    assert_eq!(summarize([old, new]), ([[5.0, 50.0], [6.0, 40.0]], [4, 5]));
+}
+
 fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
     let rounds = times[0].len() / SAMPLES;
     let ([[p50, p95], [new50, new95]], [wins50, wins95]) = summarize(times);
@@ -216,6 +223,7 @@ fn round_count(mode: &str) -> usize {
         "--six" => 6,
         "--seven" => 7,
         "--eight" => 8,
+        "--nine" => 9,
         _ => panic!("Unknown mode / 未知模式 / 未知模式"),
     }
 }
@@ -223,14 +231,15 @@ fn round_count(mode: &str) -> usize {
 #[test]
 fn benchmark_modes_select_the_requested_round_count() {
     assert_eq!(
-        ["", "--compare", "--six", "--seven", "--eight"].map(round_count),
-        [1, 1, 6, 7, 8]
+        ["", "--compare", "--six", "--seven", "--eight", "--nine"].map(round_count),
+        [1, 1, 6, 7, 8, 9]
     );
 }
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
-    let rounds = round_count(&std::env::args().nth(2).unwrap_or_default());
+    let mode = std::env::args().nth(2).unwrap_or_default();
+    let rounds = round_count(&mode);
     let path = Path::new(&dir).join("fixture.json");
     if rounds > 1 {
         println!("{rounds} × (warmups + pairs), median p50 / p95, [faster rounds] / 各轮独立预热和计时，分位数取中位数，[耗时下降轮数] / 各輪獨立暖機和計時，分位數取中位數，[耗時下降輪數]");
@@ -256,7 +265,8 @@ fn main() {
                 ts: ROWS - id,
                 app: "Example".into(),
                 mode: "dict".into(),
-                cache_tag: Some(42),
+                // Real tags depend on source text. Preserve the old fixtures for earlier rounds.
+                cache_tag: Some(if mode == "--nine" { u64::MAX - id } else { 42 }),
                 pinned: (action == Action::Unpin || unchanged) && id <= BATCH,
             })
             .collect();

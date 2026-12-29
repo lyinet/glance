@@ -6,7 +6,7 @@ export GIT_NO_LAZY_FETCH=1
 mode=${1:-}
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-history-batch)
 usage() {
-  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare [SHA] | --six [SHA] | --seven [SHA | --self] | --eight [SHA | --self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare [SHA] | --six [SHA] | --seven [SHA | --self] | --eight [SHA | --self] | --nine [SHA | --self]]' >&2
   exit 2
 }
 case "$mode" in
@@ -15,12 +15,13 @@ case "$mode" in
   --six) base=d6362d2b4c26 ;;
   --seven) base=203675b0ad4e ;;
   --eight) base=ddf0e5ad4096 ;;
+  --nine) base=54ef3b3e45b2 ;;
   *) usage ;;
 esac
 (( $# <= 2 )) || usage
 if (( $# == 2 )); then
   if [[ $2 == --self ]]; then
-    [[ $mode == --seven || $mode == --eight ]] || usage
+    [[ $mode == --seven || $mode == --eight || $mode == --nine ]] || usage
   else
     [[ $2 =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
   fi

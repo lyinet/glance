@@ -218,6 +218,28 @@ impl History {
         Ok(())
     }
 
+    // Keep offsets, not pointers, since growing the JSON buffer can move it.
+    // Each slot belongs to one field for the duration of this write.
+    #[inline]
+    fn write_repeated_field<'a>(
+        json: &mut Vec<u8>,
+        last: &mut Option<(&'a str, std::ops::Range<usize>)>,
+        key: &[u8],
+        text: &'a str,
+    ) -> serde_json::Result<()> {
+        if let Some((prior, span)) = last {
+            if *prior == text {
+                json.extend_from_within(span.clone());
+                return Ok(());
+            }
+        }
+        let start = json.len();
+        json.extend_from_slice(key);
+        Self::write_batch_text(json, text)?;
+        *last = Some((text, start..json.len()));
+        Ok(())
+    }
+
     // Write the fixed v1 keys directly. Destructure all fields so a schema
     // change also requires reviewing this projection.
     fn write_batch(&self, pins: &[Option<bool>], removed: usize) -> std::io::Result<()> {
@@ -227,6 +249,8 @@ impl History {
         to_writer(&mut json, &crate::storage::CURRENT_SCHEMA_VERSION)?;
         json.extend_from_slice(br#","items":["#);
         let mut first = true;
+        let mut last_mode = None;
+        let mut last_app = None;
         for (row, &pin) in self.items.iter().zip(pins) {
             let Some(pinned) = pin else { continue };
             let Record {
@@ -253,14 +277,12 @@ impl History {
             Self::write_batch_text(&mut json, source)?;
             json.extend_from_slice(br#","result":"#);
             Self::write_batch_text(&mut json, result)?;
-            json.extend_from_slice(br#","mode":"#);
-            Self::write_batch_text(&mut json, mode)?;
+            Self::write_repeated_field(&mut json, &mut last_mode, br#","mode":"#, mode)?;
             if let Some(tag) = cache_tag {
                 json.extend_from_slice(br#","cache_tag":"#);
                 to_writer(&mut json, tag)?;
             }
-            json.extend_from_slice(br#","app":"#);
-            Self::write_batch_text(&mut json, app)?;
+            Self::write_repeated_field(&mut json, &mut last_app, br#","app":"#, app)?;
             json.extend_from_slice(br#","ts":"#);
             to_writer(&mut json, ts)?;
             json.push(b'}');
@@ -914,6 +936,52 @@ mod tests {
                 check(&format!("{pad}{ch}"));
             }
         }
+    }
+
+    #[test]
+    fn batch_reuses_only_matching_fields_across_edits_and_buffer_growth() {
+        let mut h = mem_history();
+        let long_app = "🌏\"\\\n".repeat(80);
+        let fields = [
+            ("dict", "A", Some(0)),
+            ("dict", "A", Some(u64::MAX)),
+            ("dict", "B", None),
+            ("translate", "B", Some(1)),
+            ("\t", long_app.as_str(), None),
+            ("\t", long_app.as_str(), Some(2)),
+            ("", "", None),
+            ("", "", Some(3)),
+        ];
+        for (i, (mode, app, cache_tag)) in fields.into_iter().enumerate() {
+            h.items.push_back(Arc::new(Record {
+                id: i as u64 + 1,
+                source: if i == 5 {
+                    "中".repeat(4096)
+                } else {
+                    i.to_string()
+                },
+                result: format!("result {i}"),
+                mode: mode.into(),
+                app: app.into(),
+                cache_tag,
+                ts: u64::MAX - i as u64,
+                ..Record::default()
+            }));
+        }
+        for (action, ids) in [
+            (Action::Pin, &[2, 6][..]),
+            (Action::Unpin, &[2, 6][..]),
+            (Action::Delete, &[1, 3, 4][..]),
+        ] {
+            h.batch(&h.selection(ids), action).unwrap();
+            let expected = serde_json::to_vec(&HistoryEnvelope {
+                schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
+                items: &h.items,
+            })
+            .unwrap();
+            assert!(std::fs::read(&h.path).unwrap() == expected);
+        }
+        let _ = std::fs::remove_file(h.path);
     }
 
     #[test]
