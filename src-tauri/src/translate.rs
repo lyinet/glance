@@ -680,8 +680,7 @@ fn compact_delta(data: &str) -> Option<CompactDelta<'_>> {
     Some(CompactDelta::Role)
 }
 
-// Small fragments fit in a few word loads. Keep memchr for longer buffers
-// and fragments too short for a full word.
+// Scan 8–32 bytes in a few word loads. feed handles shorter fragments inline.
 #[inline]
 fn find_lf(chunk: &[u8]) -> Option<usize> {
     if !(8..=32).contains(&chunk.len()) {
@@ -744,6 +743,10 @@ impl SseParser {
                     self.reserve_fragment(1);
                     self.buf.push(*byte);
                     return self.check_fragment();
+                }
+                // The first byte wasn't LF. At most six bytes remain to check.
+                [_, tail @ ..] if chunk.len() < 8 => {
+                    tail.iter().position(|&b| b == b'\n').map(|i| i + 1)
                 }
                 _ => find_lf(chunk),
             };
@@ -1326,6 +1329,30 @@ mod tests {
     }
 
     #[test]
+    fn sse_short_fragments_emit_at_first_lf_and_keep_the_unfinished_tail() {
+        let line = format!("data: {}", delta("译")).into_bytes();
+        for width in 2..=7 {
+            for lf in 0..width {
+                let mut parser = SseParser::new();
+                let (prefix, end) = line.split_at(line.len() - lf);
+                parser.feed(prefix, &mut |_| panic!("early delta")).unwrap();
+                let mut chunk = end.to_vec();
+                chunk.extend_from_slice(&b"\n:\n:abc"[..width - lf]);
+                let mut out = String::new();
+                let flow = parser
+                    .feed(&chunk, &mut |text| {
+                        out.push_str(text);
+                        true
+                    })
+                    .unwrap();
+                assert_eq!(flow, Flow::Next);
+                assert_eq!(out, "译");
+                assert_eq!(parser.buf, chunk.rsplit(|&b| b == b'\n').next().unwrap());
+            }
+        }
+    }
+
+    #[test]
     fn sse_mixed_blank_separators_preserve_split_lines_and_damage() {
         let stream = format!(
             ":\r\n\ndata: {}\n\r\ndata: {}\r\n\r\n\ndata: [DONE]\n\ndata: {}\n",
@@ -1769,12 +1796,14 @@ mod tests {
         let err = p.feed(&half, &mut |_| true).unwrap_err().to_string();
         assert!(err.contains("256"), "{err}");
 
-        // A single non-LF byte still counts against the same limit.
-        let mut p = SseParser::new();
-        let full = vec![b'x'; MAX_SSE_LINE_BYTES];
-        p.feed(&full, &mut |_| true).unwrap();
-        let err = p.feed(b"x", &mut |_| true).unwrap_err().to_string();
-        assert!(err.contains("256"), "{err}");
+        // Cross the limit by one byte using each short scan and the first full word.
+        for width in 1..=8 {
+            let mut p = SseParser::new();
+            let (prefix, tail) = chunk.split_at(chunk.len() - width);
+            p.feed(prefix, &mut |_| true).unwrap();
+            let err = p.feed(tail, &mut |_| true).unwrap_err().to_string();
+            assert!(err.contains("256"), "width {width}: {err}");
+        }
     }
 
     #[test]

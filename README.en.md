@@ -494,9 +494,9 @@ Eight serial rounds ran on CPU 2 with Linux x86_64 and Node.js 24.22.1. Each col
 
 For consecutive errors on the same request, only the second is timed. When a missing dictionary error was followed by an invalid dictionary error, p50 and p95 fell in all eight forward rounds. The reverse p50 ratio was 1.07×. For an incomplete stream on retry, p50 fell in all eight rounds in both orders. Eight cases had lower median p50 and p95 in both orders. The 4 KiB multibyte history hit and interrupted multibyte stream had higher p95 in both orders. The simulation excludes CSS style calculation and painting, so these figures cannot predict end-to-end speedups.
 
-Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round seven (`61d4e7c475d5`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
+Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round eight (`f3ed2fbaf721`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
 
-Rust replays 19 cases and times the interval from parsing synthetic SSE to the first callback with nonblank text. Cases include split packets, escapes, role and text together, and reordered or nested metadata. The frontend separately times mock DOM writes with and without leading whitespace. `deferred` counts samples that needed a manually advanced frame. Each case alternates which side runs first over 501 timed pairs and reports p50 and p95. Both measurements exclude network, inference, IPC, frame waits and painting.
+Rust replays 26 cases and times the interval from parsing synthetic SSE to the first callback with nonblank text. Cases include split packets, escapes, role and text together, and reordered or nested metadata. The frontend separately times mock DOM writes with and without leading whitespace. `deferred` counts samples that needed a manually advanced frame. Each case alternates which side runs first over 501 timed pairs and reports p50 and p95. Both measurements exclude network, inference, IPC, frame waits and painting.
 
 For round six on Linux x86_64 with rustc 1.99.1 and Node.js 24.22.1, we ran the benchmark 6 times in sequence. Median p50 fell from 370.5 to 140 ns (2.65×) for role and text together, from 2323.5 to 1106.5 ns (2.10×) for metadata on every frame and from 796.5 to 405 ns (1.97×) for a direct first frame with metadata. Median p95 fell from 450.5, 2559 and 911.5 to 145.5, 1192 and 446 ns respectively. Spaced JSON was roughly unchanged. Nested metadata rose from 947 to 1006.5 ns. Single-byte chunks were sensitive to code layout. The p50 ratio reached 1.25× even in the same-code comparison. Both mock DOM cases deferred 0/501 samples per side in every run and showed no timing improvement.
 
@@ -514,6 +514,22 @@ Round eight searches for a newline eight bytes at a time in fragments of 8–32 
 | `role + text` | 121/131 → 130/131 | 125.5/131 → 130/131 | 130/131 → 120.5/131 |
 
 For frames containing 4 KiB of metadata, p50 fell in all eight runs in both orders with chunk sizes of 8, 13 and 16 bytes. Results for chunks of 32 and 64 bytes varied with order. Sending role and text together took slightly longer at p50, and burst p95 showed no consistent improvement. Both mock DOM cases recorded 0/501 deferred writes on each side.
+
+In round nine, `SseParser::feed` checks at most six more bytes for a newline once it has ruled out the first byte of a 2–7 byte fragment. We ran each mode nine times in sequence on one pinned CPU. The table gives the medians of the per-run p50 and p95 in ns. Both comparisons show round eight → working tree.
+
+| Case | Forward p50/p95 | Reversed p50/p95 | Self p50/p95 |
+|---|---:|---:|---:|
+| `4 KiB / 2 B` | 31437/39950 → 22223/30055 | 31117/40060 → 21242/23616 | 22453/31016 → 22444/29494 |
+| `4 KiB / 3 B` | 22054/29935 → 15723/16634 | 21712/22583 → 15793/16715 | 16675/16965 → 15894/17396 |
+| `4 KiB / 4 B` | 17936/19179 → 13430/13601 | 17616/18137 → 13480/13771 | 13691/14462 → 13650/13781 |
+| `4 KiB / 5 B` | 15774/16275 → 11678/11838 | 15213/15864 → 11738/12179 | 12639/12839 → 11788/12338 |
+| `4 KiB / 6 B` | 13059/13961 → 10105/10556 | 13009/13590 → 10817/10917 | 11137/11367 → 10536/10696 |
+| `4 KiB / 7 B` | 11928/12629 → 9875/10035 | 11567/11798 → 9364/9574 | 10296/10385 → 9704/9935 |
+| `short / 4 B` | 1002/1052 → 841/891 | 971/1012 → 871/931 | 871/911 → 831/891 |
+| `short` | 240/241 → 240/270 | 240/250 → 240/251 | 250/290 → 240/261 |
+| `spaced JSON` | 321/380 → 330/391 | 340/390 → 350/401 | 340/390 → 350/401 |
+
+For frames with 4 KiB of metadata split into 2–7 byte chunks, p50 fell in every run in both orders. Median p50 fell by 16.8%–31.7%. For a short frame split into four-byte chunks, median p50 fell by 16.1% in forward order and 10.3% in reverse. For an unsplit short frame, p50 held steady and forward p95 rose from 241 to 270 ns. Spaced JSON took about 3% longer at p50, a shift also seen in the self comparison. Both mock DOM cases recorded 0/501 deferred writes on each side.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
 
