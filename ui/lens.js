@@ -38,22 +38,27 @@ function cachePreference(key, value) {
 }
 
 const rootStyle = document.documentElement.style;
-let size, showSrc, opacity;
-function applyPrefs({ font_size = size, show_src = showSrc, opacity: level = opacity }) {
-  if (size !== font_size) {
-    size = font_size;
-    rootStyle.setProperty('--size', size + 'px');
-  }
-  if (showSrc !== show_src) {
-    showSrc = show_src;
-    src.classList.toggle('hidden', !showSrc);
-    $('#b-src').classList.toggle('off', !showSrc);
-  }
-  if (opacity !== level) {
-    opacity = level;
-    rootStyle.setProperty('--op', String(opacity));
-    $('#b-op').textContent = Math.round(opacity * 100) + '%';
-  }
+const shown = {};
+const preview = {
+  font_size(value) {
+    shown.font_size = value;
+    rootStyle.setProperty('--size', value + 'px');
+  },
+  show_src(value) {
+    shown.show_src = value;
+    src.classList.toggle('hidden', !value);
+    $('#b-src').classList.toggle('off', !value);
+  },
+  opacity(value) {
+    shown.opacity = value;
+    rootStyle.setProperty('--op', String(value));
+    $('#b-op').textContent = Math.round(value * 100) + '%';
+  },
+};
+function applyPrefs({ font_size, show_src, opacity }) {
+  if (shown.font_size !== font_size) preview.font_size(font_size);
+  if (shown.show_src !== show_src) preview.show_src(show_src);
+  if (shown.opacity !== opacity) preview.opacity(opacity);
 }
 applyPrefs({
   font_size: normalizeLensFontSize(lensCache['lens-size']),
@@ -66,6 +71,12 @@ applyPrefs({
 let savedPrefs = null, edits = null, saveT = 0, writing = false;
 function sameAppearance(a, b) {
   return a.font_size === b.font_size && a.show_src === b.show_src && a.opacity === b.opacity;
+}
+
+function discardEdits() {
+  if (saveT) clearTimeout(saveT);
+  saveT = 0;
+  edits = null;
 }
 
 function acceptPrefs(p, submitted) {
@@ -84,6 +95,13 @@ function acceptPrefs(p, submitted) {
   cachePreference('lens-op', String(level));
 }
 
+// An import may have superseded the reply. Compare with the current snapshot
+// and keep the original debounce deadline for any remaining changes.
+function resumeEdits() {
+  if (sameAppearance(shown, savedPrefs)) discardEdits();
+  else if (!saveT) savePrefs();
+}
+
 async function savePrefs() {
   saveT = 0;
   if (!savedPrefs || writing || !edits) return;
@@ -99,36 +117,32 @@ async function savePrefs() {
     if (savedPrefs === expected) acceptPrefs(expected);
   } finally {
     writing = false;
-    if (!saveT && edits) savePrefs();
+    if (edits) resumeEdits();
   }
 }
 
-function editPref(field, value) {
-  if (!edits) edits = {};
-  edits[field] = value;
-  applyPrefs(edits);
-  if (saveT) clearTimeout(saveT);
+const editPref = (field, value) => {
+  preview[field](value);
   // Until startup or an in-flight save settles, even a reversal is an edit.
-  if (!writing && savedPrefs && size === savedPrefs.font_size &&
-      showSrc === savedPrefs.show_src && opacity === savedPrefs.opacity) {
-    edits = null;
-    saveT = 0;
+  if (!writing && savedPrefs && sameAppearance(shown, savedPrefs)) {
+    discardEdits();
     return;
   }
+  if (!edits) edits = {};
+  edits[field] = value;
+  if (saveT) clearTimeout(saveT);
   saveT = setTimeout(savePrefs, 350);
-}
+};
 
 async function followPrefs() {
   await listen('lens-prefs', ({ payload }) => {
-    clearTimeout(saveT);
-    saveT = 0;
-    edits = null;
+    discardEdits();
     acceptPrefs(payload);
   }).catch(() => {});
   const initial = await invoke('lens_get_prefs');
   if (initial && !savedPrefs) {
     acceptPrefs(initial);
-    if (!saveT) savePrefs();
+    if (edits) resumeEdits();
   }
 }
 followPrefs().catch(() => {});
@@ -233,14 +247,15 @@ pauseButton.onclick = () => {
   live.classList.toggle('paused', paused);
   renderLensLabels();
 };
-$('#b-src').onclick = () => editPref('show_src', !showSrc);
-$('#b-op').onclick = () => editPref('opacity', nextLensOpacity(opacity));
-const setSize = (d) => {
-  const { min, max } = LENS_FONT_SIZE;
-  if (size === (d > 0 ? max : min)) return;
+$('#b-src').onclick = () => editPref('show_src', !shown.show_src);
+$('#b-op').onclick = () => editPref('opacity', nextLensOpacity(shown.opacity));
+const { min: minSize, max: maxSize } = LENS_FONT_SIZE;
+const setSize = next => {
   // Imports can start one pixel away from the limit.
-  editPref('font_size', clamp(size + d, min, max));
+  if (next > maxSize) next = maxSize;
+  else if (next < minSize) next = minSize;
+  if (next !== shown.font_size) editPref('font_size', next);
 };
-$('#b-bigger').onclick = () => setSize(2);
-$('#b-smaller').onclick = () => setSize(-2);
+$('#b-bigger').onclick = () => setSize(shown.font_size + 2);
+$('#b-smaller').onclick = () => setSize(shown.font_size - 2);
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') invoke('lens_stop'); });

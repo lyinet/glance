@@ -1064,6 +1064,27 @@ test('Lens sends no save for a reverted edit or a clamped font size', async () =
   assert.equal(saves, 0);
 });
 
+function fontTimers(lens) {
+  const pending = new Map();
+  let scheduled = 0;
+  lens.window.setTimeout = (fn, delay) => {
+    assert.equal(delay, 350);
+    pending.set(++scheduled, fn);
+    return scheduled;
+  };
+  lens.window.clearTimeout = id => pending.delete(id);
+  return {
+    pending,
+    get scheduled() { return scheduled; },
+    tick() {
+      assert.deepEqual([...pending.keys()], [scheduled]);
+      const fn = pending.get(scheduled);
+      pending.delete(scheduled);
+      return fn();
+    },
+  };
+}
+
 test('Lens font bursts preview each step, cancel clean reversals and keep other edits', async () => {
   for (const ui_lang of locales) {
     const writes = [], styles = [], cached = [];
@@ -1071,14 +1092,7 @@ test('Lens font bursts preview each step, cancel clean reversals and keep other 
       lens_get_prefs: () => initial,
       lens_save_prefs: args => { writes.push(structuredClone(args)); return args.prefs; },
     });
-    const pending = new Map();
-    let scheduled = 0;
-    lens.window.setTimeout = (fn, delay) => {
-      assert.equal(delay, 350);
-      pending.set(++scheduled, fn);
-      return scheduled;
-    };
-    lens.window.clearTimeout = id => pending.delete(id);
+    const clock = fontTimers(lens);
     lens.window.localStorage.setItem = (key, value) => cached.push([key, value]);
     lens.document.documentElement.style.setProperty = (key, value) => styles.push([key, value]);
     const bigger = lens.id('b-bigger'), smaller = lens.id('b-smaller');
@@ -1086,8 +1100,8 @@ test('Lens font bursts preview each step, cancel clean reversals and keep other 
     bigger.focus();
     bigger.click();
     smaller.click();
-    assert.equal(scheduled, 1);
-    assert.equal(pending.size, 0);
+    assert.equal(clock.scheduled, 1);
+    assert.equal(clock.pending.size, 0);
     assert.equal(lens.document.activeElement, bigger);
     assert.deepEqual(styles, [['--size', '24px'], ['--size', '22px']]);
     assert.deepEqual(cached, []);
@@ -1096,8 +1110,7 @@ test('Lens font bursts preview each step, cancel clean reversals and keep other 
     lens.id('b-src').click();
     bigger.click();
     smaller.click();
-    assert.deepEqual([...pending.keys()], [scheduled]);
-    await pending.get(scheduled)();
+    await clock.tick();
     assert.deepEqual(writes, [{ expected: initial, prefs: { ...initial, show_src: false } }]);
     assert.deepEqual(cached, [['lens-src', '0']]);
   }
@@ -1109,20 +1122,18 @@ test('Lens clamps odd imported sizes without postponing a pending save at either
     lens_get_prefs: () => initial,
     lens_save_prefs: args => { writes.push(structuredClone(args)); return args.prefs; },
   });
-  const tick = timers(lens);
-  const schedule = lens.window.setTimeout;
-  let count = 0;
-  lens.window.setTimeout = fn => { count++; return schedule(fn); };
+  const clock = fontTimers(lens);
   lens.document.documentElement.style.setProperty = (key, value) => styles.push([key, value]);
   for (const [from, to, button] of [[35, 36, 'b-bigger'], [15, 14, 'b-smaller']]) {
     const expected = { ...imported, font_size: from };
     lens.emit('lens-prefs', expected);
-    styles.length = count = 0;
+    styles.length = 0;
+    const before = clock.scheduled;
     lens.id(button).click();
     lens.id(button).click();
-    assert.equal(count, 1);
+    assert.equal(clock.scheduled, before + 1);
     assert.deepEqual(styles, [['--size', to + 'px']]);
-    await tick();
+    await clock.tick();
     assert.deepEqual(writes.splice(0), [{ expected, prefs: { ...expected, font_size: to } }]);
   }
 });
@@ -1155,6 +1166,90 @@ test('Lens font reversals survive an unknown initial snapshot and an outstanding
   await flush();
   assert.deepEqual(writes[1], { expected: first, prefs: imported });
   assert.equal(writes.length, 2);
+});
+
+test('Lens cancels a pending font timer when startup or a save confirms the entire preview', async () => {
+  for (const ui_lang of locales) {
+    let load, finish;
+    const writes = [];
+    const lens = await start('lens', { ui_lang }, {
+      lens_get_prefs: () => new Promise(resolve => { load = resolve; }),
+      lens_save_prefs: args => {
+        writes.push(structuredClone(args));
+        return new Promise(resolve => { finish = resolve; });
+      },
+    });
+    const bigger = lens.id('b-bigger'), smaller = lens.id('b-smaller');
+    const { pending, tick } = fontTimers(lens);
+    bigger.focus();
+    bigger.click();
+    const loaded = { ...imported, font_size: 24 };
+    load(loaded);
+    await flush();
+    assert.equal(pending.size, 0);
+    assert.equal(writes.length, 0);
+    assert.ok(lens.id('src').classList.contains('hidden'));
+
+    bigger.click();
+    const saving = tick();
+    bigger.click();
+    smaller.click();
+    assert.equal(pending.size, 1);
+    const confirmed = { ...loaded, font_size: 26 };
+    finish(confirmed);
+    await saving;
+    assert.equal(pending.size, 0);
+    assert.equal(lens.document.activeElement, bigger);
+    assert.deepEqual(writes, [{ expected: loaded, prefs: confirmed }]);
+
+    // A matching font alone cannot cancel a newer opacity edit.
+    bigger.click();
+    const second = tick();
+    lens.id('b-op').click();
+    bigger.click();
+    smaller.click();
+    const updated = { ...confirmed, font_size: 28 };
+    finish(updated);
+    await second;
+    const third = tick();
+    const prefs = { ...updated, opacity: 0.45 };
+    assert.deepEqual(writes[2], { expected: updated, prefs });
+    finish(prefs);
+    await third;
+    assert.equal(pending.size, 0);
+    assert.equal(writes.length, 3);
+  }
+});
+
+test('Lens settles newer font edits against an import even when an obsolete save replies last', async () => {
+  for (const revert of [true, false]) {
+    let finish;
+    const writes = [];
+    const lens = await start('lens', {}, {
+      lens_get_prefs: () => initial,
+      lens_save_prefs: args => {
+        writes.push(structuredClone(args));
+        if (writes.length === 1) return new Promise(resolve => { finish = () => resolve(args.prefs); });
+        return args.prefs;
+      },
+    });
+    const clock = fontTimers(lens);
+    const bigger = lens.id('b-bigger');
+    bigger.click();
+    const saving = clock.tick();
+    lens.emit('lens-prefs', imported);
+    bigger.click();
+    if (revert) lens.id('b-smaller').click();
+    finish();
+    await saving;
+    assert.equal(writes.length, 1);
+    if (revert) {
+      assert.equal(clock.pending.size, 0);
+    } else {
+      await clock.tick();
+      assert.deepEqual(writes[1], { expected: imported, prefs: { ...imported, font_size: 32 } });
+    }
+  }
 });
 
 test('Lens compares reversals against the completed write and works without a startup cache', async () => {

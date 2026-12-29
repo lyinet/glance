@@ -16,7 +16,7 @@ if (( $# )); then
     --compare) base=${2-bb61732cd668} ;;
     --font-size)
       bench+=(--font-size)
-      base=${2-d61dfc72f5b8}
+      base=${2-423a26f2fbaa}
       if [[ $base == --self ]]; then exec "${bench[@]}" --self; fi ;;
     *) usage ;;
   esac
