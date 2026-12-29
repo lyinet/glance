@@ -128,6 +128,12 @@ impl Cache {
         ))
     }
 
+    // Borrow a comparison reference without changing the eviction order.
+    pub(crate) fn source_at(&self, hit: HitSlot) -> Option<&str> {
+        let slot = self.slots.get(hit.index)?;
+        (slot.tag == hit.tag).then_some(&slot.source)
+    }
+
     #[inline(always)]
     pub(crate) fn get_at(&mut self, hit: HitSlot, source: &str) -> Option<String> {
         let slot = self.slots.get(hit.index)?;

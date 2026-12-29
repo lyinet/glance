@@ -305,17 +305,34 @@ Switching target languages keeps your pinned translations intact. Saving a new t
 
 Outside dictionary-only mode, a cache miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
 
-Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both cache tiers offline. Pass a local Git revision, for example `./scripts/bench-translation.sh 171efd1609bd`, to alternate the original round seven implementation and the working tree. The 1,000 synthetic records cover a 256-entry cycle, history hits promoted to memory and misses with all 512 slots occupied. The model switch tests alternate two existing configuration snapshots for the same short sentence and the same long text.
+Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both cache tiers offline. Pass a local Git revision, for example `./scripts/bench-translation.sh 7390d9efb2b6`, to alternate the reviewed round seven implementation and the working tree. The 1,000 synthetic records cover a 256-entry cycle, history hits promoted to memory and misses with all 512 slots occupied. The model switch tests alternate two existing configuration snapshots for the same short sentence and the same long text.
 
-Sources under 128 bytes use eight sets of up to two candidates each. For 8 to 127 bytes, the selector mixes eight-byte blocks so edits inside a sentence can change its set. A one-byte filter rejects unrelated candidates before checking the full tag and source. On Linux x86_64, each `TranslationCache` instance grew from 1,376 to 1,392 bytes. Capacity stays at 512 entries.
+Sources under 128 bytes use eight sets of up to two candidates each. For 8 to 127 bytes, the selector mixes eight-byte blocks so edits inside a sentence can change its set. A one-byte filter rejects unrelated candidates before checking the full tag and source.
 
 Short inputs cover one repeated sentence, cycles of 2, 3 or 8 sentences, a seeded shuffle and 8 two-character words. Eight equal-length sentences with identical ends run in order (`memory-short-same`), shuffled (`memory-same-rand`) and with a similar but absent sentence after every 8 hits (`memory-same-gap`). In `memory-short-127`, each of 8 Chinese texts is 127 bytes long and changes one character at a different position.
 
-The 4 KiB cases repeat one text or cycle through 2, 4, 8, 16 or 17 texts. The standard 2–8 cycles differ only in the penultimate byte. Each of the eight `inner` texts changes one byte outside the sampled regions, so a hit requires checking the entire source. The 16-text cycle combines both groups and fills all long-text hints for a configuration and target language. The 17th text takes the working set over that limit. Other cases cover random access to 16 texts, alternating long texts with two short sentences, a miss after every eight hits and consecutive long-text misses. The benchmark checks each translation and hit tier outside the timer.
+Each configuration and target language pair keeps up to 32 long-text candidates. For equal-length texts, the cache samples the first and last differing bytes within the first 64 KiB. A hit still requires the full tag and source to match. On Linux x86_64, the `TranslationCache` struct shrank from 1,392 to 912 bytes. Long-text candidates allocate storage on the first memory hit and use another 1,536 bytes when both lists are full. The main cache still holds 512 entries.
 
-Across seven sequential runs on one Linux x86_64 core, we took the median of each version’s p50 and p95. For the 8 sentences with identical ends, p50 fell from 122.8 to 78.7 ns in order, from 115.7 to 80.6 ns shuffled and from 121.5 to 82.4 ns with interleaved misses. It fell from 154.7 to 85.4 ns for the 127-byte Chinese texts. All four p50 values fell in every run.
+The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
 
-Alternating two sentences lowered p95 from 105.4 to 92.0 ns. Cycling through 256 sentences raised p50 from 120.2 to 123.5 ns. In seven separate runs with 101 timed batches each, the two-sentence p95 fell from 106.4 to 92.7 ns, the 256-sentence p50 was 120.5 ns for both versions and the history-hit p50 rose from 280.5 to 288.8 ns.
+The table shows the median p50 and p95 in ns per lookup across 8 sequential runs pinned to one Linux x86_64 core. For the first 8 cases, p50 fell in all 8 runs. The same held for p95 except for `memory-inner-rand`, where it fell in 7 runs.
+
+| Case | Round 7 review p50 / p95 | Round 8 p50 / p95 |
+|---|---:|---:|
+| `memory-inner-rand` | 318.05 / 332.30 | 178.75 / 205.05 |
+| `memory-4KiB-random` | 309.65 / 335.75 | 222.80 / 237.40 |
+| `memory-4KiB-17` | 438.15 / 458.45 | 176.25 / 205.80 |
+| `memory-4KiB-32` | 1362.20 / 1566.55 | 191.40 / 253.30 |
+| `memory-4KiB-rand32` | 1038.35 / 1073.95 | 252.20 / 285.20 |
+| `memory-4KiB-33` | 1574.85 / 1641.10 | 312.35 / 338.05 |
+| `memory-4KiB-64` | 1669.60 / 1919.50 | 1448.15 / 1492.80 |
+| `memory-inner-64` | 2331.20 / 2457.30 | 1588.95 / 1682.30 |
+| `memory-4KiB-pair` | 130.45 / 157.20 | 152.50 / 204.45 |
+| `memory-pair` | 77.70 / 88.85 | 82.95 / 98.85 |
+| `memory-256` | 119.90 / 136.65 | 120.95 / 140.15 |
+| `history` | 281.30 / 310.50 | 285.55 / 318.00 |
+
+Alternating two 4 KiB texts was sensitive to benchmark order. Swapping the versions brought p50 to 148.40 ns for round 7 and 133.40 ns for round 8. Across 4 runs per version in separate binaries, p50 was 140.65 and 143.05 ns respectively. Short texts and history hits showed no consistent speedup.
 
 Each case uses two warm-up batches and 21 timed batches of 1,000 lookups. The reported p50 and p95 are percentiles of batch means in ns per lookup. Timing includes computing or reusing request tags. Rebuilding the history index with reused capacity is measured separately in µs. Configuration creation, disk, network, OCR, IPC and rendering are excluded.
 

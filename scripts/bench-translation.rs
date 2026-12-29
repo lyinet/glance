@@ -54,6 +54,8 @@ const SECOND_MODEL: usize = SECOND_LONG - 1;
 const SHORT_INNER: usize = SECOND_MODEL - 8;
 const SHORT_WORDS: usize = SHORT_INNER - 8;
 const SHORT_EDGE: usize = SHORT_WORDS - 8;
+const EXTRA_LONG: usize = SHORT_EDGE - 48;
+const EXTRA_INNER: usize = EXTRA_LONG - 56;
 const LONG_MISS: usize = COUNT + 1;
 const SHORT_MISS: usize = COUNT + 2;
 
@@ -68,7 +70,7 @@ fn other_model(cfg: &Config) -> Arc<Config> {
     })
 }
 
-fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
+fn fixture(extended: bool) -> (Arc<Config>, AppState, Vec<String>) {
     let cfg = Config {
         active_profile_id: "default".into(),
         base_url: "https://example.invalid/v1".into(),
@@ -112,7 +114,7 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         assert_eq!(text.len(), 4096);
     }
     // Move the edit through the body. The middle and suffix samples are
-    // identical, so matching these eight sources requires a full comparison.
+    // identical, so the fixed samples cannot distinguish these eight sources.
     for (i, text) in texts[INNER_START..LONG_START].iter_mut().enumerate() {
         *text = "例文. ".repeat(512);
         let offset = (i + 1) * 56 * 8 + 6;
@@ -120,6 +122,19 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
         assert_eq!(text.len(), 4096);
     }
     texts[OVERFLOW] = format!("{common}例文# ");
+    // Preserve the original 1,000-row history and full-cache miss workloads.
+    if extended {
+        // Stress replacement with edits away from the middle and suffix.
+        for (i, text) in texts[EXTRA_INNER..EXTRA_LONG].iter_mut().enumerate() {
+            *text = "例文. ".repeat(512);
+            let offset = (i + 1) * 9 * 8 + 6;
+            text.replace_range(offset..offset + 1, "!");
+        }
+        for (i, text) in texts[EXTRA_LONG..SHORT_EDGE].iter_mut().enumerate() {
+            *text = format!("{common}例文{i:02}");
+            assert_eq!(text.len(), 4096);
+        }
+    }
     // An absent source with the same length, middle and suffix as the inner set.
     texts[LONG_MISS] = format!("{}例文? 例文. ", "例文. ".repeat(510));
     texts[SECOND_LONG] = texts[COUNT - 1].clone();
@@ -151,7 +166,7 @@ fn fixture() -> (Arc<Config>, AppState, Vec<String>) {
 
 #[test]
 fn short_variants_promote_individually_and_a_near_miss_stays_absent() {
-    let (cfg, state, texts) = fixture();
+    let (cfg, state, texts) = fixture(false);
     let lookup = |i: usize| state.lookup(&cfg, &texts[i]);
     assert_eq!(lookup(SHORT_MISS), None);
     for i in (SHORT_INNER..SECOND_MODEL).chain(SHORT_EDGE..SHORT_WORDS) {
@@ -169,7 +184,7 @@ fn short_variants_promote_individually_and_a_near_miss_stays_absent() {
 
 #[test]
 fn cold_replay_promotes_without_writing_history_and_clear_drops_hot_entry() {
-    let (cfg, state, texts) = fixture();
+    let (cfg, state, texts) = fixture(false);
     let lookup = || state.lookup(&cfg, &texts[0]);
     assert_eq!(lookup(), Some((response(0), true)));
     assert_eq!(lookup(), Some((response(0), false)));
@@ -185,7 +200,7 @@ fn cold_replay_promotes_without_writing_history_and_clear_drops_hot_entry() {
 
 #[test]
 fn no_replay_with_wrong_source_mode_target_context_or_missing_metadata() {
-    let (mut cfg, state, texts) = fixture();
+    let (mut cfg, state, texts) = fixture(false);
     let source = &texts[0];
     let lookup = |cfg: &Arc<Config>, mode: Mode, target: &'static str, source: &str, name: &str| {
         state.cached_translation(cfg, &mode, target, source, name).1
@@ -231,7 +246,7 @@ fn no_replay_with_wrong_source_mode_target_context_or_missing_metadata() {
 
 #[test]
 fn reloading_history_discards_both_models_long_hits() {
-    let (cfg, state, texts) = fixture();
+    let (cfg, state, texts) = fixture(false);
     let other = other_model(&cfg);
     let source = &texts[COUNT - 1];
     assert_eq!(&texts[SECOND_LONG], source);
@@ -367,8 +382,8 @@ fn batch(trace: &[usize], lookup: impl Fn(usize) -> Hit) -> f64 {
     start.elapsed().as_nanos() as f64 / trace.len() as f64
 }
 
-fn main() {
-    let (cfg, state, texts) = fixture();
+fn measure(extended: bool, cases: &[(&str, Vec<usize>, Option<bool>)]) -> AppState {
+    let (cfg, state, texts) = fixture(extended);
     let other = other_model(&cfg);
     let settings = |i| if uses_other_model(i) { &other } else { &cfg };
     #[cfg(compare)]
@@ -377,79 +392,7 @@ fn main() {
     #[cfg(compare)]
     let baseline = |i: usize| old.lookup(black_box(settings(i)), black_box(&texts[i]));
 
-    println!("{COUNT} rows / 条 / 筆 | {WARMUP} warmups / 预热 / 預熱 + {SAMPLES} × {COUNT} | p50/p95 ns/op (batch means / 批均值 / 批次平均)");
-    println!("memory / 内存 / 記憶體 · history / 历史 / 歷史 · miss / 未命中 / 未命中");
-    println!("# pair, 4, 8, 16, 17 · cycle texts / 轮换原文 / 輪替原文 | switch · alternate models / 交替模型 / 交替模型");
-    println!("# inner · 8 edits outside samples / 8 段采样区外改动 / 8 段取樣區外改動");
-    println!("# random · 16 in random order / 16 段乱序 / 16 段亂序 | mixed · 16 long + 2 short / 16 长 2 短 / 16 長 2 短");
-    println!("# gap · 8 inner hits + 1 miss / 8 段命中后 1 次未命中 / 8 段命中後 1 次未命中");
-    println!("# short · 3 or 8 in rotation, 8 in random order / 3 或 8 句轮换、8 句乱序 / 3 或 8 句輪替、8 句亂序");
-    println!("# words · 8 two-character words / 8 个双字词 / 8 個雙字詞 | same · 8 sentences with identical ends / 8 句首尾相同 / 8 句首尾相同");
-    println!("# same-rand, same-gap · shuffled or 1 miss per 8 hits / 乱序或每 8 次命中后 1 次未命中 / 亂序或每 8 次命中後 1 次未命中");
-    println!("# short-127 · 8 texts with one character changed / 8 句各改一字 / 8 句各改一字 (127 bytes / 字节 / 位元組)");
-    #[cfg(compare)]
-    println!("path                   A p50     A p95     B p50     B p95    p50    p95");
-    let cycle = |first, width| {
-        (first..first + width)
-            .cycle()
-            .take(COUNT)
-            .collect::<Vec<usize>>()
-    };
-    let pair = |a, b| [a, b].into_iter().cycle().take(COUNT).collect::<Vec<_>>();
-    let mut seed = 42u32;
-    let random = (0..COUNT)
-        .map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 28) as usize
-        })
-        .collect::<Vec<_>>();
-    let short_random = random.iter().map(|i| i % 8).collect();
-    let same_random = random.iter().map(|i| SHORT_INNER + i % 8).collect();
-    let long_random = random.into_iter().map(|i| INNER_START + i).collect();
-    let mixed = (INNER_START..COUNT)
-        .flat_map(|i| [i, i % 2])
-        .cycle()
-        .take(COUNT)
-        .collect();
-    let gap = |first, miss| {
-        (first..first + 8)
-            .chain([miss])
-            .cycle()
-            .take(COUNT)
-            .collect()
-    };
-    for (name, trace, tier) in [
-        ("memory", cycle(0, 1), Some(false)),
-        ("memory-pair", cycle(0, 2), Some(false)),
-        ("memory-short-3", cycle(0, 3), Some(false)),
-        ("memory-short-8", cycle(0, 8), Some(false)),
-        ("memory-short-rand", short_random, Some(false)),
-        ("memory-short-words", cycle(SHORT_WORDS, 8), Some(false)),
-        ("memory-short-same", cycle(SHORT_INNER, 8), Some(false)),
-        ("memory-same-rand", same_random, Some(false)),
-        ("memory-same-gap", gap(SHORT_INNER, SHORT_MISS), Some(false)),
-        ("memory-short-127", cycle(SHORT_EDGE, 8), Some(false)),
-        ("memory-256", cycle(0, 256), Some(false)),
-        ("memory-4KiB", cycle(COUNT - 1, 1), Some(false)),
-        ("memory-4KiB-pair", cycle(COUNT - 2, 2), Some(false)),
-        ("memory-4KiB-4", cycle(COUNT - 4, 4), Some(false)),
-        ("memory-4KiB-8", cycle(LONG_START, 8), Some(false)),
-        ("memory-4KiB-inner", cycle(INNER_START, 8), Some(false)),
-        ("memory-4KiB-16", cycle(INNER_START, 16), Some(false)),
-        ("memory-4KiB-random", long_random, Some(false)),
-        ("memory-mixed", mixed, Some(false)),
-        ("memory-4KiB-17", cycle(OVERFLOW, 17), Some(false)),
-        ("memory-4KiB-gap", gap(INNER_START, LONG_MISS), Some(false)),
-        (
-            "memory-4KiB-switch",
-            pair(SECOND_LONG, COUNT - 1),
-            Some(false),
-        ),
-        ("memory-switch", pair(0, SECOND_MODEL), Some(false)),
-        ("history", cycle(0, COUNT), Some(true)),
-        ("miss", cycle(COUNT, 1), None),
-        ("miss-4KiB", cycle(LONG_MISS, 1), None),
-    ] {
+    for &(name, ref trace, tier) in cases {
         state.invalidate_translations();
         #[cfg(compare)]
         old.reset();
@@ -477,22 +420,22 @@ fn main() {
         for n in 0..WARMUP + SAMPLES {
             #[cfg(compare)]
             let a = if n % 2 == 0 {
-                Some(batch(&trace, baseline))
+                Some(batch(trace, baseline))
             } else {
                 None
             };
-            let b = batch(&trace, lookup);
+            let b = batch(trace, lookup);
             #[cfg(compare)]
-            let a = a.unwrap_or_else(|| batch(&trace, baseline));
+            let a = a.unwrap_or_else(|| batch(trace, baseline));
             if n >= WARMUP {
                 after.push(b);
                 #[cfg(compare)]
                 before.push(a);
             }
         }
-        verify(&trace, tier, lookup);
+        verify(trace, tier, lookup);
         #[cfg(compare)]
-        verify(&trace, tier, baseline);
+        verify(trace, tier, baseline);
         assert!(state.cache.lock().len() <= CACHE_CAP);
         let (p50, p95) = percentiles(after);
         #[cfg(compare)]
@@ -507,6 +450,119 @@ fn main() {
         #[cfg(not(compare))]
         println!("{name:18} {p50:9.1} {p95:9.1}");
     }
+
+    state
+}
+
+fn main() {
+    println!("{COUNT} rows / 条 / 筆 | {WARMUP} warmups / 预热 / 預熱 + {SAMPLES} × {COUNT} | p50/p95 ns/op (batch means / 批均值 / 批次平均)");
+    println!("memory / 内存 / 記憶體 · history / 历史 / 歷史 · miss / 未命中 / 未命中");
+    println!("# pair, 4, 8, 16, 17, 32, 33, 64 · cycle texts / 轮换原文 / 輪替原文 | switch · alternate models / 交替模型 / 交替模型");
+    println!(
+        "# inner, inner-64 · 8 or 64 interior edits / 8 或 64 段正文改字 / 8 或 64 段內文改字"
+    );
+    println!("# inner-rand, random, rand32 · 8, 16 or 32 in random order / 8、16 或 32 段乱序 / 8、16 或 32 段亂序");
+    println!("# mixed · 16 long + 2 short / 16 长 2 短 / 16 長 2 短");
+    println!("# gap · 8 inner hits + 1 miss / 8 段命中后 1 次未命中 / 8 段命中後 1 次未命中");
+    println!("# short · 3 or 8 in rotation, 8 in random order / 3 或 8 句轮换、8 句乱序 / 3 或 8 句輪替、8 句亂序");
+    println!("# words · 8 two-character words / 8 个双字词 / 8 個雙字詞 | same · 8 sentences with identical ends / 8 句首尾相同 / 8 句首尾相同");
+    println!("# same-rand, same-gap · shuffled or 1 miss per 8 hits / 乱序或每 8 次命中后 1 次未命中 / 亂序或每 8 次命中後 1 次未命中");
+    println!("# short-127 · 8 texts with one character changed / 8 句各改一字 / 8 句各改一字 (127 bytes / 字节 / 位元組)");
+    #[cfg(compare)]
+    println!("path                   A p50     A p95     B p50     B p95    p50    p95");
+    let cycle = |first, width| {
+        (first..first + width)
+            .cycle()
+            .take(COUNT)
+            .collect::<Vec<usize>>()
+    };
+    let pair = |a, b| [a, b].into_iter().cycle().take(COUNT).collect::<Vec<_>>();
+    let mut seed = 42u32;
+    let random = (0..COUNT)
+        .map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 27) as usize
+        })
+        .collect::<Vec<_>>();
+    // Keep the high four bits for the original traces.
+    let short_random = random.iter().map(|i| (i >> 1) % 8).collect();
+    let same_random = random.iter().map(|i| SHORT_INNER + (i >> 1) % 8).collect();
+    let inner_random = random.iter().map(|i| INNER_START + (i >> 1) % 8).collect();
+    let long_random = random.iter().map(|i| INNER_START + (i >> 1)).collect();
+    let extended = |start| (start..COUNT).chain(EXTRA_LONG..EXTRA_LONG + 16);
+    let long32 = extended(INNER_START).collect::<Vec<_>>();
+    let random32 = random.iter().map(|&i| long32[i]).collect();
+    let wide_cycle = |start| extended(start).cycle().take(COUNT).collect();
+    let mixed = (INNER_START..COUNT)
+        .flat_map(|i| [i, i % 2])
+        .cycle()
+        .take(COUNT)
+        .collect();
+    let gap = |first, miss| {
+        (first..first + 8)
+            .chain([miss])
+            .cycle()
+            .take(COUNT)
+            .collect()
+    };
+    let cases = [
+        ("memory", cycle(0, 1), Some(false)),
+        ("memory-pair", cycle(0, 2), Some(false)),
+        ("memory-short-3", cycle(0, 3), Some(false)),
+        ("memory-short-8", cycle(0, 8), Some(false)),
+        ("memory-short-rand", short_random, Some(false)),
+        ("memory-short-words", cycle(SHORT_WORDS, 8), Some(false)),
+        ("memory-short-same", cycle(SHORT_INNER, 8), Some(false)),
+        ("memory-same-rand", same_random, Some(false)),
+        ("memory-same-gap", gap(SHORT_INNER, SHORT_MISS), Some(false)),
+        ("memory-short-127", cycle(SHORT_EDGE, 8), Some(false)),
+        ("memory-256", cycle(0, 256), Some(false)),
+        ("memory-4KiB", cycle(COUNT - 1, 1), Some(false)),
+        ("memory-4KiB-pair", cycle(COUNT - 2, 2), Some(false)),
+        ("memory-4KiB-4", cycle(COUNT - 4, 4), Some(false)),
+        ("memory-4KiB-8", cycle(LONG_START, 8), Some(false)),
+        ("memory-4KiB-inner", cycle(INNER_START, 8), Some(false)),
+        ("memory-inner-rand", inner_random, Some(false)),
+        ("memory-4KiB-16", cycle(INNER_START, 16), Some(false)),
+        ("memory-4KiB-random", long_random, Some(false)),
+        ("memory-mixed", mixed, Some(false)),
+        ("memory-4KiB-17", cycle(OVERFLOW, 17), Some(false)),
+        ("memory-4KiB-gap", gap(INNER_START, LONG_MISS), Some(false)),
+        (
+            "memory-4KiB-switch",
+            pair(SECOND_LONG, COUNT - 1),
+            Some(false),
+        ),
+        ("memory-switch", pair(0, SECOND_MODEL), Some(false)),
+        ("history", cycle(0, COUNT), Some(true)),
+        ("miss", cycle(COUNT, 1), None),
+        ("miss-4KiB", cycle(LONG_MISS, 1), None),
+    ];
+    let state = measure(false, &cases);
+    let extended_cases = [
+        ("memory-4KiB-32", wide_cycle(INNER_START), Some(false)),
+        ("memory-4KiB-rand32", random32, Some(false)),
+        ("memory-4KiB-33", wide_cycle(OVERFLOW), Some(false)),
+        (
+            "memory-4KiB-64",
+            (INNER_START..COUNT)
+                .chain(EXTRA_LONG..SHORT_EDGE)
+                .cycle()
+                .take(COUNT)
+                .collect(),
+            Some(false),
+        ),
+        (
+            "memory-inner-64",
+            (INNER_START..LONG_START)
+                .chain(EXTRA_INNER..EXTRA_LONG)
+                .cycle()
+                .take(COUNT)
+                .collect(),
+            Some(false),
+        ),
+    ];
+    measure(true, &extended_cases);
 
     let mut history = state.history.lock();
     let mut times = Vec::new();

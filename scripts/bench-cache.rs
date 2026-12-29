@@ -108,12 +108,16 @@ fn main() {
     recent.put(11, "b".into(), "third".into());
     let (saved, value) = recent.get_with_slot(7, "b").unwrap();
     assert_eq!(value, "second");
-    assert_eq!(recent.get(11, "b").as_deref(), Some("third"));
+    let (oldest, value) = recent.get_with_slot(11, "b").unwrap();
+    assert_eq!(value, "third");
     assert_eq!(recent.get(7, "a").as_deref(), Some("first"));
     assert_eq!(recent.get_at(saved, "a"), None);
     assert_eq!(saved.tag(), 7);
     assert_eq!(recent.get_at(saved, "b").as_deref(), Some("second"));
+    // Reading a filter reference leaves the oldest entry eligible for reuse.
+    assert_eq!(recent.source_at(oldest), Some("b"));
     recent.put(15, "c".into(), "fourth".into());
+    assert_eq!(recent.source_at(oldest), None);
     assert_eq!(recent.get(11, "b"), None);
     assert_eq!(recent.get(7, "b").as_deref(), Some("second"));
 
