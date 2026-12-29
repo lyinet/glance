@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 usage() {
-  echo "Usage / 用法 / 用法  $0 [REV | --round9 [REV | --self] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self] | --offline [REV | --self | --reverse [REV]]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --round9 [REV | --self] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
   exit 2
 }
 
@@ -30,11 +30,21 @@ if [[ ${1:-} == --offline ]]; then
   } | node --single-threaded scripts/bench-offline.js "${base:0:12}" "$order"
   exit
 fi
-if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]]; then
+if [[ ${1:-} == --stream ]]; then
+  shift
   export GIT_NO_LAZY_FETCH=1
-  base=self
-  if [[ ${2:-} != --self ]]; then
-    base=$(git rev-parse --verify --end-of-options "${2:-d54620822ba9}^{commit}")
+  order=--forward
+  if [[ $# -eq 1 && $1 == --self ]]; then
+    base=self
+  else
+    if [[ ${1:-} == --reverse ]]; then
+      order=--reverse
+      shift
+    fi
+    if [[ $# -gt 1 || ( $# -eq 1 && ( -z "$1" || "$1" == -* ) ) ]]; then
+      usage
+    fi
+    base=$(git rev-parse --verify --end-of-options "${1:-61d4e7c475d5}^{commit}")
   fi
   stream_source() {
     if [[ $base == self ]]; then
@@ -57,8 +67,18 @@ if [[ ${1:-} == --stream && $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" 
       }
     '
   }
-  stream_source src-tauri/src/translate.rs | extract_parser > "$tmp/before.rs"
-  extract_parser < src-tauri/src/translate.rs > "$tmp/after.rs"
+  # Swap the actual modules as well as the labels to expose code layout effects.
+  if [[ $order == --reverse ]]; then
+    base_module=after
+    tree_module=before
+    label="worktree -> ${base:0:12}"
+  else
+    base_module=before
+    tree_module=after
+    label="${base:0:12} -> worktree"
+  fi
+  stream_source src-tauri/src/translate.rs | extract_parser > "$tmp/$base_module.rs"
+  extract_parser < src-tauri/src/translate.rs > "$tmp/$tree_module.rs"
   cp scripts/bench-stream.rs "$tmp/main.rs"
   cat > "$tmp/Cargo.toml" <<'TOML'
 [workspace]
@@ -80,8 +100,8 @@ codegen-units = 1
 panic = "abort"
 TOML
   cargo run --offline --release --quiet -j 1 --target-dir src-tauri/target/bench-stream \
-    --manifest-path "$tmp/Cargo.toml" -- "${base:0:12}"
-  stream_source ui/main.js | node --single-threaded scripts/bench-stream.js
+    --manifest-path "$tmp/Cargo.toml" -- "$label"
+  stream_source ui/main.js | node --single-threaded scripts/bench-stream.js "$order"
   exit
 fi
 if [[ ${1:-} == --write && $# -le 2 && ( $# -eq 1 || ( -n "$2" && "$2" != -* ) ) ]]; then

@@ -1,4 +1,4 @@
-// ./scripts/bench-translation.sh --stream [REV | --self]
+// ./scripts/bench-translation.sh --stream [REV | --self | --reverse [REV]]
 // Replay in-memory bytes through both versions of translate.rs, without Tauri or HTTP.
 use std::time::{Duration, Instant};
 
@@ -133,7 +133,7 @@ fn main() {
         with_metadata(r#"{"content":" "}"#)
     );
     println!(
-        "{} -> worktree | sse_first_nonblank_ns | n={SAMPLES} | p50/p95",
+        "{} | sse_first_nonblank_ns | n={SAMPLES} | p50/p95",
         std::env::args().nth(1).unwrap()
     );
     for case in [
@@ -152,6 +152,10 @@ fn main() {
         fixture("spaced JSON", 512, "", spaced, 1),
         fixture("reordered meta", 512, "", reordered, 1),
         fixture("nested meta", 512, "", nested, 1),
+        fixture("4 KiB / 8 B", 8, PRELUDE, &padded, 1),
+        fixture("4 KiB / 13 B", 13, PRELUDE, &padded, 1),
+        fixture("4 KiB / 32 B", 32, PRELUDE, &padded, 1),
+        fixture("4 KiB / 64 B", 64, PRELUDE, &padded, 1),
     ] {
         let mut old = Vec::with_capacity(SAMPLES);
         let mut new = Vec::with_capacity(SAMPLES);

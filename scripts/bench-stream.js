@@ -37,8 +37,9 @@ function stats(samples) {
 (async () => {
   const baseline = readFileSync(0, 'utf8');
   assert.ok(baseline);
-  const before = await runner(baseline);
-  const after = await runner();
+  const reverse = process.argv[2] === '--reverse';
+  const before = await runner(reverse ? undefined : baseline);
+  const after = await runner(reverse ? baseline : undefined);
   for (const prefix of ['', ' ']) {
     const old = [], current = [];
     for (let i = -64; i < 501; i++) {

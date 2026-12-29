@@ -680,6 +680,32 @@ fn compact_delta(data: &str) -> Option<CompactDelta<'_>> {
     Some(CompactDelta::Role)
 }
 
+// Small fragments fit in a few word loads. Keep memchr for longer buffers
+// and fragments too short for a full word.
+#[inline]
+fn find_lf(chunk: &[u8]) -> Option<usize> {
+    if !(8..=32).contains(&chunk.len()) {
+        return memchr::memchr(b'\n', chunk);
+    }
+    let last = chunk.len() - 8;
+    let mut offset = 0;
+    loop {
+        // XOR turns LF into zero. A borrow can mark bytes *after* a zero,
+        // so use only the first high bit in little-endian byte order.
+        let word = u64::from_le_bytes(*chunk[offset..].first_chunk()?);
+        let x = word ^ u64::from_le_bytes([b'\n'; 8]);
+        let hits = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+        if hits != 0 {
+            return Some(offset + hits.trailing_zeros() as usize / 8);
+        }
+        if offset == last {
+            return None;
+        }
+        // Overlap the last word instead of reading beyond the slice.
+        offset = (offset + 8).min(last);
+    }
+}
+
 /// SSE 解析状态机：跨块累积字节，按行切出 data: 事件提取增量文本。
 /// 只在换行处切分，所以多字节 UTF-8 字符被网络拆半也不会碎。
 #[derive(Default)]
@@ -714,24 +740,25 @@ impl SseParser {
         while !chunk.is_empty() {
             let end = match chunk {
                 [b'\n', ..] => Some(0),
-                [_] => None,
-                _ => memchr::memchr(b'\n', chunk),
+                [byte] => {
+                    self.reserve_fragment(1);
+                    self.buf.push(*byte);
+                    return self.check_fragment();
+                }
+                _ => find_lf(chunk),
             };
             let Some(end) = end else {
-                // Allocate only for a split line. Leave room for a small delta
-                // even if the first fragment was just a byte.
-                if self.buf.capacity() == 0 {
-                    self.buf.reserve(chunk.len().max(128));
-                }
-                if let [byte] = chunk {
-                    self.buf.push(*byte);
-                } else {
-                    self.buf.extend_from_slice(chunk);
-                }
+                self.reserve_fragment(chunk.len());
+                self.buf.extend_from_slice(chunk);
                 return self.check_fragment();
             };
             let (part, rest) = chunk.split_at(end);
-            chunk = &rest[1..];
+            // A blank SSE separator immediately after this LF cannot belong
+            // to the buffered line, even when the current chunk starts at LF.
+            chunk = match &rest[1..] {
+                [b'\n', more @ ..] | [b'\r', b'\n', more @ ..] => more,
+                more => more,
+            };
             let flow = if self.buf.is_empty() {
                 if part.is_empty() {
                     continue;
@@ -750,6 +777,15 @@ impl SseParser {
             }
         }
         Ok(Flow::Next)
+    }
+
+    // Allocate only for a split line. Leave room for a small delta even
+    // when the first fragment is a single byte.
+    #[inline]
+    fn reserve_fragment(&mut self, len: usize) {
+        if self.buf.capacity() == 0 {
+            self.buf.reserve(len.max(128));
+        }
     }
 
     #[inline]
@@ -1267,6 +1303,52 @@ mod tests {
     }
 
     #[test]
+    fn sse_lf_scan_matches_memchr_across_word_and_fragment_boundaries() {
+        // Every repeated byte, including 0x0b after LF (borrow propagation),
+        // every first match, and a later match in the overlapping final word.
+        let mut storage = [0; 40];
+        for len in 0..=33 {
+            for fill in 0..=u8::MAX {
+                let start = usize::from(fill) % 8;
+                let bytes = &mut storage[start..start + len];
+                bytes.fill(fill);
+                assert_eq!(find_lf(bytes), memchr::memchr(b'\n', bytes));
+                for pos in 0..len {
+                    bytes[pos] = b'\n';
+                    assert_eq!(find_lf(bytes), memchr::memchr(b'\n', bytes));
+                    bytes[len - 1] = b'\n';
+                    assert_eq!(find_lf(bytes), memchr::memchr(b'\n', bytes));
+                    bytes[len - 1] = fill;
+                    bytes[pos] = fill;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sse_mixed_blank_separators_preserve_split_lines_and_damage() {
+        let stream = format!(
+            ":\r\n\ndata: {}\n\r\ndata: {}\r\n\r\n\ndata: [DONE]\n\ndata: {}\n",
+            delta("译🌿"),
+            delta("文"),
+            delta("late")
+        );
+        for width in 1..=65 {
+            let chunks: Vec<_> = stream.as_bytes().chunks(width).collect();
+            assert_eq!(
+                parse(&chunks).unwrap(),
+                ("译🌿文".into(), StreamEnd::Complete),
+                "width {width}"
+            );
+        }
+        // A CR without a following LF must not hide a damaged next line.
+        assert_eq!(
+            parse(&[b": ready\n\r", b"\xff\n\r\ndata: [DONE]\n"]).unwrap(),
+            (String::new(), StreamEnd::Unconfirmed)
+        );
+    }
+
+    #[test]
     fn a_delimiter_alone_does_not_grow_a_full_fragment_buffer() {
         let mut parser = SseParser::new();
         parser.feed(b":", &mut |_| true).unwrap();
@@ -1685,6 +1767,13 @@ mod tests {
         let half = vec![b'y'; MAX_SSE_LINE_BYTES / 2 + 1];
         assert!(p.feed(&half, &mut |_| true).is_ok());
         let err = p.feed(&half, &mut |_| true).unwrap_err().to_string();
+        assert!(err.contains("256"), "{err}");
+
+        // A single non-LF byte still counts against the same limit.
+        let mut p = SseParser::new();
+        let full = vec![b'x'; MAX_SSE_LINE_BYTES];
+        p.feed(&full, &mut |_| true).unwrap();
+        let err = p.feed(b"x", &mut |_| true).unwrap_err().to_string();
         assert!(err.contains("256"), "{err}");
     }
 
