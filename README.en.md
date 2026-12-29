@@ -176,35 +176,38 @@ Glance’s six-column CSV (`word,meaning,encounters,context,app,definition`) als
 
 Glance parses the file once at preview. When you confirm, it checks your wordbook again and keeps any matching words you added after the preview. Canceling or choosing another file discards the previous preview. CSV review schedules start when you confirm.
 
-Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark. It requires Bash, Rust and cached Cargo dependencies. Add `--compare` to alternate between round seven (local Git revision `8f48dcf83e56`) and the working tree. Use `--self` to run the working tree on both sides. Each batch has 1,000 synthetic entries. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports preview, confirmation and total times.
+Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark. It requires Bash, Rust and cached Cargo dependencies. Add `--compare` to alternate between round eight (local Git revision `0123ba636cfd`) and the working tree. Use `--self` to run the working tree on both sides. Each batch has 1,000 synthetic entries. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports preview, confirmation and total times.
 
-Total time per batch in milliseconds on Linux x86_64. Each column reports the median p50 and median p95 across eight serial runs. The ratio divides round 7 p50 by round 8 p50.
+Total time per batch in milliseconds on Linux x86_64. Each column reports the median p50 and median p95 across nine serial runs. The ratio divides round 8 p50 by round 9 p50.
 
-| Scenario | Round 7 p50 / p95 | Round 8 p50 / p95 | p50 ratio |
+| Scenario | Round 8 p50 / p95 | Round 9 p50 / p95 | p50 ratio |
 |---|---:|---:|---:|
-| JSON | 1.9075 / 2.2065 | 1.9005 / 2.1340 | 1.00× |
-| Six-column CSV | 0.9445 / 1.0420 | 0.9445 / 1.0460 | 1.00× |
-| Six-column CSV, unquoted | 0.7305 / 0.8405 | 0.7285 / 0.8015 | 1.00× |
-| Six-column CSV, frequent escaped quotes | 1.8485 / 2.1045 | 1.8425 / 2.1415 | 1.00× |
-| Six-column CSV, long definitions | 1.1715 / 1.4740 | 1.1665 / 1.6215 | 1.00× |
-| Two-column CSV | 0.4025 / 0.4460 | 0.3995 / 0.4330 | 1.01× |
-| Two-column CSV, Japanese terms | 0.5570 / 0.6290 | 0.4370 / 0.4750 | 1.27× |
-| Two-column CSV, Japanese with ASCII capitals | 0.5740 / 0.6360 | 0.4525 / 0.5015 | 1.27× |
-| Two-column CSV, Japanese and English with mixed whitespace | 0.7275 / 0.7880 | 0.5795 / 0.6430 | 1.26× |
-| Two-column CSV, Han characters, Greek letters and İ | 0.7430 / 0.8075 | 0.7270 / 0.7900 | 1.02× |
-| JSON, 90% already present | 1.9815 / 2.1850 | 1.9660 / 2.1475 | 1.01× |
-| JSON, four tags per entry | 2.4985 / 2.9560 | 2.3275 / 2.5630 | 1.07× |
-| JSON, four tags per entry, 90% already present | 2.6915 / 3.0055 | 2.5130 / 2.9110 | 1.07× |
-| JSON, four tags per entry, reverse order | 2.5285 / 2.7565 | 2.3585 / 2.5365 | 1.07× |
-| Two-column CSV, 10,000 existing phrases with 1,000 first words | 0.5950 / 0.7240 | 0.5980 / 0.6955 | 0.99× |
-| Two-column CSV, 10,000 phrases sharing one first word, all new phrases shorter | 0.4895 / 0.6205 | 0.5060 / 0.6020 | 0.97× |
-| Two-column CSV, 10,000 phrases sharing one first word, alternating words and phrases | 0.5485 / 0.6615 | 0.5605 / 0.6830 | 0.98× |
-| Two-column CSV, 10,000 phrases sharing one first word, new phrases interleaved in sort order | 0.6615 / 0.7985 | 0.6825 / 0.8310 | 0.97× |
-| JSON with atomic write | 19.5195 / 40.7205 | 18.8615 / 46.0815 | 1.03× |
+| JSON | 1.922 / 2.474 | 1.944 / 2.330 | 0.99× |
+| Six-column CSV | 0.931 / 1.220 | 0.941 / 1.069 | 0.99× |
+| Six-column CSV, unquoted | 0.712 / 0.743 | 0.724 / 0.848 | 0.98× |
+| Six-column CSV, frequent escaped quotes | 1.846 / 2.072 | 1.864 / 2.138 | 0.99× |
+| Six-column CSV, long definitions | 1.181 / 1.569 | 1.189 / 1.629 | 0.99× |
+| Two-column CSV | 0.399 / 0.474 | 0.409 / 0.509 | 0.98× |
+| Two-column CSV, Japanese terms | 0.434 / 0.508 | 0.440 / 0.534 | 0.99× |
+| Two-column CSV, Japanese with ASCII capitals | 0.437 / 0.469 | 0.450 / 0.488 | 0.97× |
+| Two-column CSV, Japanese and English with mixed whitespace | 0.567 / 0.666 | 0.578 / 0.640 | 0.98× |
+| Two-column CSV, Han characters, Greek letters and İ | 0.723 / 0.809 | 0.725 / 0.813 | 1.00× |
+| JSON, 90% already present | 2.010 / 2.286 | 2.008 / 2.252 | 1.00× |
+| JSON, four tags per entry | 2.378 / 2.713 | 2.424 / 2.590 | 0.98× |
+| JSON, four tags per entry, 90% already present | 2.599 / 2.887 | 2.592 / 4.161 | 1.00× |
+| JSON, four tags per entry, reverse order | 2.452 / 2.787 | 2.461 / 4.547 | 1.00× |
+| Two-column CSV, 10,000 existing phrases with 1,000 first words | 0.553 / 0.697 | 0.567 / 0.778 | 0.98× |
+| Two-column CSV, 10,000 phrases sharing one first word, all new phrases shorter | 0.484 / 0.728 | 0.495 / 0.703 | 0.98× |
+| Two-column CSV, 10,000 phrases sharing one first word, alternating words and phrases | 0.555 / 0.733 | 0.551 / 0.696 | 1.01× |
+| Two-column CSV, 10,000 phrases sharing one first word, new phrases interleaved in sort order | 0.653 / 0.915 | 0.633 / 0.895 | 1.03× |
+| Two-column CSV, 10,000 phrases sharing one first word, one insertion per ten phrases | 0.559 / 0.778 | 0.561 / 0.651 | 1.00× |
+| Two-column CSV, 10,000 phrases sharing one first word, alternating with the last 1,000 | 0.511 / 0.640 | 0.532 / 0.692 | 0.96× |
+| Two-column CSV, 10,000 phrases sharing one first word, adding three phrases and 997 single words | 0.529 / 0.648 | 0.497 / 0.617 | 1.06× |
+| JSON with atomic write | 20.518 / 43.916 | 26.862 / 51.563 | 0.76× |
 
-Total p50 fell in all eight runs for Japanese terms, Japanese with ASCII capitals and mixed whitespace. The reductions were 21.5%, 21.2% and 20.3%, respectively. Japanese preview p50 fell from 0.4185 to 0.3015 ms and p95 from 0.4475 to 0.3330 ms. The two sides of the same-code control measured 0.3085 and 0.3050 ms at p50. All three JSON scenarios with four tags reached a 1.07× speedup at total p50.
+When new and existing phrases interleaved in sort order, confirmation p50 fell from 0.357 to 0.310 ms (13.2%) and total p50 fell 3.1%. Both fell in 8 of 9 runs. The same-code control measured 0.627 and 0.625 ms at total p50. Preview code was unchanged, though its p50 rose from 0.314 to 0.320 ms. Confirmation p50 fell 7.8% with one insertion per ten phrases and 17.7% with just three new phrases. Alternating with the last 1,000 phrases raised total p50 by 4.1%.
 
-With 10,000 existing phrases and new phrases interleaved in sort order, total p50 rose in all eight runs. Its median rose by 3.2%. Total p95 rose 10.0% for long definitions and 13.2% for atomic writes. Tail latency also varied in the same-code control. Checks for entries, tags, counts, indexes and file reloads ran outside the timer. Timings exclude file selection, IPC, lock contention, user wait time and UI updates.
+Total p95 rose 63.2% for reverse-order JSON with four tags per entry. With atomic writes, total p50 fell in 6 of 9 runs, yet the median across runs rose 30.9%. Disk timings varied widely. Checks for entries, tags, counts, indexes and file reloads ran outside the timer. Timings exclude file selection, IPC, lock contention, user wait time and UI updates.
 
 ### Check for updates
 

@@ -975,6 +975,26 @@ mod tests {
     }
 
     #[test]
+    fn phrase_merge_handles_block_edges_and_overlapping_moves() {
+        // Leave an old prefix and a new suffix in place. Vary both the
+        // distance between insertions and the number of vacant slots.
+        for stride in [1, 2, 7, 8, 9, 15, 16, 17, 65] {
+            for count in [2, 7, 8, 9, 16, 33] {
+                let old = 3 + stride * count;
+                let mut bucket: Vec<_> = (0..old).map(|n| format!("行 {:05}", n * 2)).collect();
+                bucket.push("行 尾".to_owned());
+                for n in (0..count).rev() {
+                    bucket.push(format!("行 {:05}", 5 + n * stride * 2));
+                }
+                let mut expected = bucket.clone();
+                Lexicon::sort_phrases(&mut expected);
+                Lexicon::merge_import(&mut bucket, old);
+                assert_eq!(bucket, expected, "stride {stride}, count {count}");
+            }
+        }
+    }
+
+    #[test]
     fn large_buckets_merge_repeated_runs_across_words_and_other_phrases() {
         let mut book = Lexicon::default();
         let mut seed = String::from("word,meaning\n");

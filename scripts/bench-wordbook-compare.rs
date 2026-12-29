@@ -161,6 +161,14 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         1 => format!("word local{n}x"),
         _ => format!("word {n}"),
     });
+    // Fixed-width even keys in the local bucket leave room for odd keys
+    // without changing the length-first sort order or creating duplicates.
+    let stride = two_columns(|n| format!("word local{:05}", 20 * n + 1));
+    let dense_tail = two_columns(|n| format!("word local{:05}", 2 * (LARGE - WORDS + n) + 1));
+    let sparse = two_columns(|n| match n {
+        0..=2 => format!("word local{:05}", 9_000 * n + 1),
+        _ => format!("term{n}"),
+    });
     let existing = WORDS * 9 / 10;
     // Keep the same words, schedules and sightings as the native export.
     let mut package: serde_json::Value = serde_json::from_str(json).unwrap();
@@ -177,9 +185,11 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
     }
     let mut large = String::from(HEADER);
     let mut dense = large.clone();
+    let mut even = large.clone();
     for n in 0..LARGE {
         large.push_str(&format!("group{} item{n},local\n", n % WORDS));
         dense.push_str(&format!("word local{n},local\n"));
+        even.push_str(&format!("word local{:05},local\n", 2 * n));
     }
     println!("p50 / p95 · baseline → current · p50 ratio / 中位数比值 / 中位數比值");
     for (label, input, seed, overlap, has_tags, path) in [
@@ -208,6 +218,9 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         ("CSV-2 1×10k", &simple, &dense, 0, false, None),
         ("CSV-2 alternate", &alternating, &dense, 0, false, None),
         ("CSV-2 overlap", &interleaved, &dense, 0, false, None),
+        ("CSV-2 stride", &stride, &even, 0, false, None),
+        ("CSV-2 dense", &dense_tail, &even, 0, false, None),
+        ("CSV-2 sparse", &sparse, &even, 0, false, None),
         ("JSON + disk", json, "", 0, false, Some(disk)),
     ] {
         let expected: Vec<_> = if let Some(rows) = input.strip_prefix(HEADER) {

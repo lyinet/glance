@@ -1043,6 +1043,27 @@ impl Lexicon {
         let mut left = old;
         let mut out = old + end;
         for word in pending.into_iter().rev() {
+            // [left, out) is empty. When old phrases outnumber the pending
+            // ones, one comparison can move a whole sorted block past word.
+            // Skip this probe on densely interleaved runs.
+            const BLOCK: usize = 8;
+            while left - start > out - left
+                && left - start >= BLOCK
+                && Self::phrase_order(&word, &bucket[left - BLOCK]).is_lt()
+            {
+                let (prefix, gap) = bucket[..out].split_at_mut(left);
+                if let (Some(src), Some(dst)) = (
+                    prefix.last_chunk_mut::<BLOCK>(),
+                    gap.last_chunk_mut::<BLOCK>(),
+                ) {
+                    std::mem::swap(src, dst);
+                } else {
+                    // Fewer than BLOCK empty slots, so the ranges overlap.
+                    bucket[left - BLOCK..out].rotate_right(out - left);
+                }
+                left -= BLOCK;
+                out -= BLOCK;
+            }
             while left > start && Self::phrase_order(&word, &bucket[left - 1]).is_lt() {
                 left -= 1;
                 out -= 1;
