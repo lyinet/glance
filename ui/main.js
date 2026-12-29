@@ -22,7 +22,7 @@ const el = {
   sourceBox: $('#source-box'), errorActions: $('#error-actions'), permissionActions: $('#error-perm-actions'),
   retry: $('#btn-err-retry'), fixSettings: $('#btn-err-settings'), editSource: $('#btn-err-edit'), recapture: $('#btn-err-capture'),
   srcLanguage: $('#src-language'),
-  chip: $('#chip'), status: $('#status'), copy: $('#btn-copy'), explain: $('#btn-explain'), pin: $('#btn-pin'),
+  chip: $('#chip'), status: $('#status'), copy: $('#btn-copy'), explain: $('#btn-explain'),
   mode: $('#btn-mode'), edit: $('#btn-edit'), retr: $('#btn-retranslate'), back: $('#btn-back'),
   speak: $('#btn-speak'), speakTranslation: $('#btn-speak-translation'),
   collect: $('#btn-collect'), profileQuick: $('#profile-quick'),
@@ -89,6 +89,8 @@ const withOcr = label => ocrLabel ? ocrLabel + ' · ' + label : label;
 // Keep the formatters stable for a displayed result across language changes.
 const readLocalLabels = () => ({
   dictionary: msg('offlineDictionary'), history: msg('fromHistory'), memory: msg('cached'),
+  // Resolve each pin action on first use, never on an unpinned startup.
+  pinTip: null, unpinTip: null,
 });
 let localLabels = readLocalLabels();
 const dictionaryStatus = () => withOcr(localLabels.dictionary);
@@ -933,19 +935,22 @@ el.retr.onclick = () => { toggleEdit(false); retranslate(); };
 el.edit.onclick = () => toggleEdit();
 el.mode.onclick = () => retranslate(mode === 'dict' ? 'translate' : 'dict');
 
+const pinButton = $('#btn-pin');
 const setPin = (value) => {
   if (typeof value !== 'boolean') throw new TypeError('pinFailed');
   // The initial HTML already represents an unpinned window.
   const changed = !!pinned !== value;
   pinned = value;
   if (!changed) return;
-  el.pin.setAttribute('aria-pressed', value ? 'true' : 'false');
+  pinButton.setAttribute('aria-pressed', value ? 'true' : 'false');
   const key = value ? 'unpinTip' : 'pinTip';
-  el.pin.setAttribute('data-i18n-title', key);
-  el.pin.title = msg(key);
+  pinButton.setAttribute('data-i18n-title', key);
+  pinButton.title = value
+    ? (localLabels.unpinTip ??= msg(key))
+    : (localLabels.pinTip ??= msg(key));
 };
 const changePin = async () => {
-  el.pin.disabled = true;
+  pinButton.disabled = true;
   try {
     if (pinned === null) setPin(await invoke('is_pinned'));
     const next = !pinned;
@@ -955,14 +960,14 @@ const changePin = async () => {
   } catch {
     showNotice('pinFailed');
   } finally {
-    el.pin.disabled = false;
+    pinButton.disabled = false;
   }
 };
 // Ignore overlapping requests before allocating another async operation.
 const togglePin = () => {
-  if (!el.pin.disabled) return changePin();
+  if (!pinButton.disabled) return changePin();
 };
-el.pin.onclick = togglePin;
+pinButton.onclick = togglePin;
 
 // ---------- 快捷键 ----------
 // 焦点在 input/textarea/select 里时，除 Esc 与 ⌘↩ 外快捷键全部让位（不抢输入语义）；
@@ -3780,7 +3785,7 @@ async function initWindowStatus() {
   } catch {
     showNotice('pinFailed');
   } finally {
-    el.pin.disabled = false;
+    pinButton.disabled = false;
   }
 }
 

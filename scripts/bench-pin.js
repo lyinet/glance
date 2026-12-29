@@ -1,4 +1,4 @@
-// Replay only the startup status reads or a real pin control in each loaded main window.
+// Replay startup reads, pin controls and confirmed state changes in loaded main windows.
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const vm = require('node:vm');
@@ -9,6 +9,7 @@ const [baseline, helpers, html] = readFileSync(0, 'utf8').split('\0');
 assert.ok(baseline && helpers && html, 'Missing baseline / 缺少基线 / 缺少基準');
 const baselineScripts = { 'main.js': baseline, 'lib/helpers.js': helpers, 'index.html': html };
 const warmup = 32, pairs = 52, batch = 16;
+const renderBatch = 127; // Odd so every batch must end on the opposite action.
 const dispatchOnly = name => name === 'repeat' || name === 'busy' || name === 'input';
 
 async function runner(before) {
@@ -47,7 +48,13 @@ async function runner(before) {
     assert.ok(first >= 0 && end > first);
     startup = vm.runInContext('() => {\n' + baseline.slice(first, end) + '\n}', page.window);
   }
-  const reset = vm.runInContext('() => { pinned = null; }', page.window);
+  // A fresh WebView has no tooltips cached by a previous click or reload.
+  const reset = vm.runInContext(`() => {
+    pinned = null;
+    if (typeof readLocalLabels === 'function') localLabels = readLocalLabels();
+  }`, page.window);
+  const render = vm.runInContext(
+    'typeof setPin === "function" ? setPin : value => { pinned = value; renderPin(); }', page.window);
   const actions = {
     startup, reload: startup,
     click: () => button.click(),
@@ -55,10 +62,30 @@ async function runner(before) {
   };
   function checkPin(expected) {
     assert.equal(pinned, expected);
+    checkButton(expected);
+  }
+  function checkButton(expected) {
     assert.equal(button['aria-pressed'], String(expected));
     assert.equal(button['aria-label'], messages.pin[0]);
     assert.equal(button.title, messages[expected ? 'unpinTip' : 'pinTip'][0]);
     if (legacy) assert.equal(button.classList.contains('on'), expected);
+  }
+  // Replay confirmed values without clicks, IPC or draining promise jobs.
+  function sampleRender() {
+    reads = writes = 0;
+    const initial = button['aria-pressed'] === 'true';
+    let value = initial;
+    const t = process.hrtime.bigint();
+    for (let i = 0; i < renderBatch; i++) {
+      value = !value;
+      render(value);
+    }
+    const elapsed = Number(process.hrtime.bigint() - t);
+    assert.equal(reads, 0);
+    assert.equal(writes, 0);
+    assert.equal(button.disabled, false);
+    checkButton(!initial);
+    return elapsed / renderBatch / 1000;
   }
   async function sampleBlocked(name) {
     // Time only key dispatch. Keep the pending click and its confirmation outside.
@@ -92,10 +119,12 @@ async function runner(before) {
     button.disabled = initiallyDisabled;
     button.classList.remove('on');
     button.setAttribute('aria-pressed', 'false');
+    button.setAttribute('data-i18n-title', 'pinTip');
     button.title = messages.pinTip[0];
     pinned = isPinned;
   }
-  async function sample(name, focus = 'body') {
+  async function sample(name, focus = 'body', operations) {
+    if (name === 'render') return sampleRender();
     page.document.activeElement = targets[focus];
     if (dispatchOnly(name)) return sampleBlocked(name);
     const init = name === 'startup' || name === 'reload';
@@ -109,7 +138,9 @@ async function runner(before) {
       const result = action();
       // Drain the same mock IPC and cross-context promise jobs on both sides.
       for (let step = 0; step < 4; step++) await Promise.resolve();
-      total += Number(process.hrtime.bigint() - t);
+      const elapsed = Number(process.hrtime.bigint() - t);
+      total += elapsed;
+      if (operations) operations.push(elapsed / 1000);
       assert.equal(reads, init ? expectedReads : 0);
       assert.equal(writes, init ? 0 : 1);
       if (action === actions.shortcut) assert.equal(result, true);
@@ -135,7 +166,7 @@ async function runner(before) {
     if (!legacy) assert.deepEqual(changes, initiallyDisabled ? [false] : [true, false]);
     return changes.length;
   }
-  return { sample, expectedReads, startupWrites };
+  return { sample, expectedReads, startupWrites, index: before ? 0 : 1 };
 }
 
 function stats(samples) {
@@ -144,6 +175,7 @@ function stats(samples) {
 }
 
 async function main() {
+  const render = { name: 'render', times: [[], []] };
   const scenarios = [
     ['startup', 'Unpinned / 未置顶 / 未置頂'],
     ['reload', 'Pinned reload / 置顶重载 / 置頂重載'],
@@ -155,14 +187,17 @@ async function main() {
     ['repeat', '⌘P button repeat / 按钮长按 / 按鈕長按', 'button'],
     ['busy', '⌘P button pending / 按钮等待确认 / 按鈕等待確認', 'button'],
     ['input', '⌘P input / 输入框 / 輸入框', 'input'],
-  ].map(([name, label, focus]) => ({ name, label, focus, times: [[], []] }));
+  ].map(([name, label, focus]) => ({
+    name, label, focus, times: [[], []], operations: dispatchOnly(name) ? null : [[], []],
+  }));
   async function measureGroup(runners, group) {
+    const reversed = [runners[1], runners[0]];
     // Warm every focus and event shape before timing any of them.
     for (let i = 0; i < warmup + pairs; i++) {
-      for (const { name, focus, times } of group) {
-        for (const index of i % 2 ? [1, 0] : [0, 1]) {
-          const time = await runners[index].sample(name, focus);
-          if (i >= warmup) times[index].push(time);
+      for (const { name, focus, times, operations } of group) {
+        for (const runner of i % 2 ? reversed : runners) {
+          const time = await runner.sample(name, focus, i >= warmup && operations?.[runner.index]);
+          if (i >= warmup) times[runner.index].push(time);
         }
       }
     }
@@ -171,14 +206,24 @@ async function main() {
     // Keep dispatch-only samples apart from the batches of IPC completions.
     await measureGroup(runners, scenarios.filter(({ name }) => !dispatchOnly(name)));
     await measureGroup(runners, scenarios.filter(({ name }) => dispatchOnly(name)));
+    await measureGroup(runners, [render]);
   }
-  // Balance VM creation order independently of which version runs first.
+  // Reverse both page creation and the first timed pair on the second pass.
   const versions = [await runner(true), await runner(false)];
   await measure(versions);
-  await measure([await runner(false), await runner(true)].reverse());
-  console.log('Pin / 置顶 / 置頂 · µs/op p50/p95 · 2 × %d × %d · mock IPC / 模拟 / 模擬', pairs, batch);
+  await measure([await runner(false), await runner(true)]);
+  console.log('Pin / 置顶 / 置頂 · Batch means / 批均值 / 批次平均 · µs/op p50/p95 · 2 × %d × %d · mock IPC / 模拟 / 模擬', pairs, batch);
   for (const { label, times } of scenarios) {
     console.log('%s  %s → %s', label, stats(times[0]), stats(times[1]));
+  }
+  console.log('Confirmed UI / 确认后更新 / 確認後更新 · 2 × %d × %d  %s → %s',
+    pairs, renderBatch, stats(render.times[0]), stats(render.times[1]));
+  // IPC scenarios already time each action. A slow action can skew a whole batch.
+  console.log('Individual actions / 单次操作 / 單次操作 · µs p50/p95 · %d', 2 * pairs * batch);
+  for (const { label, operations } of scenarios) {
+    if (!operations) continue;
+    for (const samples of operations) assert.equal(samples.length, 2 * pairs * batch);
+    console.log('%s  %s → %s', label, stats(operations[0]), stats(operations[1]));
   }
   console.log('Status reads / 状态读取 / 狀態讀取  %d → %d', versions[0].expectedReads, versions[1].expectedReads);
   console.log('Startup disabled writes / 启动禁用属性写入 / 啟動停用屬性寫入  %d → %d',

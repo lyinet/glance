@@ -136,6 +136,33 @@ test('pin appearance follows aria-pressed and only a confirmed change rewrites i
   assert.deepEqual(writes, ['true', 'false']);
 });
 
+test('pin actions reuse both tooltips until the language changes', async () => {
+  // Count main-window lookups separately from i18n.apply's document refresh.
+  const page = await start('index', {}, {}, undefined, {
+    'lib/i18n.js': read('lib/i18n.js') + `
+      window.tipReads = [];
+      const lookupTip = GlanceI18n.msg;
+      GlanceI18n.msg = (key, values) => {
+        if (key === 'pinTip' || key === 'unpinTip') tipReads.push(key);
+        return lookupTip(key, values);
+      };
+    `,
+  });
+  const pin = page.id('btn-pin');
+  assert.equal(page.window.tipReads.length, 0);
+  for (const index of [0, 1, 2, 0]) {
+    page.window.applyLanguage(locales[index]);
+    checkPin(pin, false, index);
+    for (const expected of [true, false, true, false]) {
+      await pin.click();
+      checkPin(pin, expected, index);
+      assert.equal(pin.getAttribute('data-i18n-title'), expected ? 'unpinTip' : 'pinTip');
+    }
+    assert.deepEqual([...page.window.tipReads], ['unpinTip', 'pinTip']);
+    page.window.tipReads.length = 0;
+  }
+});
+
 test('pin waits for native confirmation and ignores overlapping clicks and key repeat', async () => {
   const requests = [];
   let finish;
