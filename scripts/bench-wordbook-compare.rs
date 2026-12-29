@@ -5,6 +5,7 @@ use std::path::Path;
 
 type Times = [f64; 3];
 const LARGE: usize = 10_000;
+const QUOTED: &str = "She said, \"看这里\".\r\n\"a\",\"b\",\"c\",\"d\". ";
 const TAGS: [&str; 4] = ["reading", "旅行", "everyday", "日本語"];
 
 // Both versions retain the decoded batch. Keep the timed protocol identical.
@@ -28,12 +29,19 @@ macro_rules! measure_import {
     }};
 }
 
+struct Expected {
+    word: String,
+    gloss: String,
+    // Sentence and definition for six-column CSV and native JSON.
+    details: Option<(String, String)>,
+}
+
 fn sample(
     input: &str,
     baseline: bool,
     local: &str,
     overlap: usize,
-    expected: &[(String, String)],
+    expected: &[Expected],
     tagged: bool,
     path: Option<&Path>,
 ) -> Times {
@@ -64,10 +72,26 @@ fn sample(
         entries.values().filter(|e| e.gloss == "local").count(),
         existing
     );
-    for (key, gloss) in expected {
-        let entry = &entries[key];
-        assert_eq!(&entry.word, key);
+    for Expected {
+        word,
+        gloss,
+        details,
+    } in expected
+    {
+        let entry = &entries[word];
+        assert_eq!(&entry.word, word);
         assert_eq!(&entry.gloss, gloss);
+        if let Some((sentence, definition)) = details {
+            assert_eq!(entry.encounters, 4);
+            assert_eq!(entry.sightings.len(), 1);
+            assert_eq!(entry.sightings[0].app, "Demo");
+            assert_eq!(&entry.sightings[0].sentence, sentence);
+            assert_eq!(&entry.definition, definition);
+        } else {
+            assert_eq!(entry.encounters, 1);
+            assert!(entry.sightings.is_empty());
+            assert_eq!(&entry.definition, gloss);
+        }
         if tagged && gloss != "local" {
             assert_eq!(entry.tags, TAGS);
         } else {
@@ -97,6 +121,22 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         }
         input
     };
+    let mut plain = String::from("word,meaning,encounters,context,app,definition\r\n");
+    let mut quotes = plain.clone();
+    let mut long = plain.clone();
+    let paragraph = "Long definition, 例句. ".repeat(64);
+    let escaped = QUOTED.repeat(4).replace('"', "\"\"");
+    for n in 0..WORDS {
+        plain.push_str(&format!(
+            "word {n},词{n},4,Example {n},Demo,Definition {n}\r\n"
+        ));
+        long.push_str(&format!(
+            "word {n},词{n},4,Example {n},Demo,\"{paragraph}{n}\"\r\n"
+        ));
+        quotes.push_str(&format!(
+            "word {n},'=词{n},4,Example {n},Demo,\"{escaped}{n}\"\r\n"
+        ));
+    }
     let simple = two_columns(|n| format!("Word {n}"));
     let unicode = two_columns(|n| format!("日本語 {n}"));
     let mixed = two_columns(|n| {
@@ -142,6 +182,9 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
     for (label, input, seed, overlap, has_tags, path) in [
         ("JSON", json, "", 0, false, None),
         ("CSV-6", csv, "", 0, false, None),
+        ("CSV-6 plain", &plain, "", 0, false, None),
+        ("CSV-6 quotes", &quotes, "", 0, false, None),
+        ("CSV-6 long", &long, "", 0, false, None),
         ("CSV-2", &simple, "", 0, false, None),
         ("CSV-2 Unicode", &unicode, "", 0, false, None),
         (
@@ -168,18 +211,35 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
                 .map(|(n, row)| {
                     let (key, gloss) = row.split_once(',').unwrap();
                     assert_eq!(gloss, format!("词{n}"));
-                    (key.to_lowercase(), gloss.to_owned())
+                    Expected {
+                        word: key.to_lowercase(),
+                        gloss: gloss.to_owned(),
+                        details: None,
+                    }
                 })
                 .collect()
         } else {
             (0..WORDS)
                 .map(|n| {
-                    let gloss = if n < overlap {
-                        "local".to_owned()
-                    } else {
-                        format!("词, \"{n}\"")
+                    let word = format!("word {n}");
+                    if n < overlap {
+                        return Expected {
+                            word,
+                            gloss: "local".to_owned(),
+                            details: None,
+                        };
+                    }
+                    let (gloss, definition) = match label {
+                        "CSV-6 plain" => (format!("词{n}"), format!("Definition {n}")),
+                        "CSV-6 quotes" => (format!("=词{n}"), format!("{}{n}", QUOTED.repeat(4))),
+                        "CSV-6 long" => (format!("词{n}"), format!("{paragraph}{n}")),
+                        _ => (format!("词, \"{n}\""), format!("Definition\n{n}")),
                     };
-                    (format!("word {n}"), gloss)
+                    Expected {
+                        word,
+                        gloss,
+                        details: Some((format!("Example {n}"), definition)),
+                    }
                 })
                 .collect()
         };

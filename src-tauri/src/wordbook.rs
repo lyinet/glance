@@ -377,12 +377,14 @@ fn row(input: &mut &str, cells: &mut [String; 6]) -> Result<usize, Error> {
         if let Some(rest) = input.strip_prefix('"') {
             *input = rest;
             loop {
-                let (part, rest) = input.split_once('"').ok_or(Error::Invalid)?;
-                cell.push_str(part);
+                let n = input.find('"').ok_or(Error::Invalid)?;
+                let rest = &input[n + 1..];
                 if let Some(next) = rest.strip_prefix('"') {
-                    cell.push('"');
+                    // Copy the literal quote together with its preceding text.
+                    cell.push_str(&input[..=n]);
                     *input = next;
                 } else {
+                    cell.push_str(&input[..n]);
                     *input = rest;
                     break;
                 }
@@ -958,6 +960,36 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn csv_escaped_quotes_preserve_adjacent_unicode_and_record_boundaries() {
+        for value in ["\"", "\"\"\"", "\"雪\"\"🦀\"", "a\"\"b,\r\n\"c\"", "尾\""] {
+            let escaped = value.replace('"', "\"\"");
+            let csv =
+                format!("word,meaning\r\nfirst,\"{escaped}\"\r\nsecond,plain\nthird,\"{escaped}\"");
+            let batch = Batch::decode(&csv).unwrap();
+            assert_eq!(batch.entries.len(), 3);
+            assert_eq!(batch.entries[0].gloss, value);
+            assert_eq!(batch.entries[1].gloss, "plain");
+            assert_eq!(batch.entries[2].definition, value);
+            for tail in ["\"", "x", ",extra"] {
+                assert!(matches!(
+                    Batch::decode(&format!("{csv}{tail}")),
+                    Err(Error::Invalid)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn csv_limits_count_decoded_quotes_even_in_duplicate_rows() {
+        let quotes = "\"\"".repeat(IMPORT_DEF_MAX);
+        let csv = format!("word,meaning,encounters,context,app,definition\nw,g,1,,,\"{quotes}\"");
+        let batch = Batch::decode(&csv).unwrap();
+        assert_eq!(batch.entries[0].definition, "\"".repeat(IMPORT_DEF_MAX));
+        let duplicate = format!("{csv}\nW,h,1,,,\"{quotes}\"\"\"");
+        assert!(matches!(Batch::decode(&duplicate), Err(Error::Limit)));
     }
 
     #[test]

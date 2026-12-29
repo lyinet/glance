@@ -176,29 +176,32 @@ Glance’s six-column CSV (`word,meaning,encounters,context,app,definition`) als
 
 Glance parses the file once at preview. When you confirm, it checks your wordbook again and keeps any matching words you added after the preview. Canceling or choosing another file discards the previous preview. CSV review schedules start when you confirm.
 
-Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark. It requires Bash, Rust and cached Cargo dependencies. Add `--compare` to alternate between round five (local Git revision `9dedc1afcd74`) and the working tree. Use `--self` to run the working tree on both sides. Each batch has 1,000 synthetic entries. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports preview, confirmation and total times.
+Run `./scripts/bench-wordbook.sh` for isolated tests and a short offline benchmark. It requires Bash, Rust and cached Cargo dependencies. Add `--compare` to alternate between round six (local Git revision `1b98e4cc1929`) and the working tree. Use `--self` to run the working tree on both sides. Each batch has 1,000 synthetic entries. Each scenario uses 3 warm-up pairs and 21 timed pairs and reports preview, confirmation and total times.
 
-The table shows the median of each total-time percentile across six consecutive runs on Linux x86_64, in milliseconds per batch.
+Each value below is the median of seven serial runs on Linux x86_64, in milliseconds per batch. We report total p50 and p95 separately and divide the round 6 p50 by the round 7 p50 for the ratio.
 
-| Scenario | Round 5 p50 / p95 | Round 6 p50 / p95 | p50 ratio |
+| Scenario | Round 6 p50 / p95 | Round 7 p50 / p95 | p50 ratio |
 |---|---:|---:|---:|
-| JSON | 1.8925 / 2.6190 | 1.8930 / 2.2285 | 1.00× |
-| Six-column CSV | 0.9745 / 1.1105 | 0.9630 / 1.2135 | 1.01× |
-| Two-column CSV | 0.4225 / 0.4840 | 0.4180 / 0.4690 | 1.01× |
-| Two-column CSV, Japanese terms | 0.5755 / 0.6170 | 0.5640 / 0.5970 | 1.02× |
-| JSON, 90% already present | 1.9405 / 2.2250 | 1.9195 / 2.1805 | 1.01× |
-| JSON, four tags per entry | 2.8145 / 3.3710 | 2.4760 / 2.6850 | 1.14× |
-| JSON, four tags per entry, 90% already present | 3.0110 / 3.3100 | 2.6525 / 2.8350 | 1.14× |
-| JSON, four tags per entry, reverse order | 2.8590 / 4.5470 | 2.5300 / 2.8815 | 1.13× |
-| Two-column CSV, 10,000 existing phrases with 1,000 first words | 0.5650 / 0.7070 | 0.5650 / 0.7675 | 1.00× |
-| Two-column CSV, 10,000 phrases sharing one first word, all new phrases shorter | 0.4905 / 0.5895 | 0.4890 / 0.6075 | 1.00× |
-| Two-column CSV, 10,000 phrases sharing one first word, alternating words and phrases | 0.5565 / 0.6720 | 0.5545 / 0.6955 | 1.00× |
-| Two-column CSV, 10,000 phrases sharing one first word, new phrases interleaved in sort order | 0.6630 / 0.7540 | 0.6500 / 0.7370 | 1.02× |
-| JSON with atomic write | 40.8130 / 52.6430 | 39.8990 / 46.4425 | 1.02× |
+| JSON | 1.884 / 1.988 | 1.866 / 2.018 | 1.01× |
+| Six-column CSV | 0.957 / 1.044 | 0.953 / 0.992 | 1.00× |
+| Six-column CSV, unquoted | 0.745 / 0.787 | 0.737 / 0.779 | 1.01× |
+| Six-column CSV, frequent escaped quotes | 1.944 / 2.015 | 1.860 / 1.921 | 1.05× |
+| Six-column CSV, long definitions | 1.189 / 1.595 | 1.180 / 1.370 | 1.01× |
+| Two-column CSV | 0.409 / 0.438 | 0.410 / 0.446 | 1.00× |
+| Two-column CSV, Japanese terms | 0.553 / 0.603 | 0.558 / 0.581 | 0.99× |
+| JSON, 90% already present | 1.925 / 2.125 | 1.941 / 2.145 | 0.99× |
+| JSON, four tags per entry | 2.481 / 2.591 | 2.481 / 2.585 | 1.00× |
+| JSON, four tags per entry, 90% already present | 2.657 / 2.797 | 2.689 / 2.824 | 0.99× |
+| JSON, four tags per entry, reverse order | 2.522 / 2.623 | 2.535 / 2.632 | 0.99× |
+| Two-column CSV, 10,000 existing phrases with 1,000 first words | 0.529 / 0.629 | 0.538 / 0.591 | 0.98× |
+| Two-column CSV, 10,000 phrases sharing one first word, all new phrases shorter | 0.463 / 0.539 | 0.465 / 0.530 | 1.00× |
+| Two-column CSV, 10,000 phrases sharing one first word, alternating words and phrases | 0.528 / 0.565 | 0.530 / 0.582 | 1.00× |
+| Two-column CSV, 10,000 phrases sharing one first word, new phrases interleaved in sort order | 0.631 / 0.720 | 0.637 / 0.730 | 0.99× |
+| JSON with atomic write | 42.584 / 53.610 | 41.852 / 49.743 | 1.02× |
 
-With 90% of entries already present and four normalized tags per entry, JSON preview p50 / p95 fell from 2.6565 / 2.8880 to 2.2940 / 2.4525 ms. Both percentiles fell in all six runs for preview and total time. Running the same code on both sides gave preview p50 values of 2.2220 and 2.2275 ms. Without tags, preview times went from 1.7405 / 2.0110 to 1.7095 / 1.9415 ms. Each percentile fell in five runs.
+With 40 escaped double quotes per definition in six-column CSV, preview p50 / p95 fell from 1.817 / 1.883 to 1.730 / 1.785 ms. For both preview and total time, p50 fell in all seven runs and p95 fell in six. Both sides of the same-code control had a preview p50 of 1.687 ms.
 
-Total p95 rose for six-column CSV. Tail latency and disk timings varied widely even with identical code on both sides. Entry, tag, index and file read-back checks ran outside the timer. Timing excludes file selection, IPC, lock contention, user wait time and UI refresh.
+Total p50 was nearly unchanged for native six-column CSV. Preview p95 for long definitions rose from 1.219 to 1.241 ms. Total p50 rose slightly in all seven runs for two-column CSV with Japanese terms and for four-tag JSON with 90% of entries already present. Tail latency and disk timings varied even in the same-code control. We checked fields, tags, counts, indexes and file read-back outside the timer. Timings exclude file selection, IPC, lock contention, user wait time and UI refresh.
 
 ### Check for updates
 
