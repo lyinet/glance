@@ -1025,14 +1025,17 @@ pinButton.onclick = togglePin;
 // 焦点在 input/textarea/select 里时，除 Esc 与 ⌘↩ 外快捷键全部让位（不抢输入语义）；
 // Esc 走分层解析：弹层/编辑器 → 返回整句 → 回主视图 → 隐藏窗口，一层只退一步。
 const shortcutDocument = document;
+const shortcutBody = shortcutDocument.body;
 shortcutDocument.addEventListener('keydown', (e) => {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
   if (recording) { recordKeydown(e); return; }
   // Let modified global chords pass through without firing any local action.
-  if (e.altKey || (e.metaKey && e.ctrlKey)) return;
-  const meta = e.metaKey || e.ctrlKey;
+  if (e.altKey) return;
+  const { metaKey, ctrlKey } = e;
+  if (metaKey && ctrlKey) return;
+  const meta = metaKey || ctrlKey;
   const key = e.key;
-  if (curView === 'settings' && meta && !e.shiftKey && (key === 'f' || key === 'F')) {
+  if (curView === 'settings' && meta && (key === 'f' || key === 'F') && !e.shiftKey) {
     e.preventDefault();
     if (!applyingSettings) {
       settingsSearch.focus();
@@ -1042,10 +1045,9 @@ shortcutDocument.addEventListener('keydown', (e) => {
   }
   const pinShortcut = meta && (key === 'p' || key === 'P');
   if (pinShortcut && e.shiftKey) return;
-  // Keep the listener's document, never its focus. Even repeats can arrive
-  // in a different control while a native change is pending.
+  // Check live focus even on repeats. The page body needs no DOM tag lookup.
   const active = shortcutDocument.activeElement;
-  const activeTag = active?.tagName;
+  const activeTag = active === shortcutBody ? 'BODY' : active?.tagName;
   if (activeTag && activeTag !== 'BODY' && activeTag !== 'BUTTON' &&
       shouldSuppressShortcut(activeTag, key, meta)) return;
   // Handle the pin before normalizing or routing unrelated shortcuts.

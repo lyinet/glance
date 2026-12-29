@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const { read, start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
+const reverse = process.argv[2] === '--reverse';
 const [baseline, helpers, html] = readFileSync(0, 'utf8').split('\0');
 assert.ok(baseline && helpers && html, 'Missing baseline / 缺少基线 / 缺少基準');
 const baselineScripts = { 'main.js': baseline, 'lib/helpers.js': helpers, 'index.html': html };
@@ -180,7 +181,33 @@ async function runner(before) {
     assert.ok(reads === 2 || (before && reads === 3));
     return reads;
   }
-  return { sample, expectedReads, startupWrites, readsAfterSave, index: before ? 0 : 1 };
+  // Count only modifier and body tag getters, after all timing. Dispatch
+  // directly so the harness's own keyboard defaults cannot add reads.
+  function chordReads() {
+    const doc = page.document;
+    let count = 0;
+    Object.defineProperty(doc.body, 'tagName', { get() { count++; return 'BODY'; } });
+    function repeat(command) {
+      doc.activeElement = doc.body;
+      count = reads = writes = 0;
+      let handled = false;
+      doc.dispatchEvent({
+        type: 'keydown', key: 'p', repeat: true,
+        get metaKey() { count++; return command; },
+        get ctrlKey() { count++; return !command; },
+        get shiftKey() { count++; return false; },
+        preventDefault() { handled = true; },
+      });
+      assert.equal(handled, true);
+      assert.equal(reads + writes, 0);
+      if (!before) assert.equal(count, 3);
+      return count;
+    }
+    const main = [repeat(true), repeat(false)];
+    page.window.showView('settings');
+    return { main, settings: [repeat(true), repeat(false)] };
+  }
+  return { sample, expectedReads, startupWrites, readsAfterSave, chordReads, index: before ? 0 : 1 };
 }
 
 function stats(samples) {
@@ -223,9 +250,10 @@ async function main() {
     await measureGroup(runners, [render]);
   }
   // Reverse both page creation and the first timed pair on the second pass.
-  const versions = [await runner(true), await runner(false)];
+  const versions = [await runner(!reverse), await runner(reverse)];
   await measure(versions);
-  await measure([await runner(false), await runner(true)]);
+  await measure([await runner(reverse), await runner(!reverse)]);
+  if (reverse) versions.reverse(); // Always report baseline → working tree.
   console.log('Pin / 置顶 / 置頂 · Batch means / 批均值 / 批次平均 · µs/op p50/p95 · 2 × %d × %d · mock IPC / 模拟 / 模擬', pairs, batch);
   for (const { label, times } of scenarios) {
     console.log('%s  %s → %s', label, stats(times[0]), stats(times[1]));
@@ -247,5 +275,9 @@ async function main() {
     console.log('Startup reads across save / 保存期间启动读取 / 儲存期間啟動讀取  %d → %d',
       await versions[0].readsAfterSave(), await versions[1].readsAfterSave());
   }
+  const [a, b] = versions.map(version => version.chordReads());
+  console.log('Modifier + body tag reads (⌘P/Ctrl+P) / 修饰键与主体标签读取 / 修飾鍵與主體標籤讀取');
+  console.log('Main / 主界面 / 主畫面  %s → %s', a.main.join('/'), b.main.join('/'));
+  console.log('Settings / 设置 / 設定  %s → %s', a.settings.join('/'), b.settings.join('/'));
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

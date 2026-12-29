@@ -253,6 +253,45 @@ test('shifted pin chords pass through without reading focus, plain chords check 
   assert.deepEqual(changes, [true]);
 });
 
+test('pin presses and repeats read each modifier once and skip the body tag lookup in both views', async () => {
+  const writes = [];
+  const page = await start('index', {}, { set_pinned: ({ pinned }) => writes.push(pinned) });
+  const doc = page.document;
+  let tags = 0;
+  Object.defineProperty(doc.body, 'tagName', { get() { tags++; return 'BODY'; } });
+  for (const view of ['main', 'settings']) {
+    if (view === 'settings') page.window.showView(view);
+    for (const command of [true, false]) {
+      const key = command ? 'p' : 'P';
+      doc.activeElement = doc.body;
+      const before = writes.length;
+      for (const repeat of [false, true]) {
+        const reads = { meta: 0, ctrl: 0, shift: 0 };
+        let handled = false;
+        doc.dispatchEvent({
+          type: 'keydown', key, repeat,
+          get metaKey() { reads.meta++; return command; },
+          get ctrlKey() { reads.ctrl++; return !command; },
+          get shiftKey() { reads.shift++; return false; },
+          preventDefault() { handled = true; },
+        });
+        assert.equal(handled, true);
+        assert.deepEqual(reads, { meta: 1, ctrl: 1, shift: 1 });
+        assert.equal(tags, 0);
+        // Let the first write settle so a disabled button cannot mask a repeat.
+        await flush();
+        assert.equal(page.id('btn-pin').disabled, false);
+        assert.equal(writes.length, before + 1);
+      }
+      doc.createElement('input').focus();
+      for (const repeat of [false, true]) {
+        assert.equal(page.keydown(key, { metaKey: command, ctrlKey: !command, repeat }), false);
+      }
+    }
+  }
+  assert.deepEqual(writes, [true, false, true, false]);
+});
+
 test('pin shortcuts follow focus between a toolbar button and editors during a pending change', async () => {
   const writes = [];
   let finish;

@@ -2,18 +2,24 @@
 # Offline blur decision, pin controls or main-window focus refresh. Synthetic data only.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# > 2 )) || [[ $# == 1 && $1 != --focus && $1 != --pin ]] ||
-    [[ $# == 2 && ( $1 != --pin || -z $2 || ( $2 == -* && $2 != --self ) ) ]]; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-window.sh [--focus | --pin [REV | --self]]' >&2
+usage() {
+  echo 'Usage / 用法 / 用法  ./scripts/bench-window.sh [--focus | --pin [--reverse] [REV | --self]]' >&2
   exit 2
-fi
+}
 if [[ ${1:-} == --pin ]]; then
+  shift
+  order=--forward
+  if [[ ${1:-} == --reverse ]]; then
+    order=--reverse
+    shift
+  fi
+  if (( $# > 1 )) || [[ $# == 1 && ( -z $1 || ( $1 == -* && $1 != --self ) ) ]]; then usage; fi
   export GIT_NO_LAZY_FETCH=1
-  base=${2-789aa431376d}
+  base=${1-e0a508443f0d}
   if [[ $base != --self ]]; then
     base=$(git rev-parse --verify --end-of-options "$base^{commit}")
   fi
-  printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "${base:0:12}" "$(node -v)" "$(uname -sm)"
+  printf '%s → working tree / 工作区 / 工作區 | %s | %s | %s\n' "${base:0:12}" "$order" "$(node -v)" "$(uname -sm)"
   {
     for file in main.js lib/helpers.js index.html; do
       if [[ $base == --self ]]; then
@@ -23,9 +29,10 @@ if [[ ${1:-} == --pin ]]; then
       fi
       printf '\0'
     done
-  } | node --single-threaded scripts/bench-pin.js
+  } | node --single-threaded scripts/bench-pin.js "$order"
   exit
 fi
+if (( $# > 1 )) || [[ $# == 1 && $1 != --focus ]]; then usage; fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/window.XXXXXXXX")
 trap 'rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,window_policy.rs,lexicon.rs,wordbook.rs,storage.rs,history.rs,textproc.rs}; rmdir "$tmp"' EXIT
