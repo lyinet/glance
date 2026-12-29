@@ -347,20 +347,39 @@
         if ((hit.filter === 'all' || hit.filter === f) && q.includes(hit.query) &&
             (!from || hit.matches.length < from.length)) from = hit.matches;
       }
-      return scan(q, f, from);
+      const candidates = !from && recent.length && q.length >= 4 ? prefixCandidates(q, f) : undefined;
+      const rows = [];
+      const matches = scan(q, f, from || candidates, rows);
+      if (recent.length === 4) recent.pop();
+      recent.unshift({ query: q, filter: f, matches, candidates });
+      return rows;
     };
 
-    function scan(q, f, from) {
-      const rows = [];
-      const matches = [];
+    // Replacing the last code unit can introduce rows absent from the
+    // previous result. Scan the shared, already folded prefix once instead.
+    function prefixCandidates(q, f) {
+      const prefix = q.slice(0, -1);
+      for (const hit of recent) {
+        if (hit.filter !== f || hit.query.length !== q.length || !hit.query.startsWith(prefix)) continue;
+        // undefined = untried, null = too broad, [] = definitely empty.
+        return hit.candidates === undefined ? scan(prefix, f) : hit.candidates;
+      }
+    }
+
+    function prepare(q) {
       const first = q.charCodeAt(0);
-      const literal = first > 0xff && literalHistoryQuery.test(q);
-      if (q && !literal && !source) {
+      if (first > 0xff && literalHistoryQuery.test(q)) return null;
+      if (q && !source) {
         source = new Array(entries.length);
         result = new Array(entries.length);
         app = new Array(entries.length);
       }
-      const check = historyProbe(q, first);
+      return historyProbe(q, first);
+    }
+
+    function scan(q, f, from, rows) {
+      const matches = [];
+      const check = prepare(q);
       const count = from ? from.length : entries.length;
       for (let j = 0; j < count; j++) {
         const i = from ? from[j] : j;
@@ -370,7 +389,7 @@
           if (f === 'dict' && h.mode !== 'dict') continue;
           if (f === 'translate' && h.mode === 'dict') continue; // Includes subtitles.
         }
-        if (literal) {
+        if (!check) {
           if (!historyText(h.source).includes(q) &&
               !historyText(h.result).includes(q) &&
               !historyText(h.app).includes(q)) continue;
@@ -380,11 +399,12 @@
               !containsHistoryText(app[i] ??= lower(h.app), q)) continue;
         }
         matches.push(i);
-        rows.push(h);
+        if (rows) rows.push(h);
+        // Prefix-only scans keep at most 1/8 of the snapshot per recent
+        // query. Discard a broad prefix and run the full query as usual.
+        else if (matches.length > entries.length / 8) return null;
       }
-      if (recent.length === 4) recent.pop();
-      recent.unshift({ query: q, filter: f, matches });
-      return rows;
+      return matches;
     }
   }
 

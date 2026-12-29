@@ -36,8 +36,7 @@ function mixed(entries, i) {
   return { options: { query, filter }, expected: hit ? [entries[index]] : [] };
 }
 
-// No repeated terms. Keep the hit near the middle and far enough from
-// the start that its decimal ID cannot be a prefix of another result.
+// Use unique terms with IDs too large to be prefixes of other results.
 function fresh(entries, i) {
   const n = Math.floor(entries.length / 2) + i;
   return i % 2
@@ -81,6 +80,19 @@ function pairs(label, run, warmup = WARMUP, samples = SAMPLES) {
   }
   console.log([label, ...times.map(stats)].join('\t'));
   return times;
+}
+
+// With 50 hits and 51 misses the median can sit between distributions.
+// Report the same samples by parity without timing them a second time.
+function changingTerms(label, entries, versions, index) {
+  const changing = pairs(label + '/1000', versions.map(create => {
+    const search = create(entries);
+    return i => scan(search, fresh(entries, index(i)));
+  }));
+  for (const [parity, kind] of ['miss', 'hit'].entries()) {
+    const split = changing.map(times => stats(times.filter((_, i) => index(i) % 2 === parity)));
+    console.log([label + '-' + kind + '/1000', ...split].join('\t'));
+  }
 }
 
 async function fixture(entries, scripts, reuse = true) {
@@ -140,18 +152,8 @@ async function compare() {
     }));
   }
   const entries = makeEntries(1000);
-  // A different term on each sample, so repeated-query hits cannot mask
-  // the cost of visiting a full snapshot with warm text fields.
-  const changing = pairs('new/1000', versions.map(create => {
-    const search = create(entries);
-    return i => scan(search, fresh(entries, i));
-  }));
-  // With 50 hits and 51 misses the overall median can sit on the boundary
-  // between distributions. Break down the same samples without re-timing.
-  for (const [parity, label] of ['new-miss/1000', 'new-hit/1000'].entries()) {
-    const split = changing.map(times => stats(times.filter((_, i) => i % 2 === parity)));
-    console.log([label, ...split].join('\t'));
-  }
+  // No exact repeats, but successive IDs can share all but the last digit.
+  changingTerms('new', entries, versions, i => i);
   // Include creation of per-snapshot search state in every first query.
   pairs('first/1000', versions.map(create => i => scan(opts => create(entries)(opts), mixed(entries, i))));
   for (const edit of ['refine', 'backspace']) {
@@ -256,6 +258,35 @@ async function compare() {
         return first;
       };
     }), warmup, queries.length - warmup);
+  }
+
+  // Change more than the final digit. Adjacent queries of either parity
+  // cannot share the same tens prefix within the four most recent scans.
+  changingTerms('jump', entries, versions, i => ((i + WARMUP) * 37) % 500);
+
+  // Edit a letter after a space, with either eight or all rows sharing
+  // the prefix. Cycle through more terms than the exact-result cache holds.
+  for (const count of [8, 200]) {
+    const gates = makeEntries(200);
+    const letters = 'ABCDEFGH';
+    for (let i = 0; i < count; i++) gates[i].source = 'Gate ' + letters[i % letters.length];
+    const steps = Array.from(letters, letter => ({
+      options: { query: 'gate ' + letter },
+      expected: gates.filter(row => row.source === 'Gate ' + letter),
+    }));
+    const label = count === 8 ? 'sparse' : 'broad';
+    pairs(label + '-prefix/200', versions.map(create => {
+      const search = create(gates);
+      return i => scan(search, steps[(i + warmup) % steps.length]);
+    }), warmup, 31);
+    // The loop above warms up the prefix. Isolate the first replacement
+    // on a fresh snapshot, including the cost of rejecting a broad prefix.
+    pairs(label + '-edit/200', versions.map(create => i => {
+      const search = create(gates);
+      const first = (i + warmup) % steps.length;
+      scan(search, steps[first]);
+      return scan(search, steps[(first + 1) % steps.length]);
+    }), warmup, 31);
   }
 }
 

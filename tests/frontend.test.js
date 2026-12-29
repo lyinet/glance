@@ -970,6 +970,89 @@ test('history search keeps later fields eligible after incomplete matches and ed
   }
 });
 
+function trackedHistory(entries) {
+  const visits = [];
+  const search = H.createHistorySearch(new Proxy(entries, {
+    get(rows, key) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) visits.push(Number(key));
+      return rows[key];
+    },
+  }));
+  return { search, visits };
+}
+
+test('history reuses a selective prefix after a final edit, including an empty candidate set', () => {
+  const entries = Array.from({ length: 32 }, () => ({ source: 'routeX' }));
+  entries[0] = { source: 'Route A' };
+  entries[1] = { source: 'Route X', result: 'Route C' };
+  entries[2] = { app: 'ROUTE B' };
+  entries[3] = { source: 'route ', result: 'c', app: 'Route C' };
+  const { search, visits } = trackedHistory(entries);
+  assert.deepEqual(search({ query: 'Route A' }), [entries[0]]);
+  const second = search({ query: ' ROUTE B ' });
+  assert.deepEqual(second, [entries[2]]);
+  second.length = 0;
+  search({ query: 'unrelated' });
+  visits.length = 0;
+  const third = search({ query: 'route c' });
+  assert.deepEqual(visits, [0, 1, 2, 3]); // Keep the space at the end of the prefix.
+  assert.deepEqual(third, [entries[1], entries[3]]);
+  assert.equal(third[1], entries[3]);
+  assert.deepEqual(search({ query: 'route b' }), [entries[2]]);
+  for (const query of ['absent-a', 'absent-b']) assert.deepEqual(search({ query }), []);
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'absent-c' }), []);
+  assert.deepEqual(visits, []);
+});
+
+test('history abandons broad prefixes without losing late hits or borrowing a narrower filter', () => {
+  const entries = Array.from({ length: 32 }, () => ({ source: 'Gate A', mode: 'translate' }));
+  entries[31] = { source: 'Gate C', app: 'Gate D', mode: 'subtitle', pinned: true };
+  const { search, visits } = trackedHistory(entries);
+  for (const query of ['gate a', 'gate b']) assert.deepEqual(search({ query, filter: 'dict' }), []);
+  assert.deepEqual(search({ query: 'gate c' }), [entries[31]]);
+  assert.deepEqual(search({ query: 'gate b' }), []);
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'gate d' }), [entries[31]]);
+  assert.equal(visits.length, entries.length); // No repeated attempt to build the broad prefix.
+  assert.deepEqual(search({ query: 'gate c', filter: 'pinned' }), [entries[31]]);
+  assert.deepEqual(search({ query: 'gate d', filter: 'translate' }), [entries[31]]);
+  assert.deepEqual(search({ query: 'gate a' }), entries.slice(0, 31));
+});
+
+test('history limits prefix reuse to four recent scans and queries of at least four code units', () => {
+  const entries = Array.from({ length: 16 }, () => ({ source: 'other' }));
+  entries[15] = { source: 'id3', result: 'id-3', app: 'id-4' };
+  const { search, visits } = trackedHistory(entries);
+  for (const query of ['id1', 'id2']) assert.deepEqual(search({ query }), []);
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'id3' }), [entries[15]]);
+  assert.equal(visits.length, entries.length);
+  for (const query of ['id-1', 'id-2']) assert.deepEqual(search({ query }), []);
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'id-3' }), [entries[15]]);
+  assert.deepEqual(visits, [15]);
+  for (const query of ['red', 'blue', 'green', 'gray']) assert.deepEqual(search({ query }), []);
+  visits.length = 0;
+  assert.deepEqual(search({ query: 'id-4' }), [entries[15]]);
+  assert.equal(visits.length, entries.length);
+});
+
+test('history uses already folded prefixes and verifies each complete term within one field', () => {
+  for (const [prefix, endings] of [
+    ['XΟΣ', 'ΑΒΓ'], ['İD-', '123'], ['資料庫', 'ABK'], ['ab', '𐐀𐐁𐐂'],
+  ]) {
+    const terms = Array.from(endings, suffix => prefix + suffix);
+    const entries = Array.from({ length: 32 }, () => ({ source: 'other' }));
+    entries[0] = { source: '文'.repeat(256) + terms[0] };
+    entries[1] = { result: terms[1] };
+    entries[2] = { app: terms[2] };
+    entries[3] = { source: prefix, result: Array.from(endings)[2] };
+    const search = H.createHistorySearch(entries);
+    terms.forEach((query, i) => assert.deepEqual(search({ query }), [entries[i]], query));
+  }
+});
+
 test('isHistoryFilter 与 HISTORY_FILTERS 一致', () => {
   assert.deepEqual(H.HISTORY_FILTERS, ['all', 'pinned', 'dict', 'translate']);
   for (const f of H.HISTORY_FILTERS) assert.ok(H.isHistoryFilter(f), f);
