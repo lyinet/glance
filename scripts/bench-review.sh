@@ -8,7 +8,7 @@ mode=round
 if (( $# )); then
   if (( $# <= 2 )) && [[ $1 == --grade && -n ${2-HEAD} && ( ${2-HEAD} != -* || ${2-} == --self ) ]]; then
     mode=grade
-    base=${2-630d8528337a}
+    base=${2-7ee5f62854d0}
   else
     echo 'Usage / 用法 / 用法  ./scripts/bench-review.sh [--grade [REV | --self]]' >&2
     exit 2
@@ -33,7 +33,7 @@ prepare() {
         #[cfg(all(feature = "grade", not(test)))] let _timer = crate::storage::BuildTimer(Instant::now());
 }' \
       -e '/^pub fn now() -> u64 {/i\
-#[cfg(not(test))] pub fn now() -> u64 { 1_800_000_000 }\
+#[cfg(not(test))] pub fn now() -> u64 { crate::BENCH_TIME }\
 #[cfg(test)]
 '
 }

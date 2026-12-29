@@ -490,16 +490,17 @@ Across three runs against round six on Linux x86_64 (rustc 1.99.1), the median p
 
 Run `./scripts/bench-review.sh` to compare local commit `78c3b07c20fe` with your working tree. It requires Bash, Git, Cargo and cached dependencies for serde, serde_json and log. The benchmark times Rust queries and JSON encoding for opening a round and for opening plus revealing every card in synthetic books of 1,000 and 20,000 words. It also times a single rating with an atomic save at 1,000 words. It alternates the two versions serially and reports p50 and p95 in microseconds, excluding actual IPC, rendering and user input time.
 
-Run `./scripts/bench-review.sh --grade [REV | --self]` to compare rating saves with local round-six commit `630d8528337a` by default. Pass `--self` to measure timing variation between two copies of the working tree. For 1,000 and 5,000 synthetic words, the benchmark times 21 pairs of first ratings after reopening and 21 pairs of subsequent ratings. It reports p50 / p95 in microseconds for preparation, synchronous atomic write, post-write statistics and response encoding, and total time. If both versions build a cache, the report breaks out the build time included in preparation. The 24-rating batch total in milliseconds includes the first build. Each pair’s returned stats and complete saved documents are checked outside the timer.
+Run `./scripts/bench-review.sh --grade [REV | --self]` to compare rating saves with local round-seven commit `7ee5f62854d0` by default. Pass `--self` to measure timing variation between two copies of the working tree. For 1,000 and 5,000 synthetic words, the benchmark times 21 pairs of first ratings after reopening and 21 pairs of subsequent ratings. It reports p50 / p95 in microseconds for preparation, synchronous atomic write, post-write statistics and response encoding, and total time. If both versions build a cache, the report breaks out the build time included in preparation. The 24-rating batch total in milliseconds includes the first build. Each pair’s returned stats and complete saved documents are checked outside the timer.
 
-Round seven counts words by review status during the first encoding pass. Subsequent ratings adjust the counts for one word. The app recounts when a card becomes due or the clock moves back and still writes the entire book atomically before confirming a rating. Each value is the median of the indicated percentile across three short runs on Linux x86_64, in microseconds (round six → round seven).
+In round eight, subsequent ratings on the same UTC day increment today’s count and reuse the streak. The app checks the date again after saving and recalculates progress if the clock crossed into another day in either direction. The new `history` case starts with 119 consecutive days of reviews, filling the 120-day window with today’s first rating. The table shows the median of each percentile across three short Linux x86_64 runs for subsequent ratings (round seven → round eight, microseconds).
 
-| Words | First cache build p50 | Subsequent post-write p50 | Subsequent post-write p95 | Subsequent rating total p50 |
-|---:|---:|---:|---:|---:|
-| 1,000 | 3,194.30 → 2,410.81 | 79.31 → 22.31 | 115.85 → 27.08 | 40,660.05 → 43,379.20 |
-| 5,000 | 22,426.51 → 15,196.51 | 231.41 → 22.93 | 376.30 → 27.53 | 24,968.07 → 22,328.94 |
+| Words / prior consecutive days | Before write p50 | After write p50 | After write p95 | Total p50 |
+|---|---:|---:|---:|---:|
+| 1,000 / 0 | 27.14 → 22.03 | 15.29 → 8.61 | 22.94 → 15.42 | 15,515.37 → 16,074.99 |
+| 5,000 / 0 | 31.78 → 27.05 | 17.49 → 12.86 | 34.62 → 19.15 | 36,853.02 → 39,029.29 |
+| 1,000 / 119 | 95.20 → 43.09 | 57.86 → 8.51 | 99.39 → 14.29 | 14,481.20 → 14,481.36 |
 
-At 5,000 words, the post-write phase was 10.09× faster at p50, but first-build p95 rose from 62.12 to 63.03 ms. Synchronous writes dominate total time. At 1,000 words, p50 total time per subsequent rating increased. These measurements exclude IPC and rendering.
+With 120 days of history, preparation and post-write processing were 2.21× and 6.80× faster at p50. Total time was nearly unchanged. Synchronous atomic writes dominated the timings. Total p50 rose for both sizes starting with empty histories. At 5,000 words, total p95 for the first rating after reopening also rose from 62.23 to 84.79 ms. These measurements exclude IPC and rendering.
 
 Run `./scripts/bench-lexicon.sh [REV]` with Bash, Git and `rustc` for a short offline wordbook and Echo benchmark. It compares `6bb20c368392` by default with the working tree on 1,000, 5,000 and 20,000 synthetic entries. It times the full list in most-recently-seen order and the earliest 30 reviews with either many or only 10 entries due. Each case warms up for 5 pairs, alternates order for 101 measured pairs, checks every field and result order, and reports p50 / p95 in µs. Timings cover Rust in-memory queries only and exclude disk I/O, IPC and rendering.
 

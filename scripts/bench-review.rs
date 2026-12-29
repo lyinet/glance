@@ -59,13 +59,15 @@ use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+const BENCH_TIME: u64 = 1_800_000_000;
+
 struct Books {
     a: baseline::Lexicon,
     b: lexicon::Lexicon,
     paths: [PathBuf; 2],
 }
 
-fn books(dir: &Path, size: usize, due: usize) -> Books {
+fn books(dir: &Path, size: usize, due: usize, prior_days: u64) -> Books {
     // A permutation with unique due times removes any dependency on HashMap tie order.
     let entries = (0..size)
         .map(|i| {
@@ -81,7 +83,12 @@ fn books(dir: &Path, size: usize, due: usize) -> Books {
             })
         })
         .collect::<Vec<_>>();
-    let data = serde_json::to_vec(&json!({"schema_version":1, "entries":entries})).unwrap();
+    let mut book = json!({"schema_version":1, "entries":entries});
+    for days_ago in 1..=prior_days {
+        let date = lexicon::day_key(BENCH_TIME - days_ago * 86_400);
+        book["daily_counts"][date] = json!(1);
+    }
+    let data = serde_json::to_vec(&book).unwrap();
     let paths = [dir.join("a.json"), dir.join("b.json")];
     for path in &paths {
         std::fs::write(path, &data).unwrap();
@@ -136,7 +143,7 @@ fn encode(x: impl serde::Serialize) -> Vec<u8> {
 }
 
 fn opening(dir: &Path, size: usize, due: usize) {
-    let Books { a, b, .. } = books(dir, size, due);
+    let Books { a, b, .. } = books(dir, size, due, 0);
     let expected = a.due(30);
     let stats = a.echo_stats();
     let round = b.review_round();
@@ -278,7 +285,7 @@ fn rating(dir: &Path) {
         mut a,
         mut b,
         paths,
-    } = books(dir, 1000, 900);
+    } = books(dir, 1000, 900, 0);
     let cards = a.due(30);
     let labels = ["again", "hard", "good", "easy"];
     compare(
@@ -311,18 +318,22 @@ fn rating(dir: &Path) {
 }
 
 #[cfg(feature = "grade")]
-fn grades(dir: &Path, size: usize, cold: bool) {
+fn grades(dir: &Path, size: usize, cold: bool, prior_days: u64) {
     let Books {
         mut a,
         mut b,
         paths,
-    } = books(dir, size, size * 9 / 10);
+    } = books(dir, size, size * 9 / 10, prior_days);
     let (warm, samples) = if cold { (1, 21) } else { (3, 21) };
     let cards = a.due(warm + samples);
     let mut builds = [(); 2].map(|_| Vec::with_capacity(samples));
     let mut phases = [(); 4].map(|_| [(); 2].map(|_| Vec::with_capacity(samples)));
     let mut batch_ms = [0.0; 2];
-    let kind = if cold { "first" } else { "next" };
+    let kind = match (cold, prior_days) {
+        (true, _) => "first",
+        (false, 0) => "next",
+        _ => "history",
+    };
     for (i, card) in cards.iter().enumerate() {
         // Reopen the previous save outside the timer for a fresh first rating.
         if cold {
@@ -370,6 +381,10 @@ fn grades(dir: &Path, size: usize, cold: bool) {
         assert!(same_save(&paths), "saved schedule mismatch");
     }
     assert_eq!(cards.len(), warm + samples);
+    let stats = b.echo_stats();
+    assert_eq!(stats.today_reviewed as usize, cards.len());
+    assert_eq!(u64::from(stats.current_streak), prior_days + 1);
+    assert_eq!(stats.best_streak, stats.current_streak);
     // Older revisions have no row cache. Only compare builds when both sides have one.
     if cold && !builds[0].is_empty() {
         assert!(builds.iter().all(|b| b.len() == samples));
@@ -398,9 +413,11 @@ fn main() {
     println!("Build ⊂ Prepare / 写前含建缓存 / 寫入前含建立快取");
     println!("Prepare / 写前 / 寫前 · Atomic / 原子写入 / 原子寫入 · After / 写后 / 寫後 · Total / 总计 / 總計");
     for size in [1000, 5000] {
-        grades(&dir, size, true);
-        grades(&dir, size, false);
+        grades(&dir, size, true, 0);
+        grades(&dir, size, false, 0);
     }
+    println!("History · 119 prior days / 此前连续 119 天 / 此前連續 119 天");
+    grades(&dir, 1000, false, 119);
 }
 
 #[cfg(not(feature = "grade"))]
