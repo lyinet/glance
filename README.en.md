@@ -961,6 +961,30 @@ Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle de
 
 Run `./scripts/bench-recognition.sh --selection [REV]` for three short rounds of region OCR post-processing (Bash, Git and Rust). Round nine defaults to the revised round eight (`60545cae1e4e`). To compare earlier versions, use `7390d9efb2b6` for the original round eight, `864736549a6c` for the revised round seven, `44ab34115b2e` for the original round seven, `2b9fa6aa0f71` for round six, `e77c42612c6e` for round five or `eeb794571caa` for round four.
 
+Run `./scripts/bench-recognition.sh --selection --round11` against the reviewed round-ten code (`f8efd8d57512`), or append a local revision. Use `./scripts/bench-recognition.sh --selection --round11 --reverse` to swap the two builds and `./scripts/bench-recognition.sh --selection --round11 --self` to compare two copies of the working tree. The script checks capture and subtitle output byte for byte on 2,048 inputs before timing 66 cases.
+
+Round eleven skips long gaps without line feeds (LF) after the first run of two or more LFs. Only repeated moves caused by later pairs count toward the 512-byte budget. When a new string is needed, the copy loop handles each remaining run at once and keeps half its LFs, rounded up.
+
+Linux x86_64, rustc 1.99.1, pinned to one CPU. Each round alternates which version runs first across 2 warm-up pairs and 21 timed pairs. Each round yields the p50 and p95 of batch means. The table shows the median of eleven rounds for each metric in ns/call. The last column restores the order to round ten → round eleven. Timing covers merging and dropping inputs and results. It excludes setup, screen capture, Vision, translation and display.
+
+| Case | Round 10 p50 / p95 | Round 11 p50 / p95 | Faster rounds p50 / p95 (of 11) | Swapped p50 |
+|---|---:|---:|---:|---:|
+| `lens/wide1k` | 247.4 / 289.9 | 198.2 / 234.0 | 11 / 11 | 275.1 → 209.0 |
+| `lens/wide4k` | 1032.0 / 1157.8 | 779.3 / 858.7 | 11 / 11 | 1048.1 → 825.7 |
+| `lens/wide-five` | 1088.8 / 1190.8 | 806.9 / 878.8 | 11 / 10 | 1100.8 → 810.1 |
+| `lens/runs512` | 1115.9 / 1264.1 | 847.0 / 918.9 | 11 / 11 | 1043.8 → 850.8 |
+| `lens/runs516` | 1119.4 / 1290.5 | 902.6 / 1062.8 | 11 / 8 | 1081.9 → 905.5 |
+| `lens/second-run` | 1714.4 / 1851.6 | 503.0 / 574.1 | 11 / 11 | 1730.2 → 530.9 |
+| `lens/more-runs` | 2734.7 / 3308.6 | 459.4 / 526.1 | 11 / 11 | 2700.9 → 451.4 |
+| `lens/four512` | 136.8 / 161.5 | 136.2 / 168.4 | 11 / 5 | 136.4 → 134.6 |
+| `lens/four513` | 145.2 / 148.7 | 143.7 / 178.3 | 11 / 6 | 145.6 → 146.4 |
+| `lens/gap-four` | 167.8 / 206.1 | 161.9 / 204.9 | 11 / 8 | 167.8 → 161.8 |
+| `lens/dense` | 1427.7 / 1629.9 | 1307.6 / 1391.6 | 11 / 11 | 1418.9 → 1308.8 |
+| `lens/no-fifth` | 501.7 / 563.3 | 510.9 / 559.2 | 3 / 6 | 508.5 → 528.6 |
+| `capture/wrap` | 853.5 / 1095.4 | 857.8 / 917.3 | 7 / 6 | 888.2 → 886.9 |
+
+For gaps of 1 KiB and 4 KiB, p50 fell by 19.9%–24.5% in both build orders. In `second-run`, a 1 KiB gap precedes 256 LFs. In `more-runs`, eight runs contain 63 LFs each. The respective decreases were 69.3%–70.7% and 83.2%–83.3%. Four pairs at the 512-byte limit improved by just 0.4%–1.3%. Of the 66 cases, 30 were faster in both orders at the precision shown and 13 were slower, including a 1.8%–4.0% increase for `no-fifth`. The largest p50 difference between identical builds was 3.7%.
+
 Run `./scripts/bench-recognition.sh --selection --round10` for ten short rounds against round nine (`fcb1ae461d96`). Append a local revision to change the baseline. Use `./scripts/bench-recognition.sh --selection --round10 --reverse` to swap the compiled versions or `./scripts/bench-recognition.sh --selection --round10 --self` for two copies of the working tree. The script checks screenshot and subtitle text on 2,048 synthetic inputs and times 56 cases. Each round alternates the starting version over 2 warm-up and 21 timed batch pairs. The timer includes merging and releasing the inputs and results. It excludes fixture setup, capture, Vision, translation and display.
 
 Subtitles remove half the line feeds (LF) in the first run of two or more, rounding down. With at most 47 bytes left, the code removes later pairs from right to left in place. For longer suffixes, the last LF limits the number of possible pairs. If the worst case fits the 512-byte budget for repeated moves, the same in-place path applies. Otherwise, the code checks up to three more pairs before deciding whether to allocate.

@@ -155,21 +155,28 @@ fn trim_single(text: &mut String) {
     }
 }
 
+#[inline(always)]
+fn lf_diff(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes[..8].try_into().unwrap()) ^ u64::from_le_bytes([b'\n'; 8])
+}
+
+const BYTE_HIGH_BITS: u64 = u64::from_le_bytes([0x80; 8]);
+
+// 仅用各字节的最高位，可合并多个字再用 BYTE_HIGH_BITS 过滤。
+// 零字节必命中，减一借位可能多标后续字节，因此只按小端顺序取首个命中。
+#[inline(always)]
+fn zero_byte_bits(word: u64) -> u64 {
+    const ONES: u64 = u64::from_le_bytes([1; 8]);
+    word.wrapping_sub(ONES) & !word
+}
+
 // 每个 17 字节窗口分两组检查 16 个起点，末字节仍参与下一轮。
 // 短尾直接检查字节对。只在 LF 处切分字符串，不要求块边界对齐 UTF-8。
 #[inline(always)]
 fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
     // 两次读取相差一个字节，对应同一组 8 个起点及各自的下一字节。
     let find_in_eight = |bytes: &[u8]| {
-        const LF: u64 = u64::from_le_bytes([b'\n'; 8]);
-        const ONES: u64 = u64::from_le_bytes([1; 8]);
-        const HIGH: u64 = u64::from_le_bytes([0x80; 8]);
-        let left = u64::from_le_bytes(bytes[..8].try_into().unwrap()) ^ LF;
-        let right = u64::from_le_bytes(bytes[1..9].try_into().unwrap()) ^ LF;
-        // 相邻两字节都是 LF 时，对应字节为零。减一借位可能多标后续字节，
-        // 因此按小端读取，只取第一个命中。
-        let pairs = left | right;
-        let hits = pairs.wrapping_sub(ONES) & !pairs & HIGH;
+        let hits = zero_byte_bits(lf_diff(bytes) | lf_diff(&bytes[1..])) & BYTE_HIGH_BITS;
         (hits != 0).then(|| hits.trailing_zeros() as usize / 8)
     };
 
@@ -183,17 +190,50 @@ fn find_break_pair(mut bytes: &[u8]) -> Option<usize> {
         }
         bytes = &bytes[16..];
     }
+    // 第二字节不是 LF 就能排除两个起点。否则保留尚未配对的 LF。
+    while let [first, second, rest @ ..] = bytes {
+        if *second != b'\n' {
+            bytes = rest;
+        } else if *first == b'\n' {
+            return Some(len - bytes.len());
+        } else {
+            bytes = &bytes[1..];
+        }
+    }
+    None
+}
+
+// 长间隔预读按 32 字节跳过无 LF 的整块，按 8 字节定位首个命中，
+// 只对不足 8 字节的尾部逐字节查找。块边界无需对齐 UTF-8。
+#[inline(never)]
+fn find_sparse_lf(mut bytes: &[u8]) -> Option<usize> {
+    let len = bytes.len();
+    while let Some(chunk) = bytes.first_chunk::<32>() {
+        let bits = |part| zero_byte_bits(lf_diff(part));
+        let any = bits(chunk) | bits(&chunk[8..]) | bits(&chunk[16..]) | bits(&chunk[24..]);
+        if any & BYTE_HIGH_BITS != 0 {
+            break;
+        }
+        bytes = &bytes[32..];
+    }
+    while let Some(chunk) = bytes.first_chunk::<8>() {
+        let hits = zero_byte_bits(lf_diff(chunk)) & BYTE_HIGH_BITS;
+        if hits != 0 {
+            return Some(len - bytes.len() + hits.trailing_zeros() as usize / 8);
+        }
+        bytes = &bytes[8..];
+    }
     bytes
-        .windows(2)
-        .position(|pair| pair == b"\n\n")
+        .iter()
+        .position(|&b| b == b'\n')
         .map(|i| len - bytes.len() + i)
 }
 
 const SPARSE_GAP_BYTES: usize = 128;
 const MAX_EXTRA_MOVE_BYTES: usize = 512;
-// 首段后若有正文，首字节一定不是 LF。余下 46 字节即使全是 LF，
+// 从首个可能配对的字节算起，剩余 46 字节即使全是 LF，
 // 后续各对的后缀总长也只有 44 + 42 + ... + 0 = 506 字节。
-const SHORT_SUFFIX_BYTES: usize = 47;
+const SHORT_SUFFIX_BYTES: usize = 46;
 
 // 常见的零或单个 LF 直接返回，不进入双换行的扫描与复制逻辑。
 #[inline(always)]
@@ -205,9 +245,9 @@ fn collapse_subtitle_breaks(text: String) -> String {
     let Some((last, _)) = breaks.next_back() else {
         return text;
     };
-    // 稀疏换行用标准库跳过长间隔。相距 128 字节以内再分块查找，
+    // 首个 LF 已配对时无需再找。稀疏换行用标准库跳过长间隔，
     // 范围始终包含最后一个 LF，即使它已由 next_back 取出。
-    while last - start >= SPARSE_GAP_BYTES {
+    while last - start >= SPARSE_GAP_BYTES && text.as_bytes()[start + 1] != b'\n' {
         let Some((next, _)) = breaks.next() else {
             return text;
         };
@@ -229,6 +269,22 @@ fn remove_breaks(mut text: String, start: usize, end: usize) -> String {
     text
 }
 
+// 从已确认的一对 LF 起，按 16 字节跳过长段，返回段尾需删除的 n / 2 个 LF 的范围。
+#[inline(always)]
+fn break_run_removal(bytes: &[u8], first: usize) -> (usize, usize) {
+    let mut after = first + 2;
+    if bytes.get(after) == Some(&b'\n') {
+        after += 1;
+        while bytes[after..].starts_with(&[b'\n'; 16]) {
+            after += 16;
+        }
+        while bytes.get(after) == Some(&b'\n') {
+            after += 1;
+        }
+    }
+    (after - (after - first) / 2, after)
+}
+
 #[inline(never)]
 fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String {
     let bytes = &text.as_bytes()[..end];
@@ -241,34 +297,31 @@ fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String
         return text;
     };
 
-    // 首个连续 LF 段有 n 个换行，只需删掉后半的 n / 2 个。
-    // 按 16 字节跳过长段，再逐字节找到末尾。后续查找从 after 继续。
-    let mut after = first + 2;
-    if bytes.get(after) == Some(&b'\n') {
-        after += 1;
-        while bytes[after..].starts_with(&[b'\n'; 16]) {
-            after += 16;
-        }
-        while bytes.get(after) == Some(&b'\n') {
-            after += 1;
-        }
-    }
-    let remove_from = after - (after - first) / 2;
+    let (remove_from, after) = break_run_removal(bytes, first);
     if end - after < 3 {
         return remove_breaks(text, remove_from, after);
     }
 
-    // 首字节不是 LF，末个 LF 后的正文只参与搬移，不增加可能的配对数。
-    // k 对最靠左时的后缀总长为 (suffix - 3) + (suffix - 5) + ... =
-    // k * (suffix - 2 - k)。每项非负，取最大对数即得上界。
-    let suffix = text.len() - after;
-    let max_pairs = (end - after - 1) / 2;
+    // 首段之后首字节必非 LF。长间隔先跳到下一个 LF，最后一个 LF
+    // 自己不能起一对。跳过的正文只需随首段删除搬移一次。
+    let left = if end - after >= SPARSE_GAP_BYTES {
+        let Some(skip) = find_sparse_lf(&bytes[after..end - 1]) else {
+            return remove_breaks(text, remove_from, after);
+        };
+        after + skip
+    } else {
+        after + 1
+    };
+    // 末个 LF 后的正文参与搬移，不增加配对数。从 left 起把 k 对排在
+    // 最左边，后缀总长为 (suffix - 2) + (suffix - 4) + ... = k(suffix - 1 - k)。
+    let suffix = text.len() - left;
+    let max_pairs = (end - left) / 2;
     if suffix <= SHORT_SUFFIX_BYTES
-        || max_pairs.saturating_mul(suffix - 2 - max_pairs) <= MAX_EXTRA_MOVE_BYTES
+        || max_pairs.saturating_mul(suffix - 1 - max_pairs) <= MAX_EXTRA_MOVE_BYTES
     {
         // 每段连续 LF 从哪端配对都保留相同个数。只在 LF 处修改 UTF-8 字符串。
         let mut right = end;
-        while let &[.., prev, last] = &text.as_bytes()[after + 1..right] {
+        while let &[.., prev, last] = &text.as_bytes()[left..right] {
             // 倒数第二个字节不是 LF 时，两个起点都不可能配对。
             right -= match (prev, last) {
                 (b'\n', b'\n') => {
@@ -282,31 +335,30 @@ fn collapse_pairs_in_range(mut text: String, start: usize, end: usize) -> String
         return remove_breaks(text, remove_from, after);
     }
 
-    collapse_long_suffix(text, remove_from, after, end)
+    collapse_long_suffix(text, remove_from, after, left, end)
 }
 
 #[inline(never)]
-fn collapse_long_suffix(mut text: String, remove_from: usize, after: usize, end: usize) -> String {
+fn collapse_long_suffix(
+    mut text: String,
+    remove_from: usize,
+    after: usize,
+    mut cursor: usize,
+    end: usize,
+) -> String {
     let bytes = text.as_bytes();
     // 首段之外最多再记三对。每次跳过整对，只记录要删除的第二个 LF。
     let mut removals = [0; 3];
     let mut count = 0;
-    let mut cursor = after;
     let mut extra: usize = 0;
     let mut next = loop {
-        // 预读时跳过长正文，保留下一个 LF 参与配对。
-        if end - cursor >= SPARSE_GAP_BYTES {
-            let Some(skip) = text[cursor..end].find('\n') else {
-                break None;
-            };
-            cursor += skip;
-        }
+        // 首次 cursor 可能在多字节字符内部，仅按字节查找。
         let Some(offset) = find_break_pair(&bytes[cursor..end]) else {
             break None;
         };
         cursor += offset + 2;
         if count == removals.len() {
-            break Some(cursor - 1);
+            break Some(cursor - 2);
         }
         removals[count] = cursor - 1;
         count += 1;
@@ -314,6 +366,13 @@ fn collapse_long_suffix(mut text: String, remove_from: usize, after: usize, end:
         extra = extra.saturating_add(text.len() - cursor);
         if end - cursor < 2 {
             break None;
+        }
+        // 后续长间隔也跳过无 LF 的正文，不会遗漏最后一对。
+        if end - cursor >= SPARSE_GAP_BYTES {
+            let Some(skip) = find_sparse_lf(&bytes[cursor..end - 1]) else {
+                break None;
+            };
+            cursor += skip;
         }
     };
     if next.is_none() && extra <= MAX_EXTRA_MOVE_BYTES {
@@ -331,10 +390,13 @@ fn collapse_long_suffix(mut text: String, remove_from: usize, after: usize, end:
         out.push_str(&text[copy_from..i]);
         copy_from = i + 1;
     }
-    while let Some(i) = next {
-        out.push_str(&text[copy_from..i]);
-        copy_from = i + 1;
-        next = find_break_pair(&bytes[copy_from..end]).map(|offset| copy_from + offset + 1);
+    // 预读末尾可能在连续 LF 段内部。已处理的部分恰有偶数个 LF，
+    // 从下一对起对剩余整段取半，与非重叠替换一致。
+    while let Some(first) = next {
+        let (start, stop) = break_run_removal(&bytes[..end], first);
+        out.push_str(&text[copy_from..start]);
+        copy_from = stop;
+        next = find_break_pair(&bytes[copy_from..end]).map(|offset| copy_from + offset);
     }
     out.push_str(&text[copy_from..]);
     out
@@ -1000,6 +1062,29 @@ mod tests {
     }
 
     #[test]
+    fn sparse_lf_search_matches_byte_positions() {
+        // 0x0b 与 LF 异或为 1。逐个覆盖多块、短尾和命中后连续借位。
+        for len in 0..=132 {
+            let mut bytes = vec![0x0b; len];
+            assert_eq!(find_sparse_lf(&bytes), None);
+            for i in (0..len).rev() {
+                bytes[i] = b'\n';
+                assert_eq!(find_sparse_lf(&bytes), Some(i));
+                bytes[i] = 0x0b;
+            }
+        }
+        for byte in u8::MIN..=u8::MAX {
+            let mut bytes = [byte; 129];
+            bytes[63] = b'\n';
+            bytes[95] = b'\n';
+            assert_eq!(
+                find_sparse_lf(&bytes),
+                bytes.iter().position(|&b| b == b'\n')
+            );
+        }
+    }
+
+    #[test]
     fn subtitle_pair_search_matches_byte_windows() {
         // 枚举块内 LF 的全部位置组合。0x0b 与 LF 异或为 1，覆盖借位情形。
         for mask in 0..(1 << 17) {
@@ -1092,6 +1177,37 @@ mod tests {
                 // 长间隔不计入第二对之后的后缀长度。
                 if pairs <= 2 {
                     assert_eq!(result.as_ptr(), allocation);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_excludes_the_first_gap_from_the_move_bound() {
+        // 间隔加上 8 个 LF 正好达到 128 字节时即可跳过长间隔。
+        // 后四对的后缀总长为 12 + 4 * tail，不含首段之后的正文。
+        for len in [120, 121, 127, 128, 1024, 4096] {
+            let gap = "文".repeat(len / 3) + &"x".repeat(len % 3);
+            for (tail, reuse) in [(3, true), (125, true), (126, false)] {
+                let raw = format!("甲\n\n\n{gap}{}{}尾", "\n".repeat(8), "y".repeat(tail - 3));
+                let allocation = raw.as_ptr();
+                let expected = raw.replace("\n\n", "\n");
+                let result = collapse_subtitle_breaks(raw);
+                assert_eq!(result, expected);
+                assert_eq!(result.as_ptr() == allocation, reuse, "{len}, {tail}");
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_keeps_isolated_lfs_before_the_last_pairs() {
+        for gap in ["字".to_owned(), "🙂".repeat(256)] {
+            for rest in ["\n", "\n\n", "\n\n\n", "\n孤\n\n", "\n\n\r\n\n\n"] {
+                for tail in [1, 512, 513] {
+                    let raw = format!("A\n\n{gap}{rest}{}", "y".repeat(tail));
+                    let expected = raw.replace("\n\n", "\n");
+                    let result = collapse_subtitle_breaks(raw);
+                    assert_eq!(result, expected, "{rest:?}, {tail}");
                 }
             }
         }
@@ -1233,6 +1349,23 @@ mod tests {
                         assert_eq!(result.as_ptr(), allocation);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_fallback_keeps_run_parity_across_lookahead() {
+        // 第四个额外配对可能正好落在长段的开头或段内，后面还有其他段。
+        for prefix in 0..=3 {
+            for n in [7, 8, 9, 15, 16, 17, 22, 23, 24, 255, 256, 257] {
+                let raw = format!(
+                    "A\n\n{}字{}\r{}🙂\n\n尾",
+                    "乙\n\n".repeat(prefix),
+                    "\n".repeat(n),
+                    "\n".repeat(63)
+                );
+                let expected = raw.replace("\n\n", "\n");
+                assert_eq!(collapse_subtitle_breaks(raw), expected, "{prefix}, {n}");
             }
         }
     }

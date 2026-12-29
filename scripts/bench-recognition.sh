@@ -10,9 +10,13 @@ if [[ ${1:-} == --selection ]]; then
   default=60545cae1e4e
   bench=bench-region.rs
   shift
-  if [[ ${1:-} == --round10 ]]; then
-    default=fcb1ae461d96
-    flags+=(--cfg round10)
+  if [[ ${1:-} == --round11 || ${1:-} == --round10 ]]; then
+    if [[ $1 == --round11 ]]; then
+      default=f8efd8d57512
+    else
+      default=fcb1ae461d96
+    fi
+    flags+=(--cfg "${1#--}")
     shift
     if [[ ${1:-} == --reverse ]]; then
       reverse=true
@@ -27,7 +31,7 @@ fi
 revision=${1-$default}
 if [[ $# -gt 1 || -z $revision ]] ||
    [[ $revision == -* && ! ( $bench == bench-region.rs && $reverse == false && $revision == --self ) ]]; then
-  echo "Usage / 用法 / 用法  $0 [REV | --selection [--round9 | --round10] [REV | --self] | --selection --round10 --reverse [REV]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --selection [--round9 | --round10 | --round11] [REV | --self] | --selection (--round10 | --round11) --reverse [REV]]" >&2
   exit 2
 fi
 export GIT_NO_LAZY_FETCH=1

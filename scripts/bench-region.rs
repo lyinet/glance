@@ -9,14 +9,16 @@ mod current;
 use std::hint::black_box;
 use std::time::Instant;
 
-const ROUNDS: usize = if cfg!(round10) {
+const ROUNDS: usize = if cfg!(round11) {
+    11
+} else if cfg!(round10) {
     10
 } else if cfg!(round9) {
     9
 } else {
     3
 };
-const SUMMARY: bool = cfg!(any(round9, round10));
+const SUMMARY: bool = cfg!(any(round9, round10, round11));
 const SAMPLES: usize = 21;
 const WARMUP: usize = 2;
 
@@ -304,7 +306,7 @@ fn main() {
         ),
         ("lens/over", "A\n\nB\n\n".to_owned() + &"x".repeat(513)),
     ];
-    if cfg!(round10) {
+    if cfg!(any(round10, round11)) {
         subtitles.extend([
             // The suffix includes the text after the final LF.
             ("lens/short47", "x\n\n".repeat(5) + &"y".repeat(35)),
@@ -324,6 +326,39 @@ fn main() {
                 "字\n\n\n\n\n\n".to_owned() + &"y".repeat(4096),
             ),
             ("lens/near-run", format!("字{}\r\n末", "\n".repeat(255))),
+        ]);
+    }
+    if cfg!(round11) {
+        // Vary the gap before the second pair independently of the move budget.
+        let wide = format!("A\n\n{}", "字".repeat(1365) + "x");
+        subtitles.extend([
+            // The three lookahead slots fill inside the first long run.
+            (
+                "lens/second-run",
+                format!("A\n\n{}{}末", "x".repeat(1024), "\n".repeat(256)),
+            ),
+            (
+                "lens/more-runs",
+                format!("ab\n\n{}B", format!("Z{}", "\n".repeat(63)).repeat(8)),
+            ),
+            ("lens/wide-lf", format!("{wide}\n尾")),
+            ("lens/wide-odd", format!("{wide}\n\n\n尾")),
+            ("lens/wide-five", format!("{wide}{}尾", "\n\nx".repeat(4))),
+            ("lens/wide512", format!("{wide}\n\n{}", "y".repeat(512))),
+            ("lens/wide513", format!("{wide}\n\n{}", "y".repeat(513))),
+            // Four further pairs. Their suffixes total 12 + 4 * tail bytes.
+            (
+                "lens/runs512",
+                format!("{wide}{}{}", "\n".repeat(8), "y".repeat(125)),
+            ),
+            (
+                "lens/runs516",
+                format!("{wide}{}{}", "\n".repeat(8), "y".repeat(126)),
+            ),
+            (
+                "lens/gap-four",
+                format!("A\n\nB\n\n{}\n\nz\n\nY", "x".repeat(501)),
+            ),
         ]);
     }
     let subtitles = subtitles.into_iter().map(|(name, raw)| {
