@@ -53,21 +53,27 @@ fn finish_tag(mut prefix: DefaultHasher, text: &str) -> u64 {
     prefix.finish()
 }
 
-const LONG_SLOTS: usize = 32;
+const LONG_SLOTS: usize = 64;
 
 // Only a rejection filter. A matching sample still needs the exact slot's
 // tag and the entire source, even for edits outside the sampled window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct LongHint {
-    slot: HitSlot,
+    tag: u64,
+    index: u16,
     offsets: [u16; 2],
     sample: [u8; 2],
 }
 
 impl LongHint {
-    fn new(slot: HitSlot, text: &str, offsets: [u16; 2]) -> Self {
+    fn slot(&self) -> HitSlot {
+        HitSlot::from_compact(self.index, self.tag)
+    }
+
+    fn new(index: u16, tag: u64, text: &str, offsets: [u16; 2]) -> Self {
         Self {
-            slot,
+            index,
+            tag,
             offsets,
             sample: offsets.map(|offset| text.as_bytes()[offset as usize]),
         }
@@ -137,7 +143,7 @@ impl LongHits {
         for _ in 0..limit {
             let hint = &self.hints[i];
             if hint.matches(text) {
-                let slot = hint.slot;
+                let slot = hint.slot();
                 if let Some(hit) = entries.get_at(slot, text) {
                     self.advance(i);
                     return Some((slot.tag(), hit));
@@ -149,9 +155,14 @@ impl LongHits {
     }
 
     fn remember(&mut self, slot: HitSlot, entries: &Cache, text: &str) {
+        let Some(index) = slot.compact_index() else {
+            // A confirmed hit can still be returned without saving a hint.
+            self.after_miss = false;
+            return;
+        };
         // A shortened scan may have skipped this exact slot.
         if self.after_miss {
-            if let Some(i) = self.hints.iter().position(|h| h.slot == slot) {
+            if let Some(i) = self.hints.iter().position(|h| h.slot() == slot) {
                 self.advance(i);
                 return;
             }
@@ -163,17 +174,17 @@ impl LongHits {
         let mut offsets = edges;
         for anchor in &mut self.hints {
             if let Some(other) = entries
-                .source_at(anchor.slot)
+                .source_at(anchor.slot())
                 .filter(|s| s.len() == text.len())
             {
                 offsets = LongHint::offsets(text, other);
                 if anchor.offsets == edges {
-                    *anchor = LongHint::new(anchor.slot, other, offsets);
+                    *anchor = LongHint::new(anchor.index, anchor.tag, other, offsets);
                 }
                 break;
             }
         }
-        let hint = LongHint::new(slot, text, offsets);
+        let hint = LongHint::new(index, slot.tag(), text, offsets);
         let i = if self.hints.len() < LONG_SLOTS {
             self.hints.push(hint);
             self.hints.len() - 1
@@ -610,6 +621,39 @@ mod tests {
     }
 
     #[test]
+    fn long_hint_capacity_is_lazy_and_bounded() {
+        assert_eq!(std::mem::size_of::<LongHint>(), 16);
+        let cfg = Arc::new(Config::default());
+        let mut cache = TranslationCache::new(64);
+        let texts: Vec<_> = (0..64)
+            .map(|i| format!("{}{i:02}", "界".repeat(42)))
+            .collect();
+        for text in &texts {
+            cache.put(
+                Mode::Translate.cache_tag(&cfg, "en", text),
+                text.clone(),
+                text.clone(),
+            );
+        }
+        assert!(cache.prefixes.iter().all(|p| p.long.hints.capacity() == 0));
+        for text in &texts {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", text).1.as_ref(),
+                Some(text)
+            );
+        }
+        let hits = &cache.prefixes[cache.active].long;
+        assert_eq!(hits.hints.len(), 64);
+        assert_eq!(hits.probe, 0);
+        for (i, text) in texts.iter().enumerate() {
+            let hint = hits.hints[i];
+            assert_eq!(cache.entries.source_at(hint.slot()), Some(text.as_str()));
+            assert_eq!(hint.tag, Mode::Translate.cache_tag(&cfg, "en", text));
+        }
+        assert_eq!(cache.prefixes[cache.active ^ 1].long.hints.capacity(), 0);
+    }
+
+    #[test]
     fn long_samples_cover_block_edges_and_never_index_a_shorter_query() {
         for len in [128, 129, 255, 256, 257, 4096, 65_535, 65_536, 65_537] {
             let source = "a".repeat(len);
@@ -627,7 +671,7 @@ mod tests {
                     last
                 };
                 assert_eq!(offsets, [first as u16, visible as u16]);
-                let hint = LongHint::new(HitSlot::default(), &changed, offsets);
+                let hint = LongHint::new(0, 0, &changed, offsets);
                 assert!(hint.matches(&changed));
                 assert!(!hint.matches(&source));
                 assert!(!hint.matches(&changed[..visible]));

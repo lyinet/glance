@@ -113,16 +113,27 @@ TOML
   cargo run "${args[@]}" -- "$tmp" "${base:0:12}"
   exit
 fi
-if [[ $# -gt 1 || ($# -eq 1 && ( -z "$1" || "$1" == -* )) ]]; then
-  echo "Usage / 用法 / 用法  $0 [REV | --write [REV] | --stream [REV | --self] | --offline [REV | --self]]" >&2
+flags=(--edition=2021 -D warnings)
+if [[ ${1:-} == --round8 && $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]]; then
+  flags+=(--cfg round8)
+  base=${2:-c30da7a71699}
+elif [[ $# -le 1 && ( $# -eq 0 || ( -n "$1" && "$1" != -* ) ) ]]; then
+  base=${1:-}
+else
+  echo "Usage / 用法 / 用法  $0 [REV | --round8 [REV | --self] | --write [REV] | --stream [REV | --self] | --offline [REV | --self]]" >&2
   exit 2
 fi
-flags=(--edition=2021 -D warnings)
-if [[ $# -eq 1 ]]; then
+if [[ -n $base ]]; then
   export GIT_NO_LAZY_FETCH=1
-  base=$(git rev-parse --verify --end-of-options "${1}^{commit}")
+  if [[ $base == --self ]]; then
+    base=''
+    label='working tree / 工作区 / 工作區'
+  else
+    base=$(git rev-parse --verify --end-of-options "${base}^{commit}")
+    label=${base:0:12}
+  fi
   flags+=(--cfg compare)
-  printf 'A = %.12s | B = working tree / 工作区 / 工作區 | %s\n' "$base" "$(rustc --version)"
+  printf 'A = %s | B = working tree / 工作区 / 工作區 | %s\n' "$label" "$(rustc --version)"
 fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d ./src-tauri/target/translation.XXXXXXXX)
@@ -169,7 +180,7 @@ stage_lookup() {
   } > "$dir/lookup.rs"
 }
 stage_lookup "$tmp" ''
-if [[ $# -eq 1 ]]; then
+if [[ $# -ne 0 ]]; then
   stage_lookup "$tmp/baseline" "$base"
   if grep -q 'pub fn cache_tag(' "$tmp/baseline/translation_request.rs"; then
     flags+=(--cfg tagged_baseline)

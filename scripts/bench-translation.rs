@@ -56,6 +56,7 @@ const SHORT_WORDS: usize = SHORT_INNER - 8;
 const SHORT_EDGE: usize = SHORT_WORDS - 8;
 const EXTRA_LONG: usize = SHORT_EDGE - 48;
 const EXTRA_INNER: usize = EXTRA_LONG - 56;
+const WIDE_START: usize = EXTRA_INNER - 8;
 const LONG_MISS: usize = COUNT + 1;
 const SHORT_MISS: usize = COUNT + 2;
 
@@ -124,6 +125,12 @@ fn fixture(extended: bool) -> (Arc<Config>, AppState, Vec<String>) {
     texts[OVERFLOW] = format!("{common}例文# ");
     // Preserve the original 1,000-row history and full-cache miss workloads.
     if extended {
+        if cfg!(round8) {
+            for (i, text) in texts[WIDE_START..EXTRA_INNER].iter_mut().enumerate() {
+                *text = format!("{common}例文w{i}");
+                assert_eq!(text.len(), 4096);
+            }
+        }
         // Stress replacement with edits away from the middle and suffix.
         for (i, text) in texts[EXTRA_INNER..EXTRA_LONG].iter_mut().enumerate() {
             *text = "例文. ".repeat(512);
@@ -162,6 +169,20 @@ fn fixture(extended: bool) -> (Arc<Config>, AppState, Vec<String>) {
         history: Store(std::sync::Mutex::new(history)),
     };
     (Arc::new(cfg), state, texts)
+}
+
+#[cfg(round8)]
+#[test]
+fn wide_trace_has_128_distinct_long_sources_in_one_model() {
+    let (_, _, texts) = fixture(true);
+    let indices = (INNER_START..COUNT).chain(WIDE_START..SHORT_EDGE);
+    let mut seen = std::collections::HashSet::new();
+    for i in indices {
+        assert!(!uses_other_model(i));
+        assert_eq!(texts[i].len(), 4096);
+        assert!(seen.insert(&texts[i]));
+    }
+    assert_eq!(seen.len(), 128);
 }
 
 #[test]
@@ -353,6 +374,7 @@ mod baseline {
     }
 }
 
+const ROUNDS: usize = if cfg!(round8) { 8 } else { 1 };
 const SAMPLES: usize = 21;
 const WARMUP: usize = 2;
 
@@ -362,6 +384,41 @@ fn percentiles(mut samples: Vec<f64>) -> (f64, f64) {
         samples[SAMPLES / 2],
         samples[(SAMPLES * 95).div_ceil(100) - 1],
     )
+}
+
+// Each round contributes one p50 and one p95. Never pool the batches.
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_unstable_by(f64::total_cmp);
+    let mid = values.len() / 2;
+    (values[(values.len() - 1) / 2] + values[mid]) * 0.5
+}
+
+fn summarize(rounds: &[(f64, f64)]) -> (f64, f64) {
+    let (mut p50, mut p95): (Vec<_>, Vec<_>) = rounds.iter().copied().unzip();
+    (median(&mut p50), median(&mut p95))
+}
+
+#[cfg(compare)]
+fn decreases(a: &[(f64, f64)], b: &[(f64, f64)]) -> (usize, usize) {
+    assert_eq!(a.len(), b.len());
+    a.iter().zip(b).fold((0, 0), |(x, y), (old, new)| {
+        (
+            x + usize::from(new.0 < old.0),
+            y + usize::from(new.1 < old.1),
+        )
+    })
+}
+
+#[test]
+#[cfg(compare)]
+fn paired_rounds_keep_ties_and_percentiles_separate() {
+    let a = [(1.01, 3.0), (2.0, 6.0), (1.0, 9.0), (3.0, 4.0)];
+    let b = [(1.0, 4.0), (2.0, 5.0), (5.0, 9.0), (0.5, 2.0)];
+    assert_eq!(summarize(&a), (1.505, 5.0));
+    assert_eq!(summarize(&b[..1]), b[0]);
+    assert_eq!(decreases(&a, &b), (2, 2));
+    let mut eight = [8., 4., 3., 6., 7., 1., 5., 2.];
+    assert_eq!(median(&mut eight), 4.5);
 }
 
 // Validate the complete response and tier outside the timed region.
@@ -393,56 +450,72 @@ fn measure(extended: bool, cases: &[(&str, Vec<usize>, Option<bool>)]) -> AppSta
     let baseline = |i: usize| old.lookup(black_box(settings(i)), black_box(&texts[i]));
 
     for &(name, ref trace, tier) in cases {
-        state.invalidate_translations();
+        let mut current = Vec::with_capacity(ROUNDS);
         #[cfg(compare)]
-        old.reset();
-        // A miss should probe a populated memory cache, not the empty fast path.
-        if tier.is_none() {
-            let long = trace[0] == LONG_MISS;
-            let first = if long { COUNT - CACHE_CAP } else { 0 };
-            for i in first..first + CACHE_CAP {
-                assert_eq!(lookup(i), Some((response(i), true)));
-                #[cfg(compare)]
-                assert_eq!(baseline(i), Some((response(i), true)));
-            }
-            // Writes invalidate hints. Prime them with reads before a long miss.
-            if long {
-                for i in INNER_START..COUNT {
-                    assert_eq!(lookup(i), Some((response(i), false)));
+        let mut reference = Vec::with_capacity(ROUNDS);
+        for round in 0..ROUNDS {
+            state.invalidate_translations();
+            #[cfg(compare)]
+            old.reset();
+            // A miss should probe a populated memory cache, not the empty fast path.
+            if tier.is_none() {
+                let long = trace[0] == LONG_MISS;
+                let first = if long { COUNT - CACHE_CAP } else { 0 };
+                for i in first..first + CACHE_CAP {
+                    assert_eq!(lookup(i), Some((response(i), true)));
                     #[cfg(compare)]
-                    assert_eq!(baseline(i), Some((response(i), false)));
+                    assert_eq!(baseline(i), Some((response(i), true)));
+                }
+                // Writes invalidate hints. Prime them with reads before a long miss.
+                if long {
+                    for i in INNER_START..COUNT {
+                        assert_eq!(lookup(i), Some((response(i), false)));
+                        #[cfg(compare)]
+                        assert_eq!(baseline(i), Some((response(i), false)));
+                    }
                 }
             }
-        }
-        let mut after = Vec::new();
-        #[cfg(compare)]
-        let mut before = Vec::new();
-        for n in 0..WARMUP + SAMPLES {
+            let mut after = Vec::new();
             #[cfg(compare)]
-            let a = if n % 2 == 0 {
-                Some(batch(trace, baseline))
-            } else {
-                None
-            };
-            let b = batch(trace, lookup);
-            #[cfg(compare)]
-            let a = a.unwrap_or_else(|| batch(trace, baseline));
-            if n >= WARMUP {
-                after.push(b);
+            let mut before = Vec::new();
+            // Alternate the first version across both batches and rounds.
+            for n in 0..WARMUP + SAMPLES {
                 #[cfg(compare)]
-                before.push(a);
+                let a = if (round + n) % 2 == 0 {
+                    Some(batch(trace, baseline))
+                } else {
+                    None
+                };
+                let b = batch(trace, lookup);
+                #[cfg(compare)]
+                let a = a.unwrap_or_else(|| batch(trace, baseline));
+                if n >= WARMUP {
+                    after.push(b);
+                    #[cfg(compare)]
+                    before.push(a);
+                }
             }
+            verify(trace, tier, lookup);
+            #[cfg(compare)]
+            verify(trace, tier, baseline);
+            assert!(state.cache.lock().len() <= CACHE_CAP);
+            debug_assert_eq!(current.len(), round);
+            current.push(percentiles(after));
+            #[cfg(compare)]
+            reference.push(percentiles(before));
         }
-        verify(trace, tier, lookup);
-        #[cfg(compare)]
-        verify(trace, tier, baseline);
-        assert!(state.cache.lock().len() <= CACHE_CAP);
-        let (p50, p95) = percentiles(after);
+        let (p50, p95) = summarize(&current);
         #[cfg(compare)]
         {
-            let (a, b) = percentiles(before);
+            let (a, b) = summarize(&reference);
+            let (digits, wins) = if ROUNDS > 1 {
+                let (x, y) = decreases(&reference, &current);
+                (2, format!("  {x}/{y}"))
+            } else {
+                (1, String::new())
+            };
             println!(
-                "{name:18} {a:9.1} {b:9.1} {p50:9.1} {p95:9.1}  {:5.2}x {:5.2}x",
+                "{name:18} {a:9.digits$} {b:9.digits$} {p50:9.digits$} {p95:9.digits$}  {:5.2}x {:5.2}x{wins}",
                 a / p50,
                 b / p95
             );
@@ -468,6 +541,10 @@ fn main() {
     println!("# words · 8 two-character words / 8 个双字词 / 8 個雙字詞 | same · 8 sentences with identical ends / 8 句首尾相同 / 8 句首尾相同");
     println!("# same-rand, same-gap · shuffled or 1 miss per 8 hits / 乱序或每 8 次命中后 1 次未命中 / 亂序或每 8 次命中後 1 次未命中");
     println!("# short-127 · 8 texts with one character changed / 8 句各改一字 / 8 句各改一字 (127 bytes / 字节 / 位元組)");
+    if ROUNDS > 1 {
+        println!("# {ROUNDS} rounds, median and faster rounds p50/p95 / 各轮中位数和下降轮数 / 各輪中位數和下降輪數");
+        println!("# rand64 · 64 shuffled / 64 段乱序 / 64 段亂序 | 65, 128 · over capacity / 超出候选容量 / 超出候選容量");
+    }
     #[cfg(compare)]
     println!("path                   A p50     A p95     B p50     B p95    p50    p95");
     let cycle = |first, width| {
@@ -477,13 +554,16 @@ fn main() {
             .collect::<Vec<usize>>()
     };
     let pair = |a, b| [a, b].into_iter().cycle().take(COUNT).collect::<Vec<_>>();
-    let mut seed = 42u32;
-    let random = (0..COUNT)
-        .map(|_| {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            (seed >> 27) as usize
-        })
-        .collect::<Vec<_>>();
+    let random_indices = |shift: u32| {
+        let mut seed = 42u32;
+        (0..COUNT)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                (seed >> shift) as usize
+            })
+            .collect::<Vec<_>>()
+    };
+    let random = random_indices(27);
     // Keep the high four bits for the original traces.
     let short_random = random.iter().map(|i| (i >> 1) % 8).collect();
     let same_random = random.iter().map(|i| SHORT_INNER + (i >> 1) % 8).collect();
@@ -539,17 +619,16 @@ fn main() {
         ("miss-4KiB", cycle(LONG_MISS, 1), None),
     ];
     let state = measure(false, &cases);
+    let long64 = (INNER_START..COUNT)
+        .chain(EXTRA_LONG..SHORT_EDGE)
+        .collect::<Vec<_>>();
     let extended_cases = [
         ("memory-4KiB-32", wide_cycle(INNER_START), Some(false)),
         ("memory-4KiB-rand32", random32, Some(false)),
         ("memory-4KiB-33", wide_cycle(OVERFLOW), Some(false)),
         (
             "memory-4KiB-64",
-            (INNER_START..COUNT)
-                .chain(EXTRA_LONG..SHORT_EDGE)
-                .cycle()
-                .take(COUNT)
-                .collect(),
+            long64.iter().copied().cycle().take(COUNT).collect(),
             Some(false),
         ),
         (
@@ -561,19 +640,49 @@ fn main() {
                 .collect(),
             Some(false),
         ),
+        #[cfg(round8)]
+        (
+            "memory-4KiB-rand64",
+            random_indices(26).into_iter().map(|i| long64[i]).collect(),
+            Some(false),
+        ),
+        #[cfg(round8)]
+        (
+            "memory-4KiB-65",
+            (OVERFLOW..COUNT)
+                .chain(EXTRA_LONG..SHORT_EDGE)
+                .cycle()
+                .take(COUNT)
+                .collect(),
+            Some(false),
+        ),
+        #[cfg(round8)]
+        (
+            "memory-4KiB-128",
+            (INNER_START..COUNT)
+                .chain(WIDE_START..SHORT_EDGE)
+                .cycle()
+                .take(COUNT)
+                .collect(),
+            Some(false),
+        ),
     ];
     measure(true, &extended_cases);
 
     let mut history = state.history.lock();
-    let mut times = Vec::new();
-    for n in 0..WARMUP + SAMPLES {
-        let start = Instant::now();
-        black_box(&mut *history).index_translations();
-        let elapsed = start.elapsed().as_secs_f64() * 1e6;
-        if n >= WARMUP {
-            times.push(elapsed);
+    let mut rounds = Vec::with_capacity(ROUNDS);
+    for _ in 0..ROUNDS {
+        let mut times = Vec::new();
+        for n in 0..WARMUP + SAMPLES {
+            let start = Instant::now();
+            black_box(&mut *history).index_translations();
+            let elapsed = start.elapsed().as_secs_f64() * 1e6;
+            if n >= WARMUP {
+                times.push(elapsed);
+            }
         }
+        rounds.push(percentiles(times));
     }
-    let (p50, p95) = percentiles(times);
+    let (p50, p95) = summarize(&rounds);
     println!("index rebuild / 重建索引 / 重建索引 ({COUNT}, µs)  {p50:.2} {p95:.2}");
 }

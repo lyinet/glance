@@ -113,6 +113,8 @@ fn main() {
     assert_eq!(recent.get(7, "a").as_deref(), Some("first"));
     assert_eq!(recent.get_at(saved, "a"), None);
     assert_eq!(saved.tag(), 7);
+    let restored = current::HitSlot::from_compact(saved.compact_index().unwrap(), saved.tag());
+    assert!(restored == saved);
     assert_eq!(recent.get_at(saved, "b").as_deref(), Some("second"));
     // Reading a filter reference leaves the oldest entry eligible for reuse.
     assert_eq!(recent.source_at(oldest), Some("b"));

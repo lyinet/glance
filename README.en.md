@@ -318,9 +318,31 @@ Sources under 128 bytes use eight sets of up to two candidates each. For 8 to 12
 
 Short inputs cover one repeated sentence, cycles of 2, 3 or 8 sentences, a seeded shuffle and 8 two-character words. Eight equal-length sentences with identical ends run in order (`memory-short-same`), shuffled (`memory-same-rand`) and with a similar but absent sentence after every 8 hits (`memory-same-gap`). In `memory-short-127`, each of 8 Chinese texts is 127 bytes long and changes one character at a different position.
 
-Each configuration and target language pair keeps up to 32 long-text candidates. For equal-length texts, the cache samples the first and last differing bytes within the first 64 KiB. A hit still requires the full tag and source to match. On Linux x86_64, the `TranslationCache` struct shrank from 1,392 to 912 bytes. Long-text candidates allocate storage on the first memory hit and use another 1,536 bytes when both lists are full. The main cache still holds 512 entries.
+Each configuration and target language pair keeps up to 64 long-text candidates. For equal-length texts, the cache samples the first and last differing bytes within the first 64 KiB. A hit still requires the full tag and source to match. On Linux x86_64, `TranslationCache` occupies 912 bytes. Candidate storage starts at the first long-text memory hit. Each candidate now uses 16 bytes, down from 24. Two full lists use 2,048 bytes in total, 512 more than before. The main cache still holds 512 entries.
 
 The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
+
+Run `./scripts/bench-translation.sh --round8` for eight paired rounds against the 32-candidate version (`c30da7a71699`). Append a compatible local revision to change the baseline or use `./scripts/bench-translation.sh --round8 --self` to compare two copies of the working tree. This mode adds 64 passages in random order and cycles of 65 and 128 passages.
+
+The table shows median p50 / p95 across eight rounds on one Linux x86_64 core, in ns per lookup. Each round starts with empty memory caches and alternates the version timed first across batches. The starting version changes each round. The last column counts rounds with lower times before rounding.
+
+| Case | 32 candidates | 64 candidates | Faster rounds p50 / p95 |
+|---|---:|---:|---:|
+| `memory-4KiB-32` | 194.76 / 282.61 | 194.92 / 270.26 | 4 / 3 |
+| `memory-4KiB-33` | 314.45 / 363.74 | 193.78 / 257.98 | 8 / 8 |
+| `memory-4KiB-64` | 1456.63 / 1603.23 | 199.92 / 240.45 | 8 / 8 |
+| `memory-inner-64` | 1573.10 / 1671.04 | 184.64 / 206.94 | 8 / 8 |
+| `memory-4KiB-rand64` | 1167.02 / 1243.27 | 308.98 / 341.78 | 8 / 8 |
+| `memory-4KiB-65` | 1490.58 / 1553.55 | 274.55 / 306.56 | 8 / 8 |
+| `memory-4KiB-128` | 1974.48 / 2144.35 | 1695.66 / 1936.90 | 8 / 6 |
+| `memory-4KiB-pair` | 144.50 / 155.14 | 143.47 / 161.50 | 5 / 4 |
+| `memory-short-127` | 84.40 / 95.44 | 86.58 / 98.42 | 0 / 3 |
+| `history` | 283.15 / 348.51 | 289.90 / 360.06 | 1 / 4 |
+| `miss-4KiB` | 1492.13 / 1608.26 | 1493.62 / 1665.52 | 4 / 2 |
+
+Cycling through 64 passages was 7.29× faster at p50. With the versions swapped it took 197.03 ns versus 1,441.12 ns. The 127-byte case changed direction when swapped. History hits and long misses showed no consistent improvement.
+
+**Earlier comparison of 16 and 32 candidates**
 
 The table shows the median p50 and p95 in ns per lookup across 8 sequential runs pinned to one Linux x86_64 core. For the first 8 cases, p50 fell in all 8 runs. The same held for p95 except for `memory-inner-rand`, where it fell in 7 runs.
 

@@ -87,6 +87,19 @@ pub(crate) struct HitSlot {
 impl HitSlot {
     pub(crate) const LONG_TEXT_BYTES: usize = 128;
 
+    // Long hints pack this index beside their byte offsets. Large caches
+    // can still use the full index for normal lookups.
+    pub(crate) fn compact_index(self) -> Option<u16> {
+        self.index.try_into().ok()
+    }
+
+    pub(crate) fn from_compact(index: u16, tag: u64) -> Self {
+        Self {
+            index: usize::from(index),
+            tag,
+        }
+    }
+
     pub(crate) fn tag(self) -> u64 {
         self.tag
     }
@@ -240,6 +253,17 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_indices_never_alias_larger_slots() {
+        let mut slot = HitSlot {
+            index: usize::from(u16::MAX),
+            tag: u64::MAX,
+        };
+        assert!(HitSlot::from_compact(slot.compact_index().unwrap(), slot.tag()) == slot);
+        slot.index += 1;
+        assert_eq!(slot.compact_index(), None);
+    }
 
     #[test]
     fn evicts_oldest_when_full() {
