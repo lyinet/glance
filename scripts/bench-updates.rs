@@ -8,6 +8,9 @@ use std::{hint::black_box, time::Instant};
 use updates::ReleaseCache;
 
 const BATCH: usize = 16;
+const ROUNDS: usize = if cfg!(feature = "round8") { 8 } else { 1 };
+const WARMUP: usize = 21;
+const TIMED: usize = 101;
 const ETAG: &str = "W/\"stable-release\"";
 
 #[cfg(feature = "compare")]
@@ -115,8 +118,44 @@ fn response(size: usize, tag: &str, kind: &str) -> Vec<u8> {
     input
 }
 
+// Summarize each round separately so a single noisy run cannot dominate p95.
+fn summarize(samples: &mut [f64]) -> (f64, f64) {
+    fn median(mut values: Vec<f64>) -> f64 {
+        values.sort_unstable_by(f64::total_cmp);
+        let mid = values.len() / 2;
+        (values[(values.len() - 1) / 2] + values[mid]) / 2.0
+    }
+    let (p50, p95) = samples
+        .as_chunks_mut::<TIMED>()
+        .0
+        .iter_mut()
+        .map(|round| {
+            round.sort_unstable_by(f64::total_cmp);
+            (round[50], round[95])
+        })
+        .unzip();
+    (median(p50), median(p95))
+}
+
+#[test]
+fn summarize_uses_the_middle_two_rounds_for_each_percentile() {
+    let mut samples = Vec::new();
+    for offset in [700, 100, 500, 0, 600, 200, 400, 300] {
+        // The four fastest rounds at p50 have the slowest tails.
+        samples.extend((0..TIMED).rev().map(|n| {
+            let spike = if offset < 400 && n >= 95 { 1000 } else { 0 };
+            (n + offset + spike) as f64
+        }));
+    }
+    assert_eq!(summarize(&mut samples[..TIMED]), (750.0, 795.0));
+    assert_eq!(summarize(&mut samples), (400.0, 945.0));
+}
+
 fn main() {
-    println!("Rust · µs/check · 21 warm-up + 101 timed batches × {BATCH}");
+    if ROUNDS > 1 {
+        println!("Median / 中位数 / 中位數 × {ROUNDS}");
+    }
+    println!("Rust · µs/check · {WARMUP} warm-up + {TIMED} timed batches × {BATCH}");
     for (size, chunk, tag, expected, kind) in [
         #[cfg(feature = "notes")]
         (1024, 1024, "v0.100.0", "available", "small"),
@@ -153,23 +192,28 @@ fn main() {
             previous(&mut old, &input, 200, chunk).unwrap();
             old
         };
+        let samples = || Vec::with_capacity(TIMED * ROUNDS);
         let mut cases = vec![
-            ("200", Vec::with_capacity(101)),
+            ("200", samples()),
             #[cfg(feature = "chunks")]
-            ("old200", Vec::with_capacity(101)),
+            ("old200", samples()),
             #[cfg(feature = "compare")]
-            ("base", Vec::with_capacity(101)),
+            ("base", samples()),
         ];
         if !cfg!(feature = "chunks") || (kind == "plain" && size == chunk) {
-            cases.push(("304", Vec::with_capacity(101)));
+            cases.push(("304", samples()));
             #[cfg(feature = "chunks")]
-            cases.push(("old304", Vec::with_capacity(101)));
+            cases.push(("old304", samples()));
         }
-        for round in 0..122 {
+        for batch in 0..(WARMUP + TIMED) * ROUNDS {
+            let within_round = batch % (WARMUP + TIMED);
             if cfg!(feature = "chunks") {
                 // Alternate which revision runs first in each pair, and which pair starts.
-                cases.reverse();
-                if round % 2 == 0 {
+                // Flip the first revision between rounds as well (101 is odd).
+                if batch == 0 || within_round != 0 {
+                    cases.reverse();
+                }
+                if batch % 2 == 0 {
                     cases.rotate_left(2);
                 }
             } else {
@@ -198,23 +242,22 @@ fn main() {
                     }),
                     _ => unreachable!(),
                 };
-                if round >= 21 {
+                if within_round >= WARMUP {
                     samples.push(us);
                 }
             }
         }
         for (case, mut samples) in cases {
-            samples.sort_unstable_by(f64::total_cmp);
+            assert_eq!(samples.len(), TIMED * ROUNDS);
+            let (p50, p95) = summarize(&mut samples);
             let bytes = if case.ends_with("304") { 0 } else { size };
             if cfg!(feature = "notes") {
                 print!("{kind:6} ");
             }
             println!(
-                "{tag:9} {case:6} {:2} × {:5} B  p50 {:.3}  p95 {:.3}",
+                "{tag:9} {case:6} {:2} × {:5} B  p50 {p50:.3}  p95 {p95:.3}",
                 bytes / chunk,
                 chunk.min(bytes),
-                samples[50],
-                samples[95]
             );
         }
     }

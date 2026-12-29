@@ -176,13 +176,33 @@ fn has_raw_control(bytes: &[u8]) -> bool {
 // Consume each simple escape as a pair, including escaped quotes and
 // backslashes. Leave Unicode escapes and invalid syntax to serde_json.
 fn notes_len(notes: &[u8]) -> Option<usize> {
+    // One lookup per escape, even when many pairs occur back to back.
+    const SIMPLE: [bool; 256] = {
+        let mut valid = [false; 256];
+        let mut i = 0;
+        while i < valid.len() {
+            valid[i] = matches!(
+                i as u8,
+                b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't'
+            );
+            i += 1;
+        }
+        valid
+    };
     const SHORT: usize = 8;
     let mut rest = notes;
     let mut short_gap = false;
     loop {
         rest = match rest {
             [b'"', ..] => return Some(notes.len() - rest.len()),
-            [b'\\', b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't', tail @ ..] => tail,
+            // CRLF and other adjacent escapes need just one loop iteration.
+            [b'\\', first, b'\\', second, tail @ ..] => {
+                if !(SIMPLE[*first as usize] && SIMPLE[*second as usize]) {
+                    return None;
+                }
+                tail
+            }
+            [b'\\', code, tail @ ..] if SIMPLE[*code as usize] => tail,
             [b'\\', ..] => return None,
             [_, b'"' | b'\\', ..] => &rest[1..],
             _ => {
@@ -638,6 +658,7 @@ mod tests {
         for input in [
             format!(r#"{{"body":"short","assets":["{long}"]}}"#),
             format!(r#"{{"body":"{long}\u66f4"}}"#),
+            format!(r#"{{"body":"{long}\r\u66f4"}}"#),
             format!(r#"{{"body":"{long}\r\n\u0x00"}}"#),
             format!(r#"{{"body":{{"text":"{long}"}}}}"#),
             format!(r#"{{"name":"\"body":"{long}"}}"#),
@@ -663,10 +684,15 @@ mod tests {
                 assert_eq!(notes_len(&notes), Some(end));
             }
         }
-        for byte in 0..=u8::MAX {
-            let notes = [b'\\', b'n', b'\\', byte, b'"'];
-            let valid = escapes.iter().any(|pair| pair[1] == byte);
-            assert_eq!(notes_len(&notes), valid.then_some(4), "{byte}");
+        let valid = |code| escapes.iter().any(|pair| pair[1] == code);
+        for first in 0..=u8::MAX {
+            let single = [b'\\', first, b'"'];
+            assert_eq!(notes_len(&single), valid(first).then_some(2), "{first}");
+            for second in 0..=u8::MAX {
+                let notes = [b'\\', first, b'\\', second, b'"'];
+                let expected = (valid(first) && valid(second)).then_some(4);
+                assert_eq!(notes_len(&notes), expected, "{first} {second}");
+            }
         }
         assert_eq!(notes_len(br"\r\n\"), None);
     }
@@ -697,7 +723,8 @@ mod tests {
         let input = format!("{prefix}{notes}{suffix}");
         let bytes = input.as_bytes();
         let slash = input.find('\\').unwrap();
-        for cut in [bytes.len(), slash, slash + 1, slash + 3, slash + 5] {
+        // Split at every byte of the CRLF pair and the escaped quote after it.
+        for cut in (slash..=slash + 6).chain([bytes.len()]) {
             let mut body = ReleaseDownload::new(200, None)
                 .unwrap()
                 .start(&bytes[..cut])
@@ -738,7 +765,7 @@ mod tests {
         );
         let dense = r#"\r\n\\\""#.repeat(625);
         for notes in [&notes[..5000], &dense] {
-            for tail in ["", r#"\u66f4"#] {
+            for tail in ["", r#"\u66f4"#, r#"\r\u66f4"#] {
                 let valid = format!("{prefix}{notes}{tail}{suffix}");
                 assert_eq!(finish(valid.as_bytes()).unwrap().status, Status::Available);
             }
@@ -748,6 +775,8 @@ mod tests {
                 format!(r#"{prefix}{notes}","draft":true,"prerelease":false}}"#),
                 format!(r#"{prefix}{notes}","draft":false,"prerelease":true}}"#),
                 format!(r#"{prefix}{notes}\z{suffix}"#),
+                format!(r#"{prefix}{notes}\r\z{suffix}"#),
+                format!(r#"{prefix}{notes}\r\u0x00{suffix}"#),
                 format!(r#"{prefix}{notes}\u0x00{suffix}"#),
                 format!("{prefix}{notes}\0{suffix}"),
             ] {

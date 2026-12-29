@@ -4,6 +4,13 @@ const { start, flush } = require('../tests/ui-harness.js');
 const { locales } = require('../ui/lib/i18n.js');
 const messages = require('../ui/lib/messages.js');
 const batch = 16;
+const rounds = process.argv[2] === '--round8' ? 8 : 1;
+const warmup = 21, timed = 101;
+
+function median(values) {
+  values.sort((a, b) => a - b);
+  return (values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2;
+}
 
 async function run() {
   const pages = [];
@@ -25,11 +32,12 @@ async function run() {
     pages.push({ button: id('btn-check-updates'), status: id('update-status') });
   }
   assert.equal(calls, 0);
-  console.log('UI · µs/check · 21 warm-up + 101 timed batches × ' + batch);
+  if (rounds > 1) console.log('Median / 中位数 / 中位數 × ' + rounds);
+  console.log(`UI · µs/check · ${warmup} warm-up + ${timed} timed batches × ${batch}`);
   for (const rateLimited of [false, true]) {
     limited = rateLimited;
-    const samples = [];
-    for (let n = 0; n < 122; n++) {
+    const samples = [], p50 = [], p95 = [];
+    for (let n = 0; n < (warmup + timed) * rounds; n++) {
       const index = n % pages.length;
       const { button, status } = pages[index];
       const before = calls;
@@ -40,11 +48,18 @@ async function run() {
       assert.equal(button['aria-disabled'], 'false');
       assert.equal(status.textContent, limited ? messages.updateLimited[index]
         : messages.updateAvailable[index].replace('{latest}', available.latest));
-      if (n >= 21) samples.push(us);
+      if (n % (warmup + timed) >= warmup) samples.push(us);
+      if (samples.length === timed) {
+        samples.sort((a, b) => a - b);
+        p50.push(samples[50]);
+        p95.push(samples[95]);
+        samples.length = 0;
+      }
     }
-    samples.sort((a, b) => a - b);
-    console.log(limited ? 'limited   ' : 'available ', 'p50', samples[50].toFixed(3), ' p95', samples[95].toFixed(3));
+    assert.equal(p50.length, rounds);
+    console.log(limited ? 'limited   ' : 'available ', 'p50', median(p50).toFixed(3), ' p95', median(p95).toFixed(3));
   }
+  assert.equal(calls, 2 * rounds * (warmup + timed) * batch);
   assert.equal(opens, 0);
   console.log('manual checks:', calls, 'automatic checks: 0, browser opens:', opens);
 }

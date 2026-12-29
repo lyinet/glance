@@ -2,6 +2,7 @@
 # Exercise only the isolated decoder and simulated UI, without network or app state.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+mode=${1-}
 case "$#:${1-}" in
   0:) ;;
   1:--compare) base=e617bc062d75 ;;
@@ -9,8 +10,9 @@ case "$#:${1-}" in
   1:--notes) base=bd0b3d6e56da ;;
   1:--escapes) base=3cb35f851fa3 ;;
   1:--round7) base=6f916f9 ;;
+  1:--round8) base=d37068ec369a ;;
   *)
-    echo 'Usage / 用法 / 用法  ./scripts/bench-updates.sh [--compare|--chunks|--notes|--escapes|--round7]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-updates.sh [--compare|--chunks|--notes|--escapes|--round7|--round8]' >&2
     exit 2 ;;
 esac
 
@@ -18,7 +20,7 @@ mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/updates.XXXXXXXX")
 trap 'rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,updates.rs,baseline.rs}; rmdir "$tmp"' EXIT
 if (( $# )); then
-  git show "$base:src-tauri/src/updates.rs" > "$tmp/baseline.rs"
+  GIT_NO_LAZY_FETCH=1 git show "$base:src-tauri/src/updates.rs" > "$tmp/baseline.rs"
   echo "Baseline / 基线 / 基準: $base"
   set -- --features "${1#--}"
 fi
@@ -39,6 +41,7 @@ chunks = []
 notes = ["chunks"]
 escapes = ["notes"]
 round7 = ["escapes"]
+round8 = ["round7"]
 [dependencies]
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
@@ -49,6 +52,7 @@ opt-level = "s"
 codegen-units = 1
 TOML
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-updates --manifest-path "$tmp/Cargo.toml")
-cargo test "${args[@]}" -- --test-threads=1
+# Test the same decoder pair and feature set that will be timed.
+cargo test "${args[@]}" "$@" -- --test-threads=1
 cargo run "${args[@]}" "$@"
-node --single-threaded scripts/bench-updates.js
+node --single-threaded scripts/bench-updates.js "$mode"
