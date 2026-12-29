@@ -550,6 +550,10 @@ For round seven, run `./scripts/bench-result.sh --tail c70b2e941316` to measure 
 
 On Linux x86_64 with Node.js v24.22.1 and a mock DOM, median p50 across seven runs was 301.58 → 300.17 µs for a new card with 6 spellings and 431.15 → 432.45 µs with 240. Opening a lookup on those cards took 22.15 → 21.03 µs and 20.11 → 19.70 µs respectively. On the same card with 240 spellings, a round trip took 25.54 → 25.72 µs. With 6 spellings, returning after a list change took 10.25 → 10.80 µs at p50 and 37.07 → 47.11 µs at p95. Timings varied with page order, so an overall speedup remains unconfirmed.
 
+Round eight uses `./scripts/bench-result.sh --collect` to compare against local revision `8f6fc8d9310e`. Each run repeatedly looks up the last word on a 480-word card and times the return after adding that word to the wordbook. The benchmark resets the list outside the timer and checks deferred highlights, focus, node identity and both scroll positions. Append `--self` for a same-version control or `--html result8.html` to export an offline page.
+
+On Linux x86_64 with Node.js v24.22.1 and a mock DOM, the median p50/p95 times across seven runs were 6.76/20.04 → 6.47/16.57 µs for 6 spellings and 14.88/25.46 → 6.55/9.23 µs for 240. With `./scripts/bench-result.sh --revisit 8f6fc8d9310e`, returning after a full list replacement took 23.28/45.40 → 25.10/49.11 for 240 spellings. These timings cover the return only and exclude collection, real IPC and painting.
+
 The wordbook filters and sorts the full collection, then displays 40 entries per page. Use ↑ / ↓ to move across pages and Enter to open the editor and all examples. Reopen an entry after changing pages to resume unsaved edits while the wordbook stays open.
 
 Run `node --single-threaded scripts/bench-settings-search.js` to check trilingual search. Each round measures 13 queries with index rebuilding, index reuse and a simulated UI. After 10 warmups, 51 rounds alternate the measurement order and report p50 / p95 of the mean time per query.

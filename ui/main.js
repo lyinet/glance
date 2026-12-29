@@ -137,10 +137,10 @@ function elem(tag, cls, text) {
 
 // ---------- 遇见本词形匹配（与后端一致，实现在 lib/helpers.js） ----------
 let knownRevision = null, knownEdits = 0, focusRequest = 0, dueEvents = 0;
-function knownChanged() {
+function knownChanged(change) {
   knownRevision = null;
   knownEdits++;
-  refreshHighlights();
+  refreshHighlights(change);
 }
 
 async function refreshWindow() {
@@ -179,23 +179,44 @@ const sentenceView = el.srcView, lookupView = $('#lookup-view');
 let sourceWords = null;
 // 词按钮的类只由拼写组决定。命中变化时整组复用同一个类名。
 const wordClass = group => matchesKnown(group) ? 'w known' : 'w';
-function refreshHighlights() {
-  if (backState?.words && backState.words !== sourceWords) backState.words.dirty = true;
+const setWordClass = (group, name) => {
+  group.className = name;
+  const spans = group.spans;
+  for (let i = 0; i < spans.length; i++) spans[i].className = name;
+};
+
+const fullHighlightRefresh = { added: null };
+function refreshHighlights(change = fullHighlightRefresh) {
+  const saved = backState?.words;
+  // 隐藏期间只保留一次新增。多次变化、删除或整表替换在返回时一起核对。
+  if (saved && saved !== sourceWords) saved.pending = saved.pending ? fullHighlightRefresh : change;
   if (!sourceWords) return;
-  sourceWords.dirty = false;
-  for (const group of sourceWords.groups) {
+  sourceWords.pending = null;
+  const groups = sourceWords.groups, added = change.added;
+  if (added) {
+    // lemmas 只改词尾。单次新增只可能点亮同首字母的未命中组。
+    const first = added.charCodeAt(0);
+    for (let j = 0; j < groups.length; j++) {
+      const group = groups[j];
+      if (group.word.charCodeAt(0) !== first || group.className === 'w known') continue;
+      // 候选包含原词。空词表建卡时尚未推导，仍先尝试直接命中。
+      if (group.forms ? group.forms.includes(added) : matchesKnown(group)) {
+        setWordClass(group, 'w known');
+      }
+    }
+    return;
+  }
+  for (let j = 0; j < groups.length; j++) {
+    const group = groups[j];
     const name = wordClass(group);
-    if (name === group.className) continue;
-    group.className = name;
-    const spans = group.spans;
-    for (let i = 0; i < spans.length; i++) spans[i].className = name;
+    if (name !== group.className) setWordClass(group, name);
   }
 }
 
 function rememberWord(word) {
   if (known.has(word)) return;
   known.add(word);
-  knownChanged();
+  knownChanged({ added: word });
 }
 
 // 原文渲染为可点击的单词
@@ -299,7 +320,7 @@ function renderWords() {
     last = pattern.lastIndex;
   }
   if (last < text.length) nodes.push(text.slice(last));
-  sourceWords = { groups, stop, dirty: false };
+  sourceWords = { groups, stop, pending: null };
   el.srcView.tabIndex = -1;
   // 常见长度只跨一次 DOM 边界。超长粘贴分批放入片段，避免超出参数数量限制。
   const batch = 4096;
@@ -339,7 +360,7 @@ function setSource(text, app, { capture = false, language = null, words = null }
   el.srcView = backState?.words ? lookupView : sentenceView;
   if (words) {
     sourceWords = words;
-    if (words.dirty) refreshHighlights();
+    if (words.pending) refreshHighlights(words.pending);
   } else renderSource(capture);
 
   // 先准备内容再显示，避免新输入归顶时对旧长句触发布局。

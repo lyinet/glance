@@ -23,15 +23,19 @@ elif [[ ${1-} == --revisit ]]; then
   base=c57a67a62579
   scenario=revisit
   shift
+elif [[ ${1-} == --collect ]]; then
+  base=8f6fc8d9310e
+  scenario=collect
+  shift
 fi
-if [[ $scenario == tail || $scenario == revisit ]]; then
+if [[ $scenario == tail || $scenario == revisit || $scenario == collect ]]; then
   if [[ ${1-} == --self || ( -n ${1-} && $1 != -* ) ]]; then
     base=$1
     shift
   fi
 fi
 if [[ $# != 0 && ( $# != 2 || $1 != --html || -z $2 || $2 == -* ) ]]; then
-  echo 'Usage / 用法 / 用法   ./scripts/bench-result.sh [--compare | --lookup | --highlights | --tail [REV | --self] | --revisit [REV | --self]] [--html FILE]' >&2
+  echo 'Usage / 用法 / 用法   ./scripts/bench-result.sh [--compare | --lookup | --highlights | --tail [REV | --self] | --revisit [REV | --self] | --collect [REV | --self]] [--html FILE]' >&2
   exit 2
 fi
 export GIT_NO_LAZY_FETCH=1
@@ -49,7 +53,7 @@ read_version() {
   read_version main.js
   printf '\0'
   read_version style.css
-  if [[ $scenario == highlights || $scenario == tail || $scenario == revisit ]]; then
+  if [[ $scenario == highlights || $scenario == tail || $scenario == revisit || $scenario == collect ]]; then
     printf '\0'
     read_version lib/helpers.js
   fi

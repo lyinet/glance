@@ -3,14 +3,15 @@ const { readFileSync, writeFileSync } = require('node:fs');
 const { start, read } = require('../tests/ui-harness.js');
 const [js, css, helpers] = readFileSync(0, 'utf8').split('\0');
 const [base, scenario, outputFile] = process.argv.slice(2);
-if (!js || !css || (['highlights', 'tail', 'revisit'].includes(scenario) && !helpers)) throw new Error('./scripts/bench-result.sh');
+const sameCard = scenario === 'revisit' || scenario === 'collect';
+if (!js || !css || ((sameCard || scenario === 'highlights' || scenario === 'tail') && !helpers)) throw new Error('./scripts/bench-result.sh');
 const baseline = { 'main.js': js, 'lib/helpers.js': helpers };
 const old = file => file === 'style.css' ? css : baseline[file] ?? read(file);
 const compare = scenario === 'initial' ? compareInitial : compareReturns;
 
 async function measure(before, after, label, warmup, samples, mirror) {
-  if (scenario !== 'tail' && scenario !== 'revisit') return compare(before, after, label, warmup, samples);
-  if (scenario === 'revisit') label += ' · Same card / 同卡复查 / 同卡複查';
+  if (scenario !== 'tail' && !sameCard) return compare(before, after, label, warmup, samples);
+  if (sameCard) label += ' · Same card / 同卡复查 / 同卡複查';
   const run = (name, varied) => compare(before, after, label + ' · ' + name, warmup, samples, varied, mirror);
   const repeated = await run('6 spellings / 6 种拼写 / 6 種拼寫', false);
   const varied = await run('240 spellings / 240 种拼写 / 240 種拼寫', true);
@@ -84,8 +85,8 @@ async function compareInitial(before, after, label, warmup, samples) {
 }
 
 async function compareReturns(before, after, label, warmup, samples, varied = scenario === 'highlights', mirror) {
-  const revisit = scenario === 'revisit';
-  const tail = scenario === 'tail' || revisit;
+  const collect = scenario === 'collect';
+  const tail = scenario === 'tail' || sameCard;
   const measureLookup = tail || varied || scenario === 'lookup';
   const index = tail ? 479 : 11;
   let context = 'We cross the bridge?!';
@@ -106,12 +107,19 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
     source = lines.join('').repeat(2);
     context = lines.at(-1).split('.')[0] + '?!';
   } else lists[1].push('river');
+  // Start each collection with a nonempty list that misses the last word.
+  if (collect && !varied) lists[0].push('run');
   if (tail) {
     // A lookup of the first occurrence must not pass as a lookup of the last.
     const end = source.lastIndexOf('.');
     source = source.slice(0, end) + '?!' + source.slice(end + 1);
   }
   function expected(i, known) {
+    if (collect) {
+      if ((index - i) % (varied ? 240 : 6) === 0) return known ? 'w known' : 'w';
+      if (!varied) return i % 6 === 1 ? 'w known' : 'w';
+      known = false;
+    }
     if (!varied) return known && i % 6 === 0 ? 'w known' : 'w';
     const slot = i % 8;
     const hit = known ? slot < 2 || slot === 7 : slot === 2 || slot === 3;
@@ -141,13 +149,14 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
       return performance.now() - start;
     }
     // Revisit the same mounted card, including across the warm-up boundary.
-    const build = !revisit || round === 1;
+    if (collect) await refresh(app, false);
+    const build = !sameCard || round === 1;
     if (build) {
       row.build = time(() => emit({ kind: 'source', mode: 'translate', text: source, id }));
       check(view.textContent === source && view.children.length === 480, 'build');
     }
-    let known = varied || round % 2 === 0;
-    if (varied) {
+    let known = !collect && (varied || round % 2 === 0);
+    if (varied && !collect) {
       const original = Array.from(view.children);
       check(original.every((word, i) => word.className === expected(i, known)), 'initial highlights');
       view.scrollTop = 48;
@@ -197,8 +206,13 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
       }
       if (step === 'changed') {
         known = !known;
-        await refresh(app, known);
-        if (revisit) check(original.every((word, i) =>
+        if (collect) {
+          const word = lookupText.toLowerCase();
+          check(lookup.firstElementChild.className === 'w', 'uncollected');
+          emit({ kind: 'collected', id, word, isNew: true });
+          check(lookup.firstElementChild.className === 'w known', 'collected');
+        } else await refresh(app, known);
+        if (sameCard) check(original.every((word, i) =>
           word.className === expected(i, !known)), 'hidden highlights');
       }
       // Resolve the outgoing card's layout before timing only the return.
@@ -231,7 +245,7 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
   const rows = [[], []];
   const pairs = [[before, after]];
   if (mirror) pairs.push(mirror);
-  if (varied) {
+  if (varied && !collect) {
     for (const pair of pairs) for (const app of pair) await refresh(app, true);
   }
   for (let round = 1; round <= warmup + samples; round++) {
@@ -247,12 +261,13 @@ async function compareReturns(before, after, label, warmup, samples, varied = sc
   }
   const common = {
     lookup: 'Back from lookup / 查词返回 / 查詞返回',
-    changed: 'Back after word list change / 词表变化后返回 / 詞表變更後返回',
+    changed: collect ? 'Back after collecting one word / 收录一词后返回 / 收錄一詞後返回'
+      : 'Back after word list change / 词表变化后返回 / 詞表變更後返回',
   };
   const build = 'Build / 首建 / 首次建立';
   if (measureLookup) return report(label, warmup, samples, rows, {
-    ...(!revisit && { build }),
-    ...(varied && { refresh: 'Refresh / 刷新 / 重新整理' }),
+    ...(!sameCard && { build }),
+    ...(varied && !collect && { refresh: 'Refresh / 刷新 / 重新整理' }),
     open: 'Open lookup / 进入查词 / 進入查詞',
     ...common,
     trip: 'Open + back / 查词往返 / 查詞往返',
@@ -304,7 +319,7 @@ async function mock(script) {
     set className(value) { this.classes = value; }
     toggle(name, on) { this.classes = on ? 'w ' + name : 'w'; }
   }
-  const Span = scenario === 'revisit' ? RevisitWord : Word;
+  const Span = sameCard ? RevisitWord : Word;
   main.document.createElement = tag => tag === 'span' ? new Span() : create(tag);
   const tr = main.id('translation'), result = main.id('result');
   const append = tr.append.bind(tr);
@@ -374,7 +389,8 @@ async function run() {
     const pages = JSON.stringify([page(old), page(read)]).replace(/</g, '\\u003c');
     const html = '<!doctype html><meta charset="utf-8"><title>Glance</title><pre id="stats"></pre>' +
       '<script>const output = document.getElementById("stats");const base = ' + JSON.stringify(base) +
-      ';const scenario = ' + JSON.stringify(scenario) + ';const compare = ' + compare + ';\n' + measure + '\n' +
+      ';const scenario = ' + JSON.stringify(scenario) + ';const sameCard = ' + sameCard +
+      ';const compare = ' + compare + ';\n' + measure + '\n' +
       report + '\n(' + browser + ')(' + pages + ').then(text => output.textContent = text,' +
       'error => output.textContent = String(error))</script>';
     writeFileSync(outputFile, html, { flag: 'wx' });
@@ -383,10 +399,10 @@ async function run() {
   const before = await mock(baseline);
   const after = await mock(read('main.js'));
   // Reverse both creation and timing order on independent pages for each tail sample.
-  const mirror = scenario === 'tail' || scenario === 'revisit'
+  const mirror = scenario === 'tail' || sameCard
     ? [await mock(read('main.js')), await mock(baseline)] : null;
   // With just one build, warm up the repeated clicks before timing them.
-  const warmup = scenario === 'revisit' ? 100 : 20;
+  const warmup = sameCard ? 100 : 20;
   console.log(await measure(before, after, base + ' · JS · mock DOM / 模拟 / 模擬', warmup, 101, mirror));
 }
 

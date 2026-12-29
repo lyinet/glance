@@ -63,6 +63,87 @@ test('word groups derive candidates once per card, only after an exact miss in a
   assert.deepEqual(derived().slice(3), ['running', 'studies', 'baked']);
 });
 
+test('collecting one word skips unrelated dictionary probes on visible and retained cards', async () => {
+  const { emit, source, window, id } = await setup({
+    window_focus_snapshot: () => ({ revision: 1, words: ['river'], due: 0 }),
+  }, 'en', read('main.js') + `
+    window.watchWords = () => {
+      const probes = [], has = known.has;
+      known.has = word => { probes.push(word); return has.call(known, word); };
+      return probes;
+    };`);
+  const probes = window.watchWords();
+  emit('source', 'Rivers running RUNNING studies baked plain.');
+  const original = [...source.children];
+  const writes = original.map(button => trackWrites(button, 'className'));
+  const collect = (word, id) => emit('collected', '', id, { word, encounters: 1 });
+  assert.ok(probes.includes('plain'));
+  probes.length = 0;
+  collect('run', 1);
+  assert.deepEqual([...probes], ['run']); // Only the duplicate check in rememberWord.
+  assert.deepEqual(writes.map(values => values.splice(0)), [[], ['w known'], ['w known'], [], [], []]);
+  original[3].click();
+  emit('retranslating', '', 2);
+  collect('study', 2);
+  assert.equal(id('lookup-view').firstElementChild.className, 'w known');
+  assert.equal(original[3].className, 'w');
+  probes.length = 0;
+  id('btn-back').click();
+  assert.equal(probes.length, 0);
+  assert.deepEqual(writes, [[], [], [], ['w known'], [], []]);
+});
+
+test('a retained card reconciles the first addition, multiple additions and intervening snapshots', async () => {
+  for (const locale of ['en', 'zh-CN', 'zh-TW']) {
+    let words = [], request = 1;
+    const { emit, source, window, id, document, position, result } = await setup({
+      window_focus_snapshot: () => ({ revision: request, words, due: 0 }),
+    }, locale);
+    emit('source', 'Run running RUNNING studies baked plain.');
+    const original = [...source.children];
+    const active = original.at(-1);
+    const highlights = () => original.filter(word => word.className === 'w known').map(word => word.textContent);
+    const open = () => {
+      active.focus();
+      source.scrollTop = 48;
+      result.scrollTop = 96;
+      active.click();
+      emit('retranslating', '', ++request);
+    };
+    const collect = word => emit('collected', '', request, { word, encounters: 1 });
+    const refresh = async list => {
+      words = list;
+      window.dispatchEvent({ type: 'focus' });
+      await flush();
+    };
+    const back = expected => {
+      id('btn-back').click();
+      assert.deepEqual(highlights(), expected);
+      assert.ok(original.every((node, i) => node === source.children[i]));
+      assert.equal(document.activeElement, active);
+      assert.deepEqual(position(), [96, 48]);
+    };
+    open();
+    collect('run');
+    collect('run');
+    assert.deepEqual(highlights(), []);
+    back(['Run', 'running', 'RUNNING']);
+    open();
+    collect('study');
+    collect('bake');
+    assert.deepEqual(highlights(), ['Run', 'running', 'RUNNING']);
+    back(['Run', 'running', 'RUNNING', 'studies', 'baked']);
+    open();
+    collect('plain');
+    await refresh(['bake']);
+    back(['baked']);
+    open();
+    await refresh([]);
+    collect('studies');
+    back(['studies']);
+  }
+});
+
 test('same-card lookups write one class per changed word and skip intermediate hidden lists', async () => {
   for (const locale of ['en', 'zh-CN', 'zh-TW']) {
     let words = ['run', 'studies'];
