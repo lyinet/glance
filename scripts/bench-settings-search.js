@@ -8,13 +8,13 @@ const messages = require('../ui/lib/messages.js');
 const { start } = require('../tests/ui-harness.js');
 
 const [, , mode, revision] = process.argv;
-const rounds = mode === '--eight' ? 8 : mode === '--seven' ? 7 : mode === '--six' ? 6 : 1;
+const rounds = new Map([['--six', 6], ['--seven', 7], ['--eight', 8], ['--nine', 9]]).get(mode) ?? 1;
 const repeated = rounds > 1;
 const extended = repeated || mode === '--five';
-const self = (mode === '--seven' || mode === '--eight') && revision === '--self';
+const self = rounds >= 7 && revision === '--self';
 const compare = self || ((extended || mode === '--compare') && /^[a-f0-9]{12}$/.test(revision));
 if (process.argv.length !== (compare ? 4 : 2)) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]]');
   process.exit(2);
 }
 

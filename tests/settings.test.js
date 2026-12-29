@@ -736,25 +736,25 @@ test('settings search keeps literal matching after narrowing past the first row'
 
 test('settings character and pair collisions never add hits or drop rows past bit 31', () => {
   const labels = Array(66).fill('other');
-  // 一 and 刀 differ by 1024, so both their character and A-prefixed pair
+  // 一 and 嘀 differ by 2048, so both their character and A-prefixed pair
   // buckets collide. Rows 0, 32 and 64 also share the same row bit.
   labels[0] = 'A一';
-  labels[31] = 'A刀 🔍';
-  labels[32] = 'Ａ刀';
+  labels[31] = 'A嘀 🔍';
+  labels[32] = 'Ａ嘀';
   labels[63] = 'A一 🔍';
-  labels[64] = 'a刀 🔎';
+  labels[64] = 'a嘀 🔎';
   labels[65] = 'ab bc';
   const rows = labels.map((_, i) => ({
     getAttribute: name => name === 'data-setting' ? String(i) : '',
   }));
   const find = indexSettings(rows, labels.map(label => [label]));
   const positions = query => find(query).map(hit => rows.indexOf(hit.row));
-  assert.deepEqual(positions('刀'), [31, 32, 64]);
-  assert.deepEqual(positions('Ａ刀'), [31, 32, 64]);
-  assert.deepEqual(positions('Ａ刀　🔎'), [64]);
+  assert.deepEqual(positions('嘀'), [31, 32, 64]);
+  assert.deepEqual(positions('Ａ嘀'), [31, 32, 64]);
+  assert.deepEqual(positions('Ａ嘀　🔎'), [64]);
   assert.deepEqual(positions('a一'), [0, 63]);
   assert.deepEqual(positions('🔍'), [31, 63]);
-  assert.deepEqual(positions('🔍\t刀'), [31]);
+  assert.deepEqual(positions('🔍\t嘀'), [31]);
   assert.deepEqual(positions('一'), [0, 63]);
   assert.deepEqual(positions('abc'), []); // Both pairs exist, but not as one word.
   assert.deepEqual(positions('bc  ab'), [65]);
@@ -762,10 +762,11 @@ test('settings character and pair collisions never add hits or drop rows past bi
 });
 
 test('settings single ASCII lookups stay exact across dense masks, bit 31 and shared bits', () => {
-  // U+4E61 shares the low byte of "a". U+4EE1 shares its low seven bits.
+  // U+5061 shares the low ten bits of "a". U+4FFF uses the last non-ASCII slot.
   const labels = Array(67).fill('乡');
   labels[0] = 'a';
-  labels[1] = '\u4ee1';
+  labels[1] = '\u5061';
+  labels[2] = '\u4fff';
   labels[30] = 'a9 乡';
   labels[31] = 'Ａ９９';
   labels[32] = '9';
@@ -780,7 +781,7 @@ test('settings single ASCII lookups stay exact across dense masks, bit 31 and sh
   for (const size of [0, 31, 32, 33, 63, 64, 65, 67]) {
     const subset = rows.slice(0, size);
     const find = indexSettings(subset, messages);
-    for (const query of ['a', 'Ａ', 'a9', 'a99', 'a9', '9', '９', '乡', '\u4ee1', 'a 乡', 'a\n', 'z', '']) {
+    for (const query of ['a', 'Ａ', 'a9', 'a99', 'a9', '9', '９', '乡', '\u5061', '\u4fff', 'a 乡', 'a\n', 'z', '']) {
       const terms = normalize(query).trim().split(/\s+/);
       const expected = subset.filter((_, i) => terms.every(term => normalize(labels[i]).includes(term)));
       const actual = find(query);
@@ -857,6 +858,51 @@ test('settings prefix edits keep verified rows separate across blocks and rechec
   check('common 刀', [0, 63]);
   check('common 刀 co', [0, 63]);
   check('common 刀 company', [63]);
+});
+
+test('settings search returns stable entries in independent arrays across edits and clears', () => {
+  const rows = ['first', 'second'].map(key => ({
+    getAttribute: attr => attr === 'data-setting' ? key : '',
+  }));
+  const entries = [];
+  const find = indexSettings(rows, { first: ['copy'], second: ['copy text'] }, (row, group) => {
+    const state = { row, group, seen: 0 };
+    entries.push(state);
+    return state;
+  });
+  const all = find('');
+  assert.deepEqual(entries.map(entry => entry.group), ['first', 'second']);
+  for (const query of ['co', 'copy t', 'ＣＯＰＹ　Ｔ', 'text', 'copy', '  ', '']) {
+    const hits = find(query);
+    assert.notEqual(hits, all);
+    assert.equal(hits.pop(), entries[1]);
+    entries[1].seen++;
+    assert.equal(all.length, 2);
+  }
+  assert.equal(entries.length, 2);
+  assert.equal(all[1].seen, 7);
+});
+
+test('settings search restores initially hidden hits and drops stale heading matches', async () => {
+  const main = await open(prefs());
+  const rows = main.document.querySelectorAll('[data-setting]');
+  const headings = main.document.querySelectorAll('[data-setting-heading]');
+  const rowFor = key => rows.find(row => row.getAttribute('data-setting').split(' ').includes(key));
+  const ocr = rowFor('ocr');
+  const copy = rowFor('autoCopy');
+  const translation = headings.find(node => node.getAttribute('data-setting-heading') === 'translation');
+  ocr.hidden = translation.hidden = true;
+  for (const [query, expected] of [
+    ['ocr', [ocr]], ['translation Japanese', [ocr, rowFor('target')]], ['自動複製', [copy]],
+    ['missing-setting', []], ['ＯＣＲ', [ocr]], ['自動複製', [copy]], ['missing-setting', []],
+    ['missing-setting-x', []], ['ocr', [ocr]], ['   ', rows], ['', rows],
+  ]) {
+    assert.deepEqual(search(main, query), expected, query);
+    const groups = new Set(expected.map(row => row.getAttribute('data-setting').split(' ')[0]));
+    for (const node of headings) {
+      assert.equal(node.hidden, !groups.has(node.getAttribute('data-setting-heading')), query);
+    }
+  }
 });
 
 test('settings search writes only visibility changes, including the last match under a heading', async () => {

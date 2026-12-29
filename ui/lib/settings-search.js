@@ -10,15 +10,16 @@
 
   // Adjacent UTF-16 units work for all three languages. Both hash collisions
   // and rows sharing a bit (every 32 rows) only add candidates to verify.
-  const pairSlots = 1024;
+  const pairSlots = 2048;
   const asciiSlots = 128;
-  const singleSlots = 2 * asciiSlots;
+  const nonAsciiSlots = 1024;
+  const singleSlots = asciiSlots + nonAsciiSlots;
   const { clz32 } = Math;
 
   function singleKey(code) {
-    // Reserve the first 128 slots for exact ASCII lookups.
+    // ASCII keeps its own slots. All other units share slots by their low ten bits.
     const offset = (code >= asciiSlots) * asciiSlots;
-    return pairSlots + offset + (code & (asciiSlots - 1));
+    return pairSlots + offset + (code & (nonAsciiSlots - 1));
   }
 
   function pairKey(first, second) {
@@ -41,7 +42,14 @@
     return true;
   }
 
-  function indexSettings(rows, messages) {
+  function settingEntry(row, group, text) {
+    return { row, group, text };
+  }
+
+  // Build each result once. The view can supply its own row state without
+  // changing the normalized strings used for substring checks.
+  function indexSettings(rows, messages, makeEntry = settingEntry) {
+    const texts = [];
     const index = [];
     const buckets = new Int32Array(pairSlots + singleSlots);
     const labels = [];
@@ -70,10 +78,12 @@
         buckets[pairKey(previousCode, code)] |= bit;
         previousCode = code;
       }
-      index.push({ row, group: keys[0], text });
+      texts.push(text);
+      index.push(makeEntry(row, keys[0], text));
     }
     // Candidate bits can collide across blocks. Keep verified hits separate
-    // per block so the returned array belongs entirely to the caller.
+    // per block. Queries return independent arrays of stable entries so the
+    // settings view can track visibility on each entry across input events.
     const verified = [];
     let previous = '';
     let lastTermStart = 0;
@@ -116,10 +126,9 @@
           const bit = bits & -bits;
           const i = base + 31 - clz32(bit);
           if (i >= index.length) break;
-          const hit = index[i];
-          if (exact || matchesQuery(hit.text, pending, terms)) {
+          if (exact || matchesQuery(texts[i], pending, terms)) {
             hits |= bit;
-            next.push(hit);
+            next.push(index[i]);
           }
         }
         verified[block] = hits;

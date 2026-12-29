@@ -3353,15 +3353,16 @@ let searchSettings;
 
 function createSettingsFilter() {
   const rows = document.querySelectorAll('[data-setting]');
-  const search = window.indexSettings(rows, window.GlanceMessages);
   const headings = new Map();
   for (const node of document.querySelectorAll('[data-setting-heading]')) {
-    headings.set(node.getAttribute('data-setting-heading'), { node, visible: !node.hidden, matched: false });
+    headings.set(node.getAttribute('data-setting-heading'), { node, visible: !node.hidden, seen: -1 });
   }
   const groups = [...headings.values()];
-  const states = search('').map(({ row, group }) => ({
-    row, heading: headings.get(group), visible: !row.hidden,
+  let generation = 0;
+  const search = window.indexSettings(rows, window.GlanceMessages, (row, group) => ({
+    row, heading: headings.get(group), seen: row.hidden ? -1 : generation,
   }));
+  let shown = search('').filter(entry => entry.seen === generation);
   const sync = $('#settings-sync');
   const clear = $('#settings-clear');
   const results = $('#settings-results');
@@ -3372,29 +3373,29 @@ function createSettingsFilter() {
   return value => {
     const query = value.trim();
     const matches = search(query);
-    // Search results follow the original row order, so advance only on a hit.
-    let cursor = 0;
-    for (let i = 0; i < states.length; i++) {
-      const state = states[i];
-      const visible = cursor < matches.length && matches[cursor].row === state.row;
-      if (visible) {
-        cursor++;
-        if (state.heading) state.heading.matched = true;
-      }
-      if (visible !== state.visible) {
-        state.visible = visible;
-        state.row.hidden = !visible;
-        // Invalidate a pending preview even if its IPC reply arrives after clearing.
-        if (state.row === sync && !visible) resetTransfer();
-      }
+    // Mark this generation's hits before hiding rows that dropped out.
+    generation++;
+    for (let i = 0; i < matches.length; i++) {
+      const entry = matches[i];
+      if (entry.seen !== generation - 1) entry.row.hidden = false;
+      entry.seen = generation;
+      if (entry.heading) entry.heading.seen = generation;
     }
+    for (let i = 0; i < shown.length; i++) {
+      const entry = shown[i];
+      if (entry.seen === generation) continue;
+      entry.row.hidden = true;
+      // Invalidate a pending preview even if its IPC reply arrives after clearing.
+      if (entry.row === sync) resetTransfer();
+    }
+    shown = matches;
     for (let i = 0; i < groups.length; i++) {
       const group = groups[i];
-      if (group.visible !== group.matched) {
-        group.visible = group.matched;
-        group.node.hidden = !group.visible;
+      const visible = group.seen === generation;
+      if (group.visible !== visible) {
+        group.visible = visible;
+        group.node.hidden = !visible;
       }
-      group.matched = false;
     }
 
     // Whitespace can still be cleared, but it does not activate filtering.

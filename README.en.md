@@ -698,6 +698,10 @@ Run `./scripts/bench-settings-search.sh --eight` for eight serial comparisons wi
 
 In two runs on Linux with Node.js 24.22.1 pinned to CPU 2, median p50 for single-character input and clearing fell from 0.79 and 0.78 to 0.43 µs per query with a reused index. In the simulated UI it fell by 14.6–15.5%. Index rebuilding took 1.2–1.3% longer at p50. The same-version control showed considerable p95 variation. These timings exclude WebView layout and painting.
 
+Run `./scripts/bench-settings-search.sh --nine` for nine serial comparisons with local commit `9cdb91634a3f`. Run `./scripts/bench-settings-search.sh --nine --self` to measure variation between two copies of the working tree. Each round times 51 batches. The summary sorts the nine p50 values and the nine p95 values separately and takes the fifth of each.
+
+In two nine-round runs on Linux with Node.js 24.22.1 pinned to CPU 2, simulated UI p50 fell by 12.1%–14.2% for mixed queries, 9.6%–11.2% for typing, 11.0%–12.6% for single characters and clearing, and 10.8%–12.6% for corrections. The bitset table grew from 5 KiB to 12.5 KiB. Index rebuild p50 rose by 2.2% and 6.8%. In the same-version control, simulated UI p95 changes ranged from −13.6% to +23.7%. Timings exclude layout and painting.
+
 The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
