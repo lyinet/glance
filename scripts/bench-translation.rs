@@ -636,6 +636,15 @@ fn shuffled(first: usize, width: usize) -> Vec<usize> {
 }
 
 #[cfg(round10)]
+fn repeated_first_passage() -> Vec<usize> {
+    // Fill the table in order, then revisit the slot farthest from the tail.
+    (EXTRA_INNER..EXTRA_LONG)
+        .chain(std::iter::repeat(EXTRA_INNER))
+        .take(COUNT)
+        .collect()
+}
+
+#[cfg(round10)]
 #[test]
 fn shuffled_passages_cover_the_requested_pool() {
     let (_, _, texts) = fixture(Corpus::Extended);
@@ -643,8 +652,13 @@ fn shuffled_passages_cover_the_requested_pool() {
         (EXTRA_INNER, 4),
         (EXTRA_INNER, 16),
         (EXTRA_INNER, 17),
+        (EXTRA_INNER, 32),
+        (EXTRA_INNER, 56),
         (EXTRA_LONG, 8),
         (EXTRA_LONG, 16),
+        (EXTRA_LONG, 17),
+        (EXTRA_LONG, 32),
+        (EXTRA_LONG - 16, 32),
         (CLASH_START, 16),
     ] {
         let trace = shuffled(first, width);
@@ -849,6 +863,28 @@ fn main() {
         ("memory-inner-16r", shuffled(EXTRA_INNER, 16), Some(false)),
         #[cfg(round10)]
         ("memory-inner-17r", shuffled(EXTRA_INNER, 17), Some(false)),
+        #[cfg(round10)]
+        ("memory-inner-32r", shuffled(EXTRA_INNER, 32), Some(false)),
+        #[cfg(round10)]
+        ("memory-inner-56r", shuffled(EXTRA_INNER, 56), Some(false)),
+        #[cfg(round10)]
+        ("memory-inner-56hot", repeated_first_passage(), Some(false)),
+        #[cfg(round10)]
+        (
+            "memory-inner-32gap",
+            with_long_misses(&shuffled(EXTRA_INNER, 32)),
+            Some(false),
+        ),
+        #[cfg(round10)]
+        ("memory-tail-17r", shuffled(EXTRA_LONG, 17), Some(false)),
+        #[cfg(round10)]
+        ("memory-tail-32r", shuffled(EXTRA_LONG, 32), Some(false)),
+        #[cfg(round10)]
+        (
+            "memory-mixed-32r",
+            shuffled(EXTRA_LONG - 16, 32),
+            Some(false),
+        ),
         #[cfg(round10)]
         (
             "memory-inner-16gap",

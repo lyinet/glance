@@ -338,9 +338,30 @@ On Linux x86_64, `TranslationCache` occupies 960 bytes. Each candidate uses 16 b
 
 The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
 
+**Follow-up on 17 or more passages**
+
+After a prediction misses, a set of more than 16 passages with no shared window and a single check byte value can compare that byte once before scanning the hints. A likely repeat keeps the previous hit first. Once check bytes differ, the index stays active until the table is cleared. The limit remains 16 slot comparisons including the prediction.
+
+Run `./scripts/bench-translation.sh --round10 5e4df534bd8d`, `./scripts/bench-translation.sh --round10 --reverse 5e4df534bd8d` and `./scripts/bench-translation.sh --round10 --self` for 59 offline cases. These ten-round medians use the same single-core, batch-mean method as the earlier run below. Times are ns per lookup. The reverse column puts the baseline first. The last column compares two builds of the working tree.
+
+| Case | Baseline p50 / p95 | Working tree p50 / p95 | Reverse p50 | Same build p50 change |
+|---|---:|---:|---:|---:|
+| `memory-inner-16r` | 198.72 / 220.72 | 200.48 / 220.51 | 209.52 → 223.95 | -1.1% |
+| `memory-inner-17r` | 221.94 / 260.64 | 209.16 / 239.03 | 315.10 → 300.44 | -0.2% |
+| `memory-inner-32r` | 243.97 / 300.91 | 228.04 / 273.63 | 239.50 → 218.98 | +0.9% |
+| `memory-inner-56r` | 264.96 / 305.63 | 229.19 / 274.30 | 253.72 → 231.03 | -1.4% |
+| `memory-inner-32gap` | 388.99 / 437.21 | 369.60 / 419.96 | 398.65 → 378.94 | +0.2% |
+| `memory-inner-56hot` | 138.37 / 168.20 | 141.56 / 169.03 | 136.94 → 141.93 | +1.0% |
+| `memory-tail-17r` | 212.87 / 247.74 | 212.19 / 239.09 | 213.10 → 215.34 | +0.1% |
+| `memory-tail-32r` | 230.54 / 251.96 | 228.68 / 268.35 | 228.23 → 233.65 | -3.6% |
+| `memory-mixed-32r` | 231.80 / 272.51 | 232.20 / 267.99 | 241.29 → 239.70 | -2.8% |
+| `memory-4KiB-rand512` | 459.66 / 503.50 | 483.13 / 555.05 | 470.67 → 486.06 | -4.0% |
+
+For shuffled 4 KiB passages with body edits, p50 fell in all ten rounds in both orders at 17, 32 and 56 passages. At 32 passages with one miss per eight hits it fell 4.9–5.0%. In `56hot`, each batch visits 56 passages in order and then repeats the first 944 times. Its p50 rose 2.3–3.6%. The 16- and 512-passage controls also slowed. Suffix and mixed edits showed no consistent gain.
+
 **Ten rounds of shuffled long-text lookups**
 
-For 2–16 long passages without a shared sampling window, a failed prediction now leads to one backward pass through the hints. The prediction counts only once toward the limit of 16 slot checks. A hit still requires the slot tag and the full source to match. Larger sets and sets with a shared window retain the byte filter.
+For 2–16 long passages without a shared sampling window, a failed prediction now leads to one backward pass through the hints. The prediction counts only once toward the limit of 16 slot checks. A hit still requires the slot tag and the full source to match.
 
 Run `./scripts/bench-translation.sh --round10` against `0dac8be8da0a`, `./scripts/bench-translation.sh --round10 --reverse` to swap the compiled versions and `./scripts/bench-translation.sh --round10 --self` to measure variation within the working tree. Either comparison accepts a local revision. The forward repeat used `./scripts/bench-translation.sh --round10 bdb235b73f74` with identical lookup sources.
 

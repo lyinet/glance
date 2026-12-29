@@ -133,6 +133,9 @@ struct LongHits {
     probe: usize,
     window: Option<u16>,
     mode: LongProbe,
+    // Once checks diverge, keep using the index until the next clear.
+    // A replacement need not rescan the whole table to prove uniformity.
+    mixed_checks: bool,
 }
 
 impl LongHits {
@@ -156,6 +159,7 @@ impl LongHits {
         self.probe = 0;
         self.window = None;
         self.mode = LongProbe::Full;
+        self.mixed_checks = false;
     }
 
     #[inline]
@@ -182,9 +186,19 @@ impl LongHits {
         if self.mode == LongProbe::PredictionOnly || self.hints.len() == 1 {
             return None;
         }
-        // Without a learned window, small sets can skip the check-byte scan.
-        // Count the prediction only once, so even a full pass fits the budget.
-        if self.hints.len() <= MAX_SAMPLE_COLLISIONS && self.window.is_none() {
+        // Unwindowed small sets fit the comparison budget. For larger
+        // sets identical checks cannot narrow a scan, but keep the indexed
+        // order when the previous hit looks like a repeat. It may be far
+        // from the end of the table and past the collision limit.
+        let small = self.hints.len() <= MAX_SAMPLE_COLLISIONS;
+        if self.window.is_none()
+            && (small
+                || (!self.mixed_checks
+                    && (self.probe == 0 || !self.hints[self.probe - 1].matches(text))))
+        {
+            if !small && self.check(text) != self.checks[0] {
+                return None;
+            }
             for (i, hint) in self.hints.iter().enumerate().rev() {
                 if hint.matches(text) && i != self.probe {
                     let slot = hint.slot();
@@ -193,10 +207,11 @@ impl LongHits {
                         return Some((slot.tag(), hit));
                     }
                     collisions += 1;
+                    if collisions == MAX_SAMPLE_COLLISIONS {
+                        self.mode = LongProbe::PredictionOnly;
+                        return None;
+                    }
                 }
-            }
-            if collisions == MAX_SAMPLE_COLLISIONS {
-                self.mode = LongProbe::PredictionOnly;
             }
             return None;
         }
@@ -282,6 +297,9 @@ impl LongHits {
         }
         let hint = LongHint::new(index, slot.tag(), text, offsets);
         let check = self.check(text);
+        if let Some(&first) = self.checks.first() {
+            self.mixed_checks |= check != first;
+        }
         let i = if self.hints.len() < LONG_SLOTS {
             self.checks.push(check);
             self.hints.push(hint);
@@ -958,6 +976,33 @@ mod tests {
         let long = &mut cache.prefixes[cache.active].long;
         let hints = long.hints.clone();
         assert_eq!(hints.len(), cap);
+        assert_eq!(long.window, None);
+        assert!(!long.mixed_checks);
+        // All hints match, but the last byte changes the shared check.
+        // Reject it without exhausting the comparison budget.
+        let different = text(0).replace("same-end", "same-enD");
+        assert!(hints.iter().all(|hint| hint.matches(&different)));
+        assert_ne!(long.check(&different), long.checks[0]);
+        assert_eq!(long.get(&mut cache.entries, &different), None);
+        assert_eq!(long.mode, LongProbe::Full);
+
+        // Revisiting the first slot must not fall past the limit.
+        long.probe = 1;
+        assert_eq!(
+            long.get(&mut cache.entries, &text(0)),
+            Some((tag(&text(0)), "0".into()))
+        );
+        long.probe = 0;
+        // The prediction counts as comparison one. Allow exactly 15 more.
+        let last = cap + 1 - MAX_SAMPLE_COLLISIONS;
+        assert_eq!(
+            long.get(&mut cache.entries, &text(last)),
+            Some((tag(&text(last)), last.to_string()))
+        );
+        long.probe = 0;
+        assert_eq!(long.get(&mut cache.entries, &text(last - 1)), None);
+        assert_eq!(long.mode, LongProbe::PredictionOnly);
+        long.mode = LongProbe::Full;
         // Starting at 0 and scanning backwards stops before reaching 1.
         assert_eq!(long.get(&mut cache.entries, &text(1)), None);
         assert_eq!(long.mode, LongProbe::PredictionOnly);
@@ -974,7 +1019,10 @@ mod tests {
             .prefixes
             .iter()
             .all(|p| p.long.hints.is_empty() && p.long.checks.is_empty()));
-        assert_eq!(cache.get(tag(&text(0)), &text(0)), None);
+        // The direct hit on 0 and the fallback on 1 both promoted their
+        // slots, so 2 is now the oldest entry.
+        assert_eq!(cache.get(tag(&text(2)), &text(2)), None);
+        read(&mut cache, 0);
         read(&mut cache, 1);
     }
 
@@ -1163,6 +1211,42 @@ mod tests {
         assert_eq!(hits.mode, LongProbe::Full);
         assert_eq!(hits.probe, 8);
         assert!(hits.hints == hints);
+    }
+
+    #[test]
+    fn replacing_a_uniform_long_hint_enables_the_index_until_clear() {
+        let cfg = Arc::new(Config::default());
+        let tag = |s: &str| Mode::Translate.cache_tag(&cfg, "en", s);
+        let mut cache = TranslationCache::new(LONG_SLOTS + 1);
+        // Two separated edits prevent learning a shared window.
+        let text = |i| format!("{i:03}{}{i:03}same-end", "a".repeat(128));
+        let different = text(LONG_SLOTS).replace("same-end", "same-enD");
+        for i in 0..LONG_SLOTS {
+            cache.put(tag(&text(i)), text(i), i.to_string());
+        }
+        cache.put(tag(&different), different.clone(), "other".into());
+        for i in 0..LONG_SLOTS {
+            assert_eq!(
+                cache.lookup_translation(&cfg, "en", &text(i)).1,
+                Some(i.to_string())
+            );
+        }
+        let long = &cache.prefixes[cache.active].long;
+        assert_eq!(long.window, None);
+        assert_eq!(long.hints.len(), LONG_SLOTS);
+        assert!(!long.mixed_checks);
+        assert_ne!(long.check(&different), long.checks[0]);
+        let expected = (tag(&different), "other".to_string());
+        assert_eq!(
+            cache.lookup_translation(&cfg, "en", &different),
+            (expected.0, Some(expected.1.clone()))
+        );
+        let long = &mut cache.prefixes[cache.active].long;
+        assert!(long.mixed_checks);
+        // The prediction is now the slot after the replacement.
+        assert_eq!(long.get(&mut cache.entries, &different), Some(expected));
+        cache.put(tag(&different), different, "updated".into());
+        assert!(!cache.prefixes[cache.active].long.mixed_checks);
     }
 
     #[test]
