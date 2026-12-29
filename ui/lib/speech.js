@@ -5,10 +5,12 @@
   const CHUNK = 220; // UTF-16 units, except for a single longer grapheme
   const CACHE_ENTRIES = 8;
   const CACHE_TEXT_LIMIT = 8192;
-  const sentenceEnd = /[。！？]+[」』”’）]*|[.!?]+["'”’)]*(?=\s|$)|[\r\n]+/gu;
+  // Only the last ASCII mark in a run can precede closing quotes and whitespace
+  // or EOF. We use the match end, so earlier marks stay in the spoken text.
+  const sentenceEnd = /[。！？]+[」』”’）]*|[.!?]["'”’)]*(?=\s|$)|[\r\n]+/g;
   // From Hiragana up to the surrogate range, no code unit can match a
   // sentence or soft break. nextPart still checks the grapheme at the cut.
-  const unbroken = /^[\u3040-\ud7ff]+$/;
+  const unbrokenPrefix = /[\u3040-\ud7ff]+/y;
   const softBreak = /[\s,;，、；：]/g;
   // Adjacent ordinary letters, syllables and punctuation cannot share a grapheme.
   const simplePair = /[\n -~，；：、。「」『』“”‘’（）ぁ-ゖァ-ヺ一-鿿가-힣！？]{2}/y;
@@ -26,16 +28,22 @@
   function nextEnd(text, start) {
     // Look one character ahead so the end of the sample isn't a false full stop.
     const sample = text.slice(start, start + CHUNK + 1);
-    if (sample.length > CHUNK && unbroken.test(sample)) return start + CHUNK;
+    // Skip the known separator-free prefix in both searches. A miss leaves the cursor at zero.
+    unbrokenPrefix.lastIndex = 0;
+    if (sample.charCodeAt(0) >= 0x3040) unbrokenPrefix.test(sample);
+    const from = unbrokenPrefix.lastIndex;
+    if (from >= CHUNK) return start + CHUNK;
     // Use the match end directly, without allocating a result array per sentence.
-    sentenceEnd.lastIndex = 0;
+    sentenceEnd.lastIndex = from;
     if (sentenceEnd.test(sample) && sentenceEnd.lastIndex <= CHUNK) {
       return start + sentenceEnd.lastIndex;
     }
     if (sample.length <= CHUNK) return text.length;
     if (sample.charCodeAt(CHUNK - 1) === 32) return start + CHUNK; // ASCII space
-    // Most words end near the cut. Only scan the full window if the tail misses.
-    return start + (lastSoftBreak(sample, CHUNK - 8) || lastSoftBreak(sample, 0) || CHUNK);
+    // Most words end near the cut. Search earlier only if the tail misses.
+    const tail = CHUNK - 8;
+    const nearEnd = from < tail && lastSoftBreak(sample, tail);
+    return start + (nearEnd || lastSoftBreak(sample, from) || CHUNK);
   }
 
   function isSimpleBoundary(text, end) {

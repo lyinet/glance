@@ -164,6 +164,10 @@ async function run() {
   const worktree = 'worktree / 工作区 / 工作區';
   if (dir) console.log('A', revision === '--self' ? worktree : revision, '· B', worktree);
   await runGroup(queueCases, runners);
+  // Keep the original rotation intact. Dot leaders before page numbers are not sentence ends.
+  const contents = Array.from({ length: 16 }, (_, i) =>
+    ['Chapter ' + (i + 1) + '.'.repeat(96) + (i + 1) * 3, 'en-US']);
+  await runGroup([['Dot leaders / 目录点线 / 目錄點線', contents.map(([s]) => s).join('\n'), contents]], runners);
   // Each result card has its own VM and queue.
   for (const item of buttonCases) {
     const [, text, , { targetLang }] = item;

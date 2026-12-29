@@ -369,6 +369,38 @@ test('quoted sentence boundaries survive replay and keep adjacent combining mark
   }
 });
 
+test('ASCII punctuation runs keep every mark and require a boundary after closing quotes', async () => {
+  const { read } = reader();
+  const lines = ['Chapter 1' + '.'.repeat(96) + '17', 'Version 3.14...?!")', 'Really?!’yes...!', 'End.'];
+  const text = lines[0] + '\r\n' + lines.slice(1).join(' ');
+  for (let pass = 0; pass < 2; pass++) {
+    assert.deepEqual((await read(text)).map(u => u.text), lines);
+  }
+  const word = 'x'.repeat(214) + '?!';
+  const full = 'Ref ' + word;
+  for (const [suffix, expected] of [
+    [' Next.', [full, 'Next.']],
+    ['” Next.', ['Ref', word + '”', 'Next.']],
+    ['5 Next.', ['Ref', word + '5', 'Next.']],
+    ['! Next.', ['Ref', word + '!', 'Next.']],
+  ]) {
+    assert.deepEqual((await read(full + suffix)).map(u => u.text), expected);
+  }
+});
+
+test('sentence ends and soft breaks after CJK prefixes survive successive windows', async () => {
+  const { read } = reader();
+  const first = '湖'.repeat(115) + '，' + '한'.repeat(90) + '。';
+  const second = 'あ'.repeat(106) + '、';
+  const last = '湖'.repeat(220);
+  const text = first + second + last + '！尾';
+  assert.deepEqual((await read(text)).map(u => u.text), [first, second, last, '！', '尾']);
+  for (const length of [211, 212, 219]) {
+    const clause = '湖'.repeat(length) + '，';
+    assert.deepEqual((await read(clause + last)).map(u => u.text), [clause, last]);
+  }
+});
+
 test('the 220-unit lookahead distinguishes CJK runs, soft breaks and decimal points', async () => {
   const { read } = reader();
   const run = '湖あ한'.repeat(147);
