@@ -108,7 +108,9 @@ let statusTitle = el.status.title;
 let serviceTitle = '';
 let lastError = null; // An empty error is still a failure and blocks late replies.
 let hiddenErrorText = false;
-let collectedCount = null;
+// Track the two initially hidden notices so a retry can skip both DOM reads.
+let collectedCount; // undefined when hidden, null for a newly collected word
+let lastHits = null;
 const renderStatus = () => {
   el.status.textContent = statusNotice ? msg(statusNotice) : statusLabel?.() ?? '';
   const title = statusLabel === dictionaryStatus ? 'dictionary.tsv' : serviceTitle;
@@ -401,8 +403,14 @@ const resetResult = ({ keepHits = false, restored = false, retry = false } = {})
     if (!retry) el.srcView.scrollTop = 0;
   }
   setWaiting(!restored);
-  setHidden(el.collected, true);
-  if (!keepHits) setHidden(el.hits, true);
+  if (collectedCount !== undefined) {
+    collectedCount = undefined;
+    el.collected.hidden = true;
+  }
+  if (!keepHits && lastHits) {
+    lastHits = null;
+    el.hits.hidden = true;
+  }
   el.tr.setAttribute('aria-busy', restored ? 'false' : 'true');
   pending = '';
   if (retry) {
@@ -455,15 +463,19 @@ let selectedRecoveryButton = null;
 let recoveryAction;
 const renderRecovery = (first = false) => {
   const action = recoveryAction;
-  const capture = action === 'capture' || action === 'noText';
-  const settings = action === 'settings';
-  const hasSource = activeRequest && !editing;
-  const canSubmit = hasSource && sourceHasText;
-  const corrected = action === 'edit' && canSubmit && sourceText !== activeRequest.text;
-  const edit = hasSource && action === 'edit' && !corrected;
-  const retry = canSubmit && (action == null || settings || corrected);
-  const permission = action === 'permission' || action === 'noText';
-  const button = capture ? el.recapture : settings ? el.fixSettings : edit ? el.editSource : null;
+  let retry = false, permission = false, button = null;
+  if (action == null || action === 'settings') {
+    retry = activeRequest && !editing && sourceHasText;
+    if (action === 'settings') button = el.fixSettings;
+  } else if (action === 'edit') {
+    if (activeRequest && !editing) {
+      retry = sourceHasText && sourceText !== activeRequest.text;
+      if (!retry) button = el.editSource;
+    }
+  } else {
+    permission = action === 'permission' || action === 'noText';
+    if (action === 'capture' || action === 'noText') button = el.recapture;
+  }
   if (button !== selectedRecoveryButton) {
     if (selectedRecoveryButton) selectedRecoveryButton.hidden = true;
     if (button) button.hidden = false;
@@ -524,7 +536,6 @@ function beginInput(id) {
   resetResult();
 }
 
-let lastHits = null;
 function renderHits(hits) {
   lastHits = hits;
   el.hits.textContent = '';
@@ -594,7 +605,7 @@ listen('glance', ({ payload: e }) => {
     case 'collected':
       if (e.id !== current) return;
       rememberWord(e.word);
-      collectedCount = e.isNew ? null : e.encounters;
+      collectedCount = e.isNew ? null : e.encounters ?? null;
       renderCollected();
       el.collected.classList.toggle('hot', !e.isNew && e.encounters >= 3);
       el.collected.hidden = false;
@@ -701,7 +712,7 @@ function snapshot() {
     fromExplain: active === el.explain,
     text: sourceText, app: sourceApp, language: sourceLanguage, words: sourceWords, mode,
     failure: el.err.hidden ? null : { message: lastError, request: activeRequest },
-    tr: el.tr.textContent + pending, hits: el.hits.hidden ? null : lastHits,
+    tr: el.tr.textContent + pending, hits: lastHits,
     partial: !completedResult, targetLang: completedResult?.targetLang,
     top: el.result.scrollTop, sourceTop: el.srcView.scrollTop,
   };
@@ -3143,8 +3154,8 @@ function applyLanguage(code) {
   setDue(dueCount);
   if (!el.chip.hidden) setMode(mode);
   if (!el.err.hidden) renderError();
-  if (!el.hits.hidden && lastHits) renderHits(lastHits);
-  if (!el.collected.hidden) renderCollected();
+  if (lastHits) renderHits(lastHits);
+  if (collectedCount !== undefined) renderCollected();
   renderStatus();
   if (lastDiagnostics) renderDiag(lastDiagnostics);
   renderUpdates();

@@ -6,8 +6,9 @@ const { start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const { locales } = require('../ui/lib/i18n.js');
 const baseline = process.argv[2];
-const six = process.argv[3] === '--six';
-const extended = six || process.argv[3] === '--five';
+const seven = process.argv[3] === '--seven';
+const checkFrames = seven || process.argv[3] === '--six';
+const extended = checkFrames || process.argv[3] === '--five';
 const compare = extended || process.argv[3] === '--compare';
 if (!baseline) throw new Error('./scripts/bench-retry.sh');
 let previous;
@@ -31,14 +32,16 @@ async function openPage(ui_lang, before) {
   const { id, emit, renderFrame } = page;
   const edit = id('btn-edit'), send = id('btn-retranslate'), retry = id('btn-err-retry');
   const tr = id('translation'), alert = id('error'), words = id('source-view');
+  const busy = messages.translating[locales.indexOf(ui_lang)];
   const legacy = before && !compare;
   const click = legacy ? () => { edit.click(); send.click(); } : () => retry.click();
   return async (text, failures) => {
     emit('glance', { kind: 'source', id: ++counter, text, mode: 'translate' });
     const first = words.firstElementChild;
+    if (seven) assert.ok(first);
     const timings = [];
     if (extended) words.scrollTop = 72;
-    for (const { message, expected, settings = false, flushed = false } of failures) {
+    for (const { message, expected, settings = false, flushed = false, whitespace = false } of failures) {
       const initial = calls;
       if (message === 'translationIncomplete') {
         emit('glance', { kind: 'delta', id: counter, text: 'partial' });
@@ -48,6 +51,13 @@ async function openPage(ui_lang, before) {
         }
         emit('glance', { kind: 'delta', id: counter, text: ' queued' });
         assert.equal(tr.textContent, flushed ? 'partial visible' : 'partial');
+      }
+      if (whitespace) {
+        // A frame queued before the previous failure must not flush a new blank prefix.
+        emit('glance', { kind: 'delta', id: counter, text: '  ' });
+        renderFrame();
+        assert.equal(tr.textContent, '');
+        assert.equal(id('skeleton').hidden, false);
       }
       const error = { kind: 'error', id: counter, message };
       const startError = clock();
@@ -60,7 +70,8 @@ async function openPage(ui_lang, before) {
       assert.equal(calls, initial);
       if (!legacy) assert.equal(retry.hidden, false);
       if (extended) assert.equal(id('btn-err-settings').hidden, !settings);
-      if (six) assert.equal(tr.classList.contains('streaming'), false);
+      if (checkFrames) assert.equal(tr.classList.contains('streaming'), false);
+      if (seven) assert.equal(id('skeleton').hidden, true);
 
       const startRetry = clock();
       const response = click();
@@ -74,9 +85,13 @@ async function openPage(ui_lang, before) {
       if (extended) {
         assert.equal(words.scrollTop, 72);
         assert.equal(page.document.activeElement, tr);
-        if (six) {
+        if (seven) {
+          assert.equal(id('status').textContent, busy);
+          assert.equal(retry.hidden, true);
+        }
+        if (checkFrames) {
           emit('glance', { kind: 'delta', id: error.id, text: 'late' });
-          renderFrame();
+          if (!seven || !flushed) renderFrame();
         }
         emit('glance', { kind: 'done', id: error.id, localText: 'stale' });
         assert.equal(tr.textContent, '');
@@ -91,7 +106,7 @@ async function openPage(ui_lang, before) {
     assert.equal(tr.textContent, 'ok');
     assert.equal(tr['aria-busy'], 'false');
     if (extended) assert.equal(alert.textContent, '');
-    if (six) assert.equal(retry.hidden, true);
+    if (checkFrames) assert.equal(retry.hidden, true);
     return timings;
   };
 }
@@ -110,41 +125,61 @@ function scenarios(column, index) {
     http('接口地址或模型不存在（404），请检查接口地址与模型名', 'notFound', '404', true),
     http('请求太频繁或额度不足（429），请稍后再试，或检查账户余额', 'rateLimit', '429'),
   );
-  if (six) failures.push({ ...partial, flushed: true });
+  if (checkFrames) failures.push({ ...partial, flushed: true });
+  if (seven) failures.push({
+    ...http('服务端处理超时（408），请稍后再试', 'timeout', '408'), whitespace: true,
+  });
   return failures;
 }
 
-async function run() {
+async function openPairs(reverse) {
   const pages = [];
-  for (const lang of locales) pages.push([await openPage(lang, true), await openPage(lang, false)]);
-  const shortWarmup = six ? 84 : 21;
-  console.log(baseline, '-> worktree | p50/p95 µs |', six ? shortWarmup + '/21' : 21,
-    'warmup + 101 paired samples | en/zh-CN/zh-TW');
+  for (const lang of locales) {
+    const pair = [await openPage(lang, !reverse), await openPage(lang, reverse)];
+    pages.push(reverse ? pair.reverse() : pair);
+  }
+  return { pages, reverse };
+}
+
+async function measure({ pages, reverse }, samples, text, warmup, count) {
+  for (let index = -warmup; index < count; index++) {
+    const column = (index + warmup) % locales.length;
+    const failures = scenarios(column, index);
+    const first = (index & 1) ^ Number(reverse);
+    for (const version of [first, 1 - first]) {
+      const timings = await pages[column][version](text, failures);
+      if (index < 0) continue;
+      for (const [step, [alertTime, retryTime]] of timings.entries()) {
+        samples[step][version].push(alertTime);
+        samples.at(-1)[version].push(retryTime);
+      }
+    }
+  }
+}
+
+async function run() {
+  const shortWarmup = seven ? 60 : checkFrames ? 84 : 21;
+  const longWarmup = seven ? 15 : 21;
+  const count = seven ? 51 : 101;
+  const groups = [await openPairs(false)];
+  if (seven) groups.push(await openPairs(true));
+  console.log(baseline, '-> worktree | p50/p95 µs |', checkFrames ? shortWarmup + '/' + longWarmup : shortWarmup,
+    'warmup +', count, 'paired samples' + (seven ? ' x 2' : ''), '| en/zh-CN/zh-TW');
   const names = compare ? ['offline', '503', 'partial'] : ['error'];
   if (extended) names.push('404', '429');
-  if (six) names.push('flushed');
+  if (checkFrames) names.push('flushed');
+  if (seven) names.push('408');
   names.push('retry');
   for (const length of [8, 512]) {
     const text = 'example '.repeat(length).trim();
     const samples = names.map(() => [[], []]);
-    // The short case runs first, with three separate language contexts per version.
-    const warmup = length === 8 ? shortWarmup : 21;
-    for (let index = -warmup; index < 101; index++) {
-      const column = (index + warmup) % locales.length;
-      const failures = scenarios(column, index);
-      for (const version of [index & 1, 1 - (index & 1)]) {
-        const timings = await pages[column][version](text, failures);
-        if (index < 0) continue;
-        for (const [step, [alertTime, retryTime]] of timings.entries()) {
-          samples[step][version].push(alertTime);
-          samples.at(-1)[version].push(retryTime);
-        }
-      }
+    for (const group of groups) {
+      await measure(group, samples, text, length === 8 ? shortWarmup : longWarmup, count);
     }
     for (const [op, name] of names.entries()) {
       const [before, after] = samples[op].map(list => list.sort((left, right) => left - right));
-      if (six) {
-        assert.equal(before.length, name === 'retry' ? 606 : 101);
+      if (checkFrames) {
+        assert.equal(before.length, count * groups.length * (name === 'retry' ? names.length - 1 : 1));
         assert.equal(after.length, before.length);
       }
       const median = Math.ceil(before.length / 2) - 1;

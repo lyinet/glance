@@ -16,8 +16,7 @@
   // A warm lookup only needs the active language and key. Cache catalog
   // fragments, never caller-supplied templates, arguments or rendered text.
   const formats = locales.map(() => new Map());
-  function msg(key, values) {
-    if (!values) return lookup(key);
+  function formatParts(key) {
     const cache = formats[column];
     let parts = cache.get(key);
     if (!parts) {
@@ -26,6 +25,12 @@
       // Its one literal fragment is reusable just like a longer template.
       if (typeof key === 'string' && Object.hasOwn(messages, key)) cache.set(key, parts);
     }
+    return parts;
+  }
+
+  function msg(key, values) {
+    if (!values) return lookup(key);
+    const parts = formatParts(key);
     // Even slots are literals. Read each argument once per occurrence in display order.
     let output = parts[0];
     for (let i = 1; i < parts.length; i += 2) {
@@ -92,10 +97,23 @@
   const legacyErrors = new Map([...profileErrors, 'clipboardEmpty', 'keepProfile', 'missingRecord',
     'missingHome', 'missingWordEntry', 'emptyWord', 'longWord', 'invalidBackup', 'canceled']
     .map(key => [messages[key][1], key]));
-  const httpErrors = {
-    400: 'badRequest', 401: 'authError', 403: 'authError', 404: 'notFound',
-    408: 'timeout', 429: 'rateLimit',
-  };
+  const httpErrors = new Map([
+    ['400', { key: 'badRequest', action: 'settings' }],
+    ['401', { key: 'authError', action: 'settings' }],
+    ['403', { key: 'authError', action: 'settings' }],
+    ['404', { key: 'notFound', action: 'settings' }],
+    ['408', { key: 'timeout' }],
+    ['429', { key: 'rateLimit' }],
+  ]);
+  const serviceError = { key: 'serviceError' };
+
+  function httpLabel(key, code) {
+    const parts = formatParts(key);
+    if (parts.length === 1) return parts[0];
+    // Native headings provide exactly three digits. Reuse only catalog fragments.
+    if (parts.length === 3 && parts[1] === 'status') return parts[0] + code + parts[2];
+    return msg(key, { status: code });
+  }
 
   const namedStatus = /^(?:请求被拒绝|API Key 无效或权限不足|接口地址或模型不存在|服务端处理超时|请求太频繁或额度不足|服务端错误)（(\d{3})）/;
   const numericStatus = /^接口返回 (\d{3})(?=$|：| )/;
@@ -133,10 +151,8 @@
     const status = namedStatus.exec(text) || numericStatus.exec(text);
     if (status) {
       const code = status[1];
-      return {
-        text: locales[column] === 'zh-CN' ? text : msg(httpErrors[code] || 'serviceError', { status: code }),
-        action: ['400', '401', '403', '404'].includes(code) ? 'settings' : undefined,
-      };
+      const { key, action } = httpErrors.get(code) ?? serviceError;
+      return { text: locales[column] === 'zh-CN' ? text : httpLabel(key, code), action };
     }
     const key = legacyErrors.get(text);
     if (key) {

@@ -58,22 +58,33 @@ test('manual retry clears a failed stream, ignores old frames and runs only once
   }
 });
 
-test('six manual retries keep the source position and discard failed output in every locale', async () => {
+test('seven manual retries keep the source position and discard failed output in every locale', async () => {
   for (const [column, lang] of locales.entries()) {
     const { id, calls, source, event, fail, retry, renderFrame, keydown, document } = await setup(lang);
     const text = 'Read this sentence. '.repeat(40).trim();
     source(text);
+    // Long OCR input is decorated on the second frame.
+    renderFrame();
+    renderFrame();
     const words = id('source-view'), translation = id('translation');
     const first = words.firstElementChild;
+    assert.ok(first);
     words.scrollTop = 72;
     const rateLimit = '请求太频繁或额度不足（429），请稍后再试，或检查账户余额';
+    const timeout = '服务端处理超时（408），请稍后再试';
     const failures = [
       'translationUnavailable', '服务端错误（503）', 'translationIncomplete',
-      'requestFailed', rateLimit, 'translationIncomplete',
+      'requestFailed', rateLimit, 'translationIncomplete', timeout,
     ];
     for (const [index, message] of failures.entries()) {
       const current = index + 1;
       if (index === 1) event('delta', current, { text: '  ' });
+      if (message === timeout) {
+        event('delta', current, { text: '  ' });
+        renderFrame();
+        assert.equal(translation.textContent, '');
+        assert.equal(id('skeleton').hidden, false);
+      }
       if (message === 'translationIncomplete') {
         event('delta', current, { text: 'partial' });
         if (index === 5) {
@@ -87,7 +98,12 @@ test('six manual retries keep the source position and discard failed output in e
       assert.equal(calls.length, index);
       assert.equal(translation.textContent, '');
       assert.equal(translation['aria-busy'], 'false');
+      assert.equal(id('skeleton').hidden, true);
       assert.equal(retry.hidden, false);
+      if (message === timeout) {
+        assert.equal(id('error').textContent, lang === 'zh-CN' ? timeout : messages.timeout[column]);
+        assert.equal(id('btn-err-settings').hidden, true);
+      }
       if (message === 'translationIncomplete') {
         assert.equal(id('error').textContent, messages.translationIncomplete[column]);
         assert.equal(translation.classList.contains('streaming'), false);
@@ -199,7 +215,9 @@ test('a connection failure and retry leave unrelated controls and hidden badges 
   assert.equal(id('error-actions').hidden, false);
   for (const name of ['collected', 'hits']) {
     assert.equal(id(name).hidden, true);
-    Object.defineProperty(id(name), 'hidden', { get: () => true, set: () => assert.fail(name) });
+    Object.defineProperty(id(name), 'hidden', {
+      get: () => assert.fail('read ' + name), set: () => assert.fail('changed ' + name),
+    });
   }
   await retry.click();
   assert.equal(retry.hidden, true);
@@ -244,7 +262,7 @@ test('empty and replacement failures block late output and reconcile controls wi
 
 test('retry clears a visible collection notice and retains hits only for explanations', async () => {
   for (const mode of ['translate', 'explain']) {
-    const { source, event, fail, id, retry } = await setup();
+    const { source, event, fail, id, retry, calls } = await setup();
     source('Read this sentence.', mode);
     event('hits', 1, { hits: [{ word: 'read', gloss: 'example', encounters: 1 }] });
     event('collected', 1, { word: 'read', isNew: true });
@@ -254,6 +272,15 @@ test('retry clears a visible collection notice and retains hits only for explana
     await retry.click();
     assert.equal(id('collected').hidden, true);
     assert.equal(id('hits').hidden, mode !== 'explain');
+    event('collected', 2, { word: 'read', isNew: false, encounters: 4 });
+    assert.equal(id('collected').hidden, false);
+    fail('translationIncomplete', 2);
+    await retry.click();
+    assert.equal(id('collected').hidden, true);
+    assert.equal(id('hits').hidden, mode !== 'explain');
+    assert.equal(calls.length, 2);
+    source('Next sentence', 'translate', 4);
+    assert.equal(id('hits').hidden, true);
   }
 });
 
@@ -323,6 +350,28 @@ test('dictionary retries can fail and then succeed before their command replies 
     assert.equal(id('translation').textContent, '東京');
     assert.equal(id('btn-copy').disabled, false);
     assert.equal(id('btn-speak-translation').disabled, false);
+  }
+});
+
+test('busy labels follow language changes and retries drop only the OCR time', async () => {
+  const { source, event, fail, id, retry, save, emit, keydown } = await setup('en');
+  let current = 0;
+  for (const [mode, key] of [['translate', 'translating'], ['dict', 'lookingUp'], ['explain', 'explaining']]) {
+    source('Read', mode, ++current);
+    for (const [column, lang] of locales.entries()) {
+      await emit('open-settings');
+      id('ui-lang').value = lang;
+      await save();
+      keydown('Escape');
+      const busy = messages[key][column];
+      const prefix = column === 0 ? messages.ocrTime[column].replace('{time}', '15 ms') + ' · ' : '';
+      assert.equal(id('status').textContent, prefix + busy);
+      fail('translationUnavailable', current);
+      const response = retry.click();
+      event('retranslating', ++current);
+      await response;
+      assert.equal(id('status').textContent, busy);
+    }
   }
 });
 

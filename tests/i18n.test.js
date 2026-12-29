@@ -424,9 +424,14 @@ test('repeated HTTP failures reuse only catalog text across details and language
         assert.equal(i18n.errorText(input), i === 1 ? input : messages[key][i]);
       }
     }
-    for (const code of ['503', '502']) {
-      const input = '接口返回 ' + code;
-      assert.equal(i18n.errorText(input), i === 1 ? input : messages.serviceError[i].replace('{status}', code));
+    for (const [code, key] of [
+      ['503', 'serviceError'], ['502', 'serviceError'], ['401', 'authError'], ['403', 'authError'],
+      ['408', 'timeout'], ['000', 'serviceError'],
+    ]) {
+      const input = '接口返回 ' + code + '：detail {status}';
+      const info = i18n.errorInfo(input);
+      assert.equal(info.text, i === 1 ? input : messages[key][i].replace('{status}', code));
+      assert.equal(info.action, key === 'authError' ? 'settings' : undefined);
     }
   }
 });
