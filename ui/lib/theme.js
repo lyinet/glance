@@ -3,13 +3,13 @@
 (function (window, document) {
   'use strict';
   const storageKey = 'glance-theme';
-  const normalize = value => value === 'light' || value === 'dark' ? value : 'system';
-  let storage, system, usesEventTarget, root;
+  let storage, system, addChange, root;
   let applied = 'light'; // Initial data-theme in index.html, also the default CSS palette.
   let mode = 'system';
   try {
     storage = window.localStorage;
-    mode = normalize(storage.getItem(storageKey));
+    const stored = storage.getItem(storageKey);
+    if (stored === 'dark' || stored === 'light') mode = stored;
   } catch {
     storage = undefined; // Retry on the next explicit choice.
   }
@@ -25,11 +25,13 @@
     if (mode === 'system') apply(event.matches ? 'dark' : 'light');
   }
   function followSystem() {
-    system ??= window.matchMedia?.('(prefers-color-scheme: dark)');
-    if (!system) return 'light';
-    // Cache the query's listener API, but always sample its current color on rejoin.
-    usesEventTarget ??= typeof system.addEventListener === 'function';
-    if (usesEventTarget) system.addEventListener('change', systemChanged);
+    if (!system) {
+      system = window.matchMedia?.('(prefers-color-scheme: dark)');
+      if (!system) return 'light';
+      // Keep the method with its receiver, but resample the color on every rejoin.
+      addChange = system.addEventListener;
+    }
+    if (typeof addChange === 'function') addChange.call(system, 'change', systemChanged);
     else system.addListener?.(systemChanged);
     return system.matches ? 'dark' : 'light';
   }
@@ -42,12 +44,13 @@
     if (!selected.checked) selected.checked = true;
     let hint, warning, showingWarning = false;
     document.getElementById('ui-theme').onchange = ({ target }) => {
-      const next = normalize(target.value);
+      const value = target.value;
+      const next = value === 'dark' || value === 'light' ? value : 'system';
       if (mode === next) return;
       const previous = mode;
       mode = next;
       if (previous === 'system') {
-        if (usesEventTarget) system.removeEventListener?.('change', systemChanged);
+        if (typeof addChange === 'function') system.removeEventListener?.('change', systemChanged);
         else system?.removeListener?.(systemChanged);
       }
       apply(next === 'system' ? followSystem() : next);

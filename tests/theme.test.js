@@ -137,7 +137,7 @@ test('fixed startup defers media queries and every rejoin takes exactly one fres
   }
 });
 
-test('rejoining probes the listener API only once, after a media query is available', () => {
+test('rejoining reads the subscription method once and keeps its media query receiver', () => {
   const script = new vm.Script(read('lib/theme.js'));
   for (const legacy of [false, true]) {
     const page = themeStartup({ stored: 'dark', dark: false });
@@ -148,21 +148,34 @@ test('rejoining probes the listener API only once, after a media query is availa
       matches: false,
       get addEventListener() {
         addReads++;
-        return legacy ? undefined : (type, fn) => {
+        return legacy ? undefined : function (type, fn) {
+          assert.equal(this, display);
           assert.equal(type, 'change');
+          assert.equal(listener, undefined);
           listener = fn;
         };
       },
       get removeEventListener() {
         removeReads++;
-        return legacy ? undefined : (type, fn) => {
+        return legacy ? undefined : function (type, fn) {
+          assert.equal(this, display);
           assert.equal(type, 'change');
           assert.equal(fn, listener);
           listener = undefined;
         };
       },
-      addListener(fn) { assert.ok(legacy); listener = fn; },
-      removeListener(fn) { assert.ok(legacy); assert.equal(fn, listener); listener = undefined; },
+      addListener(fn) {
+        assert.ok(legacy);
+        assert.equal(this, display);
+        assert.equal(listener, undefined);
+        listener = fn;
+      },
+      removeListener(fn) {
+        assert.ok(legacy);
+        assert.equal(this, display);
+        assert.equal(fn, listener);
+        listener = undefined;
+      },
     };
     page.window.matchMedia = () => ++queries === 1 ? null : display;
     script.runInNewContext({ document: page.document, window: page.window });
@@ -183,8 +196,22 @@ test('rejoining probes the listener API only once, after a media query is availa
       assert.equal(page.theme(), 'dark');
     }
     assert.equal(queries, 2);
-    // One capability check, plus one method read per modern subscription.
-    assert.deepEqual([addReads, removeReads], legacy ? [1, 0] : [5, 4]);
+    assert.deepEqual([addReads, removeReads], legacy ? [1, 0] : [1, 4]);
+  }
+});
+
+test('stored and selected themes accept the same two fixed colors and otherwise follow the system', () => {
+  for (const value of ['dark', 'light', 'system', 'toString', 'DARK', '', null]) {
+    const expected = value === 'dark' || value === 'light' ? value : 'system';
+    const initial = themeControls({ stored: value });
+    initial.bind();
+    assert.equal(initial.selected(), expected);
+    const changed = themeControls({ stored: expected === 'dark' ? 'light' : 'dark' });
+    changed.bind();
+    changed.group.onchange({ target: { value } });
+    assert.equal(changed.storage.value, expected);
+    assert.equal(changed.theme(), initial.theme());
+    assert.equal(changed.stats.writes, 1);
   }
 });
 

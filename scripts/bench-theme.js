@@ -15,8 +15,7 @@ const startupBatch = windowBench ? 16 : batch;
 const before = base && readFileSync(0, 'utf8');
 if (base) assert.ok(before.length);
 
-function timer(steps, size = batch) {
-  const times = [];
+function timer(steps, size = batch, times = []) {
   return {
     measure(i) {
       const start = process.hrtime.bigint();
@@ -72,12 +71,16 @@ async function prepare(scenario, stored, actions, changes, writes, baseline) {
   };
 }
 
-function compare(runs) {
+function sample(runs) {
   const reversed = [...runs].reverse();
   for (let i = 0; i < warmup + samples; i++) {
     for (const run of i % 2 ? reversed : runs) run.measure(i);
     for (const run of runs) run.check(i + 1);
   }
+}
+
+function compare(runs) {
+  sample(runs);
   for (const run of runs) run.report();
 }
 
@@ -137,7 +140,7 @@ function startupRun(stored, dark, { html, baseline, step }) {
 
 // Time one change per page. Between samples either boot the script again
 // (first choice) or return via the opposite choice (same live handler).
-function switchRun(from, to, dark, first, { html, baseline, step }) {
+function switchRun(from, to, dark, first, { html, baseline, step }, times) {
   const color = mode => mode === 'system' ? (dark ? 'dark' : 'light') : mode;
   const changes = Number(color(from) !== color(to));
   const systemSwitch = from === 'system' || to === 'system';
@@ -189,7 +192,7 @@ function switchRun(from, to, dark, first, { html, baseline, step }) {
       },
     };
   });
-  const clock = timer(pages.map(page => page.choose));
+  const clock = timer(pages.map(page => page.choose), batch, times);
   return {
     measure(i) {
       for (const page of pages) page.prepare(i);
@@ -320,14 +323,24 @@ async function browser(styles, base) {
 
 async function run() {
   if (switches) {
-    const versions = [startupScript(true), startupScript(false)];
-    console.log({ warmup, samples, batch });
+    // Alternating batches alone still leaves one version creating its pages first.
+    // Pool the raw samples from two independent pairs in opposite orders.
+    const forward = [startupScript(true), startupScript(false)];
+    const reverse = [startupScript(false), startupScript(true)];
+    console.log({ warmup, samples, batch, orders: 2 });
     console.log('version\tchoice\tscenario\tp50_ns\tp95_ns\troot_writes/event\tmedia_reads/event');
     const cases = [['light', 'dark', false], ['dark', 'light', true],
       ['system', 'dark', true], ['dark', 'system', true],
       ['system', 'dark', false], ['dark', 'system', false]];
     for (const first of [true, false]) {
-      for (const args of cases) compare(versions.map(version => switchRun(...args, first, version)));
+      for (const args of cases) {
+        const beforeTimes = [], afterTimes = [];
+        const prepare = version => switchRun(...args, first, version, version.baseline ? beforeTimes : afterTimes);
+        const runs = forward.map(prepare);
+        sample(runs);
+        sample(reverse.map(prepare));
+        for (const run of runs) run.report();
+      }
     }
     return;
   }
