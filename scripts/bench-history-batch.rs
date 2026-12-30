@@ -204,6 +204,13 @@ fn nine_rounds_take_the_fifth_value_and_count_strict_wins_before_sorting() {
     assert_eq!(summarize([old, new]), ([[5.0, 50.0], [6.0, 40.0]], [4, 5]));
 }
 
+#[test]
+fn ten_rounds_average_fifth_and_sixth_and_count_paired_wins() {
+    let old = samples([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(|m| (m, 110 - 10 * m)));
+    let new = samples([6, 7, 8, 9, 10, 1, 2, 3, 4, 10].map(|m| (m, 40)));
+    assert_eq!(summarize([old, new]), ([[5.5, 55.0], [6.5, 40.0]], [4, 6]));
+}
+
 fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
     let rounds = times[0].len() / SAMPLES;
     let ([[p50, p95], [new50, new95]], [wins50, wins95]) = summarize(times);
@@ -224,6 +231,7 @@ fn round_count(mode: &str) -> usize {
         "--seven" => 7,
         "--eight" => 8,
         "--nine" => 9,
+        "--ten" => 10,
         _ => panic!("Unknown mode / 未知模式 / 未知模式"),
     }
 }
@@ -231,16 +239,29 @@ fn round_count(mode: &str) -> usize {
 #[test]
 fn benchmark_modes_select_the_requested_round_count() {
     assert_eq!(
-        ["", "--compare", "--six", "--seven", "--eight", "--nine"].map(round_count),
-        [1, 1, 6, 7, 8, 9]
+        [
+            "",
+            "--compare",
+            "--six",
+            "--seven",
+            "--eight",
+            "--nine",
+            "--ten"
+        ]
+        .map(round_count),
+        [1, 1, 6, 7, 8, 9, 10]
     );
 }
 
 fn main() {
     let dir = std::env::args().nth(1).unwrap();
     let mode = std::env::args().nth(2).unwrap_or_default();
+    let reverse = std::env::args().nth(3).as_deref() == Some("--reverse");
     let rounds = round_count(&mode);
     let path = Path::new(&dir).join("fixture.json");
+    if reverse {
+        println!("Baseline starts the first pair / 首对由基线先跑 / 首對由基準先跑");
+    }
     if rounds > 1 {
         println!("{rounds} × (warmups + pairs), median p50 / p95, [faster rounds] / 各轮独立预热和计时，分位数取中位数，[耗时下降轮数] / 各輪獨立暖機和計時，分位數取中位數，[耗時下降輪數]");
     }
@@ -266,7 +287,11 @@ fn main() {
                 app: "Example".into(),
                 mode: "dict".into(),
                 // Real tags depend on source text. Preserve the old fixtures for earlier rounds.
-                cache_tag: Some(if mode == "--nine" { u64::MAX - id } else { 42 }),
+                cache_tag: Some(if matches!(mode.as_str(), "--nine" | "--ten") {
+                    u64::MAX - id
+                } else {
+                    42
+                }),
                 pinned: (action == Action::Unpin || unchanged) && id <= BATCH,
             })
             .collect();
@@ -278,7 +303,7 @@ fn main() {
         // An odd round length reverses which revision runs first on each warm start.
         let round_len = WARM + SAMPLES;
         for i in 0..rounds * round_len {
-            let first = i % 2 == 0;
+            let first = (i % 2 == 0) != reverse;
             let a = sample(&path, &initial, action, first, unchanged);
             let b = sample(&path, &initial, action, !first, unchanged);
             assert!(a.file == b.file, "history files differ");

@@ -6,7 +6,7 @@ export GIT_NO_LAZY_FETCH=1
 mode=${1:-}
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-history-batch)
 usage() {
-  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare [SHA] | --six [SHA] | --seven [SHA | --self] | --eight [SHA | --self] | --nine [SHA | --self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-history-batch.sh [--compare [SHA] | --six [SHA] | --seven [SHA | --self] | --eight [SHA | --self] | --nine [SHA | --self] | --ten [SHA | --self | --reverse [SHA]]]' >&2
   exit 2
 }
 case "$mode" in
@@ -16,16 +16,24 @@ case "$mode" in
   --seven) base=203675b0ad4e ;;
   --eight) base=ddf0e5ad4096 ;;
   --nine) base=54ef3b3e45b2 ;;
+  --ten) base=9cdb91634a3f ;;
   *) usage ;;
 esac
-(( $# <= 2 )) || usage
-if (( $# == 2 )); then
-  if [[ $2 == --self ]]; then
-    [[ $mode == --seven || $mode == --eight || $mode == --nine ]] || usage
+if [[ -n $mode ]]; then shift; fi
+order=
+if [[ $mode == --ten && ${1:-} == --reverse ]]; then
+  order=$1
+  shift
+fi
+(( $# <= 1 )) || usage
+if (( $# == 1 )); then
+  if [[ $1 == --self ]]; then
+    [[ $mode == --seven || $mode == --eight || $mode == --nine || $mode == --ten ]] || usage
+    [[ -z $order ]] || usage
   else
-    [[ $2 =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
+    [[ $1 =~ ^[0-9a-fA-F]{7,40}$ ]] || usage
   fi
-  base=$2
+  base=$1
 fi
 if [[ -n $mode ]]; then
   if [[ $base != --self ]]; then
@@ -64,6 +72,9 @@ compare = []
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 log = "0.4"
+# The shared config stub has additional fields only in clipboard benchmarks.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(clipboard)"] }
 [profile.release]
 opt-level = "s"
 codegen-units = 1
@@ -77,4 +88,4 @@ if [[ -n $mode ]]; then
   echo 'repin / 重复固定 / 重複釘選  ·  excl. atomic_write / 扣除原子写入 / 扣除原子寫入'
   echo 'with response / including JSON encoding and snapshot drop / 含返回 JSON 编码和快照释放 / 含回傳 JSON 編碼和快照釋放'
 fi
-cargo run "${args[@]}" -- "$tmp" "$mode"
+cargo run "${args[@]}" -- "$tmp" "$mode" "$order"

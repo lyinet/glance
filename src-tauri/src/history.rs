@@ -207,9 +207,25 @@ impl History {
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
+    // Subtract the threshold in all eight bytes. A high bit newly set by
+    // subtraction signals a smaller byte. Borrow can flag a neighbour only
+    // after a match. XOR turns equality into a zero-byte test.
+    fn batch_needs_escape(bytes: &[u8]) -> bool {
+        const HIGH_BITS: u64 = u64::from_ne_bytes([0x80; 8]);
+        let below = |word: u64, limit| word.wrapping_sub(u64::from_ne_bytes([limit; 8])) & !word;
+        let (chunks, tail) = bytes.as_chunks::<8>();
+        chunks.iter().any(|chunk| {
+            let word = u64::from_ne_bytes(*chunk);
+            let control = below(word, b' ');
+            let quote = below(word ^ u64::from_ne_bytes([b'"'; 8]), 1);
+            let slash = below(word ^ u64::from_ne_bytes([b'\\'; 8]), 1);
+            (control | quote | slash) & HIGH_BITS != 0
+        }) || tail.iter().any(|&b| b < b' ' || matches!(b, b'"' | b'\\'))
+    }
+
     // Copy short, escape-free UTF-8 verbatim. Leave escaping and long scans to Serde.
     fn write_batch_text(json: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
-        if text.len() > 64 || text.bytes().any(|b| b < b' ' || matches!(b, b'"' | b'\\')) {
+        if text.len() > 64 || Self::batch_needs_escape(text.as_bytes()) {
             return serde_json::to_writer(json, text);
         }
         json.push(b'"');
@@ -245,9 +261,10 @@ impl History {
     fn write_batch(&self, pins: &[Option<bool>], removed: usize) -> std::io::Result<()> {
         use serde_json::to_writer;
         let mut json = Vec::with_capacity(128 * (pins.len() - removed));
-        json.extend_from_slice(br#"{"schema_version":"#);
+        // Pass literal arrays by value so their lengths stay known with opt-level = "s".
+        json.extend(*br#"{"schema_version":"#);
         to_writer(&mut json, &crate::storage::CURRENT_SCHEMA_VERSION)?;
-        json.extend_from_slice(br#","items":["#);
+        json.extend(*br#","items":["#);
         let mut first = true;
         let mut last_mode = None;
         let mut last_app = None;
@@ -267,27 +284,27 @@ impl History {
                 json.push(b',');
             }
             first = false;
-            json.extend_from_slice(br#"{"id":"#);
+            json.extend(*br#"{"id":"#);
             to_writer(&mut json, id)?;
-            json.extend_from_slice(if pinned {
-                br#","pinned":true,"source":"#
+            if pinned {
+                json.extend(*br#","pinned":true,"source":"#);
             } else {
-                br#","pinned":false,"source":"#
-            });
+                json.extend(*br#","pinned":false,"source":"#);
+            }
             Self::write_batch_text(&mut json, source)?;
-            json.extend_from_slice(br#","result":"#);
+            json.extend(*br#","result":"#);
             Self::write_batch_text(&mut json, result)?;
             Self::write_repeated_field(&mut json, &mut last_mode, br#","mode":"#, mode)?;
             if let Some(tag) = cache_tag {
-                json.extend_from_slice(br#","cache_tag":"#);
+                json.extend(*br#","cache_tag":"#);
                 to_writer(&mut json, tag)?;
             }
             Self::write_repeated_field(&mut json, &mut last_app, br#","app":"#, app)?;
-            json.extend_from_slice(br#","ts":"#);
+            json.extend(*br#","ts":"#);
             to_writer(&mut json, ts)?;
             json.push(b'}');
         }
-        json.extend_from_slice(b"]}");
+        json.extend(*b"]}");
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
@@ -406,7 +423,8 @@ impl History {
 
     // Validate both identity and order under the same lock as the operation.
     // Empty means zero rows, never "all". Ambiguous duplicate IDs fail closed.
-    fn selected(&self, selection: &Selection) -> Result<Vec<bool>, &'static str> {
+    // Return queue membership and the number of pinned matches.
+    fn selected(&self, selection: &Selection) -> Result<(Vec<bool>, usize), &'static str> {
         if selection.revision != self.revision || selection.ids.len() > self.items.len() {
             return Err("historyStale");
         }
@@ -429,6 +447,7 @@ impl History {
         // Check display order, but keep membership by queue position for edits and CSV.
         let mut selected = vec![false; self.items.len()];
         let mut matched = 0;
+        let mut pinned = 0;
         for (pos, row) in self.ordered_with_positions() {
             if candidates & bit(row.id) == 0 {
                 continue;
@@ -439,12 +458,13 @@ impl History {
                 }
                 selected[pos] = true;
                 matched += 1;
+                pinned += usize::from(row.pinned);
             }
         }
         if matched != ids.len() {
             return Err("historyStale");
         }
-        Ok(selected)
+        Ok((selected, pinned))
     }
 
     pub fn batch(
@@ -452,24 +472,27 @@ impl History {
         selection: &Selection,
         action: Action,
     ) -> Result<BatchResult, &'static str> {
-        let selected = self.selected(selection)?;
-        let target = match action {
-            Action::Pin => Some(true),
-            Action::Unpin => Some(false),
-            Action::Delete => None,
+        let (selected, pinned) = self.selected(selection)?;
+        let count = selection.ids.len();
+        let (target, changed) = match action {
+            Action::Pin => (Some(true), count - pinned),
+            Action::Unpin => (Some(false), pinned),
+            Action::Delete => (None, count),
         };
-        let mut changed = 0;
+        // Only skip the edit plan after validating the entire selection.
+        if changed == 0 {
+            return Ok(BatchResult {
+                changed,
+                removed: 0,
+                snapshot: self.snapshot(),
+            });
+        }
         let mut pins = Vec::with_capacity(self.items.len());
         for (row, &chosen) in self.items.iter().zip(&selected) {
-            if chosen {
-                changed += usize::from(target != Some(row.pinned));
-                pins.push(target);
-            } else {
-                pins.push(Some(row.pinned));
-            }
+            pins.push(if chosen { target } else { Some(row.pinned) });
         }
         let mut removed = if action == Action::Delete { changed } else { 0 };
-        if changed > 0 && action == Action::Unpin && pins.len() > self.limit {
+        if action == Action::Unpin && pins.len() > self.limit {
             // Evict oldest unpinned rows first, including already unpinned
             // selections. Never skip an unselected victim to force a batch through.
             let excess = pins.len() - self.limit;
@@ -487,23 +510,21 @@ impl History {
                 }
             }
         }
-        if changed > 0 {
-            self.write_batch(&pins, removed)
-                .map_err(|_| "historySaveFailed")?;
-            let mut pos = 0;
-            self.items.retain_mut(|row| {
-                let pin = pins[pos];
-                pos += 1;
-                if let Some(pinned) = pin {
-                    if row.pinned != pinned {
-                        Arc::make_mut(row).pinned = pinned;
-                    }
+        self.write_batch(&pins, removed)
+            .map_err(|_| "historySaveFailed")?;
+        let mut pos = 0;
+        self.items.retain_mut(|row| {
+            let pin = pins[pos];
+            pos += 1;
+            if let Some(pinned) = pin {
+                if row.pinned != pinned {
+                    Arc::make_mut(row).pinned = pinned;
                 }
-                pin.is_some()
-            });
-            // A pin only changes display order. Cache offsets follow the queue.
-            self.records_changed(removed > 0);
-        }
+            }
+            pin.is_some()
+        });
+        // A pin only changes display order. Cache offsets follow the queue.
+        self.records_changed(removed > 0);
         Ok(BatchResult {
             changed,
             removed,
@@ -517,7 +538,7 @@ impl History {
         path: &std::path::Path,
         selection: &Selection,
     ) -> Result<PathBuf, &'static str> {
-        let selected = self.selected(selection)?;
+        let (selected, _) = self.selected(selection)?;
         let records = self
             .ordered_with_positions()
             .filter_map(|(pos, row)| selected[pos].then_some(row));
@@ -921,6 +942,60 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_batches_validate_all_ids_and_keep_the_full_snapshot() {
+        let mut h = mem_history();
+        for id in 1..=6 {
+            h.items.push_back(Arc::new(Record {
+                id,
+                pinned: id % 2 == 0,
+                ..Record::default()
+            }));
+        }
+        let before = serde_json::to_vec(&h.snapshot()).unwrap();
+        for (action, ids) in [
+            (Action::Pin, &[2, 6][..]),
+            (Action::Unpin, &[1, 5][..]),
+            (Action::Delete, &[][..]),
+        ] {
+            let selection = h.selection(ids);
+            let (members, pinned) = h.selected(&selection).unwrap();
+            assert_eq!(pinned, if action == Action::Pin { 2 } else { 0 });
+            assert_eq!(members.iter().filter(|&&v| v).count(), ids.len());
+            let report = h.batch(&selection, action).unwrap();
+            assert_eq!((report.changed, report.removed), (0, 0));
+            assert_eq!(serde_json::to_vec(&report.snapshot).unwrap(), before);
+        }
+        for ids in [[2, 8], [6, 2], [2, 2]] {
+            assert_eq!(
+                h.batch(&h.selection(&ids), Action::Pin).err(),
+                Some("historyStale")
+            );
+        }
+        assert!(!h.path.exists());
+    }
+
+    #[test]
+    fn batch_escape_check_matches_scalar_for_every_byte_and_position() {
+        for len in [7, 8, 9, 15, 16, 17, 63, 64] {
+            // Include high bytes and values just above a match to exercise borrows.
+            let mut bytes = [0x80, 0xff, b' ', b'#', b']', 0x7f, b'!', b'~'].repeat(8);
+            bytes.truncate(len);
+            for i in 0..len {
+                let original = bytes[i];
+                for value in 0..=u8::MAX {
+                    bytes[i] = value;
+                    assert_eq!(
+                        History::batch_needs_escape(&bytes),
+                        value < 32 || matches!(value, b'"' | b'\\'),
+                        "length {len}, position {i}, byte {value}"
+                    );
+                }
+                bytes[i] = original;
+            }
+        }
+    }
+
+    #[test]
     fn batch_text_matches_serde_at_short_string_and_escape_boundaries() {
         let check = |text: &str| {
             let mut json = vec![b'['];
@@ -1029,7 +1104,7 @@ mod tests {
             }));
         }
         assert_eq!(
-            h.selected(&h.selection(&[193, 1, 257])).unwrap(),
+            h.selected(&h.selection(&[193, 1, 257])).unwrap().0,
             [true, false, false, true, true]
         );
         for ids in [[1, 65], [65, 65], [65, 321]] {
