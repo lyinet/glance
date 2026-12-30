@@ -279,7 +279,7 @@ Glance flags duplicate assignments and conflicts with its window shortcuts as yo
 | Search in Lexicon or Settings | <kbd>⌘F</kbd> |
 | Echo reveal / navigate / grade | <kbd>Space</kbd> / <kbd>←→</kbd> / <kbd>1–4</kbd> |
 | Look up a source word | <kbd>Tab</kbd> into the text, <kbd>← →</kbd> to choose a word, <kbd>Enter</kbd> or Space to look it up, <kbd>Esc</kbd> to return to that word |
-| Wordbook and history | <kbd>← →</kbd> switch tabs, <kbd>↑ ↓</kbd> move between entries, <kbd>Home</kbd> and <kbd>End</kbd> jump to the first and last entries on the page |
+| Wordbook and history | Use <kbd>← →</kbd> to switch tabs, <kbd>↑ ↓</kbd> to move one entry and <kbd>Home</kbd> or <kbd>End</kbd> to reach the edges of the page. On a word or history entry, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> move one screen. At the first or last word on a page, press again to cross to the adjacent page without wrapping. Expanded entries taller than the screen keep native scrolling. |
 | Entry actions | <kbd>Enter</kbd> or Space to expand or collapse, <kbd>Tab</kbd> for tags, Delete, or Open translation |
 | Live Lens monitor switching | <kbd>Tab</kbd> on multi-monitor setups |
 | Layered escape | <kbd>Esc</kbd>: overlay → sentence → main view → hide |
@@ -696,6 +696,15 @@ Run `./scripts/bench-navigation.sh --compare` to compare with local commit `289f
 Run `./scripts/bench-navigation.sh --select-all` to compare with local commit `83ff9b273cd0`. It reports p50 and p95 in microseconds for pressing Enter to select all matches, reselect one missing entry and deselect all. A separate pass counts `aria-pressed` writes per action.
 Run `./scripts/bench-navigation.sh --range` to compare with local commit `54c53cb0d63c`. Starting in the middle, select through the first match, shrink by one, then cross the starting point to select through the last match. The report shows p50 and p95 in microseconds per task, keystrokes and status updates. It excludes typing time and screen reader speech.
 Run `./scripts/bench-navigation.sh --page` to compare with local commit `38e9689acc76`. In selection mode, move down one screen, extend the selection up one screen and shrink it back down. The report shows p50 and p95 in microseconds per task, keystrokes and status updates. Each simulated screen contains five rows of varying heights. Timing excludes layout, scroll painting and screen reader output.
+
+Run `./scripts/bench-navigation.sh --word-page` against local commit `66e5b2e5f5ae`. Append `--reverse` to swap the order or `--self` to compare two copies of the working tree. The test uses page one of a 40-word book and page two of a 400-word book. Both render 40 entries. Moving one screen (five entries) takes one keypress and one focus call, down from five of each. Each run warms up for 48 pairs, then times 101 pairs in alternating order. The table shows the median p50 and p95 in microseconds across ten runs. Median p50 fell by 68.6% to 75.8% in the two orders. Timing covers key handling and simulated DOM work within a page. It excludes typing intervals, page creation, layout, painting and screen reader latency.
+
+| Words and direction | Forward, base → working tree | Reverse, base → working tree | Same version A → B |
+|---|---:|---:|---:|
+| 40 down | 14.44/27.95 → 4.00/11.92 | 12.92/26.84 → 3.91/12.09 | 3.54/8.21 → 3.54/8.59 |
+| 40 up | 13.61/24.84 → 3.53/9.05 | 14.43/22.11 → 3.49/8.58 | 3.47/6.95 → 3.48/8.15 |
+| 400 down | 10.73/25.37 → 3.25/8.56 | 10.22/35.83 → 3.21/9.57 | 3.33/13.87 → 3.26/10.38 |
+| 400 up | 11.35/22.45 → 2.95/7.09 | 10.70/23.57 → 2.94/6.06 | 3.15/8.59 → 3.12/8.05 |
 
 Run `./scripts/bench-theme.sh` with Bash and Node.js for a short offline window theme benchmark. It measures manual switches, following the system, ignoring system changes in a fixed mode and changing preference without changing colors. It reports p50 / p95 of batch means in nanoseconds per event and counts writes to the root element and storage. It runs the real handlers with a mock DOM and in-memory storage. Disk I/O, layout and painting are excluded.
 

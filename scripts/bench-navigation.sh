@@ -11,8 +11,13 @@ elif (( $# == 1 )) && [[ $1 == --range ]]; then
   base=54c53cb0d63c
 elif (( $# == 1 )) && [[ $1 == --page ]]; then
   base=38e9689acc76
+elif (( $# == 1 || $# == 2 )) && [[ $1 == --word-page && ( $# == 1 || $2 == --reverse || $2 == --self ) ]]; then
+  if [[ ${2:-} == --self ]]; then
+    exec node --single-threaded scripts/bench-navigation.js "$@" < ui/main.js
+  fi
+  base=66e5b2e5f5ae
 else
-  echo 'Usage / 用法 / 用法  ./scripts/bench-navigation.sh [--compare | --select-all | --range | --page]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-navigation.sh [--compare | --select-all | --range | --page | --word-page [--reverse | --self]]' >&2
   exit 2
 fi
 git show "$base:ui/main.js" | node --single-threaded scripts/bench-navigation.js "$@"

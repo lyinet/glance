@@ -1527,8 +1527,8 @@ let histDefaultSelected = false;
 const histToggled = new Set();
 let histSelectedPins = 0;
 let histRange = null;
-const histPageKeys = 'PageUp PageDown';
-const histRangeKeys = histPageKeys + ' Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End Shift+PageUp Shift+PageDown';
+const listPageKeys = 'PageUp PageDown';
+const histRangeKeys = listPageKeys + ' Shift+ArrowUp Shift+ArrowDown Shift+Home Shift+End Shift+PageUp Shift+PageDown';
 const histKeys = $('#hist-keys'), listKeys = $('#list-keys');
 let histAllKeys = [], histAllShortcuts = '';
 const histSelect = $('#hist-select'), histDone = $('#hist-done'), histAll = $('#hist-all');
@@ -1590,8 +1590,10 @@ function resetEntries(list, keyOf, move = null) {
 
 function navigateLibrary(e, active) {
   const key = e.key;
-  if (lexTab === 'history' && (key === 'PageUp' || key === 'PageDown')) {
-    moveHistory(e, active);
+  if (key === 'PageUp' || key === 'PageDown') {
+    if (lexTab === 'history') moveHistory(e, active);
+    else if (lexResults.length > 1 && currentEntry && active === currentEntry.firstElementChild &&
+             window.getSelection?.()?.isCollapsed !== false) pageLibrary(e);
     return;
   }
   if (active?.dataset?.tab && ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) {
@@ -1773,7 +1775,7 @@ function updateHistTools() {
   el.histClear.disabled = histPicking || locked || !histSnapshot || histSnapshot.pinnedCount === histSnapshot.entries.length;
   el.histExport.disabled = locked || !histSnapshot;
   el.lexList.setAttribute('aria-busy', String(histBusy));
-  if (available) el.lexList.setAttribute('aria-keyshortcuts', histPicking ? histRangeKeys : histPageKeys);
+  if (available) el.lexList.setAttribute('aria-keyshortcuts', histPicking ? histRangeKeys : listPageKeys);
   else el.lexList.removeAttribute('aria-keyshortcuts');
   updateHistSelection();
 }
@@ -1820,14 +1822,20 @@ function clearHistRange() {
 
 // Row heights vary with wrapping and zoom. Read only the siblings within one
 // viewport plus the first one beyond it, before scrolling or changing focus.
-function pageHistory(e) {
+function pageLibrary(e) {
   const list = el.lexList, height = list.clientHeight;
-  // Leave native paging available to read a long expanded translation.
+  // Leave native paging available to read an expanded entry taller than the list.
   if (!height || (!histPicking && currentEntry.classList.contains('open') && currentEntry.offsetHeight > height)) return;
   e.preventDefault();
-  const down = e.key === 'PageDown';
+  const down = e.key === 'PageDown', direction = down ? 1 : -1;
+  // Stop on the edge card first. Only the next press changes the wordbook page.
+  if (lexTab === 'words' && !(down ? currentEntry.nextElementSibling : currentEntry.previousElementSibling)) {
+    const button = down ? el.lexNext : el.lexPrev;
+    if (!button.disabled) renderLexPage(lexPage + direction, null, down ? 0 : -1);
+    return;
+  }
   let target = currentEntry, distance = 0;
-  const top = currentEntry.offsetTop, direction = down ? 1 : -1;
+  const top = currentEntry.offsetTop;
   while (distance < height) {
     const next = down ? target.nextElementSibling : target.previousElementSibling;
     if (!next) break;
@@ -1840,7 +1848,7 @@ function pageHistory(e) {
   if (distance) list.scrollTop += direction * distance;
   if (e.shiftKey) extendHistSelection(currentEntry.entryIndex, target.entryIndex);
   else {
-    clearHistRange();
+    if (histRange) clearHistRange();
     target.firstElementChild.focus();
   }
 }
@@ -1860,7 +1868,7 @@ function moveHistory(e, active) {
   }
   if (window.getSelection?.()?.isCollapsed === false) return;
   // Page keys need layout information only after native text selection yields.
-  if (to === undefined) return pageHistory(e);
+  if (to === undefined) return pageLibrary(e);
   e.preventDefault();
   extendHistSelection(from, to);
 }
@@ -2209,6 +2217,13 @@ function renderLexicon({ page = 0, reopen = null } = {}) {
     const index = lexResults.findIndex(e => e.word === reopen);
     if (index >= 0) page = Math.floor(index / LEX_PAGE_SIZE);
   }
+  let hint = msg('listKeys');
+  if (lexResults.length > 1) {
+    hint += ' ' + msg('wordPageKeys');
+    if (lexResults.length > LEX_PAGE_SIZE) hint += ' ' + msg('wordPageEdge');
+    el.lexList.setAttribute('aria-keyshortcuts', listPageKeys);
+  } else el.lexList.removeAttribute('aria-keyshortcuts');
+  if (listKeys.textContent !== hint) listKeys.textContent = hint;
   renderWordStats();
   el.lexEmpty.hidden = lexEntries.length > 0;
   renderLexPage(page, reopen);

@@ -66,7 +66,8 @@ function reportSelection(count, baseline, times, operations) {
   for (const [name, values] of Object.entries(times)) {
     values.sort((a, b) => a - b);
     const p = f => values[Math.ceil(values.length * f) - 1].toFixed(2);
-    console.log([count, name, baseline ? 'base' : 'current', p(.5), p(.95), operations[name]].join('\t'));
+    const variant = baseline ? (process.argv[3] === '--self' ? 'self' : 'base') : 'current';
+    console.log([count, name, variant, p(.5), p(.95), operations[name]].join('\t'));
   }
 }
 
@@ -196,9 +197,8 @@ function rangeSteps(count, baseline) {
   ] };
 }
 
-// One simulated screen spans five rows. Cross the pinned/unpinned boundary
-// so a retraction must update both the count and the available actions.
-function pageSteps(count, baseline, list) {
+// One simulated screen spans five rows of different heights.
+function layoutScreen(list) {
   const heights = [76, 88, 76, 84, 76];
   list.clientHeight = 400;
   let top = 0;
@@ -206,11 +206,17 @@ function pageSteps(count, baseline, list) {
     item.offsetTop = top;
     top += heights[i % heights.length];
   });
-  const start = count / 5 - 2, end = start + heights.length;
+  return heights.length;
+}
+
+// Cross the pinned/unpinned boundary so a retraction changes the available actions.
+function pageSteps(count, baseline, list) {
+  const rows = layoutScreen(list);
+  const start = count / 5 - 2, end = start + rows;
   const shift = { shiftKey: true };
   const presses = (direction, flags) => baseline
-    ? Array(heights.length).fill(['Arrow' + direction, flags]) : [['Page' + direction, flags]];
-  const writes = baseline ? heights.length : 1;
+    ? Array(rows).fill(['Arrow' + direction, flags]) : [['Page' + direction, flags]];
+  const writes = baseline ? rows : 1;
   return { start, steps: [
     { name: 'move', presses: presses('Down'), focus: end, writes: 0 },
     { name: 'extend', presses: presses('Up', shift), first: start, last: end, focus: start, writes },
@@ -275,12 +281,70 @@ async function rangeFixture(count, baseline) {
   return { run, report: () => reportSelection(count, baseline, times, operations) };
 }
 
+// Both directions start and finish inside the same rendered page. Do not
+// include card creation, synthetic layout or the focus checks in the timer.
+async function wordPageFixture(count, baseline) {
+  const entries = Array.from({ length: count }, (_, i) => ({
+    word: 'word-' + i, gloss: 'meaning', last_seen: count - i, encounters: 1,
+    tags: ['test'], stage: 0, sightings: [],
+  }));
+  const { id, document, window, keydown, emit } = await start('index', {}, {
+    lexicon_list: () => entries,
+  }, undefined, baseline ? before : undefined);
+  await emit('open-lexicon');
+  if (count > 40) id('lex-next').click();
+  const list = id('lex-list'), rows = layoutScreen(list);
+  const items = [...list.children], first = 14, last = first + rows;
+  const arrows = baseline && process.argv[3] !== '--self';
+  const keys = arrows ? rows : 1;
+  const times = { down: [], up: [] }, operations = {};
+  const selection = { isCollapsed: true };
+  window.getSelection = () => selection;
+  assert.equal(items.length, 40);
+  assert.equal(items[0].dataset.word, count > 40 ? 'word-40' : 'word-0');
+  items[first].firstElementChild.focus();
+  list.scrollTop = items[first].offsetTop;
+  let focuses = 0;
+  function move(name, key, index, record) {
+    focuses = 0;
+    const t = process.hrtime.bigint();
+    for (let i = 0; i < keys; i++) keydown(key);
+    const elapsed = Number(process.hrtime.bigint() - t);
+    if (record) times[name].push(elapsed / 1000);
+    if (operations[name] === undefined) {
+      assert.equal(focuses, keys);
+      operations[name] = [keys, focuses].join('\t');
+    }
+    assert.ok(document.activeElement === items[index].firstElementChild);
+    if (!arrows) assert.equal(list.scrollTop, items[index].offsetTop);
+    assert.equal(list.children.length, items.length);
+    items.forEach((item, i) => {
+      assert.ok(list.children[i] === item);
+      assert.equal(item.firstElementChild['aria-expanded'], 'false');
+      for (const control of item.stops) assert.equal(control.tabIndex, i === index ? 0 : -1);
+    });
+  }
+  function run(record) {
+    move('down', arrows ? 'ArrowDown' : 'PageDown', last, record);
+    move('up', arrows ? 'ArrowUp' : 'PageUp', first, record);
+  }
+  const buttons = items.map(item => item.firstElementChild);
+  const originals = buttons.map(button => button.focus);
+  buttons.forEach((button, i) => {
+    button.focus = function () { focuses++; originals[i].call(this); };
+  });
+  run(false);
+  buttons.forEach((button, i) => { button.focus = originals[i]; });
+  return { run, report: () => reportSelection(count, baseline, times, operations) };
+}
+
 async function compareSelection(makeFixture, warmup, samples, metric) {
   console.log({ warmup, samples });
   console.log('rows\taction\tvariant\tp50_us\tp95_us\t' + metric);
   for (const count of [40, 400]) {
-    const a = await makeFixture(count, true);
-    const b = await makeFixture(count, false);
+    const reverse = process.argv[3] === '--reverse';
+    const a = await makeFixture(count, !reverse);
+    const b = await makeFixture(count, reverse);
     for (let i = 0; i < warmup + samples; i++) {
       (i % 2 ? b : a).run(i >= warmup);
       (i % 2 ? a : b).run(i >= warmup);
@@ -296,6 +360,7 @@ async function run() {
   if (process.argv[2] === '--select-all') return compareSelection(selectAllFixture, 80, 201, 'pressed_writes');
   if (process.argv[2] === '--range') return compareSelection(rangeFixture, 32, 81, 'keys\tstatus_writes');
   if (process.argv[2] === '--page') return compareSelection(rangeFixture, 48, 101, 'keys\tstatus_writes');
+  if (process.argv[2] === '--word-page') return compareSelection(wordPageFixture, 48, 101, 'keys\tfocus_calls');
   console.log({ warmup, samples, batch });
   console.log('rows\tvariant\tp50_ns\tp95_ns\tlist_queries/key');
   for (const count of [40, 400]) {

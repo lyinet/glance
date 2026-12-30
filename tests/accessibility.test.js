@@ -110,7 +110,9 @@ test('tabs, list controls and filters announce state and support keyboard-only a
     await emit('open-lexicon');
     const list = id('lex-list'), tabs = document.querySelectorAll('.seg button');
     assert.equal(document.activeElement, tabs[0]);
-    assert.equal(id('list-keys').textContent, messages.listKeys[i]);
+    assert.equal(id('list-keys').textContent, messages.listKeys[i] + ' ' + messages.wordPageKeys[i]);
+    assert.match(messages.wordPageKeys[i], /Page Up.*Page Down/);
+    assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown');
     assert.deepEqual(stop(tabs), [tabs[0]]);
     keydown('ArrowLeft');
     await flush();
@@ -151,8 +153,9 @@ test('Home/End stay within a page, Tab reaches tags and delete, text inputs keep
   keydown('Home');
   const first = list.firstElementChild;
   assert.equal(document.activeElement, first.firstElementChild);
-  list.clientHeight = 160;
+  list.clientHeight = 0;
   assert.equal(keydown('PageDown'), false);
+  list.clientHeight = 160;
   assert.equal(keydown('PageDown', { shiftKey: true }), false);
   assert.equal(document.activeElement, first.firstElementChild);
   assert.equal(first.firstElementChild.tagName, 'BUTTON');
@@ -161,7 +164,7 @@ test('Home/End stay within a page, Tab reaches tags and delete, text inputs keep
   keydown('Enter');
   assert.equal(first.firstElementChild['aria-expanded'], 'true');
   first.querySelector('.e-note').focus();
-  for (const key of ['Home', 'End', 'ArrowUp', 'ArrowDown', 'Enter', ' ']) assert.equal(keydown(key), false);
+  for (const key of ['Home', 'End', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Enter', ' ']) assert.equal(keydown(key), false);
   const tag = first.querySelector('.tagchip');
   assert.equal(tag.tagName, 'BUTTON');
   tag.focus();
@@ -172,6 +175,73 @@ test('Home/End stay within a page, Tab reaches tags and delete, text inputs keep
   keydown('Enter');
   await flush();
   assert.equal(document.activeElement, list.firstElementChild.firstElementChild);
+});
+
+test('wordbook paging follows the viewport, keeps actions with focus and never rebuilds the current page', async () => {
+  const data = Array.from({ length: 9 }, (_, i) => word('entry-' + i, i));
+  const { id, document, keydown, emit } = await app('en', { lexicon_list: () => data });
+  await emit('open-lexicon');
+  const list = id('lex-list'), items = [...list.children];
+  const tops = [37, 91, 157, 236, 275, 318, 404, 526, 597];
+  let reads = 0, scrolled = false;
+  items.forEach((item, i) => Object.defineProperty(item, 'offsetTop', {
+    get() { assert.equal(scrolled, false); reads++; return tops[i]; },
+  }));
+  let scroll = 0;
+  Object.defineProperty(list, 'scrollTop', {
+    get: () => scroll, set(value) { scrolled = true; scroll = value; },
+  });
+  items[0].firstElementChild.focus();
+  function move(key, height, index, repeat = false) {
+    list.clientHeight = height;
+    const from = items.findIndex(item => item.firstElementChild === document.activeElement);
+    reads = 0;
+    scrolled = false;
+    assert.equal(keydown(key, { repeat }), true);
+    assert.ok(reads <= Math.abs(index - from) + 2);
+    assert.equal(scroll, tops[index] - tops[0]);
+    assert.ok(document.activeElement === items[index].firstElementChild);
+    items.forEach((item, i) => {
+      assert.ok(list.children[i] === item);
+      assert.equal(item.firstElementChild['aria-expanded'], 'false');
+      for (const control of [item.firstElementChild, item.querySelector('.tagchip'), item.querySelector('.del')]) {
+        assert.equal(control.tabIndex, index === i ? 0 : -1);
+      }
+    });
+  }
+  move('PageUp', 120, 0);
+  move('PageDown', 120, 2);
+  move('PageDown', 121, 4, true);
+  move('PageDown', 10, 5);
+  move('PageDown', 500, 8);
+  move('PageDown', 500, 8, true);
+  move('PageUp', 193, 6);
+  move('PageUp', 180, 3, true);
+});
+
+test('wordbook paging yields to native reading, text selection, modifiers and action buttons', async () => {
+  const { id, keydown, emit, document, window } = await app();
+  await emit('open-lexicon');
+  const list = id('lex-list'), item = list.firstElementChild, row = item.firstElementChild;
+  list.clientHeight = 125;
+  Object.defineProperty(item, 'offsetTop', { get() { assert.fail('unexpected layout read'); } });
+  for (const control of [id('lex-search'), id('tab-words'), item.querySelector('.tagchip'), item.querySelector('.del')]) {
+    control.focus();
+    assert.equal(keydown('PageDown'), false);
+    assert.ok(document.activeElement === control);
+  }
+  row.focus();
+  for (const flags of [{ shiftKey: true }, { altKey: true }, { metaKey: true }, { ctrlKey: true },
+    { isComposing: true }, { keyCode: 229 }]) assert.equal(keydown('PageDown', flags), false);
+  window.getSelection = () => ({ isCollapsed: false });
+  assert.equal(keydown('PageDown'), false);
+  window.getSelection = () => ({ isCollapsed: true });
+  keydown('Enter');
+  item.offsetHeight = 126;
+  assert.equal(keydown('PageDown'), false);
+  assert.equal(keydown('PageUp'), false);
+  assert.ok(document.activeElement === row);
+  assert.equal(list.scrollTop, 0);
 });
 
 test('history follows pinned identities and focuses a neighbor or search after deletion', async () => {
@@ -284,8 +354,8 @@ test('a late history reply cannot replace the wordbook after using Home on the t
   assert.equal(document.activeElement, id('tab-words'));
   assert.equal(id('lex-list').firstElementChild.dataset.word, 'alpha');
   assert.equal(id('lex-panel')['aria-labelledby'], 'tab-words');
-  assert.equal(id('lex-list')['aria-keyshortcuts'], undefined);
-  assert.equal(id('list-keys').textContent, messages.listKeys[0]);
+  assert.equal(id('lex-list')['aria-keyshortcuts'], 'PageUp PageDown');
+  assert.equal(id('list-keys').textContent, messages.listKeys[0] + ' ' + messages.wordPageKeys[0]);
   const filter = document.querySelectorAll('#lex-filters .fpill');
   filter[1].click();
   assert.equal(filter[0]['aria-pressed'], 'false');

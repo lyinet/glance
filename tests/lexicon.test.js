@@ -105,6 +105,80 @@ test('wordbook keyboard navigation crosses pages, wraps and retains focus', asyn
   assert.ok(document.activeElement.closest('.lex-item').classList.contains('open'));
 });
 
+test('Page keys cross wordbook edges without wrapping, preserve drafts and follow filtered results', async () => {
+  for (const [i, lang] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+    const { id, document, keydown } = await openBook(entries(81), lang);
+    const list = id('lex-list'), range = id('lex-range');
+    list.clientHeight = 160;
+    const singlePageHint = messages.listKeys[i] + ' ' + messages.wordPageKeys[i];
+    const hint = singlePageHint + ' ' + messages.wordPageEdge[i];
+    function check(index, first, last, total) {
+      assert.equal(id('list-keys').textContent, hint);
+      assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown');
+      assert.equal(range.textContent, messages.wordRange[i].replace('{first}', first)
+        .replace('{last}', last).replace('{total}', total));
+      assert.equal(list.children.length, last - first + 1);
+      const item = list.children[index];
+      assert.ok(document.activeElement === item.firstElementChild);
+      assert.equal(item.dataset.word, 'word-' + String(first - 1 + index).padStart(3, '0'));
+      for (const other of list.children) {
+        assert.equal(other.firstElementChild.tabIndex, other === item ? 0 : -1);
+      }
+    }
+    list.lastElementChild.firstElementChild.focus();
+    keydown('Enter');
+    const note = list.lastElementChild.querySelector('.e-note');
+    note.value = 'draft';
+    note.oninput();
+    keydown('Enter');
+    assert.equal(keydown('PageDown'), true);
+    check(0, 41, 80, 81);
+    assert.equal(keydown('PageUp'), true);
+    check(39, 1, 40, 81);
+    keydown('Enter');
+    assert.equal(list.lastElementChild.querySelector('.e-note').value, 'draft');
+    keydown('Enter');
+    keydown('PageDown');
+    keydown('End');
+    keydown('PageDown', { repeat: true });
+    check(0, 81, 81, 81);
+    const last = list.firstElementChild;
+    assert.equal(keydown('PageDown'), true);
+    assert.ok(list.firstElementChild === last);
+    assert.equal(keydown('PageUp'), true);
+    check(39, 41, 80, 81);
+    function search(value) {
+      id('lex-search').focus();
+      id('lex-search').value = value;
+      id('lex-search').oninput();
+    }
+    for (const query of ['word-080', 'absent']) {
+      search(query);
+      assert.equal(list['aria-keyshortcuts'], undefined);
+      assert.equal(id('list-keys').textContent, messages.listKeys[i]);
+      list.firstElementChild?.firstElementChild.focus();
+      assert.equal(keydown('PageUp'), false);
+    }
+    search('word-07');
+    assert.equal(list.children.length, 10);
+    assert.equal(id('list-keys').textContent, singlePageHint);
+    assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown');
+    list.lastElementChild.firstElementChild.focus();
+    assert.equal(keydown('PageDown'), true);
+    assert.equal(list.lastElementChild.dataset.word, 'word-079');
+    assert.ok(document.activeElement === list.lastElementChild.firstElementChild);
+    search('');
+    list.firstElementChild.firstElementChild.focus();
+    assert.equal(keydown('PageUp'), true);
+    check(0, 1, 40, 81);
+    await id('tab-history').click();
+    assert.equal(list['aria-keyshortcuts'], undefined);
+    await id('tab-words').click();
+    assert.equal(id('list-keys').textContent, hint);
+    assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown');
+  }
+});
+
 test('editing reopens on the right page, deleting the final row clamps the page', async () => {
   const data = entries(41);
   const deleted = [];
