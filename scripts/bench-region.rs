@@ -9,7 +9,9 @@ mod current;
 use std::hint::black_box;
 use std::time::Instant;
 
-const ROUNDS: usize = if cfg!(round12) {
+const ROUNDS: usize = if cfg!(round13) {
+    13
+} else if cfg!(round12) {
     12
 } else if cfg!(round11) {
     11
@@ -20,7 +22,7 @@ const ROUNDS: usize = if cfg!(round12) {
 } else {
     3
 };
-const SUMMARY: bool = cfg!(any(round9, round10, round11, round12));
+const SUMMARY: bool = cfg!(any(round9, round10, round11, round12, round13));
 const SAMPLES: usize = 21;
 const WARMUP: usize = 2;
 
@@ -308,7 +310,7 @@ fn main() {
         ),
         ("lens/over", "A\n\nB\n\n".to_owned() + &"x".repeat(513)),
     ];
-    if cfg!(any(round10, round11, round12)) {
+    if cfg!(any(round10, round11, round12, round13)) {
         subtitles.extend([
             // The suffix includes the text after the final LF.
             ("lens/short47", "x\n\n".repeat(5) + &"y".repeat(35)),
@@ -330,7 +332,7 @@ fn main() {
             ("lens/near-run", format!("字{}\r\n末", "\n".repeat(255))),
         ]);
     }
-    if cfg!(any(round11, round12)) {
+    if cfg!(any(round11, round12, round13)) {
         // Vary the gap before the second pair independently of the move budget.
         let wide = format!("A\n\n{}", "字".repeat(1365) + "x");
         subtitles.extend([
@@ -363,7 +365,7 @@ fn main() {
             ),
         ]);
     }
-    if cfg!(round12) {
+    if cfg!(any(round12, round13)) {
         // Cross the 8- and 16-byte search boundaries with both ASCII and UTF-8 gaps.
         subtitles.extend([
             ("lens/dense7", "中ab\n\n".repeat(128) + "末"),
@@ -448,6 +450,37 @@ fn main() {
         ("lens/block", block, true),
     ];
     cases.extend(subtitles);
+    if cfg!(round13) {
+        // Exercise the same two observations in both OCR callers.
+        for (capture, lens, texts) in [
+            (
+                "capture/pad2",
+                "lens/pad2",
+                ["  First line\t", "\r\n next line  "],
+            ),
+            (
+                "capture/mix2",
+                "lens/mix2",
+                [" \u{2003}簡體\t", "\r繁體\u{3000} "],
+            ),
+            ("capture/han2", "lens/han2", ["简体中文", "繁體中文"]),
+            ("capture/ko2", "lens/ko2", ["한글", "단어"]),
+            ("capture/cut2", "lens/cut2", [" pr-\t", " écis "]),
+            ("capture/lead2", "lens/lead2", ["\u{3000}\t", "  Text "]),
+            ("capture/tail2", "lens/tail2", [" 字幕 ", "\u{a0}"]),
+            ("capture/none2", "lens/none2", ["\t", " \r\n"]),
+            ("capture/lf2", "lens/lf2", ["a\n\nb", "c\n\n\nd"]),
+        ] {
+            let lines = column(&texts);
+            cases.push((capture, lines.clone(), false));
+            cases.push((lens, lines, true));
+        }
+        let mut list = column(&["Intro", "12) item"]);
+        list[0].w = 0.25;
+        assert_eq!(current::merge_recognized(list.clone()), "Intro\n12) item");
+        cases.push(("capture/list2", list.clone(), false));
+        cases.push(("lens/list2", list, true));
+    }
     for (_, lines, _) in &cases {
         check(lines);
     }

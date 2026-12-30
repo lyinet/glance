@@ -1532,6 +1532,27 @@ Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle de
 
 Run `./scripts/bench-recognition.sh --selection [REV]` for three short rounds of region OCR post-processing (Bash, Git and Rust). Round nine defaults to the revised round eight (`60545cae1e4e`). To compare earlier versions, use `7390d9efb2b6` for the original round eight, `864736549a6c` for the revised round seven, `44ab34115b2e` for the original round seven, `2b9fa6aa0f71` for round six, `e77c42612c6e` for round five or `eeb794571caa` for round four.
 
+**Region OCR round thirteen · Trimming two lines**
+
+Run `./scripts/bench-recognition.sh --selection --round13` against the revised round twelve build `a425d9372e31`. Run `./scripts/bench-recognition.sh --selection --round13 --reverse` to swap builds or `./scripts/bench-recognition.sh --selection --round13 --self` to measure same-build variation. The suite keeps all 84 cases and adds ten two-line inputs for both capture and subtitles, bringing the total to 104. Lines with clean edges pass through unchanged. Other lines lose ASCII padding first, then any remaining Unicode whitespace.
+
+On Linux x86_64 with rustc 1.99.1 pinned to CPU 2, both outputs matched for 2,048 inputs before timing. Each round alternates build order with 2 warm-up pairs and 21 timed pairs. Values are the medians over 13 rounds of batch-mean p50 / p95 in ns/call. Both orders show baseline → working tree. The last column compares B with A for the same build.
+
+| Case | Forward | Swapped | Same build |
+|---|---:|---:|---:|
+| `capture/pair` | 80.9 / 115.1 → 79.5 / 81.0 | 80.7 / 82.0 → 79.9 / 82.0 | -1.0% / +35.4% |
+| `capture/hyphen` | 96.8 / 125.6 → 86.1 / 89.0 | 98.2 / 98.9 → 87.8 / 90.9 | +0.3% / +30.1% |
+| `capture/pad2` | 100.3 / 132.9 → 88.9 / 125.0 | 100.9 / 125.6 → 88.6 / 91.7 | +0.0% / +0.4% |
+| `lens/pad2` | 106.3 / 137.9 → 95.1 / 126.9 | 107.2 / 132.1 → 94.5 / 97.2 | +0.7% / -23.1% |
+| `capture/mix2` | 109.7 / 111.8 → 110.7 / 113.4 | 110.4 / 115.1 → 111.7 / 144.4 | -0.9% / -10.7% |
+| `capture/none2` | 75.7 / 107.5 → 69.3 / 70.7 | 76.0 / 77.4 → 69.7 / 71.0 | -0.3% / +0.1% |
+| `lens/none2` | 76.9 / 77.6 → 70.1 / 71.6 | 76.8 / 80.6 → 70.7 / 72.9 | -0.3% / -11.4% |
+| `capture/cjk` | 954.6 / 1236.5 → 979.0 / 1264.7 | 973.0 / 985.9 → 1006.5 / 1231.8 | -0.5% / -12.5% |
+| `capture/32` | 969.3 / 1251.9 → 952.4 / 1073.2 | 989.3 / 1010.6 → 1007.1 / 1289.8 | -2.9% / -1.7% |
+| `lens/dense32` | 552.2 / 620.6 → 559.2 / 641.0 | 565.9 / 617.5 → 561.6 / 607.6 | -1.2% / -0.4% |
+
+Across both orders, p50 fell 10.5%–12.2% for ASCII-padded capture and subtitle inputs (`pad2`) and 10.6%–11.1% for hyphenated capture. Of 104 cases, 35 had lower p50 in both orders and 24 had higher p50 in both. The 32-line Chinese and Japanese capture (`capture/cjk`) was 2.6%–3.4% slower and remained 2.4%–3.2% slower in a 12-case recheck. For `capture/pair`, same-build p95 differed by 35.4% and the p50 direction reversed on recheck. These timings cover synthetic text merging and disposal only. They do not establish end-to-end OCR latency.
+
 **Region OCR round twelve review**
 
 Run `./scripts/bench-recognition.sh --selection --round12 2eadb3e9e381` against the original round twelve build. Use `./scripts/bench-recognition.sh --selection --round12 --reverse 2eadb3e9e381` to swap builds or `./scripts/bench-recognition.sh --selection --round12 --self` to measure same-build variation. For each 16-byte block, subtitle processing uses one XOR to check for a full block of line feeds (LF) and locate the first differing byte. The limit on repeated in-place moves remains 512 bytes.

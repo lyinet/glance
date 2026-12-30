@@ -139,6 +139,20 @@ fn has_clean_edges(text: &str) -> bool {
         || (matches!(bytes, [0xe4..=0xf4, ..]) && matches!(bytes, [.., 0xe4..=0xef, _, _]))
 }
 
+// 先保留边界干净的行。剥掉 ASCII 空白后再检查两端，避免遗漏混合的 Unicode 空白。
+#[inline]
+fn trimmed_observation(text: &str) -> &str {
+    if has_clean_edges(text) {
+        return text;
+    }
+    let rest = text.trim_ascii();
+    if rest.is_empty() || has_clean_edges(rest) {
+        rest
+    } else {
+        rest.trim()
+    }
+}
+
 /// 消费 Vision 结果。单行选区直接复用识别字符串，包含全空白行。
 pub fn merge_recognized(lines: Vec<Line>) -> String {
     merge_owned(lines, merge)
@@ -527,11 +541,7 @@ fn merge_with_break(lines: &[Line], paragraph: &str) -> String {
     let mut out = String::with_capacity(capacity);
     let mut previous_text = "";
     for (i, line) in lines.iter().enumerate() {
-        let t = if has_clean_edges(&line.text) {
-            line.text.as_str()
-        } else {
-            line.text.trim()
-        };
+        let t = trimmed_observation(&line.text);
         // 空行也要更新，标点和位置判断都使用紧邻的上一条观察。
         let prev_text = std::mem::replace(&mut previous_text, t);
         if t.is_empty() {
@@ -1026,6 +1036,52 @@ mod tests {
             assert_eq!(merge_recognized(lines.clone()), "inter-\n\nnational");
             assert_eq!(merge_subtitle(lines.clone()), "inter-\nnational");
         }
+    }
+
+    #[test]
+    fn observation_edges_match_unicode_trim_after_ascii_padding() {
+        let edges = [
+            "", " ", "\t", "\r\n", "\u{000b}", "\u{000c}", "\u{0085}", "\u{00a0}", "\u{1680}",
+            "\u{2000}", "\u{2007}", "\u{200b}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}",
+            "\u{3000}", "\u{feff}", "\0",
+        ];
+        for left in edges {
+            for right in edges {
+                for body in ["", "a", "a b", "繁體", "中\n\n字", "🙂", "é", "e\u{301}"] {
+                    let text = format!(" \t{left}{body}{right}\r\n");
+                    assert_eq!(trimmed_observation(&text), text.trim(), "{text:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn two_observations_trim_before_joining_or_skipping() {
+        for (first, second, expected) in [
+            ("\u{3000}\t", "  繁體 \n", "繁體"),
+            ("  中文\n\n末 ", "\u{a0}", "中文\n\n末"),
+            ("", " \r\n", ""),
+            ("簡體", "繁體", "簡體繁體"),
+            ("한글", "단어", "한글 단어"),
+            ("  pr-\t", " écis ", "précis"),
+            (" x- ", " É ", "x- É"),
+            (" 🙂 ", " \0ok ", "🙂 \0ok"),
+            ("a\n\nb", "c\n\n\nd", "a\n\nb c\n\n\nd"),
+        ] {
+            let lines = vec![l(first, 0.9, 0.8), l(second, 0.85, 0.8)];
+            assert_eq!(merge(&lines), expected);
+            assert_eq!(merge_recognized(lines.clone()), expected);
+            assert_eq!(merge_subtitle(lines), expected.replace("\n\n", "\n"));
+        }
+    }
+
+    #[test]
+    fn two_observations_keep_list_and_column_precedence() {
+        let mut lines = vec![l(" Intro ", 0.9, 0.25), l(" 12) item ", 0.85, 0.8)];
+        assert_eq!(merge_recognized(lines.clone()), "Intro\n12) item");
+        lines[1].x = 0.7;
+        assert_eq!(merge_recognized(lines.clone()), "Intro\n\n12) item");
+        assert_eq!(merge_subtitle(lines), "Intro\n12) item");
     }
 
     #[test]
