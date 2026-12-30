@@ -403,7 +403,7 @@ fn main() {
             Some("zh-Hant"),
         );
     }
-    #[cfg(ten)]
+    #[cfg(any(ten, eleven))]
     {
         sample(
             "zh+codes",
@@ -429,6 +429,19 @@ fn main() {
             &"N.º 42: 18 °C mañana, 22 °C el miércoles.\n".repeat(14),
             Some(("es", 0.87)),
             Some("es-ES"),
+        );
+    }
+    #[cfg(eleven)]
+    {
+        sample("ja+digits", "第12話「再会です」", None, Some("ja-JP"));
+        sample("ja+latin", "字幕ですABC", None, None);
+        // Hangul blocks a direct Japanese result. A weak model must still run.
+        sample("ja+ko-short", "字幕です한", Some(("ja", 0.69)), None);
+        sample(
+            "zh+id",
+            "訂單編號 A12",
+            Some(("zh-Hant", 0.94)),
+            Some("zh-Hant"),
         );
     }
     sample("mixed", "你好 hi", None, None);

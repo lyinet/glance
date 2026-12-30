@@ -225,21 +225,20 @@ fn common_han(first: u8, second: u8) -> bool {
     (0xe4b8..=0xe9bf).contains(&u16::from_be_bytes([first, second]))
 }
 
-// Keep both scans shared across model callbacks, including size-optimized builds.
 /// Number of consumed scalars (three bytes each), Han and kana counts.
-#[inline(never)]
+/// Inline the first scan even for size-optimized builds with short labels.
+#[inline(always)]
 fn cjk_prefix(text: &str) -> (usize, i32, i32) {
     let mut han = 0;
     let mut kana = 0;
     // In a valid str, E3..E9 always starts a three-byte scalar. Consume
     // only the common Han/kana prefix, stopping BEFORE the first other scalar.
     // For E3 the last two bytes sort in code point order, even across rows.
-    let mut remaining = text.as_bytes();
+    // Bound this scan once. The byte cap may split a later four-byte scalar,
+    // so only the number of complete matches can locate the suffix in text.
+    let mut remaining = &text.as_bytes()[..text.len().min(3 * SAMPLE_LIMIT)];
     let mut count = 0;
     while let [first, second, third, tail @ ..] = remaining {
-        if count == SAMPLE_LIMIT {
-            break;
-        }
         match first {
             0xe3 => match u16::from_be_bytes([*second, *third]) {
                 // U+3041..3096 and U+30A1..30FA
@@ -337,6 +336,8 @@ pub fn detect(
             match c {
                 '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}' => kana += 1,
                 '、' | '。' | '\u{3008}'..='\u{301f}' => {}
+                // U+3007 is alphabetic, outside both the Han and kana ranges.
+                '〇' => other += 1,
                 _ => other += i32::from(c.is_alphabetic()),
             }
             continue;
@@ -918,6 +919,49 @@ mod tests {
         for (last, expected) in [("、", None), ("ヺ", Some("ja-JP"))] {
             let text = format!("{prefix}{last}あ");
             assert_eq!(detect(&text, |_| panic!("unexpected model call")), expected);
+        }
+    }
+
+    #[test]
+    fn byte_cap_may_split_a_four_byte_scalar_but_not_the_model_sample() {
+        for n in [SAMPLE_LIMIT - 1, SAMPLE_LIMIT, SAMPLE_LIMIT + 1] {
+            let text = format!("{}🌐漢", "漢".repeat(n));
+            let count = n.min(SAMPLE_LIMIT);
+            assert_eq!(cjk_prefix(&text), (count, count as i32, 0));
+            let expected: String = text.chars().take(SAMPLE_LIMIT).collect();
+            assert_eq!(
+                detect(&text, |sample| {
+                    assert_eq!(sample.as_ptr(), text.as_ptr());
+                    assert_eq!(sample, expected);
+                    Some(("zh-Hant".into(), 0.70))
+                }),
+                Some("zh-Hant")
+            );
+        }
+    }
+
+    #[test]
+    fn ideographic_zero_counts_as_another_letter_inside_the_sample() {
+        // Seven Japanese letters out of ten are just enough for a direct result.
+        let start = "かな漢字漢字漢abc";
+        // With seven CJK letters at the front and a three-byte zero at the
+        // end, n = 35 and 36 leave 31 and 32 bytes for the suffix scan.
+        for n in [10, 35, 36, SAMPLE_LIMIT - 1, SAMPLE_LIMIT] {
+            let text = format!("{start}{}〇", " ".repeat(n - start.chars().count()));
+            assert_eq!(
+                detect(&text, |_| panic!("unexpected model call")),
+                (n == SAMPLE_LIMIT).then_some("ja-JP")
+            );
+        }
+        // As the fourth letter it must also open the model gate.
+        for text in ["〇abc", "abc〇"] {
+            assert_eq!(
+                detect(text, |sample| {
+                    assert_eq!(sample, text);
+                    Some(("en".into(), 0.70))
+                }),
+                Some("en-US")
+            );
         }
     }
 

@@ -7,14 +7,19 @@ base=4f7b9b35dabd
 round7=42ecb504ba3a
 round8=806ac8f657b0
 round9=ec9d2713b191
+round10=92ad2cc1b7cd
 rounds=0
 tree='working tree / 工作区 / 工作區'
 flags=(-C opt-level=s -C codegen-units=1)
 if (( $# )); then
   if [[ $# == 1 && ( $1 == --self || $1 == --text ) ]]; then
     base=working-tree
-  elif [[ ( $1 == --compare || $1 == --reverse || $1 == --text || $1 == --nine || $1 == --ten ) && ( $# == 1 || ( $# == 2 && $2 =~ ^[0-9a-fA-F]{7,40}$ ) ) ]]; then
-    if [[ $1 == --ten ]]; then
+  elif [[ ( $1 == --compare || $1 == --reverse || $1 == --text || $1 == --nine || $1 == --ten || $1 == --eleven ) && ( $# == 1 || ( $# == 2 && $2 =~ ^[0-9a-fA-F]{7,40}$ ) ) ]]; then
+    if [[ $1 == --eleven ]]; then
+      rounds=11
+      base=${2-$round10}
+      flags+=(--cfg eleven)
+    elif [[ $1 == --ten ]]; then
       rounds=10
       base=${2-$round9}
       flags+=(--cfg ten)
@@ -26,7 +31,7 @@ if (( $# )); then
     fi
     git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   else
-    echo 'Usage / 用法 / 用法  ./scripts/bench-ocr.sh [--compare [COMMIT] | --reverse [COMMIT] | --self | --text [COMMIT] | --nine [COMMIT] | --ten [COMMIT]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-ocr.sh [--compare [COMMIT] | --reverse [COMMIT] | --self | --text [COMMIT] | --nine [COMMIT] | --ten [COMMIT] | --eleven [COMMIT]]' >&2
     exit 2
   fi
 fi
