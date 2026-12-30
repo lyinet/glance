@@ -21,8 +21,17 @@ fn is_cjk_char(c: char) -> bool {
     )
 }
 
-/// 前一行结尾、下一行开头都是中/日文字符时，断行直接相接不补空格
+/// 中日文断行相接时不补空格。首尾都是常用汉字或假名时只比较 UTF-8 前缀。
+/// 有效 str 中，倒数第三字节若是 E3..E9，必定是末字符的起点。
+/// 其他字符仍按完整码点处理，包括扩展 A、兼容表意和片假名扩展。
 fn joins_without_space(prev: &str, next: &str) -> bool {
+    if let (&[.., a, b, _], &[c, d, ..]) = (prev.as_bytes(), next.as_bytes()) {
+        // U+4E00..U+9FFF 和 U+3040..U+30FF 都填满了对应前缀的范围。
+        let common = |x, y| matches!(u16::from_be_bytes([x, y]), 0xe4b8..=0xe9bf | 0xe381..=0xe383);
+        if common(a, b) && common(c, d) {
+            return true;
+        }
+    }
     prev.chars().next_back().is_some_and(is_cjk_char)
         && next.chars().next().is_some_and(is_cjk_char)
 }
@@ -130,13 +139,20 @@ pub fn resolve_target_lang(source_text: &str, configured_target: &str) -> &'stat
     }
 }
 
-// Unicode 空白最大为 U+3000。首字节 >= E4 的字符至少为 U+4000。
-// 末尾倒数第三个字节是 E4..EF 时，它必然是最后一个三字节字符的起点。
+// Unicode 空白最大为 U+3000。用两个字节区分假名起始 U+3040 (E3 81 80)
+// 与全角空格 U+3000 (E3 80 80)，同为 E3 80 前缀的标点仍交给标准库。
 #[inline]
 fn has_clean_edges(text: &str) -> bool {
     let bytes = text.as_bytes();
-    matches!(bytes, [b'!'..=b'~', .., b'!'..=b'~'])
-        || (matches!(bytes, [0xe4..=0xf4, ..]) && matches!(bytes, [.., 0xe4..=0xef, _, _]))
+    if matches!(bytes, [b'!'..=b'~', .., b'!'..=b'~']) {
+        return true;
+    }
+    let &[.., lead, second, _] = bytes else {
+        return false;
+    };
+    // 有效 UTF-8 中，若倒数第三字节为 E3..EF，它必是末字符的起点。
+    u16::from_be_bytes([bytes[0], bytes[1]]) >= 0xe381
+        && (0xe381..=0xefff).contains(&u16::from_be_bytes([lead, second]))
 }
 
 // 先保留边界干净的行。剥掉 ASCII 空白后再检查两端，避免遗漏混合的 Unicode 空白。
@@ -1039,7 +1055,7 @@ mod tests {
     }
 
     #[test]
-    fn observation_edges_match_unicode_trim_after_ascii_padding() {
+    fn observation_edges_match_unicode_trim_with_or_without_ascii_padding() {
         let edges = [
             "", " ", "\t", "\r\n", "\u{000b}", "\u{000c}", "\u{0085}", "\u{00a0}", "\u{1680}",
             "\u{2000}", "\u{2007}", "\u{200b}", "\u{2028}", "\u{2029}", "\u{202f}", "\u{205f}",
@@ -1048,8 +1064,11 @@ mod tests {
         for left in edges {
             for right in edges {
                 for body in ["", "a", "a b", "繁體", "中\n\n字", "🙂", "é", "e\u{301}"] {
-                    let text = format!(" \t{left}{body}{right}\r\n");
-                    assert_eq!(trimmed_observation(&text), text.trim(), "{text:?}");
+                    let raw = format!("{left}{body}{right}");
+                    let padded = format!(" \t{raw}\r\n");
+                    for text in [&raw, &padded] {
+                        assert_eq!(trimmed_observation(text), text.trim(), "{text:?}");
+                    }
                 }
             }
         }
@@ -1121,6 +1140,47 @@ mod tests {
             line.h = f64::NAN;
         }
         assert_eq!(merge_recognized(lines), "A B C");
+    }
+
+    #[test]
+    fn wrapped_edges_match_scalar_classification() {
+        let mut bytes = [0; 4];
+        for c in '\0'..=char::MAX {
+            let edge = c.encode_utf8(&mut bytes);
+            let expected = is_cjk_char(c);
+            assert_eq!(joins_without_space("文", edge), expected, "{c:?}");
+            assert_eq!(joins_without_space(edge, "の"), expected, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn kana_edges_distinguish_ideographic_space() {
+        for body in [
+            "\u{3040}",
+            "の文章",
+            "漢字かな",
+            "カタカナ",
+            "🙂の",
+            "の\u{ffff}",
+        ] {
+            assert!(has_clean_edges(body));
+            for raw in [
+                format!("\u{3000}{body}"),
+                format!("{body}\u{3000}"),
+                format!(" \u{3000}{body}\u{3000}\t"),
+            ] {
+                assert!(!has_clean_edges(&raw));
+                assert_eq!(trimmed_observation(&raw), body);
+                assert_eq!(merge_recognized(vec![l(&raw, 0.9, 0.8)]), body);
+                assert_eq!(trim_clipboard(raw), body);
+            }
+        }
+        let lines = vec![
+            l(" 日本語\u{3000}", 0.9, 0.8),
+            l("の文章\n\nかな", 0.85, 0.8),
+        ];
+        assert_eq!(merge_recognized(lines.clone()), "日本語の文章\n\nかな");
+        assert_eq!(merge_subtitle(lines), "日本語の文章\nかな");
     }
 
     #[test]

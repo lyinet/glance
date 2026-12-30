@@ -1555,6 +1555,24 @@ Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle de
 
 Run `./scripts/bench-recognition.sh --selection [REV]` for three short rounds of region OCR post-processing (Bash, Git and Rust). Round nine defaults to the revised round eight (`60545cae1e4e`). To compare earlier versions, use `7390d9efb2b6` for the original round eight, `864736549a6c` for the revised round seven, `44ab34115b2e` for the original round seven, `2b9fa6aa0f71` for round six, `e77c42612c6e` for round five or `eeb794571caa` for round four.
 
+**Region OCR round thirteen review · Chinese and Japanese line boundaries**
+
+Run `./scripts/bench-recognition.sh --selection --round13 13b08efa38da` against the original round thirteen build. Swap the builds with `./scripts/bench-recognition.sh --selection --round13 --reverse 13b08efa38da` or compare the working tree with itself using `./scripts/bench-recognition.sh --selection --round13 --self`. The merge checks UTF-8 prefixes to distinguish kana from ideographic spaces and to join common Han and kana characters without inserting a space.
+
+All 104 cases ran on Linux x86_64 with rustc 1.99.1 pinned to CPU 2. Each round alternated build order over 2 warm-up pairs and 21 timed pairs. Values are the 13-round medians of batch-average p50 / p95 times in ns/call. Both orders show original → working tree. Same-build values show the change from A to B.
+
+| Case | Forward | Swapped | Same build |
+|---|---:|---:|---:|
+| `capture/cjk` | 1001.5 / 1291.6 → 904.8 / 1157.1 | 980.8 / 1314.2 → 875.7 / 1163.3 | +1.9% / -20.4% |
+| `capture/han2` | 83.3 / 84.8 → 80.7 / 115.1 | 81.5 / 125.7 → 80.3 / 116.3 | +0.4% / +2.5% |
+| `lens/han2` | 91.5 / 126.6 → 87.4 / 90.4 | 89.4 / 123.3 → 87.6 / 113.0 | -0.8% / +0.1% |
+| `capture/pair` | 84.1 / 85.4 → 82.7 / 84.5 | 81.1 / 148.7 → 82.5 / 133.5 | +0.5% / -0.6% |
+| `capture/pad2` | 91.0 / 105.6 → 88.2 / 100.4 | 89.0 / 118.8 → 89.9 / 128.6 | -0.9% / -0.4% |
+| `lens/pad2` | 97.1 / 129.0 → 93.8 / 99.3 | 95.5 / 151.5 → 95.4 / 152.8 | -2.1% / -15.7% |
+| `lens/far3` | 847.8 / 945.1 → 866.0 / 936.2 | 862.5 / 973.1 → 879.9 / 1029.9 | -2.7% / -0.9% |
+
+For the 32-line Chinese and Japanese case `capture/cjk`, p50 fell by 9.7% and 10.7%. Omitting the revision selects the revised round twelve build `a425d9372e31`, against which p50 fell by 10.9% and 7.4%. Against the original round thirteen build, p50 fell in both orders for 24 cases, rose for 25 and tied or changed direction for 55. `lens/far3` was about 2% slower. Same-build p95 differed by 20.4% for `capture/cjk`. Timing covers merging and dropping synthetic inputs and results only. It cannot establish end-to-end OCR latency.
+
 **Region OCR round thirteen · Trimming two lines**
 
 Run `./scripts/bench-recognition.sh --selection --round13` against the revised round twelve build `a425d9372e31`. Run `./scripts/bench-recognition.sh --selection --round13 --reverse` to swap builds or `./scripts/bench-recognition.sh --selection --round13 --self` to measure same-build variation. The suite keeps all 84 cases and adds ten two-line inputs for both capture and subtitles, bringing the total to 104. Lines with clean edges pass through unchanged. Other lines lose ASCII padding first, then any remaining Unicode whitespace.
