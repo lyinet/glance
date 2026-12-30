@@ -187,11 +187,20 @@ pub fn prepare_update<K: Clone + PartialEq>(
 }
 
 fn change_error(slot: u8, bind: bool) -> String {
-    if bind {
-        format!("shortcutFailed:{slot}")
+    let prefix = if bind {
+        "shortcutFailed:"
     } else {
-        format!("shortcutReleaseFailed:{slot}")
+        "shortcutReleaseFailed:"
+    };
+    // The three UI slots need just one ASCII digit. Keep the full decimal
+    // spelling for any other slot supplied by a caller.
+    if slot >= 10 {
+        return format!("{prefix}{slot}");
     }
+    let mut error = String::with_capacity(prefix.len() + 1);
+    error.push_str(prefix);
+    error.push(char::from(b'0' + slot));
+    error
 }
 
 // Stop at the first error and undo only the completed prefix. Record
@@ -480,6 +489,17 @@ fn repair<K>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn change_errors_preserve_decimal_slots_for_both_operations() {
+        for slot in 0..=u8::MAX {
+            assert_eq!(change_error(slot, true), format!("shortcutFailed:{slot}"));
+            assert_eq!(
+                change_error(slot, false),
+                format!("shortcutReleaseFailed:{slot}")
+            );
+        }
+    }
 
     fn keys(values: [&str; 3]) -> Vec<Binding<String>> {
         plan(values, |s| Some(s.to_uppercase()), &[])

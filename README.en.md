@@ -959,7 +959,23 @@ Run `./scripts/bench-hotkeys.sh --plan [REV]` with Bash, Git and Rust to compare
 
 Across four Linux runs, median p50 fell from 25.705 to 14.160 ns for unchanged shortcuts (1.82×), from 305.105 to 130.705 ns for one edit (2.33×) and from 375.835 to 83.645 ns for a duplicate in the second slot (4.49×, skipping parsing of the third slot). With identical code on both sides, p50 ratios ranged from 0.90× to 1.01×. Small changes need retesting. Timing excludes the actual plugin parser, OS registration, disk writes and IPC.
 
-Run `./scripts/bench-hotkeys.sh --apply` to compare with round ten (`9ae2ec36de76`) or append a trusted local revision. Use `--apply --reverse [REV]` to swap the compiled modules and output columns, or `--apply --self` for two copies of the working tree. Each of 64 cases alternates which side runs first for 10 warm-up pairs and 101 timed pairs of 128 calls per side. After each batch, the harness checks the call sequence, errors, save attempts, binding text and registered slots. Timing covers Rust `apply` and a mock registry only. It excludes parsing, OS registration, disk I/O and IPC.
+Run `./scripts/bench-hotkeys.sh --apply` to compare with round eleven (`263a726aacd3`) or append a trusted local revision. Use `--apply --reverse [REV]` to swap the compiled modules and output columns, or `--apply --self` for two copies of the working tree. Each of 64 cases alternates which side runs first for 10 warm-up pairs and 101 timed pairs of 128 calls per side. After each batch, the harness checks the call sequence, errors, save attempts, binding text and registered slots. Timing covers Rust `apply` and a mock registry only. It excludes parsing, OS registration, disk I/O and IPC.
+
+**Shortcut round twelve** changes how Rust builds registration and release errors. Each slot number fits in one digit, so Rust reserves space for the whole message and appends the digit directly. For each of five serial runs on Linux CPU 2, we calculated p50 and p95 from batch averages. The table reports the median across runs for each percentile. Both columns show round eleven → round twelve in ns per call.
+
+| Case | Forward p50/p95 | Reverse p50/p95, columns restored |
+|---|---:|---:|
+| Missing key already in use | 96.00/99.21 → 54.77/55.87 | 93.66/95.30 → 54.77/56.17 |
+| Rebind fails during rotation | 169.24/171.98 → 135.20/136.61 | 172.29/219.78 → 132.54/196.16 |
+| Release fails during rotation | 131.37/136.23 → 96.00/97.18 | 132.62/150.23 → 94.36/160.08 |
+| Replace all keys | 101.24/105.70 → 101.09/102.34 | 100.85/103.59 → 100.77/102.27 |
+| Undo fails after swapping the outer keys | 135.98/143.26 → 136.38/208.27 | 135.84/162.59 → 135.12/201.00 |
+
+In the 12 cases that return a registration or release error directly, p50 fell in all 120 comparisons across both directions. The median p50 reduction across cases was 32.32% forward and 33.44% in reverse. The rotation release failure took 6.56% longer at p95 in reverse. Across all 64 cases, p50 rose in both directions for 11 cases and p95 for 17. When undoing a swap of the outer keys failed, p95 rose by 45.38% and 23.62%. Comparing two copies of the working tree gave p95 changes from −43.93% to +37.25%.
+
+Three separate runs with release compiler settings (`opt-level=s`, full LTO) showed median p50 reductions of 23.47% and 22.82% for the 12 cases. Across all 64 cases, p50 rose in both directions for 3 cases and p95 for 10. The p95 increase on failed undo of the outer swap did not recur.
+
+**Round eleven results** (round ten baseline `9ae2ec36de76`)
 
 Round eleven uses a fixed nine-entry plan when three live and three requested bindings remain after skipping the common prefix and handling simpler edits. The first 14 rows cover rotations, retries, shared slots and moves combined with a new key. The benchmark ran serially on Linux CPU 2. Both columns show round ten → working tree in ns per call. We took p50 and p95 of batch averages within each run, then the median of each reported percentile across ten runs. The ratio divides forward baseline p50 by working-tree p50.
 
