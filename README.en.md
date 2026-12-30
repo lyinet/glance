@@ -395,6 +395,32 @@ Repeated single-sentence hits took 8.5–15.3% less time at p50 and switching mo
 
 Storing both strings as `Box<str>` reduced each slot from 72 to 56 bytes on this machine. The 512 slots took 28 KiB, down from 36 KiB, excluding text, indexes and allocator overhead. Shrinking strings with spare capacity may reallocate on insertion. A separate full-cache replacement test prepared two 128-byte strings per entry before timing. With no spare capacity, p50 fell from 57.25 to 54.00 ns per write. With 256 extra bytes per string, it rose from 58.29 to 136.35 ns.
 
+**Round twelve follow-up · Reusing storage for short strings**
+
+On eviction, the cache checks the source and translation independently. It copies the new text into the old allocation when both byte lengths match, the text is at most 256 bytes and the incoming string has at least 16 spare bytes. Otherwise it converts the incoming string to `Box<str>`. Updates replace only the translation. Each slot still occupies 56 bytes.
+
+Run `./scripts/bench-cache.sh --round12`, `./scripts/bench-cache.sh --round12 --reverse` and `./scripts/bench-cache.sh --round12 --self` in order. The default baseline is the original round twelve revision `dd52891a7851`. On Linux x86_64 with rustc 1.99.1 pinned to CPU 2, each round warms up for two batches and times 21 batches of 1,024 writes in alternating order with all 512 slots occupied. Input preparation and verification run outside the timer. The table reports the median of 12 rounds of batch-average p50 / p95 in ns per write. Both orders show baseline → working tree.
+
+Both strings default to 128 bytes. Each has zero spare bytes for `exact`, 8 for `tight`, 16 for `min` and 256 for `spare`. Only the translation has 256 spare bytes for `value`. The `resize` case alternates between 127 and 128 bytes. Suffixes 32, 256 and 4KiB give the length of each string.
+
+| Write case | Forward | Reverse | Same-build change |
+|---|---:|---:|---:|
+| `evict-exact` | 60.16 / 73.26 → 58.66 / 72.30 | 58.15 / 74.50 → 61.82 / 72.26 | -4.8% / -3.3% |
+| `evict-spare` | 147.05 / 177.32 → 79.41 / 96.45 | 145.67 / 159.91 → 87.78 / 98.56 | +0.1% / +5.1% |
+| `evict-tight` | 68.00 / 77.61 → 69.54 / 79.36 | 68.31 / 80.23 → 69.72 / 80.45 | -0.0% / +0.6% |
+| `evict-min` | 83.49 / 96.38 → 75.16 / 88.52 | 84.34 / 96.02 → 75.83 / 86.95 | +0.0% / +1.4% |
+| `evict-value` | 93.96 / 106.17 → 78.04 / 89.42 | 94.92 / 107.82 → 78.06 / 92.18 | -0.6% / +0.2% |
+| `update-exact` | 67.45 / 80.00 → 68.24 / 78.59 | 67.11 / 81.71 → 67.70 / 76.47 | -1.4% / +0.6% |
+| `update-spare` | 113.86 / 134.52 → 84.88 / 108.54 | 113.41 / 122.91 → 84.48 / 99.06 | +0.1% / +1.5% |
+| `resize-spare` | 125.55 / 142.71 → 121.61 / 138.64 | 126.66 / 156.42 → 122.08 / 167.88 | -0.5% / -0.4% |
+| `evict-spare-32` | 118.53 / 134.19 → 72.91 / 84.95 | 104.76 / 115.76 → 73.61 / 89.60 | +0.1% / -1.2% |
+| `evict-spare-256` | 161.35 / 207.37 → 101.46 / 121.24 | 163.58 / 180.92 → 111.74 / 127.61 | +1.0% / -0.5% |
+| `evict-spare-4KiB` | 333.99 / 476.57 → 267.96 / 428.96 | 399.81 / 538.16 → 277.53 / 446.01 | +3.2% / -7.9% |
+
+With 256 spare bytes per 128-byte string, p50 fell 39.7–46.0% for evictions and 25.5% for updates. Evictions with 8 spare bytes slowed by 2.1–2.3% and updates without spare capacity slowed by 0.9–1.2%. Evictions without spare capacity moved in opposite directions. The 4 KiB case bypasses reuse, so its timing change cannot be attributed to reuse.
+
+Check lookups with `./scripts/bench-translation.sh --round12 dd52891a7851`, `./scripts/bench-translation.sh --round12 --reverse dd52891a7851` and `./scripts/bench-translation.sh --round12 --self`. Across 74 cases, p50 fell in both orders for 4 cases and rose for 20. The remaining 50 were mixed or tied. History hits slowed by 1.9–2.2% and random hits across 512 passages of 4 KiB slowed by 1.5–1.9%. These synthetic offline tests cannot establish a speedup for live captions or the application overall.
+
 **Round eleven follow-up · Bounding reverse searches for long passages**
 
 Run `./scripts/bench-translation.sh --round11 c203ec5977a7`, `./scripts/bench-translation.sh --round11 --reverse c203ec5977a7` and `./scripts/bench-translation.sh --round11 --self`.

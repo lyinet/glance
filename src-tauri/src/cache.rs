@@ -114,6 +114,31 @@ impl Slot {
     }
 }
 
+// Shrinking an overallocated String can cost more than copying a short
+// replacement. An equal-length box already owns exactly the storage we need.
+// bench-cache.sh --round12 also measures small shrinks and long copies.
+#[inline(always)]
+fn replace_text(dst: &mut Box<str>, src: String) {
+    const MAX_COPY_BYTES: usize = 256;
+    const MIN_SPARE_BYTES: usize = 16;
+    if src.capacity() - src.len() >= MIN_SPARE_BYTES
+        && src.len() <= MAX_COPY_BYTES
+        && src.len() == dst.len()
+    {
+        copy_into_box(dst, &src);
+    } else {
+        *dst = src.into_boxed_str();
+    }
+}
+
+// Keep the copy out of the three replacement sites in Cache::put.
+#[inline(never)]
+fn copy_into_box(dst: &mut Box<str>, src: &str) {
+    let mut buf = String::from(std::mem::take(dst));
+    src.clone_into(&mut buf);
+    *dst = buf.into_boxed_str();
+}
+
 impl Cache {
     pub fn new(cap: usize) -> Self {
         Self {
@@ -193,13 +218,11 @@ impl Cache {
         if self.cap == 0 {
             return;
         }
-        let value = value.into_boxed_str();
         if let Some(i) = self.find(tag, &source) {
-            self.slots[i].value = value;
+            replace_text(&mut self.slots[i].value, value);
             self.touch(i);
             return;
         }
-        let source = source.into_boxed_str();
         let i = self.slots.len();
         if i == self.cap {
             // 最新项的下一项就是最旧项，覆盖它再移动游标，环的顺序无需调整。
@@ -207,8 +230,8 @@ impl Cache {
             let slot = &mut self.slots[oldest];
             self.index.remove(slot.tag, oldest);
             slot.tag = tag;
-            slot.source = source;
-            slot.value = value;
+            replace_text(&mut slot.source, source);
+            replace_text(&mut slot.value, value);
             self.newest = oldest;
         } else {
             if i == 0 {
@@ -218,8 +241,8 @@ impl Cache {
             let next = self.slots.get(self.newest).map_or(0, |s| s.next);
             self.slots.push(Slot {
                 tag,
-                source,
-                value,
+                source: source.into_boxed_str(),
+                value: value.into_boxed_str(),
                 prev: self.newest,
                 next,
             });
@@ -291,6 +314,54 @@ mod tests {
             let (updated, value) = cache.get_with_slot(7, &expected).unwrap();
             assert_eq!(value, "updated");
             assert_eq!(cache.get_at(updated, &expected).as_deref(), Some("updated"));
+        }
+    }
+
+    #[test]
+    fn equal_length_updates_and_evictions_reuse_short_buffers() {
+        let spare = |text: &str, extra| {
+            let mut s = String::with_capacity(text.len() + extra);
+            s.push_str(text);
+            s
+        };
+        for len in [4, 127, 128, 255, 256, 257, 4096] {
+            let tail = "x".repeat(len - 4);
+            let (a, b, c) = (
+                format!("猫\0{tail}"),
+                format!("🦀{tail}"),
+                format!("abcd{tail}"),
+            );
+            let mut cache = Cache::new(1);
+            cache.put(7, a.clone(), b.clone());
+            let (hit, _) = cache.get_with_slot(7, &a).unwrap();
+            let source = cache.slots[0].source.as_ptr();
+            let value = cache.slots[0].value.as_ptr();
+
+            cache.put(7, spare(&a, 8), spare(&c, 16));
+            assert_eq!(cache.get_at(hit, &a).as_ref(), Some(&c));
+            assert_eq!(cache.slots[0].source.as_ptr(), source);
+            if len <= 256 {
+                assert_eq!(cache.slots[0].value.as_ptr(), value);
+            }
+
+            cache.put(7, spare(&b, 16), spare(&a, 256));
+            assert_eq!(cache.get_at(hit, &a), None);
+            assert_eq!(cache.get(7, &b).as_ref(), Some(&a));
+            if len <= 256 {
+                assert_eq!(cache.slots[0].source.as_ptr(), source);
+                assert_eq!(cache.slots[0].value.as_ptr(), value);
+            }
+
+            cache.put(7, spare(&a, 15), spare(&c, 8));
+            assert_eq!(cache.get(7, &a).as_ref(), Some(&c));
+
+            // Exact inputs can transfer their own allocations without a copy.
+            let (key, translation) = (c.clone(), b.clone());
+            let transferred = (key.as_ptr(), translation.as_ptr());
+            cache.put(7, key, translation);
+            let slot = &cache.slots[0];
+            assert_eq!((slot.source.as_ptr(), slot.value.as_ptr()), transferred);
+            assert_eq!(cache.get(7, &c).as_ref(), Some(&b));
         }
     }
 
@@ -446,7 +517,15 @@ mod tests {
                     .map(|i| model.remove(i));
                 if seed & 3 == 0 {
                     let value = step.to_string();
-                    cache.put(tag(&key), key.clone(), value.clone());
+                    let mut input = key.clone();
+                    let mut output = value.clone();
+                    if seed & 4 != 0 {
+                        input.reserve(256);
+                    }
+                    if seed & 8 != 0 {
+                        output.reserve(256);
+                    }
+                    cache.put(tag(&key), input, output);
                     model.push((key, value));
                     if model.len() > cap {
                         model.remove(0);
