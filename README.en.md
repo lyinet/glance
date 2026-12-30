@@ -1012,6 +1012,20 @@ Run `./scripts/bench-tts.sh` offline with Bash and Node.js. Use `./scripts/bench
 
 Nine rotating queue cases cover a short sentence, two 64-segment multilingual passages with and without quotes, three 8,000-character passages (repeated Han, varying endings and mixed Han, Hangul and kana), sparsely punctuated clauses, English prose and long words with a space at UTF-16 unit 221. The queue rotates cases every two pairs. A separate table of contents test uses 16 lines with 96 dots between each title and page number. Two more multilingual cases use 64 lines each. One separates punctuated sentences with CRLF. The other uses LF between list items that start with an icon and omit final punctuation. Technical English and Chinese lists each contain 36 segments. Both cases require an earlier separator because UTF-16 units 213–220 contain none. Separate **Read translation** clicks cover a 64-segment result targeting Japanese and an 8,000-character Traditional Chinese result. Each case and version warms up for 10 pairs, then alternates cold reads and replays for 101 timed pairs. The script reports first submission and full-run p50 / p95 in µs. It checks text, language, order and callback cleanup after timing. The three 37-segment passages require 2, 37 and 37 cold language checks in the worktree. All queue replays require zero. Times exclude translation, rendering, audible startup and playback.
 
+Round twelve adds two cases. The inline icons case uses 64 Chinese, Japanese and Korean sentences. Each sentence starts with an icon, with no space between sentences. The route flags case alternates between Japanese and Korean across 36 long clauses. Each internal break falls between a fullwidth comma and a flag. First-pass grapheme lookups fell from 63 and 35 respectively to zero. The queue still consults the grapheme segmenter for cuts inside joined emoji, skin tone sequences and flags.
+
+We compared against `67413a28b5ab` on one pinned CPU core under Linux x86_64 with Node.js v24.22.1. Each cell shows total time for the first pass through the mock queue in microseconds, using the median of each percentile across three short runs. Both orders show baseline → round twelve. The same-version column compares two copies of round twelve.
+
+| Case | Forward p50 | Forward p95 | Reverse p50 | Reverse p95 | Same version p50 |
+|---|---:|---:|---:|---:|---:|
+| Inline icons | 70.96 → 34.52 | 96.01 → 60.45 | 71.61 → 37.62 | 90.95 → 50.57 | 36.74 → 34.46 |
+| Route flags | 92.14 → 67.95 | 126.38 → 103.76 | 92.70 → 67.20 | 107.19 → 83.12 | 69.25 → 69.16 |
+| Prose | 20.70 → 21.06 | 43.39 → 39.08 | 20.29 → 20.50 | 42.98 → 39.68 | 20.76 → 21.45 |
+| Long words | 36.14 → 36.65 | 87.41 → 83.91 | 35.06 → 36.32 | 88.01 → 95.62 | 36.83 → 38.27 |
+| Result TW | 75.71 → 75.87 | 179.74 → 154.28 | 73.02 → 75.28 | 141.10 → 147.61 | 72.32 → 72.39 |
+
+First-pass p50 fell by 51.4% in forward order and 47.5% in reverse for inline icons, and by 26.3% and 27.5% for route flags. Both p50 and p95 fell in all six comparisons for each case. Comparing the three-run medians in both orders, the largest replay p50 difference was 0.43 µs. English prose, long words and the Traditional Chinese result button showed small first-pass p50 increases in both orders, up to 3.6%. The two copies differed by 3.9% for long words. These timings cover mock overhead only. Audible startup latency still requires device testing.
+
 Round eleven adds two 64-segment cases. Spaced text cycles through tabs, no-break spaces, narrow no-break spaces and ideographic spaces after sentence punctuation. Fullwidth labels use Japanese and Chinese sentences starting with fullwidth digits or letters, with no spaces between sentences. Both cases reduced grapheme lookups from 63 to zero per cold read. Complex boundaries such as combining marks still use the segmenter.
 
 We compared against `99c4c9bdcc32` on one pinned CPU core under Linux x86_64 with Node.js v24.22.1. Each cell gives the median of three runs for the indicated full-run cold percentile in µs. Both orders show baseline → round eleven. The control shows round eleven A → B.

@@ -205,6 +205,18 @@ async function run() {
     ['Spaced text / 排版空白 / 排版空白', spaced, lines],
     ['Fullwidth labels / 全角标号 / 全形標號', schedule.map(([s]) => s).join(''), schedule],
   ], runners);
+  // Icons follow sentence ends. Flags follow the last comma in a full window.
+  const icons = Array(16).fill([
+    ['🌤️晴れです。', 'ja-JP'], ['👩🏽‍🚀准备出发！', 'zh-CN'],
+    ['🚉도착。', 'ko-KR'], ['☕休息。', 'zh-CN'],
+  ]).flat();
+  const routes = Array.from({ length: 36 }, (_, i) => i % 2
+    ? ['🇰🇷' + '서울에서부산까지'.repeat(16) + '，', 'ko-KR']
+    : ['🇯🇵' + '東京から大阪まで'.repeat(16) + '，', 'ja-JP']);
+  await runGroup([
+    ['Inline icons / 行内图标 / 行內圖示', icons.map(([s]) => s).join(''), icons],
+    ['Route flags / 路线旗帜 / 路線旗幟', routes.map(([s]) => s).join(''), routes],
+  ], runners);
   // Each result card has its own VM and queue.
   for (const item of buttonCases) {
     const [, text, , { targetLang }] = item;

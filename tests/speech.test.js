@@ -521,6 +521,50 @@ test('fullwidth cuts keep combining and halfwidth voicing marks and prepended ch
   }
 });
 
+test('icons and flags after simple cuts keep their full text without indexing graphemes', async (t) => {
+  const { read } = reader();
+  const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
+  const parts = ['始。', '🌤️晴れ。', '👩🏽‍🚀出发！', '🇰🇷도착。', '☕休息。'];
+  assert.deepEqual((await read(parts.join(''))).map(u => u.text), parts);
+  const prefix = '湖'.repeat(220);
+  for (const [left, right] of [[prefix, '🇯🇵東京'], [prefix.slice(1) + ' ', '👨‍👩‍👧出行']]) {
+    assert.deepEqual((await read(left + right)).map(u => u.text), [left.trim(), right]);
+  }
+  assert.equal(segment.mock.callCount(), 0);
+  // A modifier extends even a plain character. A later valid icon must not match here.
+  const tail = 'A🏽。🇯🇵東京';
+  assert.deepEqual((await read(prefix.slice(1) + tail)).map(u => u.text), [prefix.slice(1), 'A🏽。', '🇯🇵東京']);
+  assert.equal(segment.mock.callCount(), 1);
+});
+
+test('a cut inside an icon, flag or prepended sequence still uses the whole grapheme', async () => {
+  const { read } = reader();
+  for (const [left, right] of [['👩🏽‍', '🚀'], ['🇯', '🇵'], ['\u0600', '☕'], ['\u0600', '🇰🇷'],
+    ['👋', '🏽'], ['❤', '\ufe0f'], ['1', '\ufe0f\u20e3'], ['\ud83c', '\udf08']]) {
+    const prefix = '湖'.repeat(220 - left.length);
+    const tail = left + right + '出发';
+    const parts = await read('始。' + prefix + tail);
+    assert.deepEqual(parts.map(u => u.text), ['始。', prefix, tail]);
+  }
+});
+
+test('a cancelled icon list reuses the prefix and switches voice on each replay', async () => {
+  const { queue, read, sent, guesses } = reader();
+  const parts = ['🇯🇵東京。', '🚉駅です！', '🇰🇷서울。', '👨‍👩‍👧集合。'];
+  const text = parts.join('');
+  queue.start(text);
+  queue.stop();
+  assert.equal(sent[0].onend, null);
+  assert.deepEqual(guesses, parts.slice(0, 1));
+  const translated = await read(text, { channel: 'translation', targetLang: 'zh-TW' });
+  assert.deepEqual(translated.map(u => u.text), parts);
+  assert.deepEqual(translated.map(u => u.lang), ['zh-TW', 'ja-JP', 'ko-KR', 'zh-TW']);
+  const original = await read(text);
+  assert.deepEqual(original.map(u => u.text), parts);
+  assert.deepEqual(original.map(u => u.lang), ['zh-CN', 'ja-JP', 'ko-KR', 'zh-CN']);
+  assert.deepEqual(guesses, parts);
+});
+
 test('long runs still respect combining kana, Hangul clusters and adjacent separators', async () => {
   const { read } = reader();
   const prefix = '湖'.repeat(219);

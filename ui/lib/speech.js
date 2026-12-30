@@ -17,8 +17,12 @@
   const finalSoftBreak = new RegExp('.*' + softBreak.source + '(?=.)', 'sy');
   // Include JS whitespace except CR (handled separately to protect CRLF).
   // The punctuation ranges stop short of joiners, combining tone marks and
-  // halfwidth voicing marks. Both sides must match to skip grapheme lookup.
-  const simplePair = /[\t-\f -~\u00a0\u1680\u2000-\u200a\u2010-\u2029\u202f\u205f\u3000-\u301fぁ-ゖァ-ヺ一-鿿가-힣\ufeff\uff01-\uff5e]{2}/y;
+  // halfwidth voicing marks.
+  const simpleUnit = /[\t-\f -~\u00a0\u1680\u2000-\u200a\u2010-\u2029\u202f\u205f\u3000-\u301fぁ-ゖァ-ヺ一-鿿가-힣\ufeff\uff01-\uff5e]/;
+  const simplePair = new RegExp(simpleUnit.source + '{2}', 'y');
+  // A simple left neighbour rules out a preceding ZWJ, Prepend or regional
+  // indicator. Only recognise the start of the icon, never a cut inside it.
+  const beforeIcon = new RegExp(simpleUnit.source + /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u.source, 'uy');
   const tick = Promise.resolve();
   let segmenter;
 
@@ -63,7 +67,9 @@
   function isSimpleBoundary(text, end) {
     // Sticky matching must check this exact pair, never a later pair.
     simplePair.lastIndex = end - 1;
-    return simplePair.test(text) || isLineBoundary(text, end);
+    if (simplePair.test(text) || isLineBoundary(text, end)) return true;
+    beforeIcon.lastIndex = end - 1;
+    return beforeIcon.test(text);
   }
 
   function isLineBoundary(text, end) {
