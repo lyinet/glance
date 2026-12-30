@@ -231,6 +231,15 @@ async function run() {
     '⑯沿长廊向东走。', '⑰在塔下集合。', '⑱回到码头。', '⑲乘船返回。', '⑳从南门离园。',
   ].map(s => [s, 'zh-CN']);
   await runGroup([['Circled steps / 带圈序号 / 帶圈序號', walk.map(([s]) => s).join(''), walk]], runners);
+  // The space at 217 starts a new word. The space after "где" is lookahead only.
+  // Keep the detector's existing fallback for text outside the supported scripts.
+  const trail = Array.from({ length: 24 }, (_, i) => [
+    ['По дороге к озеру мы прошли через старый парк, остановились у деревянного моста, ' +
+      'посмотрели на лодки у берега и решили вернуться в город по другой тропе, ' +
+      'которая шла вдоль реки через сосновый лес и небольшую деревню,', 'en-US'],
+    [i % 2 ? 'где мы часто бывали летом.' : 'жители которой показали нам дорогу.', 'en-US'],
+  ]).flat();
+  await runGroup([['Russian prose / 俄文长句 / 俄文長句', trail.map(([s]) => s).join(' '), trail]], runners);
   // Each result card has its own VM and queue.
   for (const item of buttonCases) {
     const [, text, , { targetLang }] = item;

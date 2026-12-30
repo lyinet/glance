@@ -572,6 +572,35 @@ test('circled numbers stay with combining marks and prepended characters at the 
   }
 });
 
+test('Russian word starts after a soft break skip indexing and keep the fallback voice on replay', async (t) => {
+  const { read, guesses } = reader();
+  const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
+  const prefix = 'я'.repeat(216);
+  const letters = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ';
+  for (const letter of letters + letters.toLowerCase()) {
+    // The second space is at 221, outside the first chunk.
+    const tail = letter + 'ир у озера.';
+    const text = prefix + ' ' + tail;
+    const expected = [[prefix, 'en-US'], [tail, 'en-US']];
+    const source = await read(text);
+    const replay = await read(text, { channel: 'translation', targetLang: 'zh-TW' });
+    assert.deepEqual(source.map(u => [u.text, u.lang]), expected);
+    assert.deepEqual(replay.map(u => [u.text, u.lang]), expected);
+    assert.deepEqual(guesses.splice(0), [prefix, tail]);
+  }
+  assert.equal(segment.mock.callCount(), 0);
+});
+
+test('Russian letters keep combining marks and prepended characters across a hard cut', async () => {
+  const { read } = reader();
+  const prefix = '湖'.repeat(219);
+  for (const cluster of ['е\u0308', 'И\u0306', 'ё\u0301', 'я\u0483', '\u0600Ё']) {
+    const tail = cluster + ' конец.';
+    const parts = await read('起点。' + prefix + tail);
+    assert.deepEqual(parts.map(u => u.text), ['起点。', prefix, tail]);
+  }
+});
+
 test('icons and flags after simple cuts keep their full text without indexing graphemes', async (t) => {
   const { read } = reader();
   const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');

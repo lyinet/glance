@@ -21,8 +21,9 @@
   const simpleUnit = /[\t-\f -~\u00a0\u1680\u2000-\u200a\u2010-\u2029\u202f\u205f\u3000-\u301fぁ-ゖァ-ヺ一-鿿가-힣\ufeff\uff01-\uff5e\uff61-\uff9d]/;
   const simplePair = new RegExp(simpleUnit.source + '{2}', 'y');
   // A simple left neighbour rules out a preceding ZWJ, Prepend or regional
-  // indicator. Recognise only the start of a circled number, icon or flag.
-  const beforeSymbol = new RegExp(simpleUnit.source + /[①-⑳\p{Extended_Pictographic}\p{Regional_Indicator}]/u.source, 'uy');
+  // indicator. Russian letters, circled numbers, icons and flags can start a
+  // grapheme here. A following accent or variation selector still needs a check.
+  const beforeKnownStart = new RegExp(simpleUnit.source + /[А-Яа-яЁё①-⑳\p{Extended_Pictographic}\p{Regional_Indicator}]/u.source, 'uy');
   const tick = Promise.resolve();
   let segmenter;
 
@@ -68,8 +69,8 @@
     // Sticky matching must check this exact pair, never a later pair.
     simplePair.lastIndex = end - 1;
     if (simplePair.test(text) || isLineBoundary(text, end)) return true;
-    beforeSymbol.lastIndex = end - 1;
-    return beforeSymbol.test(text);
+    beforeKnownStart.lastIndex = end - 1;
+    return beforeKnownStart.test(text);
   }
 
   function isLineBoundary(text, end) {
