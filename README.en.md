@@ -357,11 +357,34 @@ Short inputs cover one repeated sentence, cycles of 2, 3 or 8 sentences, a seede
 
 Each configuration and target language pair keeps up to 512 long-text candidates. The cache predicts the next slot. After two consecutive hits on the same passage it tries that passage first until a miss. When searching the index, it scans check bytes backwards in groups of eight and verifies each candidate in turn. Each check uses the source length and last eight bytes. If the first two equal-length candidates have the same check and all their differences in the first 64 KiB fit within eight bytes, the cache also samples that window. Two further byte samples help reject similar texts. A hit requires the full tag and source. After 16 failed comparisons the cache falls back to the regular lookup. A single miss leaves the full search available. Two consecutive long-text misses limit probing to the prediction until a hit.
 
-On Linux x86_64, `TranslationCache` occupies 960 bytes. Each candidate uses 16 bytes plus one check byte. Both lists grow on demand and retain their capacity across writes. With both lists fully allocated, the structure and lists total 18,368 bytes, up from 2,960, excluding allocator overhead and the main cache. The main cache still holds 512 entries.
+On Linux x86_64, `TranslationCache` occupies 1,008 bytes. Each long passage uses 16 bytes plus one check byte. Once a list has at least 32 entries and distinct check bytes, it allocates 1,024 bytes to track the search range for each byte. Writes clear the lists and ranges but retain capacity. With both lists full and both range tables allocated, the total rises from 18,368 to 20,464 bytes, excluding allocator overhead and the 512-entry main cache.
 
 The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
 
-**Eleven rounds of repeated and shuffled lookups**
+**Round eleven follow-up · Bounding reverse searches for long passages**
+
+Run `./scripts/bench-translation.sh --round11 c203ec5977a7`, `./scripts/bench-translation.sh --round11 --reverse c203ec5977a7` and `./scripts/bench-translation.sh --round11 --self`.
+
+The baseline is the first round-eleven implementation. On Linux x86_64 with rustc 1.99.1 on CPU 2, the builds alternated going first. Each round used two warm-up batches and 21 timed batches of 1,000 lookups per build. Values are medians of 11 rounds of batch-mean percentiles in ns/lookup. The reverse column lists the baseline first. The last column compares two builds of the working tree.
+
+| Case | Baseline p50 / p95 | Working tree p50 / p95 | Reverse p50 | Same build p50 change |
+|---|---:|---:|---:|---:|
+| `memory-128B-rand64` | 114.27 / 138.43 | 104.17 / 132.16 | 115.89 → 109.28 | -1.7% |
+| `memory-128B-rand128` | 123.94 / 153.63 | 116.39 / 149.38 | 122.48 → 118.31 | -1.4% |
+| `memory-128B-rand256` | 144.40 / 278.66 | 130.30 / 190.54 | 189.46 → 170.15 | 0.0% |
+| `memory-128B-rand512` | 153.59 / 184.18 | 136.53 / 167.89 | 159.74 → 137.92 | -2.4% |
+| `memory-len-rand256` | 155.82 / 249.88 | 135.22 / 203.44 | 146.56 → 126.12 | -2.8% |
+| `memory-4KiB-rand128` | 415.88 / 470.10 | 405.76 / 499.22 | 430.73 → 419.68 | -1.2% |
+| `memory-4KiB-rand512` | 429.45 / 490.91 | 410.41 / 498.32 | 466.67 → 440.54 | -2.2% |
+| `memory-inner-56r` | 264.82 / 305.21 | 261.87 / 306.08 | 278.26 → 272.20 | -4.8% |
+| `memory-switch` | 83.88 / 98.18 | 84.01 / 100.09 | 86.42 → 84.60 | -2.5% |
+| `memory-4KiB-128` | 259.18 / 282.43 | 265.40 / 281.12 | 281.78 → 283.76 | -3.8% |
+| `memory-inner-56end` | 180.51 / 235.79 | 185.78 / 227.89 | 176.56 → 178.89 | -0.6% |
+| `memory-rand512-gap` | 641.57 / 769.63 | 631.97 / 826.86 | 653.47 → 634.16 | -2.9% |
+
+For random draws from 512 passages of 128 bytes, p50 fell by 11.1–13.7% and p95 by 5.0–8.8% across both orders. With 128 passages of 4 KiB, p50 fell by 2.4–2.6%, while forward p95 rose by 6.2%. The p50 changes for 56 shuffled passages were smaller than the same-build difference. Model switching changed direction. Across 68 cases, p50 fell in both orders for 26, rose in both for 11, and was mixed or tied for 31. The `memory-rand512-gap` case had higher p95 in both orders. These synthetic in-memory lookups exclude translation and UI time.
+
+**Original round eleven · Repeated and shuffled lookups**
 
 Run `./scripts/bench-translation.sh --round11`, `./scripts/bench-translation.sh --round11 --reverse` and `./scripts/bench-translation.sh --round11 --self`. The baseline is round ten (`9215730a0c62`). Append a local revision to either of the first two commands to change it. The 68 cases include 59 earlier controls. Each batch in the repeat cases cycles through the pool once and then repeats its first (`hot`), middle (`mid`) or last (`end`) passage for the remaining lookups.
 

@@ -3,6 +3,7 @@ use super::cache::{Cache, HitSlot};
 use crate::config::Config;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::ops::Range;
 use std::sync::{Arc, Weak};
 
 #[derive(Hash)]
@@ -57,6 +58,8 @@ fn finish_tag(mut prefix: DefaultHasher, text: &str) -> u64 {
 // library cache must still have a fixed upper bound on auxiliary storage.
 const LONG_SLOTS: usize = 512;
 const MAX_SAMPLE_COLLISIONS: usize = 16;
+// Small tables are cheaper to scan directly.
+const RANGE_THRESHOLD: usize = 32;
 
 // Only a rejection filter. A matching sample still needs the exact slot's
 // tag and the entire source, even for edits outside the sampled window.
@@ -130,6 +133,9 @@ struct LongHits {
     // Same indices as hints. Scan one byte per candidate before loading
     // offsets or following the slot into the main cache.
     checks: Vec<u8>,
+    // Bound the reverse scan for large mixed tables. Each range includes
+    // every occurrence of one check byte, possibly with gaps.
+    check_ranges: Vec<Range<u16>>,
     probe: usize,
     window: Option<u16>,
     mode: LongProbe,
@@ -158,6 +164,7 @@ impl LongHits {
     fn clear(&mut self) {
         self.hints.clear();
         self.checks.clear();
+        self.check_ranges.clear();
         self.probe = 0;
         self.window = None;
         self.mode = LongProbe::Full;
@@ -267,7 +274,17 @@ impl LongHits {
         // Search backwards from the prediction, wrapping once. Shrink the
         // slice past each matching byte so no slot is compared twice.
         let check = self.check(text);
-        for range in [0..probe, probe + 1..self.checks.len()] {
+        let (start, end) = if let Some(range) = self.check_ranges.get(check as usize) {
+            (range.start as usize, range.end as usize)
+        } else {
+            (0, self.checks.len())
+        };
+        // Either intersection can be empty when the prediction lies
+        // outside the bucket or the byte has never occurred.
+        for range in [start..probe.min(end), (probe + 1).max(start)..end] {
+            if range.is_empty() {
+                continue;
+            }
             let start = range.start;
             let mut checks = &self.checks[range];
             while let Some(offset) = Self::last_check(checks, check) {
@@ -292,6 +309,28 @@ impl LongHits {
             }
         }
         None
+    }
+
+    fn index_check(&mut self, i: usize) {
+        if !self.mixed_checks || self.checks.len() < RANGE_THRESHOLD {
+            return;
+        }
+        // On first use backfill earlier checks, then update one range
+        // per hit inserted. Replacing a slot can leave a loose bound,
+        // but last_check still verifies the actual check byte.
+        let indices = if self.check_ranges.is_empty() {
+            self.check_ranges.resize(256, 0..0);
+            0..self.checks.len()
+        } else {
+            i..i + 1
+        };
+        for j in indices {
+            let range = &mut self.check_ranges[self.checks[j] as usize];
+            if range.end == 0 || j < range.start as usize {
+                range.start = j as u16;
+            }
+            range.end = range.end.max(j as u16 + 1);
+        }
     }
 
     fn remember(&mut self, slot: HitSlot, entries: &Cache, text: &str) {
@@ -352,6 +391,7 @@ impl LongHits {
             self.hints[i] = hint;
             i
         };
+        self.index_check(i);
         self.advance(i);
         // Two different appends can both wrap the successor to zero.
         self.repeated = false;
@@ -857,6 +897,45 @@ mod tests {
     }
 
     #[test]
+    fn check_ranges_backfill_widen_on_replacement_and_reset_on_clear() {
+        let mut hits = LongHits::default();
+        for i in 0..RANGE_THRESHOLD {
+            hits.checks.push((i % 2) as u8);
+            hits.mixed_checks = i > 0;
+            assert_eq!(hits.check_ranges.capacity(), 0);
+            hits.index_check(i);
+        }
+        assert_eq!(hits.check_ranges.len(), 256);
+        assert_eq!(hits.check_ranges[0], 0..RANGE_THRESHOLD as u16 - 1);
+        assert_eq!(hits.check_ranges[1], 1..RANGE_THRESHOLD as u16);
+        assert_eq!(hits.check_ranges[255], 0..0);
+
+        // Reuse both endpoints and a middle slot. An old bucket may
+        // include stale bytes, but cannot lose a surviving occurrence.
+        for i in [12, 0, RANGE_THRESHOLD - 1] {
+            hits.checks[i] = 255;
+            hits.index_check(i);
+            for (j, &byte) in hits.checks.iter().enumerate() {
+                assert!(hits.check_ranges[byte as usize].contains(&(j as u16)));
+            }
+        }
+        assert_eq!(hits.check_ranges[255], 0..RANGE_THRESHOLD as u16);
+
+        let capacity = hits.check_ranges.capacity();
+        hits.clear();
+        assert!(hits.check_ranges.is_empty());
+        assert_eq!(hits.check_ranges.capacity(), capacity);
+        hits.checks.resize(RANGE_THRESHOLD, 7);
+        hits.index_check(RANGE_THRESHOLD - 1);
+        assert!(hits.check_ranges.is_empty());
+        hits.checks.push(9);
+        hits.mixed_checks = true;
+        hits.index_check(RANGE_THRESHOLD);
+        assert_eq!(hits.check_ranges[7], 0..RANGE_THRESHOLD as u16);
+        assert_eq!(hits.check_ranges[255], 0..0);
+    }
+
+    #[test]
     fn long_hint_capacity_is_lazy_and_bounded() {
         assert_eq!(std::mem::size_of::<LongHint>(), 16);
         let cfg = Arc::new(Config::default());
@@ -884,10 +963,12 @@ mod tests {
         let hits = &cache.prefixes[cache.active].long;
         assert_eq!(hits.hints.len(), LONG_SLOTS);
         assert_eq!(hits.checks.len(), LONG_SLOTS);
+        assert_eq!(hits.check_ranges.len(), 256);
         assert_eq!(hits.probe, 0);
         for (i, text) in texts.iter().enumerate() {
             let hint = hits.hints[i];
             assert_eq!(hits.checks[i], hits.check(text));
+            assert!(hits.check_ranges[hits.checks[i] as usize].contains(&(i as u16)));
             assert_eq!(cache.entries.source_at(hint.slot()), Some(text.as_str()));
             assert_eq!(hint.tag, Mode::Translate.cache_tag(&cfg, "en", text));
         }
@@ -1354,6 +1435,7 @@ mod tests {
         assert_eq!(long.window, None);
         assert_eq!(long.hints.len(), LONG_SLOTS);
         assert!(!long.mixed_checks);
+        assert_eq!(long.check_ranges.capacity(), 0);
         assert_ne!(long.check(&different), long.checks[0]);
         let expected = (tag(&different), "other".to_string());
         assert_eq!(
@@ -1362,6 +1444,7 @@ mod tests {
         );
         let long = &mut cache.prefixes[cache.active].long;
         assert!(long.mixed_checks);
+        assert_eq!(long.check_ranges.len(), 256);
         // The prediction is now the slot after the replacement.
         assert_eq!(long.get(&mut cache.entries, &different), Some(expected));
         cache.put(tag(&different), different, "updated".into());
