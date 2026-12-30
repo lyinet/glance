@@ -3,14 +3,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 usage() {
-  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare [--eleven] | --self [--eleven] | --ten | --eleven]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare [--eleven|--twelve] | --self [--eleven|--twelve] | --ten | --eleven | --twelve]' >&2
   exit 2
 }
+rounds=0
 case ${1-} in
-  --compare|--self) (( $# == 1 )) || [[ $# == 2 && $2 == --eleven ]] || usage ;;
-  --ten|--eleven) (( $# == 1 )) || usage ;;
+  --compare|--self) (( $# == 1 )) || [[ $# == 2 && ( $2 == --eleven || $2 == --twelve ) ]] || usage ;;
+  --ten) rounds=10 ;;
+  --eleven) rounds=11 ;;
+  --twelve) rounds=12 ;;
   *) (( $# == 0 )) || usage ;;
 esac
+if (( rounds && $# != 1 )); then usage; fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/wordbook.XXXXXXXX")
 cleanup() {
@@ -24,16 +28,11 @@ cleanup() {
   rmdir "$tmp"
 }
 trap cleanup EXIT
-if [[ ${1-} == --ten || ${1-} == --eleven ]]; then
+if (( rounds )); then
   # Compile each layout once. Keep the raw measurements for independent checks.
   raw=$(mktemp "$PWD/src-tauri/target/wordbook-${1#--}.XXXXXXXX")
-  # Only the focused run forwards its flag to the single-round commands.
-  if [[ $1 == --eleven ]]; then
-    rounds=11
-  else
-    rounds=10
-    shift
-  fi
+  # Only focused runs forward their flag to the single-round commands.
+  if [[ $1 == --ten ]]; then shift; fi
   printf 'Raw data / 原始数据 / 原始資料  %s\n' "$raw"
   for ((round=1; round<=rounds; round++)); do
     for mode in compare self; do
@@ -81,6 +80,7 @@ if (( $# )); then
   export GIT_NO_LAZY_FETCH=1
   base=f3dbc0f5c01b
   if [[ ${2-} == --eleven ]]; then base=a0cff1ce5354; fi
+  if [[ ${2-} == --twelve ]]; then base=3cc2c63e0f93; fi
   if [[ $1 == --self ]]; then base=working-tree; fi
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
   printf '%s\n' \

@@ -222,6 +222,21 @@ Run `./scripts/bench-wordbook.sh --eleven` to compare round 10 (`a0cff1ce5354`) 
 
 With three new phrases, confirmation p50 fell 12.2% and total p50 fell 6.2%. The same-code comparison showed a 2.5% rise in confirmation p50. For evenly spaced and dense insertions, confirmation p50 rose 3.5% and 1.6%, and total p50 rose 1.0% and 1.4%. Dense confirmation p95 rose 15.0%. These in-memory measurements exclude disk writes and the UI.
 
+#### Wordbook import round 12 (reverted)
+
+We tried scanning once for commas and line breaks in unquoted two-column CSV. `./scripts/bench-wordbook.sh --twelve` compares round 11 (`3cc2c63e0f93`) with the current working tree on identical inputs. The table shows the candidate before the revert. Each round measured 21 pairs after 3 warm-up pairs, with 1,000 rows per in-memory import and a separate same-code control. Changes compare each side’s median over 12 rounds. Positive values mean slower imports.
+
+| Input | Preview p50 / p95 | Confirm p50 / p95 | Total p50 / p95 |
+|---|---:|---:|---:|
+| LF | -12.59% / -7.61% | +0.95% / +6.41% | -6.71% / -6.54% |
+| CRLF | -7.98% / -7.87% | +0.45% / +7.07% | -6.10% / +1.30% |
+| Quoted meanings | +0.08% / +4.54% | +0.53% / -0.99% | -0.11% / +4.33% |
+| One insertion per 10 phrases | -14.80% / -13.76% | +0.80% / -5.05% | -6.31% / -6.70% |
+| Alternating in the last 1,000 | -14.83% / -10.28% | +0.44% / +3.79% | -9.04% / -4.38% |
+| 3 phrases and 997 single words | -8.15% / -5.05% | -0.08% / -4.68% | -4.28% / -6.67% |
+
+Preview and total p50 fell in all 12 rounds for both LF and CRLF. For CRLF, confirmation p95 rose from 0.1900 to 0.2035 ms and was slower in 9 of 12 rounds. The 7.07% increase exceeded both the 5% threshold and the 4.75% same-code variation, so we reverted the change. The confirmation code was unchanged. These timings alone cannot establish the cause.
+
 ### Check for updates
 
 **Settings → Software updates** shows your installed version. Choose **Check for updates** to compare it with the latest public stable release on [GitHub](https://github.com/lyinet/glance/releases). Glance only checks on request. It sends no translation text, screenshots, or service settings. If your build is ahead, you can keep it. **View GitHub releases** opens your browser for manual download and installation.

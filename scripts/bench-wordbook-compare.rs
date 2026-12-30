@@ -201,7 +201,7 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
     let round = std::env::args()
         .nth(2)
         .map_or(1, |v| v.parse::<usize>().unwrap());
-    let focused = std::env::args().nth(3).as_deref() == Some("--eleven");
+    let focus = std::env::args().nth(3);
     println!("p50 / p95 · baseline → current · p50 ratio / 中位数比值 / 中位數比值");
     for (label, input, seed, overlap, has_tags, path) in [
         ("JSON", json, "", 0, false, None),
@@ -237,7 +237,13 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         ("CSV-2 sparse", &sparse, &even, 0, false, None),
         ("JSON + disk", json, "", 0, false, Some(disk)),
     ] {
-        if focused && !matches!(label, "CSV-2 stride" | "CSV-2 dense" | "CSV-2 sparse") {
+        let merge = matches!(label, "CSV-2 stride" | "CSV-2 dense" | "CSV-2 sparse");
+        let selected = match focus.as_deref() {
+            Some("--eleven") => merge,
+            Some("--twelve") => merge || matches!(label, "CSV-2" | "CSV-2 CRLF" | "CSV-2 quoted"),
+            _ => true,
+        };
+        if !selected {
             continue;
         }
         let pairs = input

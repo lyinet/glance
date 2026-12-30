@@ -1,4 +1,4 @@
-# Default to the original ten rounds. Use -v rounds=11 for the sparse merge run.
+# Default to the original ten rounds. Focused runs use -v rounds=11 or 12.
 function fail() {
     print "Invalid wordbook data / 生词基准数据无效 / 生詞基準資料無效", NR > "/dev/stderr"
     invalid = 1
@@ -11,20 +11,22 @@ function median(key, col,    i, j, x, sorted) {
             sorted[j] = sorted[j - 1]
         sorted[j] = x
     }
-    return rounds == 11 ? sorted[6] : (sorted[5] + sorted[6]) / 2
+    i = int((rounds + 1) / 2)
+    return rounds % 2 ? sorted[i] : (sorted[i] + sorted[i + 1]) / 2
 }
 BEGIN {
     if (rounds == "") rounds = 10
-    if (rounds !~ /^(10|11)$/) fail()
+    if (rounds !~ /^(10|11|12)$/) fail()
     count = split("JSON|CSV-6|CSV-6 plain|CSV-6 quotes|CSV-6 long|CSV-2|CSV-2 CRLF|CSV-2 quoted|CSV-2 Unicode|CSV-2 mixed|CSV-2 spaces|CSV-2 case|JSON-90% local|JSON tags|JSON tags-90%|JSON reverse|CSV-2 + 10k|CSV-2 1×10k|CSV-2 alternate|CSV-2 overlap|CSV-2 stride|CSV-2 dense|CSV-2 desc|CSV-2 sparse|JSON + disk", names, /[|]/)
     if (rounds == 11) count = split("CSV-2 stride|CSV-2 dense|CSV-2 sparse", names, /[|]/)
+    if (rounds == 12) count = split("CSV-2|CSV-2 CRLF|CSV-2 quoted|CSV-2 stride|CSV-2 dense|CSV-2 sparse", names, /[|]/)
     split("preview confirm total", phases, " ")
     for (i = 1; i <= count; i++)
         for (j = 1; j <= 3; j++)
             expected[names[i], phases[j]] = 1
 }
 $1 == "round" {
-    if (NF != 3 || $2 !~ /^([1-9]|1[01])$/ || $2+0 > rounds || $3 !~ /^(compare|self)$/ || seen[$3, $2]++) fail()
+    if (NF != 3 || $2 !~ /^([1-9]|1[0-2])$/ || $2+0 > rounds || $3 !~ /^(compare|self)$/ || seen[$3, $2]++) fail()
     round = $2
     mode = $3
     next
