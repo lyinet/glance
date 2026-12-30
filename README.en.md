@@ -556,9 +556,9 @@ When the next request reused the same word buttons, p50 and p95 fell in all nine
 
 For a 4 KiB multibyte first chunk followed by an incomplete stream, p95 fell from 2.654 to 2.130 µs forward and from 2.494 to 2.133 µs in reverse. For a 4 KiB multibyte history hit, p50 depended on order (0.95× and 1.02×). Including the OCR time label raised p50 and p95 in both orders (p50 ratios 0.94× and 0.95×). History hits on retry also had higher p50 in both orders (0.92× and 0.99×). These measurements do not establish an end-to-end speedup.
 
-Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round eight (`f3ed2fbaf721`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
+Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round nine (`08855e653756`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
 
-Rust replays 26 cases and times the interval from parsing synthetic SSE to the first callback with nonblank text. Cases include split packets, escapes, role and text together, and reordered or nested metadata. The frontend separately times mock DOM writes with and without leading whitespace. `deferred` counts samples that needed a manually advanced frame. Each case alternates which side runs first over 501 timed pairs and reports p50 and p95. Both measurements exclude network, inference, IPC, frame waits and painting.
+Rust replays 30 cases and times the interval from parsing synthetic SSE to the first callback with nonblank text. Cases include split packets, escapes, role and text together, and reordered or nested metadata. The frontend separately times mock DOM writes with and without leading whitespace. `deferred` counts samples that needed a manually advanced frame. Each case alternates which side runs first over 501 timed pairs and reports p50 and p95. Both measurements exclude network, inference, IPC, frame waits and painting.
 
 For round six on Linux x86_64 with rustc 1.99.1 and Node.js 24.22.1, we ran the benchmark 6 times in sequence. Median p50 fell from 370.5 to 140 ns (2.65×) for role and text together, from 2323.5 to 1106.5 ns (2.10×) for metadata on every frame and from 796.5 to 405 ns (1.97×) for a direct first frame with metadata. Median p95 fell from 450.5, 2559 and 911.5 to 145.5, 1192 and 446 ns respectively. Spaced JSON was roughly unchanged. Nested metadata rose from 947 to 1006.5 ns. Single-byte chunks were sensitive to code layout. The p50 ratio reached 1.25× even in the same-code comparison. Both mock DOM cases deferred 0/501 samples per side in every run and showed no timing improvement.
 
@@ -592,6 +592,24 @@ In round nine, `SseParser::feed` checks at most six more bytes for a newline onc
 | `spaced JSON` | 321/380 → 330/391 | 340/390 → 350/401 | 340/390 → 350/401 |
 
 For frames with 4 KiB of metadata split into 2–7 byte chunks, p50 fell in every run in both orders. Median p50 fell by 16.8%–31.7%. For a short frame split into four-byte chunks, median p50 fell by 16.1% in forward order and 10.3% in reverse. For an unsplit short frame, p50 held steady and forward p95 rose from 241 to 270 ns. Spaced JSON took about 3% longer at p50, a shift also seen in the self comparison. Both mock DOM cases recorded 0/501 deferred writes on each side.
+
+Round ten handles single-choice frames with just one `content` or `role` string. It allows JSON whitespace between tokens and preserves whitespace inside strings. Each mode ran ten times in sequence on CPU 2. The table gives the median of the ten p50 values and the median of the ten p95 values, in nanoseconds. The reversed column is shown in round nine → working tree order.
+
+| Case | Forward p50/p95 | Reversed p50/p95 | Self p50/p95 |
+|---|---:|---:|---:|
+| `spaced JSON` | 311/365.5 → 230/231 | 321/380 → 250/265.5 | 250/261 → 250.5/266 |
+| `colon spaces` | 331/380.5 → 250/260.5 | 321/381 → 261/281 | 280/291 → 270/280 |
+| `spaced escape` | 351/435.5 → 291/335.5 | 351/420 → 321/371 | 331/380.5 → 331/370 |
+| `spaced / 16 B` | 366/440.5 → 280/330 | 386/460 → 311/376 | 310/365 → 300.5/365.5 |
+| `spaced intro` | 951.5/1036.5 → 631/681 | 941/1031 → 686/736 | 691/731 → 686.5/721 |
+| `short` | 240/241 → 240/256 | 241/251 → 241/255.5 | 235.5/241 → 240/241 |
+| `direct` | 110/111 → 110/111 | 110/111 → 110/111 | 110/111 → 110/111 |
+| `role + text` | 125/131 → 130/131 | 130/131 → 130/131 | 130/140.5 → 130/141 |
+| `nested meta` | 971.5/1067 → 1001.5/1106.5 | 971.5/1091.5 → 961/1067 | 996.5/1117 → 1041.5/1166.5 |
+| `4 KiB / 16 B` | 5218/5383.5 → 5087.5/5238 | 5158/5353 → 5363/5593.5 | 5127.5/5212.5 → 4737/4847.5 |
+| `4 KiB / 4 B` | 14201.5/14632 → 13389.5/13630 | 14822/15458.5 → 14331.5/14902.5 | 14457/14707 → 13916/14236 |
+
+For the first five cases, p50 and p95 fell in every run in both orders. Spaced JSON p50 dropped 26.0% forward and 22.1% in reverse. With separate role, space and text frames, the drops were 33.7% and 27.1%. Compact short frames had unchanged p50, with p95 up 6.2% and 1.8%. Results for nested metadata and 4 KiB of metadata in 16-byte chunks varied with order. Both mock DOM cases deferred 0/501 times per side. The frontend scripts also differ between revisions, so changes in frontend timings cannot be attributed to the Rust parser.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
 

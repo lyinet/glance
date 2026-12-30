@@ -658,13 +658,16 @@ fn compact_fields(frame: &str) -> Option<&str> {
 
 #[inline]
 fn compact_delta(data: &str) -> Option<CompactDelta<'_>> {
-    let field = data
+    let Some(field) = data
         .strip_prefix(r#"{"choices":[{"delta":{"#)
         .and_then(|s| s.strip_suffix("}}]}"))
         .or_else(|| match data.as_bytes() {
             [b'{', b'"', ..] => compact_fields(data),
             _ => None,
-        })?;
+        })
+    else {
+        return spaced_delta(data);
+    };
     if let Some(encoded) = field.strip_prefix(r#""content":"#) {
         return compact_string(encoded).map(CompactDelta::Content);
     }
@@ -678,6 +681,33 @@ fn compact_delta(data: &str) -> Option<CompactDelta<'_>> {
     }
     compact_string(role)?;
     Some(CompactDelta::Role)
+}
+
+// One choice and one string field. Strip only JSON whitespace between tokens.
+// The original quoted value still has to pass compact_string in full.
+fn spaced_delta(data: &str) -> Option<CompactDelta<'_>> {
+    let space = |c| matches!(c, ' ' | '\t' | '\r' | '\n');
+    let byte_space = |&b: &u8| space(char::from(b));
+    let mut field = data;
+    for token in ["{", r#""choices""#, ":", "[", "{", r#""delta""#, ":", "{"] {
+        field = field.strip_prefix(token)?;
+        while field.as_bytes().first().is_some_and(byte_space) {
+            field = &field[1..];
+        }
+    }
+    for token in ['}', ']', '}', '}'] {
+        field = field.strip_suffix(token)?;
+        while field.as_bytes().last().is_some_and(byte_space) {
+            field = &field[..field.len() - 1];
+        }
+    }
+    let (key, text) = field.split_once(':')?;
+    let text = text.trim_start_matches(space);
+    match key.trim_end_matches(space) {
+        r#""content""# => compact_string(text).map(CompactDelta::Content),
+        r#""role""# => compact_string(text).map(|_| CompactDelta::Role),
+        _ => None,
+    }
 }
 
 // Scan 8–32 bytes in a few word loads. feed handles shorter fragments inline.
@@ -1083,6 +1113,104 @@ mod tests {
         parser.feed(event, &mut |_| panic!("early delta")).unwrap();
         let err = parser
             .finish(&mut |_| panic!("unexpected delta"))
+            .unwrap_err();
+        assert!(err.to_string().contains("busy"));
+    }
+
+    #[test]
+    fn spaced_delta_preserves_text_and_waits_for_the_entire_line() {
+        let frame = "{\t\"choices\" : [\r{ \"delta\": { \"content\" : \" 译🌿 : } ] } \" } } ] }";
+        assert!(matches!(
+            compact_delta(frame),
+            Some(CompactDelta::Content(SseText(std::borrow::Cow::Borrowed(
+                " 译🌿 : } ] } "
+            ))))
+        ));
+        let line = format!("data: {frame}\r");
+        for split in 0..=line.len() {
+            let mut parser = SseParser::new();
+            let (a, b) = line.as_bytes().split_at(split);
+            for part in [a, b] {
+                parser.feed(part, &mut |_| panic!("early text")).unwrap();
+            }
+            let flow = parser
+                .feed(b"\n\ndata: [DONE]\n", &mut |text| {
+                    assert_eq!(text, " 译🌿 : } ] } ");
+                    false
+                })
+                .unwrap();
+            assert_eq!(flow, Flow::Stop);
+            assert_eq!(parser.end(), StreamEnd::Unconfirmed);
+        }
+    }
+
+    #[test]
+    fn spaced_role_and_content_validate_escapes_and_keep_whitespace() {
+        let role = r#"{"choices": [{"delta": {"role": "assist\u0061nt"}}]}"#;
+        assert!(matches!(compact_delta(role), Some(CompactDelta::Role)));
+        let body = r#"{ "choices": [ { "delta": { "content": "\t\u8bd1\n\"\\ " } } ] }"#;
+        let stream = format!("data: {role}\r\n\r\ndata: {body}\n\ndata: [DONE]");
+        assert_eq!(
+            parse(&stream.as_bytes().chunks(1).collect::<Vec<_>>()).unwrap(),
+            ("\t译\n\"\\ ".into(), StreamEnd::Complete)
+        );
+        let long = " 🌿 ".repeat(64);
+        let event = format!(r#"data: {{"choices": [{{"delta": {{"content": "{long}"}}}}]}}"#);
+        assert_eq!(run(&[event.as_bytes()]).unwrap(), long);
+    }
+
+    #[test]
+    fn spaced_delta_rejects_non_json_whitespace_and_broken_strings() {
+        let frame = r#"{ "choices" : [ { "delta" : { "content" : "text" } } ] }"#;
+        for (i, _) in frame.match_indices(' ') {
+            for invalid in ["\x0b", "\x0c", "\u{a0}", "\u{3000}"] {
+                let mut bad = frame.to_owned();
+                bad.replace_range(i..i + 1, invalid);
+                assert!(compact_delta(&bad).is_none());
+                assert_damaged_frame(bad.as_bytes());
+            }
+        }
+        for bad in [
+            r#"{ "choices": [{"delta": {"content": "bad\q"}}]}"#,
+            r#"{ "choices": [{"delta": {"role": "\ud800"}}]}"#,
+            r#"{ "choices": [{"delta": {"content": "a" "b"}}]}"#,
+            r#"{ "choices": [{"delta": {"content": "a"},}]}"#,
+            r#"{ "choices": [{"delta": {"content": "a"}}] } junk"#,
+        ] {
+            assert!(compact_delta(bad).is_none());
+            assert_damaged_frame(bad.as_bytes());
+        }
+    }
+
+    #[test]
+    fn spaced_delta_defers_other_fields_and_late_errors_to_the_decoder() {
+        for (frame, text) in [
+            (r#"{ "choices": [{"delta": {"con tent": "bad"}}]}"#, ""),
+            (
+                r#"{ "choices": [{"delta": {"content": "a", "content": "b"}}]}"#,
+                "b",
+            ),
+            (
+                r#"{ "choices": [{"delta": {"role": "assistant", "content": "c"}}]}"#,
+                "c",
+            ),
+            (
+                r#"{ "choices": [{"delta": {"content": "d"}}, {"delta": {"content": "e"}}]}"#,
+                "d",
+            ),
+        ] {
+            assert!(compact_delta(frame).is_none());
+            let stream = format!("data: {frame}\ndata: [DONE]\n");
+            assert_eq!(
+                parse(&[stream.as_bytes()]).unwrap(),
+                (text.into(), StreamEnd::Complete)
+            );
+        }
+        let bad = br#"data: { "choices": [{"delta": {"content": "a"}}], "error": "busy", "choices": [{"delta": {"content": "b"}}]}"#;
+        let mut parser = SseParser::new();
+        parser.feed(bad, &mut |_| panic!("early text")).unwrap();
+        let err = parser
+            .finish(&mut |_| panic!("unexpected text"))
             .unwrap_err();
         assert!(err.to_string().contains("busy"));
     }

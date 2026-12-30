@@ -122,6 +122,12 @@ fn main() {
         r#""usage":{"count":1},"extra":[true,null]}"#,
     );
     let spaced = r#"{ "choices": [ { "delta": { "content": "译" } } ] }"#;
+    let colon_spaces = r#"{"choices": [{"delta": {"content": "译"}}]}"#;
+    let spaced_escape = r#"{ "choices" : [ { "delta" : { "content" : "\u8bd1" } } ] }"#;
+    let spaced_intro = concat!(
+        "data: {\"choices\": [{\"delta\": {\"role\": \"assistant\"}}]}\r\n\r\n",
+        "data: {\"choices\": [{\"delta\": {\"content\": \" \"}}]}\n\n",
+    );
     let padded = serde_json::json!({
         "choices": [{"delta": {"content": "译"}}], "meta": "x".repeat(4096)
     })
@@ -150,6 +156,10 @@ fn main() {
         fixture("split meta", 32, "", &with_role, 1),
         fixture("role + text", 512, "", combined, 1),
         fixture("spaced JSON", 512, "", spaced, 1),
+        fixture("colon spaces", 512, "", colon_spaces, 1),
+        fixture("spaced escape", 512, "", spaced_escape, 1),
+        fixture("spaced / 16 B", 16, "", spaced, 1),
+        fixture("spaced intro", 512, spaced_intro, colon_spaces, 1),
         fixture("reordered meta", 512, "", reordered, 1),
         fixture("nested meta", 512, "", nested, 1),
         fixture("4 KiB / 2 B", 2, PRELUDE, &padded, 1),
