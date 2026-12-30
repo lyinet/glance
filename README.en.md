@@ -1399,6 +1399,12 @@ These three modes use 1,000, 20,000 and 100,000 synthetic entries. The `--gloss`
 
 Run `./scripts/bench-dictionary.sh [--long | --skew | --gloss | --ocr | --mixed] [REV | --reverse REV | --self]`. For example, `./scripts/bench-dictionary.sh --mixed 99c4c9bdcc32` compares round eleven (A) with the working tree (B). Use `--mixed --reverse 99c4c9bdcc32` to swap A and B. Choose a trusted, compatible local commit for REV. Use `--self` to measure variation with identical working tree sources. Both versions use identical files and queries in one process, alternating which runs first on every load and query batch. Two lookup passes load the packs in opposite orders and pool 202 timed batches per version. Omit the comparison argument to run one pass on the working tree without Git.
 
+**Offline dictionary round 15 · Reverted the first special byte lookup**
+
+When loading TSV files, `plain_prefix_len` tried to locate the first byte requiring inspection in each 8-byte block to avoid rescanning its prefix. We ran 5 trials per order on identical inputs against `2f194cb006fe`, plus 5 trials comparing two copies of the candidate. Figures are medians of paired percentage changes. Both orders show the change from baseline to candidate.
+
+With 1,000 `--mixed` entries, warm load p50 changed by −0.37% and −1.20% in the original and reversed orders. The candidate was faster in 3/5 and 5/5 trials. The median absolute change between identical copies was 0.60%. Neither order cleared the required reduction of more than 5%. At 20,000 entries, warm load p50 changed by −2.11% and −3.10%, while exact lookup p50 rose by 7.88% and 5.38% (slower in 5/5 and 3/5 trials). With 20,000 `--gloss` entries, warm load p50 rose by 0.68% and 0.91%. We restored the original code and counted no speedup.
+
 **Offline dictionary round 14 · Reverted the change to space collapsing**
 
 After a repeated space or a UTF-8 lead byte that needed further checks, `normalize` reused the previous folded byte and kept the write position unchanged for repeated spaces. Using `715b5538ebb3` as the baseline, we ran 5 trials per comparison on identical inputs. We tested both orders and compared the candidate with itself. Figures are medians of paired time changes. Negative values mean faster queries.
