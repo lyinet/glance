@@ -1076,6 +1076,17 @@ Run `./scripts/bench-hotkeys.sh --plan [REV]` with Bash, Git and Rust to compare
 
 Across four Linux runs, median p50 fell from 25.705 to 14.160 ns for unchanged shortcuts (1.82×), from 305.105 to 130.705 ns for one edit (2.33×) and from 375.835 to 83.645 ns for a duplicate in the second slot (4.49×, skipping parsing of the third slot). With identical code on both sides, p50 ratios ranged from 0.90× to 1.01×. Small changes need retesting. Timing excludes the actual plugin parser, OS registration, disk writes and IPC.
 
+**Shortcut round 14** reuses the registration error formatter to append a single slot digit to each validation error prefix. Run `./scripts/bench-hotkeys.sh --plan c6b79ac40c79` for the forward comparison. We ran the same 11 cases serially on Linux CPU 2, then swapped the compiled modules and compared two copies of the candidate as a control. Each setup ran five times. The table shows median p50 in nanoseconds for save preparation. The median reductions across these four failures were 31.88% and 35.82%. The median absolute change in the control was 0.68%.
+
+| Validation failure | Forward, before → after | Swapped, before → after |
+|---|---:|---:|
+| `alias` | 158.44 → 115.41 (-27.16%) | 163.91 → 111.58 (-31.93%) |
+| `reserved` | 145.14 → 103.52 (-28.68%) | 144.52 → 98.82 (-31.62%) |
+| `invalid` | 102.88 → 61.73 (-40.00%) | 103.20 → 60.87 (-41.02%) |
+| `duplicate` | 114.87 → 74.56 (-35.09%) | 115.64 → 69.72 (-39.71%) |
+
+With the modules swapped, unchanged saves took 11.91% longer at p50 and 9.83% longer at p95. Replacing all three shortcuts took 10.95% longer at p95. With release flags, the median p50 reductions across the four failures were 17.64% and 15.54%. Replacing all three took 3.89% and 2.74% longer at p50, and 14.78% and 8.18% longer at p95. The benchmark uses a mock parser and excludes OS registration and disk writes.
+
 Run `./scripts/bench-hotkeys.sh --apply` to compare with round twelve (`e0d0ae13bbb1`) or append a trusted local revision. Use `--apply --reverse [REV]` to swap the compiled modules and output columns, or `--apply --self` for two copies of the working tree. Each of 64 cases alternates which side runs first for 10 warm-up pairs and 101 timed pairs of 128 calls per side. After each batch, the harness checks the call sequence, errors, save attempts, binding text and registered slots. Timing covers Rust `apply` and a mock registry only. It excludes parsing, OS registration, disk I/O and IPC.
 
 **Shortcut round thirteen** defers building a registration or release error message. If undo also fails, returning `hotkeyRestoreFailed` directly saves one string allocation. We ran five serial trials on Linux CPU 2 and took the median of each percentile of batch averages across trials. Both columns show round twelve → round thirteen in ns per call.

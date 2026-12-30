@@ -56,13 +56,25 @@ fn allows_unmodified(code: &str) -> bool {
         })
 }
 
+fn slot_error(prefix: &str, slot: usize) -> String {
+    // UI slots need one ASCII digit. Preserve the full decimal spelling for
+    // other slot numbers supplied by registration and rollback callers.
+    if slot >= 10 {
+        return format!("{prefix}{slot}");
+    }
+    let mut error = String::with_capacity(prefix.len() + 1);
+    error.push_str(prefix);
+    error.push(char::from(b'0' + slot as u8));
+    error
+}
+
 fn validate<K: PartialEq>(
     slot: usize,
     text: &str,
     parse: &impl Fn(&str) -> Option<K>,
     reserved: &[K],
 ) -> Result<K, String> {
-    let invalid = || format!("invalidShortcut:{slot}");
+    let invalid = || slot_error("invalidShortcut:", slot);
     let key = parse(text).ok_or_else(invalid)?;
     // Never register a plain typing key, even if a caller bypasses the form.
     let mut code = text;
@@ -79,7 +91,7 @@ fn validate<K: PartialEq>(
         return Err(invalid());
     }
     if reserved.contains(&key) {
-        return Err(format!("hotkeyReserved:{slot}"));
+        return Err(slot_error("hotkeyReserved:", slot));
     }
     Ok(key)
 }
@@ -104,11 +116,11 @@ pub fn plan<K: PartialEq>(
             }
         };
         if let Some(other) = bindings.iter().find(|b| b.key == key) {
-            failures.push(format!("duplicateShortcut:{slot}"));
+            failures.push(slot_error("duplicateShortcut:", slot));
             let first = other.slot as usize;
             if !ambiguous[first] {
                 ambiguous[first] = true;
-                failures.push(format!("duplicateShortcut:{first}"));
+                failures.push(slot_error("duplicateShortcut:", first));
             }
             continue;
         }
@@ -169,7 +181,7 @@ pub fn prepare_update<K: Clone + PartialEq>(
             None => validate(slot, text, &parse, reserved)?,
         };
         if keys[..slot].iter().flatten().any(|prev| *prev == key) {
-            return Err(format!("duplicateShortcut:{slot}"));
+            return Err(slot_error("duplicateShortcut:", slot));
         }
         keys[slot] = Some(key);
     }
@@ -192,15 +204,7 @@ fn change_error(slot: u8, bind: bool) -> String {
     } else {
         "shortcutReleaseFailed:"
     };
-    // The three UI slots need just one ASCII digit. Keep the full decimal
-    // spelling for any other slot supplied by a caller.
-    if slot >= 10 {
-        return format!("{prefix}{slot}");
-    }
-    let mut error = String::with_capacity(prefix.len() + 1);
-    error.push_str(prefix);
-    error.push(char::from(b'0' + slot));
-    error
+    slot_error(prefix, usize::from(slot))
 }
 
 // A failed undo overrides the original error. Only allocate the change
@@ -526,6 +530,34 @@ mod tests {
                 format!("shortcutReleaseFailed:{slot}")
             );
         }
+    }
+
+    #[test]
+    fn validation_errors_keep_slot_numbers_and_startup_order() {
+        let parse = |s: &str| Some(s.to_ascii_uppercase());
+        let reserved = ["CMD+P".to_string()];
+        for slot in 0..3 {
+            for (text, kind) in [("J", "invalidShortcut"), ("Cmd+P", "hotkeyReserved")] {
+                let mut draft = ["", "", ""];
+                draft[slot] = text;
+                let expected = format!("{kind}:{slot}");
+                assert_eq!(plan(draft, parse, &reserved).failures, [expected.as_str()]);
+                assert_eq!(prepare_update(&[], draft, parse, &reserved), Err(expected));
+            }
+        }
+        let draft = ["Alt+A", "alt+a", "ALT+A"];
+        assert_eq!(
+            plan(draft, parse, &reserved).failures,
+            [
+                "duplicateShortcut:1",
+                "duplicateShortcut:0",
+                "duplicateShortcut:2"
+            ]
+        );
+        assert_eq!(
+            prepare_update(&[], draft, parse, &reserved),
+            Err("duplicateShortcut:1".into())
+        );
     }
 
     fn keys(values: [&str; 3]) -> Vec<Binding<String>> {
