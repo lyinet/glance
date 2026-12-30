@@ -1644,7 +1644,8 @@ function navigateLibrary(e, active) {
   }
   const end = key === 'Home' || key === 'End';
   if (!end && key !== 'ArrowUp' && key !== 'ArrowDown') return;
-  const item = active?.closest('.lex-item');
+  // Only reuse the row for its own Tab stops. Expanded editors have other controls.
+  const item = currentEntry?.stops.includes(active) ? currentEntry : active?.closest('.lex-item');
   if (!el.lexList.firstElementChild || (end && !item)) return;
   e.preventDefault();
   if (histRange) clearHistRange();

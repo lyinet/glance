@@ -901,6 +901,22 @@ Each order ran three times with 5 warmup pairs and 21 alternating timed pairs pe
 | 360 first | 12535.23/19039.33 → 3343.25/4098.75 | 12486.95/38838.91 → 3235.13/4031.37 | 3178.81/15315.20 → 3388.86/3831.66 |
 | 360 last | 14400.70/41751.23 → 3204.46/3940.38 | 12883.54/28637.89 → 3123.83/3474.81 | 3142.14/5121.15 → 3215.60/4940.66 |
 
+For accessibility round 12, run `./scripts/bench-navigation.sh --row-focus` against local commit `39991a7cbf34`. Append `--reverse` to swap which version runs first or `--self` to compare two copies of the working tree. Each mode ran five times with 20 warmup pairs and 101 timed pairs in alternating order. Each batch presses ↓ 16 times then ↑ 16 times, or alternates End and Home for 32 presses. Action batches include focusing the first action on each row before each arrow press.
+
+For controls in the current row’s Tab order, calls to `closest('.lex-item')` fell from 32 to zero per batch. Across all nine cases in both orders, p50 fell by 21.6% to 41.8%. The largest same-build p50 difference was 6.8%. Wordbook arrows in reverse order showed a 0.8% increase in p95. We dropped an earlier version that only recognized the main button because forward p50 rose by 2.7% to 10.6% in the three action cases. The table reports median p50 / p95 in microseconds per batch across runs. The Node mock DOM excludes native layout, painting and screen reader latency.
+
+| List and keys | Forward, base → current | Reverse, base → current | Same build A → B |
+|---|---:|---:|---:|
+| Wordbook 40 · Arrows | 77.45/301.82 → 52.99/177.72 | 70.62/233.05 → 50.64/234.86 | 54.01/208.34 → 51.91/178.70 |
+| Wordbook 40 · End / Home | 72.22/248.40 → 47.80/183.45 | 66.04/214.68 → 40.78/158.28 | 49.54/171.16 → 49.41/192.10 |
+| Wordbook 40 · Actions | 99.05/325.20 → 57.78/235.94 | 92.73/415.93 → 59.68/214.34 | 63.72/235.76 → 64.33/224.67 |
+| History 40 · Arrows | 41.97/61.67 → 31.50/44.06 | 44.33/65.75 → 30.29/46.40 | 37.71/60.99 → 37.61/53.75 |
+| History 40 · End / Home | 38.71/55.90 → 29.09/41.35 | 40.46/53.80 → 27.85/40.79 | 35.86/49.59 → 35.48/58.05 |
+| History 40 · Actions | 60.28/99.42 → 41.26/57.10 | 63.62/95.39 → 40.04/56.80 | 50.74/73.57 → 47.30/99.91 |
+| History 400 · Arrows | 56.40/83.59 → 44.24/74.79 | 65.70/105.34 → 42.63/75.95 | 39.82/76.78 → 39.12/60.15 |
+| History 400 · End / Home | 48.05/74.46 → 35.15/51.76 | 52.62/84.27 → 34.16/53.79 | 32.76/49.00 → 33.70/51.41 |
+| History 400 · Actions | 85.52/121.16 → 53.80/78.78 | 90.60/140.47 → 52.69/84.37 | 52.39/92.60 → 51.32/101.77 |
+
 Run `./scripts/bench-theme.sh` with Bash and Node.js for a short offline window theme benchmark. It measures manual switches, following the system, ignoring system changes in a fixed mode and changing preference without changing colors. It reports p50 / p95 of batch means in nanoseconds per event and counts writes to the root element and storage. It runs the real handlers with a mock DOM and in-memory storage. Disk I/O, layout and painting are excluded.
 
 Round seven used CPU 2 for seven serial runs and took the median of the seven p50 / p95 pairs. Worktree results in ns per event were 224.01 / 449.34 for manual switches, 201.32 / 404.28 for following the system, 27.54 / 48.90 for a fixed theme receiving a system change and 110.24 / 121.20 for a preference change with the same visible color. Root-attribute and storage writes per event were 1 / 1, 1 / 0, 0 / 0 and 0 / 1. Seven alternating `--compare` runs against local commit `763755d0fd0b` produced worktree p50 values of 227.45, 232.14, 21.21 and 111.26 ns, compared with 588.07, 230.58, 34.66 and 479.63 ns in the baseline. These results cover the simulated handlers only.

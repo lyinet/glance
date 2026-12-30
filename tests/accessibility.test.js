@@ -390,6 +390,47 @@ test('review leaves Space on buttons, moves focus on reveal and grade, and stops
   assert.equal(document.activeElement, id('rv-done'));
 });
 
+test('list navigation reuses the row for its Tab stops and respects focus outside them', async () => {
+  const { id, emit, keydown, document } = await app();
+  await emit('open-lexicon');
+  for (const tab of ['words', 'history']) {
+    if (tab === 'history') await id('tab-history').click();
+    const rows = id('lex-list').children;
+    const buttons = rows.map(row => row.firstElementChild);
+    buttons[1].focus();
+    function move(key, index) {
+      const button = document.activeElement, closest = button.closest;
+      button.closest = () => assert.fail('redundant row lookup');
+      assert.ok(keydown(key));
+      button.closest = closest;
+      assert.ok(document.activeElement === buttons[index]);
+      for (const [i, row] of rows.entries()) {
+        for (const control of row.stops) assert.equal(control.tabIndex, i === index ? 0 : -1);
+      }
+    }
+    move('ArrowDown', 2);
+    move('Home', 0);
+    move('End', 2);
+    move('ArrowUp', 1);
+    for (const action of rows[0].stops.slice(1)) {
+      action.focus();
+      move('ArrowDown', 1);
+    }
+    if (tab === 'words') {
+      buttons[0].click();
+      buttons[2].focus();
+      rows[0].querySelector('.e-star').focus();
+      assert.ok(keydown('ArrowDown'));
+      assert.ok(document.activeElement === buttons[1]);
+    }
+  }
+  id('hist-select').focus();
+  assert.equal(keydown('End'), false);
+  assert.equal(document.activeElement, id('hist-select'));
+  assert.ok(keydown('ArrowDown'));
+  assert.equal(document.activeElement, id('lex-list').firstElementChild.firstElementChild);
+});
+
 test('arrow navigation uses sibling links without querying the whole history', async () => {
   const { id, emit, keydown, document } = await app('en', { history_list: () => ({ revision: 0, entries: records(120) }) });
   await emit('open-lexicon');

@@ -295,6 +295,76 @@ async function wordbook(count, baseline) {
   return page;
 }
 
+// Use identical round trips on both sides. Count row lookups only
+// during preflight, then restore the original methods before warming up.
+async function rowFocusFixture([view, count], baseline) {
+  const { id, document, keydown } = view === 'words'
+    ? await wordbook(count, baseline) : (await historyPage(count, baseline)).page;
+  const list = id('lex-list'), items = [...list.children];
+  const buttons = items.map(item => item.firstElementChild);
+  const actions = items.map(item => item.stops[1]);
+  assert.equal(items.length, count);
+  buttons[0].focus();
+  const arrows = Array.from({ length: batch }, (_, i) => i < batch / 2 ? 'ArrowDown' : 'ArrowUp');
+  // The starting row for each arrow on the way down and back up.
+  const actionPath = arrows.map((_, i) => actions[Math.min(i, batch - i)]);
+  const routes = [
+    { name: view + '_arrows', keys: arrows },
+    { name: view + '_edges', keys: Array.from({ length: batch }, (_, i) => i % 2 ? 'Home' : 'End') },
+    { name: view + '_actions', keys: arrows, fromAction: true },
+  ];
+  const times = {}, operations = {};
+  function check(index) {
+    assert.ok(document.activeElement === buttons[index]);
+    assert.equal(list.children.length, count);
+    items.forEach((item, i) => {
+      assert.ok(list.children[i] === item);
+      for (const control of item.stops) assert.equal(control.tabIndex, i === index ? 0 : -1);
+    });
+  }
+  let lookups = 0;
+  const controls = buttons.concat(actions);
+  const originals = controls.map(button => button.closest);
+  controls.forEach((button, i) => {
+    button.closest = function (selector) {
+      if (selector === '.lex-item') lookups++;
+      return originals[i].call(this, selector);
+    };
+  });
+  for (const { name, keys, fromAction } of routes) {
+    lookups = 0;
+    let index = 0;
+    for (const [i, key] of keys.entries()) {
+      if (fromAction) {
+        assert.ok(actionPath[i] === actions[index]);
+        actionPath[i].focus();
+      }
+      assert.ok(keydown(key));
+      index = key === 'End' ? count - 1 : key === 'Home' ? 0 : index + (key === 'ArrowDown' ? 1 : -1);
+      check(index);
+    }
+    const expectLookup = baseline && process.argv[3] !== '--self';
+    assert.equal(lookups, expectLookup ? keys.length : 0);
+    operations[name] = [keys.length, lookups].join('\t');
+    times[name] = [];
+  }
+  controls.forEach((button, i) => { button.closest = originals[i]; });
+  function run(record) {
+    for (const { name, keys, fromAction } of routes) {
+      const t = process.hrtime.bigint();
+      for (let i = 0; i < keys.length; i++) {
+        // The action route includes refocusing each row's first action.
+        if (fromAction) actionPath[i].focus();
+        keydown(keys[i]);
+      }
+      const elapsed = Number(process.hrtime.bigint() - t);
+      if (record) times[name].push(elapsed / 1000);
+      check(0);
+    }
+  }
+  return { run, report: () => reportSelection(count, baseline, times, operations) };
+}
+
 // Both directions start and finish inside the same rendered page. Do not
 // include card creation, synthetic layout or the focus checks in the timer.
 async function wordPageFixture(count, baseline) {
@@ -416,6 +486,8 @@ async function run() {
   if (process.argv[2] === '--select-all') return compareSelection(selectAllFixture, 80, 201, 'pressed_writes');
   if (process.argv[2] === '--range') return compareSelection(rangeFixture, 32, 81, 'keys\tstatus_writes');
   if (process.argv[2] === '--page') return compareSelection(rangeFixture, 48, 101, 'keys\tstatus_writes');
+  if (process.argv[2] === '--row-focus') return compareSelection(rowFocusFixture, warmup, samples,
+    'keys\tclosest_calls', [['words', 40], ['history', 40], ['history', 400]]);
   if (process.argv[2] === '--word-page') return compareSelection(wordPageFixture, 48, 101, 'keys\tfocus_calls');
   if (process.argv[2] === '--word-edge') return compareSelection(wordEdgeFixture, 5, 21, 'keys\tcards', [120, 360]);
   console.log({ warmup, samples, batch });
