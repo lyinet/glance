@@ -218,6 +218,13 @@ fn eleven_rounds_take_sixth_values_and_exclude_paired_ties() {
     assert_eq!(summarize([old, new]), ([[6.0, 60.0], [7.0, 40.0]], [5, 7]));
 }
 
+#[test]
+fn twelve_rounds_average_sixth_and_seventh_and_count_strict_wins() {
+    let old = samples([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(|m| (m, 130 - 10 * m)));
+    let new = samples([7, 8, 9, 10, 11, 12, 1, 2, 3, 4, 5, 12].map(|m| (m, 40)));
+    assert_eq!(summarize([old, new]), ([[6.5, 65.0], [7.5, 40.0]], [5, 8]));
+}
+
 fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
     let rounds = times[0].len() / SAMPLES;
     let ([[p50, p95], [new50, new95]], [wins50, wins95]) = summarize(times);
@@ -240,6 +247,7 @@ fn round_count(mode: &str) -> usize {
         "--nine" => 9,
         "--ten" => 10,
         "--eleven" => 11,
+        "--twelve" => 12,
         _ => panic!("Unknown mode / 未知模式 / 未知模式"),
     }
 }
@@ -255,10 +263,11 @@ fn benchmark_modes_select_the_requested_round_count() {
             "--eight",
             "--nine",
             "--ten",
-            "--eleven"
+            "--eleven",
+            "--twelve"
         ]
         .map(round_count),
-        [1, 1, 6, 7, 8, 9, 10, 11]
+        [1, 1, 6, 7, 8, 9, 10, 11, 12]
     );
 }
 

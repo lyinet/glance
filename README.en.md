@@ -1590,6 +1590,10 @@ Run `./scripts/bench-history-batch.sh --nine` to compare with the eighth-round c
 
 In two runs on 2026-12-29 on Linux x86_64, p50 excluding atomic writes fell by 8.2–9.0% for pin, 7.2–11.5% for unpin and 2.4–9.6% for delete. The four same-source p50 ratios were 0.99–1.02×. Pinning already pinned rows caused no writes. Including writes, unpin p95 rose by 4.8–42.2%. Total latency showed no consistent improvement.
 
+Run `./scripts/bench-history-batch.sh --twelve` to compare against local commit `11dd76c9f5fc`. Append `--reverse` to start the first pair with the baseline or `--self` to compare two copies of the working tree. Each action selects 8 of 200 synthetic rows for 12 rounds of 2 warm-up pairs and 21 timed pairs each.
+
+On 2026-12-30 we tested building snapshots from two queue slices on Linux x86_64 and **reverted the change**. Excluding atomic writes, repeat pin p50 fell 4.37% in the default order and 4.84% in reverse. The two copies of the same code differed by 4.29%. Pin, unpin and delete p50 rose 1.52%–6.06% in both orders. Including response encoding, repeat pin p95 rose 10.59% and 1.45%, respectively. The working tree uses the original implementation.
+
 The first line measures the batch call in milliseconds, including snapshot creation, file serialization and the durable write when data changes. The next two lines subtract each sample’s `atomic_write` time and report microseconds. The last line also includes encoding the JSON response and releasing the snapshot. No line measures IPC or rendering.
 
 Run `./scripts/bench-cache.sh` from the repository root to compare the working tree with `d9e68f2fa6ff`. Pass another local Git revision as the first argument to change the baseline. Only Git, Bash and `rustc` are needed.
