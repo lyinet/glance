@@ -1095,8 +1095,8 @@ shortcutDocument.addEventListener('keydown', (e) => {
     if (e.shiftKey) return;
     // P has no editor exceptions. Check live focus even on repeats and busy presses.
     const active = shortcutDocument.activeElement;
-    // The focusable translation region, like the body, cannot be an editor.
-    if (active && active !== shortcutBody && active !== el.tr) {
+    // Only the regions themselves can skip the tag check. srcView follows word lookups.
+    if (active && active !== shortcutBody && active !== el.tr && active !== el.srcView) {
       const tag = active.tagName;
       if (tag !== 'BUTTON' && tag !== 'DIV' && isEditableTarget(tag)) return;
     }

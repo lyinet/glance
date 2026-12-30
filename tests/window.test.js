@@ -415,6 +415,8 @@ test('pin shortcuts skip editor list searches on focused divs and defer to the n
   page.emit('glance', { kind: 'source', mode: 'translate', id: 1, text: '文字' });
   const source = page.id('source-view');
   assert.equal(source.tabIndex, 0);
+  let sourceReads = 0;
+  Object.defineProperty(source, 'tagName', { get() { sourceReads++; return 'DIV'; } });
   const tags = page.window.GlanceHelpers.EDITABLE_TAGS;
   const lookups = [];
   tags.includes = function (tag) {
@@ -434,6 +436,7 @@ test('pin shortcuts skip editor list searches on focused divs and defer to the n
   }
   assert.deepEqual(writes, [true, false]);
   assert.deepEqual(lookups, []);
+  assert.equal(sourceReads, 0);
 });
 
 test('pin shortcuts follow focus between a toolbar button and editors during a pending change', async () => {

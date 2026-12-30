@@ -65,10 +65,10 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
   `changePin` 在首次等待前同时设置两者，启动和变更各自在 `finally` 中同步解除，失败也能重试。只有空闲时才读取按键的 `repeat`。
   键盘监听器保留文档和主体引用，处理普通 ⌘P 或 Ctrl+P 时逐次读取实时焦点。置顶组合键只读一次各修饰键。
   输入法、录制和修饰键检查优先。直接识别 p 和 P，⌘⇧P 和 Ctrl+Shift+P 在读取焦点前让位。其他按键才检查设置页的搜索快捷键。
-  置顶组合键在主体或固定译文区 `el.tr` 获焦时跳过 `tagName` 读取。仅比较当前元素本身，焦点移入编辑器后仍按实际控件判断。
-  其他元素逐次读取标签。若为 BUTTON 或 DIV（如纯文本原文区、复习答案区），直接处理置顶，省去大小写转换和列表查找。其余通过 `isEditableTarget` 判断是否要让位。
+  置顶组合键在主体、译文区 `el.tr` 或当前原文区 `el.srcView` 获焦时跳过 `tagName` 读取。`el.srcView` 随查词和返回整句切换。只比较元素本身，焦点移入子元素后仍按实际控件判断。
+  其他元素逐次读取标签。若为 BUTTON 或 DIV（如复习答案区），直接处理置顶，省去大小写转换和列表查找。其余通过 `isEditableTarget` 判断是否要让位。
   该函数直接比较 INPUT、TEXTAREA、SELECT，未命中再规范化大小写并查表。普通快捷键仍由 `shouldSuppressShortcut` 保留输入框的 Esc 和 ⌘↩ 例外。
-  `scripts/bench-window.sh --pin [--reverse] [REV | --self]` 默认对照 `a1f74f0b10cf`，可指定 `7ea2894d05d4` 复测译文区焦点、`093227beb4b4` 复测交替焦点、`814dddbc3a33` 复测等待确认时的属性读取、
+  `scripts/bench-window.sh --pin [--reverse] [REV | --self]` 默认对照 `85def5fe8f67`，可指定 `a1f74f0b10cf` 复测 DIV 查表、`7ea2894d05d4` 复测译文区焦点、`093227beb4b4` 复测交替焦点、`814dddbc3a33` 复测等待确认时的属性读取、
   `e0a508443f0d` 复测修饰键读取或 `e8bf28028d4b` 复测旧版的两次读取，
   或用 `--self` 对比两份工作区代码。两版分别加载各自的 `index.html`、`main.js` 和 `lib/helpers.js`，共用其余脚本。
   在已加载的模拟主窗口内按各自的 HTML 恢复图钉初始状态和启动锁定标记，重建本地标签以清空提示缓存，再重放启动读取、
