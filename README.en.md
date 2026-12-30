@@ -716,6 +716,23 @@ Round nine moved the save warning state into the theme script’s scope. Control
 
 For repeat choices, forward p50 fell by 3.3% and 5.9%, respectively. First-choice p95 varied with order. In `--window`, p95 for binding the controls in system mode rose from 88.02 to 165.48 ns in forward order and from 105.55 to 151.16 ns in reverse order. An isolated binding check went the other way, so the tail latency result is inconclusive. Simulated pages exclude disk writes, layout and paint.
 
+Round eleven moves the system subscription and color lookup into `apply`, saving one function per page. Run `./scripts/bench-theme.sh --heap` against `0c77b37fc6e3`. Append `--reverse` to swap the order or `--self` to compare two copies of the working tree. Each side uses 1,024 prebuilt mock pages. After 4 warm-up pairs, 11 pairs alternate the order. The table shows the median JS heap increase in bytes per page, with a GC before and after the startup script. Both orders show baseline → working tree.
+
+| Initial color | Forward | Reverse | Same build |
+|---|---:|---:|---:|
+| System dark | 399.99 → 327.99 | 399.99 → 327.99 | 327.99 → 327.99 |
+| Fixed dark | 399.99 → 326.62 | 398.62 → 327.99 | 327.99 → 326.62 |
+
+On Linux with Node.js v24.22.1 pinned to CPU 2, we ran `./scripts/bench-theme.sh --window 0c77b37fc6e3`, `--window --reverse 0c77b37fc6e3` and `--window --self` 11 times each in sequence. Each run uses 80 warm-up pairs and 101 timed pairs of 16-page batches. The table shows the medians across 11 runs of batch-mean p50 and p95 in ns per operation. Continuous switching uses 128 changes per batch.
+
+| Scenario | Forward p50 / p95 | Reverse p50 / p95 | Same build p50 |
+|---|---:|---:|---:|
+| System dark | 995.25 / 2276.50 → 972.69 / 2101.88 | 994.00 / 1932.94 → 960.81 / 2140.06 | 930.19 → 924.50 |
+| Fixed dark | 861.88 / 1722.00 → 855.63 / 1705.06 | 876.94 / 1502.88 → 861.94 / 1907.25 | 822.50 → 840.00 |
+| Continuous manual switching | 61.18 / 65.17 → 61.89 / 87.48 | 61.19 / 64.95 → 62.28 / 65.34 | 62.13 → 64.31 |
+
+System dark startup p50 fell in all 22 comparisons. The forward and reverse medians fell by 2.3% and 3.3%. Fixed dark changes were smaller than the same-build variation. Continuous switching p50 rose by 1.2% and 1.8%, and p95 varied. These mock measurements cover script execution and the JS heap. They exclude real storage, total WebView memory, layout and paint.
+
 Run `./scripts/bench-theme.sh --window` to compare with local commit `a86c6c1e95d7`. The first table times the pre-CSS script in batches of 16 simulated pages, each with its own Node VM globals for `window` and `document`. The second times radio setup and repeated manual switches in batches of 128. VM creation and compilation happen before timing. Global access costs depend on the JavaScript engine, so these numbers describe the Node simulation only.
 
 Run `./scripts/bench-theme.sh --startup` to compare the working tree with local commit `22945c885a28`. The first table measures the script before CSS loads, using each version’s initial HTML attributes. It covers both system colors and both fixed modes, counting accesses to `dataset`, root attribute writes and system appearance reads. The second table measures radio setup and manual switching separately. Timings exclude HTML parsing, script compilation and full window startup.

@@ -137,6 +137,41 @@ test('fixed startup defers media queries and every rejoin takes exactly one fres
   }
 });
 
+test('joining without matchMedia falls back to light and a later join uses the live display', () => {
+  const page = themeStartup({ stored: 'dark', dark: true });
+  const { window, document, stats } = page;
+  const matchMedia = window.matchMedia;
+  delete window.matchMedia;
+  const group = {}, dark = {};
+  document.getElementById = id => ({ 'ui-theme': group, 'theme-dark': dark })[id];
+  vm.runInNewContext(read('lib/theme.js'), { window, document });
+  page.ready();
+  const choose = value => group.onchange({ target: { value } });
+  assert.equal(page.theme(), 'dark');
+  choose('system');
+  assert.equal(page.theme(), 'light');
+  assert.equal(window.localStorage.value, 'system');
+  assert.equal(page.listener, undefined);
+
+  window.matchMedia = matchMedia;
+  choose('light');
+  choose('system');
+  assert.equal(page.theme(), 'dark');
+  const notify = page.listener;
+  notify({ matches: false });
+  assert.equal(page.theme(), 'light');
+  assert.deepEqual([stats.queries, stats.snapshots, stats.writes], [1, 1, 3]);
+
+  choose('dark');
+  assert.equal(page.listener, undefined);
+  notify({ matches: false });
+  assert.equal(page.theme(), 'dark');
+  choose('system'); // Same color, but resubscribe and take one fresh snapshot.
+  assert.equal(page.listener, notify);
+  assert.equal(page.theme(), 'dark');
+  assert.deepEqual([stats.queries, stats.snapshots, stats.writes, stats.changes], [1, 2, 5, 5]);
+});
+
 test('rejoining reads the subscription method once and keeps its media query receiver', () => {
   const script = new vm.Script(read('lib/theme.js'));
   for (const legacy of [false, true]) {

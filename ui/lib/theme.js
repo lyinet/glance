@@ -14,28 +14,27 @@
     storage = undefined; // Retry on the next explicit choice.
   }
 
-  // Only this script owns data-theme. Avoid reading it back through the DOM.
+  function systemChanged(event) {
+    if (mode === 'system') apply(event.matches ? 'dark' : 'light');
+  }
   function apply(theme) {
+    if (theme === 'system') {
+      if (!system) {
+        system = window.matchMedia?.('(prefers-color-scheme: dark)');
+        addChange = system?.addEventListener;
+      }
+      // Rejoin only on a mode change. A missing query falls back to light for this attempt.
+      if (typeof addChange === 'function') addChange.call(system, 'change', systemChanged);
+      else system?.addListener?.(systemChanged);
+      theme = system?.matches ? 'dark' : 'light';
+    }
+    // Only this script owns data-theme. Avoid reading it back through the DOM.
     if (theme === applied) return;
     root ??= document.documentElement;
     root.setAttribute('data-theme', theme);
     applied = theme;
   }
-  function systemChanged(event) {
-    if (mode === 'system') apply(event.matches ? 'dark' : 'light');
-  }
-  function followSystem() {
-    if (!system) {
-      system = window.matchMedia?.('(prefers-color-scheme: dark)');
-      if (!system) return 'light';
-      // Keep the method with its receiver, but resample the color on every rejoin.
-      addChange = system.addEventListener;
-    }
-    if (typeof addChange === 'function') addChange.call(system, 'change', systemChanged);
-    else system.addListener?.(systemChanged);
-    return system.matches ? 'dark' : 'light';
-  }
-  apply(mode === 'system' ? followSystem() : mode);
+  apply(mode);
 
   // Share the script's scope with the change handler. Look up the hints only on failure.
   let hint, warning, showingWarning = false;
@@ -54,7 +53,7 @@
         if (typeof addChange === 'function') system.removeEventListener?.('change', systemChanged);
         else system?.removeListener?.(systemChanged);
       }
-      apply(next === 'system' ? followSystem() : next);
+      apply(next);
       let failed = false;
       try {
         storage ??= window.localStorage;

@@ -138,6 +138,49 @@ function startupRun(stored, dark, { html, baseline, step }) {
   };
 }
 
+// Keep the mock DOM and compiled code alive across both collections to
+// estimate pre-paint state retained by the ready handler and media listener.
+function measureHeap(versions) {
+  const pages = 1024, warmup = 4, samples = 11;
+  console.log({ warmup, samples, pages });
+  console.log('version\tscenario\tmedian_heap_delta_bytes/page');
+  for (const stored of [null, 'dark']) {
+    const follows = stored === null;
+    const runs = versions.map(({ html, baseline, step }) => {
+      const group = Array.from({ length: pages }, () => themeStartup({ stored, dark: follows, html }));
+      const boots = group.map(step);
+      const deltas = [];
+      function measure(i) {
+        global.gc();
+        const start = process.memoryUsage().heapUsed;
+        for (const boot of boots) boot();
+        global.gc();
+        const delta = process.memoryUsage().heapUsed - start;
+        for (const page of group) {
+          assert.equal(page.theme(), 'dark');
+          assert.equal(typeof page.ready, 'function');
+          assert.equal(typeof page.listener, follows ? 'function' : 'undefined');
+          assert.equal(page.stats.reads, i + 1);
+          assert.equal(page.stats.queries, follows ? i + 1 : 0);
+          assert.equal(page.stats.snapshots, page.stats.queries);
+          assert.equal(page.stats.writes, 0);
+          page.reset();
+        }
+        if (i >= warmup) deltas.push(delta / pages);
+      }
+      return { label: baseline ? base : 'worktree', measure, deltas };
+    });
+    const reversed = [...runs].reverse();
+    for (let i = 0; i < warmup + samples; i++) {
+      for (const run of i % 2 ? reversed : runs) run.measure(i);
+    }
+    for (const { label, deltas } of runs) {
+      const median = deltas.sort((a, b) => a - b)[Math.floor(samples / 2)];
+      console.log([label, follows ? 'system_dark' : 'fixed_dark', median.toFixed(2)].join('\t'));
+    }
+  }
+}
+
 // Time one change per page. Between samples either boot the script again
 // (first choice) or return via the opposite choice (same live handler).
 function switchRun(from, to, dark, first, { html, baseline, step }, times) {
@@ -325,6 +368,7 @@ async function run() {
   // Swap compilation, page setup, timing and reporting together.
   const baselineFirst = order !== '--reverse';
   const sides = [baselineFirst, !baselineFirst];
+  if (output === '--heap') return measureHeap(sides.map(startupScript));
   if (switches) {
     // Alternating batches alone still leaves one version creating its pages first.
     // Pool the raw samples from two independent pairs in opposite orders.
