@@ -17,6 +17,8 @@ if (baseline !== '--self') {
 const clock = process.hrtime.bigint;
 const unicode = ' \n' + '漢'.repeat(1364) + '\r\n';
 const unpadded = '漢'.repeat(1364) + '🌐';
+const sentence = 'One two three four.';
+const passage = Array(4).fill(sentence).join(' ');
 assert.equal(Buffer.byteLength(unicode), 4096);
 assert.equal(Buffer.byteLength(unpadded), 4096);
 const cases = [
@@ -60,6 +62,10 @@ const cases = [
   ['source-same-plain-ocr', 'translationUnavailable'],
   ['source-after-plain', 'translationUnavailable'],
   ['source-same-mode-change', 'dictionaryMiss'],
+  ['source-lookup-short', 'dictionaryMiss'],
+  ['source-lookup-same', 'dictionaryMiss'],
+  ['source-lookup-changed', 'dictionaryMiss'],
+  ['source-lookup-moved', 'dictionaryMiss'],
 ];
 
 async function open(column, before) {
@@ -84,13 +90,16 @@ async function open(column, before) {
   const edit = id('btn-err-edit'), settings = id('btn-err-settings'), explain = id('btn-explain');
   const editor = id('btn-edit');
   const view = id('source-view'), chip = id('chip'), switchMode = id('btn-mode');
+  const lookupView = id('lookup-view'), back = id('btn-back');
   const actions = id('error-actions'), capture = id('btn-err-capture'), permissions = id('error-perm-actions');
   return async ([name, label, text, ocrMs = null]) => {
     let id = ++request;
     const dict = label === 'offlineDictionary' || label.startsWith('dictionary');
-    const mode = dict ? 'dict' : 'translate';
+    const lookup = name.startsWith('source-lookup-');
+    const mode = dict && !lookup ? 'dict' : 'translate';
     const plain = name.startsWith('source-') && name.includes('-plain');
-    const input = plain ? unpadded : name === 'source-same-incomplete-utf8' ? 'One two three four. '.repeat(4)
+    const input = lookup ? (name === 'source-lookup-short' ? sentence : passage)
+      : plain ? unpadded : name === 'source-same-incomplete-utf8' ? 'One two three four. '.repeat(4)
       : dict ? 'Tokyo' : 'Original sentence.';
     const retrying = name.startsWith('retry-');
     emit('glance', { kind: 'source', id, mode, text: input, ocrMs: retrying ? 17 : ocrMs });
@@ -145,13 +154,28 @@ async function open(column, before) {
     }
     // Measure replacement separately. The failure and any preceding stream are setup.
     if (name.startsWith('source-')) {
+      if (lookup) {
+        emit('glance', { kind: 'done', id, localText: 'Saved text.', cached: true, fromHistory: true });
+        view.scrollTop = 37;
+        const moved = name === 'source-lookup-moved';
+        const word = moved ? view.lastElementChild : view.firstElementChild;
+        expectedRetry = { text: moved ? 'four' : 'One', mode: 'dict', context: sentence };
+        word.focus();
+        word.click();
+        expectedRetry = undefined;
+        assert.equal(request, id + 1);
+        id = request;
+        assert.equal(view.hidden, true);
+        assert.equal(back.hidden, false);
+      }
       emit('glance', { kind: 'error', id, message: label });
       assert.equal(error.textContent, messages[label][column]);
       assert.equal(error.hidden, false);
       assert.equal(tr.textContent, '');
       const next = { kind: 'source', id: ++request,
         mode: name === 'source-same-mode-change' ? 'translate' : mode,
-        text: name.startsWith('source-same-') ? input : plain ? '另一句。' : 'Kyoto' };
+        text: lookup || name.startsWith('source-same-') ? input : plain ? '另一句。' : 'Kyoto' };
+      if (name === 'source-lookup-changed') next.text = input.replace(/four\.$/, 'five.');
       if (name === 'source-same-plain-ocr') next.ocrMs = 23;
       const begin = clock();
       emit('glance', next);
@@ -159,6 +183,15 @@ async function open(column, before) {
       renderFrame();
       assert.equal(source.value, next.text);
       assert.equal(view.textContent, next.text);
+      if (lookup) {
+        assert.equal(view.hidden, false);
+        assert.equal(view.scrollTop, 0);
+        assert.equal(view.firstElementChild.tabIndex, 0);
+        assert.equal(view.lastElementChild.tabIndex, -1);
+        assert.equal(lookupView.hidden, true);
+        assert.equal(lookupView.textContent, '');
+        assert.equal(back.hidden, true);
+      }
       assert.equal(chip.hidden, false);
       assert.equal(chip.textContent, messages[next.mode][column]);
       assert.equal(switchMode.textContent, messages[next.mode === 'dict' ? 'toSentence' : 'toDictionary'][column]);

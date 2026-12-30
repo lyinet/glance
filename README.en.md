@@ -648,7 +648,20 @@ Each case uses two warm-up batches and 21 timed batches of 1,000 lookups. The re
 
 Run `./scripts/bench-translation.sh --write` for a short write benchmark with 200 and 1,000 synthetic records. It measures index rebuilds and one complete history write. The default baseline is `9930b74d8774`, just before round four. Pass a local revision after `--write` to change it. Each version uses its own history index and both use the working tree's atomic writer. The two paths alternate for 2 warm-up pairs and 21 measured pairs. Serialization, syncing and atomic replacement are included, then the file is reloaded and checked. This short benchmark does not represent whole-system performance.
 
-Run `./scripts/bench-translation.sh --offline` with Bash, Git and Node.js to compare the working tree with local commit `a0cff1ce5354` from the start of round ten. Append a compatible local revision to change the baseline. Use `--reverse [REV]` to swap page creation, timing and output order, or `--self` to compare independent working-tree pages. In a simulated main window, the first 32 cases time one completion or failure, counting only the second error in a pair. The last eight time synchronous handling of a new source after failure. Setup, retry clicks, native lookups, IPC, network access and painting are outside the timer.
+Run `./scripts/bench-translation.sh --offline` with Bash, Git and Node.js. The default baseline is local commit `3cc2c63e0f93` from the start of round eleven. Append a compatible revision, use `--reverse [REV]` to swap page creation, timing and output order, or use `--self` to compare independent working-tree pages. In a simulated main window, the first 32 cases time one completion or failure, counting only the second error in a pair. The last 12 time synchronous handling of new input after a failure. Setup, word clicks, retries, native lookups, IPC, network access and painting are outside the timer.
+
+Round eleven adds four cases. After a word lookup misses, resubmitting the original passage can reuse its word buttons. We ran 11 serial rounds on CPU 2 with Linux x86_64 and Node.js 24.22.1. Each case alternates order for 21 warm-up pairs and 101 timed pairs. Each sample averages English, Simplified Chinese and Traditional Chinese. The table shows the median of each percentile across rounds, with both directions ordered baseline → working tree.
+
+| After a lookup miss | Forward p50/p95 (µs) | Reversed p50/p95 (µs) | p50 ratio (forward, reversed, self) |
+|---|---:|---:|---:|
+| Resubmit the same 4 words | 25.896/67.538 → 6.780/13.297 | 24.543/58.845 → 6.827/14.018 | 3.82× / 3.59× / 1.02× |
+| Resubmit the same 16 words | 74.959/187.611 → 7.264/16.011 | 74.525/230.823 → 7.224/14.438 | 10.32× / 10.32× / 1.01× |
+| Change the last of 16 words | 76.555/239.172 → 75.910/231.994 | 76.781/233.382 → 75.563/192.535 | 1.01× / 1.02× / 0.99× |
+| 16 words, tab stop moved to the last word | 73.981/169.561 → 74.538/173.513 | 73.340/153.253 → 74.398/183.588 | 0.99× / 0.99× / 1.01× |
+
+For both reuse cases, p50 and p95 fell in all 11 rounds in both directions. Moving the tab stop still requires rebuilding the buttons. In that case p50 rose 0.8% and 1.4% in forward and reversed runs, and p95 rose 2.3% and 19.8%. The same-version p95 rose 4.1%. Across all 44 cases, five showed higher p50 and eight showed higher p95 in both directions. Dictionary hits were among them, with p95 up 13.7% and 41.4%. These figures cover simulated events only.
+
+The following 40 results are from round ten, with baseline `a0cff1ce5354`.
 
 Ten serial rounds ran on CPU 2 with Linux x86_64 and Node.js 24.22.1. Each case alternates order for 21 warm-up pairs and 101 timed pairs. Each sample averages English, Simplified Chinese and Traditional Chinese. The table shows the forward medians of ten p50 and p95 values, from baseline to working tree. The ratio divides baseline p50 by working-tree p50. Of 40 cases, 20 had lower p50 and 25 had lower p95. Reversing the order and realigning the columns gave 31 and 25. Same-version p50 ratios ranged from 0.95× to 1.06×.
 

@@ -396,7 +396,8 @@ function setSource(text, app, { capture = false, language = null, words = null, 
     previous.hidden = true;
     if (previous === lookupView) previous.textContent = '';
     el.srcView.hidden = editing;
-    if (previous === lookupView && !words) sentenceView.scrollTop = 0;
+    // Only Back restores the old scroll position. A resubmission starts at the top.
+    if (previous === lookupView && (!words || reuse)) sentenceView.scrollTop = 0;
   }
 }
 
@@ -619,11 +620,12 @@ function renderHits(hits) {
 
 // A plain sentence needs no word buttons. A deferred capture still does,
 // even though both currently contain only a text node.
-function canReuseFailedSource(text, capture) {
-  if (lastError === null || !text || text !== sourceText || el.srcView !== sentenceView ||
+function canReuseFailedSource(text, capture, saved) {
+  if (lastError === null || !text || text !== (saved ? saved.text : sourceText) ||
       pendingWords || sentenceView.contains(document.activeElement)) return false;
-  if (sourceWords && ((capture && text.length >= DEFER_WORDS_AT) ||
-      sourceWords.stop !== sourceWords.groups[0]?.spans[0])) return false;
+  const words = saved ? saved.words : sourceWords;
+  if (words && ((capture && text.length >= DEFER_WORDS_AT) ||
+      words.stop !== words.groups[0]?.spans[0])) return false;
   const selection = window.getSelection?.();
   return !selection || selection.isCollapsed;
 }
@@ -680,12 +682,14 @@ listen('glance', ({ payload: e }) => {
     case 'source': {
       showView('main');
       const capture = e.ocrMs != null;
-      const reuse = canReuseFailedSource(e.text, capture);
+      // During a lookup the sentence stays mounted. Keep only its words across beginInput.
+      const saved = el.srcView === lookupView ? backState : null;
+      const reuse = canReuseFailedSource(e.text, capture, saved);
       const keepMode = lastError !== null && mode === e.mode && !el.chip.hidden;
       beginInput(e.id, keepMode);
       updateOcrLabel(e.ocrMs ?? 0);
       setSource(e.text, e.app, {
-        capture, language: capture ? e.detectedLanguage : null, reuse,
+        capture, language: capture ? e.detectedLanguage : null, reuse, words: reuse ? saved?.words : null,
       });
       if (!keepMode) setMode(e.mode);
       if (e.captureBench) {

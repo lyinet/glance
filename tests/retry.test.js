@@ -279,6 +279,72 @@ test('selection, focus, a moved tab stop or changed text still rebuild a failed 
   }
 });
 
+test('resending the saved sentence after a failed lookup reuses only its words in every locale', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, event, source, fail, calls } = await setup(lang);
+    const sentence = id('source-view'), lookup = id('lookup-view');
+    const text = 'Tokyo station, Tokyo.';
+    source(text);
+    event('done', 1, { cached: true, fromHistory: true, localText: 'Old result' });
+    sentence.scrollTop = 37;
+    const original = [...sentence.children];
+    original[0].click();
+    event('retranslating', 2);
+    event('collected', 2, { word: 'tokyo', isNew: true });
+    fail('dictionaryMiss', 2);
+    assert.equal(sentence.hidden, true);
+    assert.equal(lookup.textContent, 'Tokyo');
+    assert.equal(original[0].className, 'w');
+
+    event('source', 3, { text, mode: 'translate', app: 'New reader' });
+    original.forEach((word, i) => assert.ok(sentence.children[i] === word, 'saved word ' + i));
+    assert.deepEqual(sentence.children.map(word => word.className), ['w known', 'w', 'w known']);
+    assert.equal(sentence.hidden, false);
+    assert.equal(sentence.scrollTop, 0);
+    assert.equal(lookup.hidden, true);
+    assert.equal(lookup.textContent, '');
+    assert.equal(id('btn-back').hidden, true);
+    assert.equal(id('src-app').textContent, 'New reader');
+    assert.equal(id('collected').hidden, true);
+    assert.equal(id('status').textContent, messages.translating[column]);
+    assert.equal(id('error').hidden, true);
+    event('done', 2, { localText: 'Late result' });
+    assert.equal(id('translation').textContent, '');
+    event('done', 3, { cached: true, fromHistory: true, localText: 'New result' });
+    assert.equal(id('translation').textContent, 'New result');
+    original[1].click();
+    assert.deepEqual(calls[1], { text: 'station', mode: 'dict', context: text });
+  }
+});
+
+test('resending after a failed lookup still rebuilds changed, selected, moved or deferred sentences', async () => {
+  for (const reason of ['change', 'selection', 'moved', 'capture']) {
+    const { id, event, source, fail, renderFrame, window } = await setup('en');
+    const sentence = id('source-view');
+    const text = reason === 'capture' ? 'Example '.repeat(64) : 'First second';
+    event('source', 1, { text, mode: 'translate' });
+    const first = sentence.firstElementChild;
+    const target = reason === 'moved' ? sentence.lastElementChild : first;
+    target.focus();
+    target.click();
+    event('retranslating', 2);
+    fail('dictionaryMiss', 2);
+    if (reason === 'selection') window.getSelection = () => ({ isCollapsed: false, anchorNode: sentence });
+    const next = reason === 'change' ? 'First Second' : text;
+    source(next, 'translate', 3);
+    assert.equal(sentence.textContent, next);
+    assert.ok(sentence.firstElementChild !== first, reason);
+    if (reason === 'capture') {
+      renderFrame();
+      assert.equal(sentence.children.length, 0);
+      renderFrame();
+      assert.equal(sentence.children.length, 64);
+    }
+    assert.equal(sentence.firstElementChild.tabIndex, 0);
+    assert.equal(sentence.lastElementChild.tabIndex, -1);
+  }
+});
+
 test('a failed lookup followed by the same word as a new source replaces the saved sentence', async () => {
   const { id, event, source, fail } = await setup('en');
   const sentence = id('source-view'), lookup = id('lookup-view');
