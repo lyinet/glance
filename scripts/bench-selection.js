@@ -7,16 +7,16 @@ const [base, ...args] = process.argv.slice(2);
 const summary = base === '--summary';
 const swap = args[0] === '--reverse';
 if (swap) args.shift();
-const modeRounds = new Map([['--nine', 9], ['--ten', 10], ['--eleven', 11]]).get(args[0]);
+const modeRounds = new Map([['--nine', 9], ['--ten', 10], ['--eleven', 11], ['--twelve', 12]]).get(args[0]);
 if (modeRounds) args.shift();
 const roundCount = modeRounds || (summary ? 9 : 1);
 const multi = roundCount > 1;
 const localOnly = summary || base === '--self';
-// Round eleven also isolates the baseline's global lookup on each new frame.
+// From round eleven on, also isolate the global lookup on each new frame.
 const localBindings = 'Math, Number, Object, String, window' +
-  (roundCount === 11 ? ', requestAnimationFrame' : '');
+  (roundCount >= 11 ? ', requestAnimationFrame' : '');
 if (args.length || (localOnly ? swap : !/^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --eleven) [--self | [--reverse] [COMMIT]]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --eleven | --twelve) [--self | [--reverse] [COMMIT]]]');
   process.exit(2);
 }
 const working = { 'lib/selection.js': read('lib/selection.js'), 'selector.js': read('selector.js') };
@@ -56,11 +56,17 @@ if (roundCount >= 10) cases.push(
   { name: 'Tab 1.5× · ↓', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
     zoom: 1.5, slide: true },
 );
-if (roundCount === 11) cases.push(
+if (roundCount >= 11) cases.push(
   { name: 'Tab 1× · ↕', moves: 4, screen: { width: 1920, height: 1080, scale: 1 },
     vertical: true, lang: 'zh-CN' },
   { name: 'Tab 1.5× · ↔', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
     zoom: 1.5, horizontal: true, lang: 'zh-TW' },
+);
+if (roundCount >= 12) cases.push(
+  { name: 'Tab 1× · ↪', moves: 2, screen: { width: 1920, height: 1080, scale: 1 },
+    returnToBox: true },
+  { name: 'Tab 1.5× · ↪ 24×12', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
+    zoom: 1.5, returnToBox: true, minimum: true, lang: 'zh-CN' },
 );
 
 function pointer(type, clientX, clientY) {
@@ -181,6 +187,13 @@ function trajectory(config) {
       if (config.corners) return i % 2 ? pointer('pointermove', 1280 + t, 720 + t)
         : pointer('pointermove', -t, -t);
       if (config.slide) return pointer('pointermove', 1280 + t, 360 + 10 * t);
+      // Queue a frame outside the painted box, then end inside it at a
+      // different sub-point position. At 1.5× also cross the raw minima.
+      if (config.returnToBox) {
+        const d = j === 0 ? -0.25 : ((i + moves - j) % 8) / 16;
+        return config.minimum ? pointer('pointermove', 484 + d, 292 + d)
+          : pointer('pointermove', 564 - d, 332 - d);
+      }
       // Both axes cross the raw minima inside a single rounded rectangle.
       if (config.minimum) return pointer('pointermove', 484 + ((j + 1) % 4) / 8,
         292 + ((i + 1) * (j + 1) % 8) / 16);
@@ -214,10 +227,10 @@ function verify(config, events, old, current) {
     assert.deepEqual(current.snapshot(), old.snapshot());
   }
   assert.equal(newReads.total(), 2 * config.moves * frames);
-  const changes = config.clip || config.micro || config.minimum ? 0
+  const changes = config.clip || config.micro || config.minimum || config.returnToBox ? 0
     : config.reentry || config.reverseJitter ? frames / 4 : frames;
   assert.equal(now.writes, changes);
-  assert.equal(now.requests, changes);
+  assert.equal(now.requests, config.returnToBox ? frames : changes);
   assert.equal(now.viewport, 0);
   assert.equal(now.styles, 0);
   if (base === '--self') {

@@ -1561,6 +1561,10 @@ OCR 正規化命中的 p50 和 p95 在兩種規模、兩種順序的 12 次對�
 
 拖曳時，浮層保留最近兩個不同的裁切後端點。指標停在同一螢幕角落時，無須再讀取選框邊界。尺寸從 A 變成 B 再回到 A 時，浮層重用 A 的標籤文字。寬高必須同時相同。切換語言會重繪並清除舊文字，切換螢幕會開始新的框選。
 
+**多螢幕選區第十二輪，試驗已撤回。** `./scripts/bench-selection.sh --twelve` 將第十一輪 `2e1234fc5f48` 與工作區比對。加上 `--reverse` 交換順序，加上 `--self` 測量同版波動。16 條模擬軌跡中，↪ 表示指標在同一影格內移出再回到已顯示的選框。撤回後預設兩側的選區原始碼相同。
+
+試驗在合併的移動事件最後回到原框時略過座標換算。按每輪候選版本相對基準的耗時變化取中位數，以下均為區域綁定組的正向 / 交換結果。1.5× 回到 24 × 12 點下限框的 p50 下降 9.47% / 11.96%，但 1× 回到原框上升 11.96% / 11.63%，1.5× 從螢幕角落退回固定落點上升 7.61% / 7.28%。固定落點 p95 上升 45.18% / 71.96%，同版絕對波動中位數為 53.21%。這裡只計模擬 DOM 的移動與影格回呼。
+
 用 `./scripts/bench-selection.sh --ten` 離線比對第九輪 `2f99bdf0bedf` 與工作區。用 `./scripts/bench-selection.sh --ten --reverse` 交換順序，用 `./scripts/bench-selection.sh --ten --self` 測相同原始碼的波動。正向與交換可在末尾指定本機提交的十六進位 ID。保留舊指令 `./scripts/bench-selection.sh --nine`、`./scripts/bench-selection.sh --nine --reverse`、`./scripts/bench-selection.sh --nine --self`（第八輪 `ad86c3912e2d`），以及單輪 `./scripts/bench-selection.sh --compare`、`./scripts/bench-selection.sh --compare --reverse`、`./scripts/bench-selection.sh --self`（第七輪 `eb94b030d9b6`）。
 
 十輪模式在原有十條軌跡上增加雙角往返和沿右邊緣滑動。計時外逐幀核對預覽、三語標籤、讀寫、影格請求及送出結果。選框維持 24 × 12 點而放開時高度不足，仍須取消。另行統計暖機後每 16 幀的標籤重算次數，雙角往返從 16 降到 0，變動落點從 16 降到 8，沿邊滑動仍為 16。標籤寫入次數不變。

@@ -6,7 +6,7 @@ export GIT_NO_LAZY_FETCH=1
 if (( $# )); then
   bench=(node --single-threaded scripts/bench-selection.js)
   usage() {
-    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --eleven) [--self | [--reverse] [COMMIT]]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --eleven | --twelve) [--self | [--reverse] [COMMIT]]]' >&2
     exit 2
   }
   mode=$1
@@ -17,6 +17,7 @@ if (( $# )); then
     --nine) default=ad86c3912e2d; count=9 ;;
     --ten) default=2f99bdf0bedf; count=10 ;;
     --eleven) default=f56c21e28753; count=11 ;;
+    --twelve) default=2e1234fc5f48; count=12 ;;
     *) usage ;;
   esac
   if [[ $mode != --compare && $# == 1 && $1 == --self ]]; then

@@ -701,6 +701,40 @@ test('the live selector rotates just two results without overwriting the display
   }
 });
 
+test('coalesced returns to the painted minimum preserve the next frame and raw release', async () => {
+  const { fire, id, window, frameRequests, pendingFrames, renderFrame, sent } = await selector();
+  window.innerWidth = 960;
+  window.innerHeight = 600;
+  const writes = trackSize(id('size'));
+  for (const [x, y] of [[484.125, 292], [484, 292.125], [484, 292]]) {
+    fire('pointerdown', 500, 300);
+    fire('pointermove', 484, 292);
+    renderFrame();
+    const initial = writes(), frames = frameRequests();
+    for (const [u, v] of [[484.125, 292], [484, 292.125], [484.25, 292.25]]) {
+      fire('pointermove', 483.75, 291.75);
+      fire('pointermove', u, v);
+      assert.equal(pendingFrames(), 1);
+      renderFrame();
+      assert.equal(writes(), initial);
+      assert.equal(id('size').textContent, '24 × 12 pt · 48 × 24 px');
+    }
+    assert.equal(frameRequests(), frames + 3);
+    fire('pointermove', 483.75, 291.75);
+    fire('pointermove', 480, 290);
+    renderFrame();
+    assert.equal(id('size').textContent, '30 × 15 pt · 60 × 30 px');
+    fire('pointermove', 484.25, 292.25);
+    renderFrame();
+    fire('pointermove', 480, 290);
+    fire('pointermove', 484, 292);
+    renderFrame();
+    fire('pointerup', x, y);
+    if (x !== 484 || y !== 292) assert.deepEqual(sent, []);
+  }
+  assert.deepEqual(sent, [{ revision: 4, x: 726, y: 438, w: 24, h: 12 }]);
+});
+
 test('a return across the minimum checks both raw axes even with a pending frame', async () => {
   const { fire, id, window, renderFrame, sent } = await selector();
   window.innerWidth = 960;
