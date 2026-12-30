@@ -25,8 +25,8 @@ fn timed<T>(mut run: impl FnMut() -> T, check: impl Fn(&T) -> bool) -> f64 {
 
 fn stats(mut times: Vec<f64>) -> String {
     times.sort_by(f64::total_cmp);
-    // Preserve the exact 1/128 ns batch means until the nine-run summary.
-    if cfg!(nine) {
+    // Preserve the exact 1/128 ns batch means until the multi-round summary.
+    if cfg!(multi_round) {
         format!("{:.7}/{:.7}", times[50], times[95])
     } else {
         format!("{:.2}/{:.2}", times[50], times[95])
@@ -279,10 +279,10 @@ fn plans() {
 
 fn main() {
     #[cfg(not(text_only))]
-    if !cfg!(nine) {
+    if !cfg!(multi_round) {
         plans();
     }
-    #[cfg(any(text_only, nine))]
+    #[cfg(any(text_only, multi_round))]
     println!("p50/p95 ns · {SAMPLES} × {BATCH}");
     println!("Simulated model / 模拟模型 / 模擬模型");
     sample("ja", "今日の天気は晴れです。", None, Some("ja-JP"));
@@ -379,7 +379,7 @@ fn main() {
             Some("fr-FR"),
         );
     }
-    #[cfg(nine)]
+    #[cfg(multi_round)]
     {
         // Punctuation consumes slots too. The conflicting syllable is out of range.
         sample(
@@ -401,6 +401,34 @@ fn main() {
             &format!("{}🌐한", "漢".repeat(511)),
             Some(("zh-Hant", 0.92)),
             Some("zh-Hant"),
+        );
+    }
+    #[cfg(ten)]
+    {
+        sample(
+            "zh+codes",
+            &"第12页 功能已启用，状态 OK。\n".repeat(32),
+            Some(("zh-Hans", 0.90)),
+            Some("zh-Hans"),
+        );
+        // The final accent dilutes the Han share from 7/10 to 7/11.
+        sample(
+            "zh+fr@512",
+            &format!("漢字漢字漢字漢abc{}é漢", "，".repeat(501)),
+            None,
+            None,
+        );
+        sample(
+            "zh+emoji",
+            &"修复完成🌐，请查看第 3 条。\n".repeat(36),
+            Some(("zh-Hans", 0.92)),
+            Some("zh-Hans"),
+        );
+        sample(
+            "es+digits",
+            &"N.º 42: 18 °C mañana, 22 °C el miércoles.\n".repeat(14),
+            Some(("es", 0.87)),
+            Some("es-ES"),
         );
     }
     sample("mixed", "你好 hi", None, None);

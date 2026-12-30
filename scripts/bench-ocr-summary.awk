@@ -1,4 +1,4 @@
-# Each run prints a mode marker, two headings and 25 simulated-model cases.
+# Each run prints a mode marker, two headings and the simulated-model cases.
 # Normalize reverse order before comparing. A same-source tie is not a win.
 function fail() {
     bad = 1
@@ -6,7 +6,13 @@ function fail() {
     exit 1
 }
 
-function record(side, value,    pair) {
+BEGIN {
+    if (rounds == "") rounds = 9
+    if (rounds !~ /^(9|10)$/) fail()
+    cases = rounds == 10 ? 29 : 25
+}
+
+function record(side, value,    pair, q) {
     if (value !~ /^[0-9]+\.[0-9]+\/[0-9]+\.[0-9]+$/) fail()
     split(value, pair, "/")
     if (pair[1] + 0 <= 0 || pair[1] + 0 > pair[2] + 0) fail()
@@ -14,22 +20,22 @@ function record(side, value,    pair) {
 }
 
 function median(side, label, q,    i, j, sorted, value) {
-    for (i = 1; i <= 9; i++) {
+    for (i = 1; i <= rounds; i++) {
         value = times[side, label, q, i]
         for (j = i; j > 1 && sorted[j - 1] > value; j--) sorted[j] = sorted[j - 1]
         sorted[j] = value
     }
-    return sorted[5]
+    return rounds == 10 ? (sorted[5] + sorted[6]) / 2 : sorted[5]
 }
 
 function wins(a, b, label, q,    n, i) {
-    for (i = 1; i <= 9; i++) n += times[b, label, q, i] < times[a, label, q, i]
+    for (i = 1; i <= rounds; i++) n += times[b, label, q, i] < times[a, label, q, i]
     return n
 }
 
 $1 == "@" {
-    if (NF != 3 || $2 !~ /^[1-9]$/ || $3 !~ /^(ab|ba|aa|left|right)$/) fail()
-    if (runs && rows != 25) fail()
+    if (NF != 3 || $2 !~ /^([1-9]|10)$/ || $2 + 0 > rounds || $3 !~ /^(ab|ba|aa|left|right)$/) fail()
+    if (runs && rows != cases) fail()
     round = $2
     mode = $3
     if (seen[mode, round]++) fail()
@@ -39,7 +45,7 @@ $1 == "@" {
 }
 $1 == "p50/p95" || $1 == "Simulated" { next }
 {
-    if (!runs || ++rows > 25) fail()
+    if (!runs || ++rows > cases) fail()
     if (runs == 1) {
         if (names[$1]++) fail()
         labels[rows] = $1
@@ -56,8 +62,8 @@ $1 == "p50/p95" || $1 == "Simulated" { next }
 }
 END {
     if (bad) exit 1
-    if (runs != 45 || rows != 25) fail()
-    print "9 × p50/p95 ns (101 × 128) · B < A / B 更快轮数 / B 較快輪數"
+    if (runs != rounds * 5 || rows != cases) fail()
+    print rounds " × p50/p95 ns (101 × 128) · B < A / B 更快轮数 / B 較快輪數"
     print "ab / ba / aa / split · Forward, reverse, same, separate builds / 正向、反向、同版、分开编译 / 正向、反向、同版、分開編譯"
     split("ab ba aa split", modes, " ")
     for (i = 1; i <= rows; i++) {

@@ -1258,6 +1258,46 @@ On macOS, quit any running instance, run `./scripts/bench-capture.sh --live` and
 
 Run `./scripts/bench-ocr.sh` with Bash, Git and Rust for a short offline OCR language benchmark. It alternates automatic and manual request setup against `4f7b9b35dabd` and separately checks language estimates on synthetic text. Each case warms up for 10 batches and measures 101 batches of 128 calls. Results are p50 / p95 of batch averages in nanoseconds. Capabilities and model candidates are simulated. Timings exclude capture, Vision OCR and system model inference.
 
+Run `./scripts/bench-ocr.sh --ten` with Bash, Git, Rust and awk to compare with OCR language round nine at `ec9d2713b191`. Append a compatible local commit to change the baseline. After the initial run of Han and kana, round ten scans ASCII, Latin-1, common Han and selected punctuation if at least 32 bytes remain. The Unicode iterator resumes at the first unhandled character. All three passes share a limit of 512 Unicode scalars, including punctuation. The model receives the original text. Four new cases cover Chinese with codes, an accent at the limit, Chinese with emoji and Spanish with digits.
+
+On Linux x86_64 with Rust 1.99.1 pinned to one CPU, each layout was compiled once. Five processes ran in sequence per round, in reverse order on even rounds. Each case used 10 warm-up batches and 101 timed batches of 128 calls. Every batch checked the result, model invocation, input address and length. The first two timing columns show separate builds in ns/call. For each percentile of batch means, average the fifth and sixth sorted values across ten rounds. Wins count strictly faster rounds before rounding. The last four columns divide baseline p50 by working-tree p50 within each layout, restoring column order for reverse builds. Same-source ratios divide the left working-tree p50 by the right. The benchmark uses synthetic text and a simulated model. It excludes capture, Vision and the system language model.
+
+| Case | Round 9 p50 / p95 | Round 10 p50 / p95 | Separate wins p50 / p95 | Separate | Forward | Reverse | Same source |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `ja` | 25.90/27.59 | 28.99/29.18 | 0/2 | 0.89× | 0.92× | 0.91× | 0.99× |
+| `ko` | 28.63/28.71 | 29.11/29.27 | 0/2 | 0.98× | 0.94× | 0.86× | 0.92× |
+| `fr` | 50.81/51.17 | 50.82/52.07 | 4/4 | 1.00× | 1.00× | 1.00× | 1.00× |
+| `ASCII-8k` | 59.78/61.54 | 60.56/62.28 | 3/3 | 0.99× | 0.99× | 1.00× | 1.00× |
+| `0–9` | 43.23/43.82 | 43.19/44.09 | 3/3 | 1.00× | 0.94× | 1.01× | 1.03× |
+| `ASCII-late` | 115.84/116.74 | 118.38/119.59 | 0/0 | 0.98× | 1.01× | 1.01× | 1.00× |
+| `zh` | 59.42/59.82 | 62.24/65.05 | 0/0 | 0.95× | 0.94× | 0.95× | 1.00× |
+| `es` | 65.34/65.61 | 67.91/69.45 | 0/1 | 0.96× | 0.97× | 0.98× | 0.98× |
+| `zh+ASCII` | 1337.55/1594.74 | 957.21/1216.20 | 10/9 | 1.40× | 1.20× | 1.35× | 1.00× |
+| `ja-long` | 1003.85/1132.40 | 1024.59/1178.18 | 0/4 | 0.98× | 0.95× | 0.93× | 1.00× |
+| `ko-long` | 1071.22/1250.78 | 890.55/1009.41 | 10/10 | 1.20× | 0.95× | 0.78× | 0.82× |
+| `ja+ASCII` | 1399.25/1585.74 | 1294.79/1483.28 | 10/9 | 1.08× | 1.09× | 0.89× | 0.91× |
+| `zh+quotes` | 1742.54/1950.94 | 1345.22/1564.57 | 10/10 | 1.30× | 1.31× | 1.08× | 1.00× |
+| `ja+ko@512` | 1144.92/1390.02 | 1153.41/1364.98 | 4/6 | 0.99× | 1.03× | 1.01× | 1.01× |
+| `UTF-8` | 1379.18/1622.20 | 1344.91/1573.21 | 8/6 | 1.03× | 1.00× | 1.00× | 0.96× |
+| `de+ASCII` | 803.28/938.24 | 687.71/846.93 | 10/7 | 1.17× | 0.82× | 1.12× | 1.00× |
+| `es-long` | 1119.02/1283.37 | 715.49/907.07 | 10/9 | 1.56× | 1.19× | 1.56× | 1.00× |
+| `zh+fr` | 1130.21/1255.59 | 765.29/933.63 | 10/10 | 1.48× | 1.05× | 1.27× | 1.00× |
+| `fr@512` | 2986.63/3487.42 | 1305.59/1528.39 | 10/10 | 2.29× | 2.00× | 1.85× | 1.00× |
+| `ja+ko@513` | 1314.16/1503.90 | 1319.36/1472.21 | 0/6 | 1.00× | 0.99× | 0.98× | 1.00× |
+| `ASCII+ja` | 1658.66/1945.54 | 1637.22/1902.16 | 7/6 | 1.01× | 1.14× | 0.85× | 0.96× |
+| `ja+U3007` | 43.54/43.70 | 49.29/49.73 | 2/2 | 0.88× | 0.93× | 0.92× | 0.99× |
+| `zh+UTF-8@512` | 1031.04/1180.48 | 932.57/1124.85 | 6/6 | 1.11× | 1.02× | 1.01× | 1.00× |
+| `zh+codes` | 1211.35/1401.48 | 923.57/1093.52 | 9/9 | 1.31× | 1.05× | 1.20× | 1.00× |
+| `zh+fr@512` | 2975.72/3371.94 | 1483.40/1855.67 | 10/10 | 2.01× | 2.19× | 2.16× | 1.00× |
+| `zh+emoji` | 1955.79/2303.61 | 1894.99/2114.34 | 9/6 | 1.03× | 0.99× | 0.94× | 0.97× |
+| `es+digits` | 1458.29/1630.02 | 722.18/866.14 | 10/10 | 2.02× | 1.55× | 2.00× | 1.00× |
+| `mixed` | 17.72/17.77 | 20.27/20.34 | 0/1 | 0.87× | 0.92× | 0.92× | 1.00× |
+| `8k` | 894.11/1269.21 | 868.53/1013.83 | 9/10 | 1.03× | 0.99× | 1.02× | 1.00× |
+
+Chinese with digits, mixed Chinese and French, Chinese notices and long Spanish text had lower p50 in all ten rounds in forward, reverse and separate builds. In separate builds, p50 fell 28.4%, 32.3%, 22.8% and 36.1%, respectively. The corresponding p95 reductions were 23.7%, 25.6%, 19.8% and 29.3%.
+
+In separate builds, p50 rose 14.3% for short mixed text (`mixed`), 13.2% for Japanese with 〇 (`ja+U3007`) and 2.1% for long Japanese text. For German with ASCII, p50 rose 21.4% in forward builds and fell 10.7% in reverse builds. Long Korean text took 27.8% longer at p50 in reverse builds, with a 22.6% increase on the right even in same-source builds. Interpret each layout separately. The round-nine table below preserves historical results. Rerunning it uses the current working tree.
+
 Run `./scripts/bench-ocr.sh --nine` with Bash, Git, Rust and awk to compare against OCR language round eight at `806ac8f657b0`. Append a compatible local commit to change the baseline. Round nine measures text detection with a simulated model. Each leading common Han character, kana character or supported punctuation mark takes three UTF-8 bytes. Scanning resumes one scalar at a time at the first other character. Punctuation still uses a slot in the 512-scalar sample. The model receives the same original text.
 
 On Linux x86_64 with Rust 1.99.1 pinned to one CPU, each layout was compiled once. Each round started five processes in sequence for forward, reverse, same-source and two separate builds. Even rounds reversed the order. Each case used 10 warm-up batches and 101 timed batches of 128 calls. Checks after timing covered the result, model invocation and input slice. Times are the nine-round medians of the separate builds’ p50 and p95 batch means in ns per call. Ratios divide round-eight p50 by round-nine p50, restoring the original order for reverse runs. Same-source ratios divide the left working-tree result by the right. The command’s last column counts rounds where the right side was strictly faster for p50 and p95 respectively.

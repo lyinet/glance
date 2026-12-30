@@ -219,7 +219,15 @@ fn has_four_ascii_letters(prefix: &[u8]) -> bool {
         .is_some()
 }
 
+// On a UTF-8 boundary, U+4E00..9FFF runs from E4 B8 80 through E9 BF BF.
+#[inline]
+fn common_han(first: u8, second: u8) -> bool {
+    (0xe4b8..=0xe9bf).contains(&u16::from_be_bytes([first, second]))
+}
+
+// Keep both scans shared across model callbacks, including size-optimized builds.
 /// Number of consumed scalars (three bytes each), Han and kana counts.
+#[inline(never)]
 fn cjk_prefix(text: &str) -> (usize, i32, i32) {
     let mut han = 0;
     let mut kana = 0;
@@ -240,14 +248,53 @@ fn cjk_prefix(text: &str) -> (usize, i32, i32) {
                 0x8081 | 0x8082 | 0x8088..=0x809f => {}
                 _ => break,
             },
-            // U+4E00 (E4 B8 80) through U+9FFF (E9 BF BF).
-            0xe4..=0xe9 if *first != 0xe4 || *second >= 0xb8 => han += 1,
+            _ if common_han(*first, *second) => han += 1,
             _ => break,
         }
         remaining = tail;
         count += 1;
     }
     (count, han, kana)
+}
+
+/// Continue on a UTF-8 boundary after the CJK run. Return the remaining
+/// bytes, total scalar and Han counts, and the number of other letters.
+/// Leave unknown scalars and tails shorter than three bytes to chars().
+#[inline(never)]
+fn mixed_prefix(mut bytes: &[u8], mut count: usize, mut han: i32) -> (&[u8], usize, i32, i32) {
+    let mut other = 0;
+
+    while let [first, second, third, tail @ ..] = bytes {
+        if count == SAMPLE_LIMIT {
+            break;
+        }
+        if *first < 128 {
+            other += i32::from(first.is_ascii_alphabetic());
+            bytes = &bytes[1..];
+        } else if common_han(*first, *second) {
+            han += 1;
+            bytes = tail;
+        } else if matches!(first, 0xc2 | 0xc3) {
+            // Latin-1. U+0080..00BF contains only three letters (ª, µ, º).
+            // U+00C0..00FF contains only two non-letters (×, ÷).
+            other += i32::from(if *first == 0xc2 {
+                matches!(*second, 0xaa | 0xb5 | 0xba)
+            } else {
+                !matches!(*second, 0x97 | 0xb7)
+            });
+            bytes = &bytes[2..];
+        } else if matches!(
+            (*first, *second, *third),
+            (0xe3, 0x80, 0x81 | 0x82 | 0x88..=0x9f) | (0xef, 0xbc, 0x81 | 0x8c | 0x9f)
+        ) {
+            // The same CJK punctuation as above, plus ！ ， and ？.
+            bytes = tail;
+        } else {
+            break;
+        }
+        count += 1;
+    }
+    (bytes, count, han, other)
 }
 
 /// Limit work on a large capture. Never infer English from digits, an empty
@@ -264,12 +311,18 @@ pub fn detect(
         }
         return candidate(model(&text[..prefix.len()]));
     }
-    let (count, mut han, mut kana) = cjk_prefix(text);
+    let (count, han, mut kana) = cjk_prefix(text);
+    let bytes = &text.as_bytes()[count * 3..];
+    // For short labels the extra scan costs more than decoding the suffix.
+    let (bytes, count, mut han, mut other) = if bytes.len() >= 32 {
+        mixed_prefix(bytes, count, han)
+    } else {
+        (bytes, count, han, 0)
+    };
     let mut hangul = 0;
-    let mut other = 0;
-    // Resume at a known character boundary and retain the unconsumed suffix
-    // so the model can borrow the exact sample without a second scan.
-    let mut chars = text[count * 3..].chars();
+    // Each step consumed a complete scalar. Use the untouched suffix to
+    // locate both the fallback and the end of the borrowed model sample.
+    let mut chars = text[text.len() - bytes.len()..].chars();
     for _ in count..SAMPLE_LIMIT {
         let Some(c) = chars.next() else { break };
         if ('\u{4e00}'..='\u{9fff}').contains(&c) {
@@ -742,7 +795,8 @@ mod tests {
 
     #[test]
     fn three_byte_prefix_agrees_with_the_scalar_path() {
-        // A leading ASCII space forces the scalar path without adding evidence.
+        // Spaces skip the CJK run and reach the mixed scan. A globe forces the scalar fallback.
+        // Neither adds evidence, and these probes are below the sample limit.
         // Probe the entire E3..E9 range, including gaps and the adjacent blocks.
         let classify = |text: &str| {
             detect(text, |sample| {
@@ -750,14 +804,87 @@ mod tests {
                 Some(("fr".into(), 0.9))
             })
         };
+        let spaces = " ".repeat(32);
         for c in '\u{2fff}'..='\u{a000}' {
             for tail in ["あ", "字", "abc"] {
                 let text = format!("{c}{tail}");
-                assert_eq!(
-                    classify(&text),
-                    classify(&format!(" {text}")),
-                    "{c:?} {tail}"
-                );
+                let scalar = classify(&format!("🌐{text}"));
+                assert_eq!(classify(&text), scalar, "{c:?} {tail}");
+                assert_eq!(classify(&format!("{spaces}{text}")), scalar, "{c:?} {tail}");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_prefix_counts_ascii_and_latin1_at_scalar_boundaries() {
+        for c in '\0'..='\u{ff}' {
+            let text = format!("{c}漢🌐");
+            assert_eq!(
+                mixed_prefix(text.as_bytes(), 3, 2),
+                ("🌐".as_bytes(), 5, 3, i32::from(c.is_alphabetic())),
+                "{c:?}"
+            );
+        }
+        for tail in ["a", "ab", "é", "œabc", "〇。", "한", "あ", "🌐"] {
+            let text = format!("A詞，12é。！？「」{tail}");
+            assert_eq!(
+                mixed_prefix(text.as_bytes(), 0, 0),
+                (tail.as_bytes(), 11, 1, 2),
+                "{tail}"
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_prefix_shares_the_budget_with_both_other_scans() {
+        let head = "漢字漢字漢字漢";
+        let start = format!("{head}abc{}", "，".repeat(501));
+        for (last, expected) in [
+            ("×", Some("zh-Hans")),
+            ("é", None),
+            ("〇", None),
+            ("🌐", Some("zh-Hans")),
+        ] {
+            let prefix = format!("{start}{last}");
+            let text = format!("{prefix}é漢");
+            let (remaining, count, han, other) = mixed_prefix(&text.as_bytes()[head.len()..], 7, 7);
+            let fast = matches!(last, "×" | "é");
+            assert_eq!(
+                remaining,
+                if fast {
+                    "é漢".as_bytes()
+                } else {
+                    &text.as_bytes()[start.len()..]
+                }
+            );
+            assert_eq!(
+                (count, han, other),
+                (511 + usize::from(fast), 7, 3 + i32::from(last == "é"))
+            );
+            let mut called = false;
+            let result = detect(&text, |sample| {
+                called = true;
+                assert_eq!(sample.as_ptr(), text.as_ptr());
+                assert_eq!(sample, prefix);
+                Some(("zh-Hans".into(), 0.70))
+            });
+            assert_eq!((result, called), (expected, expected.is_some()));
+        }
+    }
+
+    #[test]
+    fn mixed_scan_cutoff_preserves_short_labels_and_model_calls() {
+        for width in 30..=34 {
+            for (last, expected) in [("é", Some("fr-FR")), ("÷", None)] {
+                let text = format!("abc{}{last}", " ".repeat(width - 5));
+                assert_eq!(text.len(), width);
+                let mut called = false;
+                let found = detect(&text, |sample| {
+                    called = true;
+                    assert_eq!(sample, text);
+                    Some(("fr".into(), 0.90))
+                });
+                assert_eq!((found, called), (expected, expected.is_some()));
             }
         }
     }

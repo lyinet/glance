@@ -6,20 +6,27 @@ export GIT_NO_LAZY_FETCH=1
 base=4f7b9b35dabd
 round7=42ecb504ba3a
 round8=806ac8f657b0
+round9=ec9d2713b191
+rounds=0
 tree='working tree / 工作区 / 工作區'
 flags=(-C opt-level=s -C codegen-units=1)
 if (( $# )); then
   if [[ $# == 1 && ( $1 == --self || $1 == --text ) ]]; then
     base=working-tree
-  elif [[ ( $1 == --compare || $1 == --reverse || $1 == --text || $1 == --nine ) && ( $# == 1 || ( $# == 2 && $2 =~ ^[0-9a-fA-F]{7,40}$ ) ) ]]; then
-    if [[ $1 == --nine ]]; then
+  elif [[ ( $1 == --compare || $1 == --reverse || $1 == --text || $1 == --nine || $1 == --ten ) && ( $# == 1 || ( $# == 2 && $2 =~ ^[0-9a-fA-F]{7,40}$ ) ) ]]; then
+    if [[ $1 == --ten ]]; then
+      rounds=10
+      base=${2-$round9}
+      flags+=(--cfg ten)
+    elif [[ $1 == --nine ]]; then
+      rounds=9
       base=${2-$round8}
     else
       base=${2-$round7}
     fi
     git rev-parse --verify --quiet "$base^{commit}" >/dev/null || exit 2
   else
-    echo 'Usage / 用法 / 用法  ./scripts/bench-ocr.sh [--compare [COMMIT] | --reverse [COMMIT] | --self | --text [COMMIT] | --nine [COMMIT]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-ocr.sh [--compare [COMMIT] | --reverse [COMMIT] | --self | --text [COMMIT] | --nine [COMMIT] | --ten [COMMIT]]' >&2
     exit 2
   fi
 fi
@@ -48,7 +55,7 @@ test_language() {
 }
 
 cp scripts/bench-ocr.rs "$tmp/bench.rs"
-if [[ ${1-} == --nine ]]; then
+if (( rounds )); then
   copy_language base.rs
   cp "$source_file" "$tmp/tree.rs"
   test_language base.rs
@@ -63,7 +70,7 @@ if [[ ${1-} == --nine ]]; then
       cp "$tmp/$3.rs" "$tmp/old.rs"
       mode=compare
     fi
-    rustc --edition=2021 "${flags[@]}" --cfg nine --cfg "$mode" "$tmp/bench.rs" -o "$tmp/$1"
+    rustc --edition=2021 "${flags[@]}" --cfg multi_round --cfg "$mode" "$tmp/bench.rs" -o "$tmp/$1"
   }
   build_text ab tree base
   build_text ba base tree
@@ -71,7 +78,7 @@ if [[ ${1-} == --nine ]]; then
   build_text left base
   build_text right tree
 
-  for i in {1..9}; do
+  for ((i = 1; i <= rounds; i++)); do
     if (( i % 2 )); then
       order=(ab ba aa left right)
     else
@@ -81,7 +88,7 @@ if [[ ${1-} == --nine ]]; then
       printf '@ %s %s\n' "$i" "$mode"
       "$tmp/$mode"
     done
-  done | LC_ALL=C awk -f scripts/bench-ocr-summary.awk
+  done | LC_ALL=C awk -v rounds="$rounds" -f scripts/bench-ocr-summary.awk
   exit 0
 fi
 
