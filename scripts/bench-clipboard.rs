@@ -95,6 +95,9 @@ fn clipboard_promotes_only_the_resolved_target_for_the_same_source() {
         ("天地，天地。天地、天ABC", "en"),
         ("天地，天地。天地ＡBC", "zh-CN"),
         ("甲，乙。丙、丁，戊。己、庚の", "zh-CN"),
+        ("中英混排的示例！＠、。ABC", "en"),
+        ("中英混排的示例！Ａ、。ABC", "zh-CN"),
+        ("中英混排的示例　々ABC", "zh-CN"),
     ] {
         let items = ["en", "zh-CN"]
             .into_iter()
@@ -197,14 +200,16 @@ fn measure(name: &str, body: &str, edge: &str, target: &str, expected: &str, his
     let (p, q) = summarize(&left);
     let (s, t) = summarize(&right);
     let (f, g) = decreases(&left, &right);
-    println!("{name:20} {p:9.2} {q:9.2} {s:9.2} {t:9.2}  {f}/{g}");
+    // Count both directions explicitly so ties are never counted as regressions.
+    let (h, i) = decreases(&right, &left);
+    println!("{name:20} {p:9.2} {q:9.2} {s:9.2} {t:9.2}  {f}/{g}  {h}/{i}");
 }
 
 pub(super) fn run() {
     println!("Clipboard translation / 剪贴板翻译 / 剪貼簿翻譯 · {ROUNDS} × ({WARMUP} + {SAMPLES}) × {BATCH}");
     println!("history / 历史 / 歷史 · memory / 内存 / 記憶體 · auto / 自动 / 自動 · padded / 两端空白 / 兩端空白");
     println!("short / 短句 / 短句 · ascii / 英文 / 英文 · han / 汉字 / 漢字 · 4 KiB");
-    println!("Batch means / 批均值 / 批次平均 (ns/op) · A p50 p95 · B p50 p95 · B < A (rounds / 轮数 / 輪數)");
+    println!("Batch means / 批均值 / 批次平均 (ns/op) · A p50 p95 · B p50 p95 · B < A · B > A (rounds / 轮数 / 輪數)");
     let ascii = "sample ".repeat(584) + "end.";
     let han = "合成文本".repeat(341);
     // Exactly 70% Han among letters. Punctuation and the row id don't vote.

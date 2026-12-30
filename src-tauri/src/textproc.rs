@@ -94,6 +94,11 @@ pub fn detect_dominant_script(mut text: &str) -> ScriptKind {
             }
             continue;
         }
+        // U+3000..U+3002 和 U+FF01..U+FF20 不投票。只跳过当前字符，保留全角字母（从 Ａ 开始）。
+        if let [0xe3, 0x80, 0x80..=0x82, ..] | [0xef, 0xbc, 0x81..=0xa0, ..] = text.as_bytes() {
+            text = &text[3..];
+            continue;
+        }
         let mut chars = text.chars();
         let c = chars.next().unwrap(); // 循环入口已确认非空
         text = chars.as_str();
@@ -102,8 +107,7 @@ pub fn detect_dominant_script(mut text: &str) -> ScriptKind {
             // 假名优先级最高，遇到谚文仍需继续找假名。
             '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => return ScriptKind::Japanese,
             '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' => hangul = true,
-            // 通用标点、全角空格和顿句号、全角字母之前的符号和数字都不参与计数。
-            '\u{2000}'..='\u{206F}' | '\u{3000}'..='\u{3002}' | '\u{FF01}'..='\u{FF20}' => {}
+            '\u{2000}'..='\u{206F}' => {}
             c if c.is_alphabetic() => latin += 1,
             _ => {}
         }
