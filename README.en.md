@@ -236,19 +236,22 @@ Press **⌘P** again to unpin. To keep the window open behind other apps, turn o
 
 Run `./scripts/bench-window.sh` offline with a local Cargo cache of `parking_lot 0.12.5` and its dependencies. It compares the blur decision in four states and reports p50 / p95 of batch averages in nanoseconds, excluding native window operations, IPC and drawing.
 
-Run `./scripts/bench-window.sh --pin` with Node.js to compare against local commit `e0a508443f0d`. Append `--reverse` to run the working tree first, `--self` to check same-version variation, or `e8bf28028d4b` to replay the older two-read startup. Normal startup takes one read.
+Run `./scripts/bench-window.sh --pin` with Node.js to compare against local commit `814dddbc3a33`. Append `--reverse` to run the working tree first or `--self` to check same-version variation. Use `e0a508443f0d` to compare modifier reads or `e8bf28028d4b` to replay the older two-read startup. Normal startup takes one read.
 
-With the page body focused, each **⌘P** or **Ctrl+P** repeat reads Meta, Ctrl and Shift once each and skips the body tag lookup. Across these four properties, reads dropped from five to three in the main view and from six to three in Settings. The listener checks focus before handling a pin shortcut and leaves text inputs alone.
+Pressing **⌘P** or **Ctrl+P** again while the window is waiting for confirmation sends no extra request. Reads of the button’s `disabled` and the key event’s `repeat` each dropped from one to zero per extra press. The listener still checks focus on every press and leaves input controls alone.
 
-Each order ran five times on Linux with Node.js v24.22.1. Values are medians of the per-run p50 / p95 in microseconds. The first two rows measure dispatch only, using averages over batches of 16 events. The last row measures individual actions including mock IPC.
+On Linux with Node.js v24.22.1, we ran each order and the same-version comparison five times. The table shows the median of each run’s p50 and p95 in microseconds. The first four rows measure dispatch only, using averages over batches of 16 events. The last two measure individual actions including mock IPC.
 
-| Page body focused | Default order, baseline → working tree | Reverse order, baseline → working tree |
+| Action and focus | Default order, baseline → working tree | Reverse order, baseline → working tree |
 |---|---:|---:|
-| Hold **⌘P** | 0.101 / 0.112 → 0.095 / 0.110 | 0.102 / 0.111 → 0.094 / 0.107 |
-| Press **⌘P** while awaiting confirmation | 0.114 / 0.121 → 0.108 / 0.117 | 0.116 / 0.125 → 0.106 / 0.111 |
-| Single **⌘P** | 1.062 / 4.497 → 1.072 / 4.366 | 1.092 / 4.156 → 1.042 / 4.146 |
+| Press **⌘P** while pending, page body | 0.134 / 0.148 → 0.122 / 0.149 | 0.134 / 0.156 → 0.121 / 0.140 |
+| Press **⌘P** while pending, another button | 0.151 / 0.165 → 0.141 / 0.163 | 0.150 / 0.169 → 0.137 / 0.150 |
+| Hold **⌘P**, page body | 0.121 / 0.135 → 0.122 / 0.140 | 0.120 / 0.150 → 0.120 / 0.141 |
+| Hold **⌘P**, another button | 0.140 / 0.157 → 0.142 / 0.163 | 0.137 / 0.163 → 0.140 / 0.162 |
+| Single **⌘P**, page body | 1.332 / 7.061 → 1.352 / 7.060 | 1.332 / 7.111 → 1.332 / 7.110 |
+| Click the pin | 1.252 / 7.121 → 1.262 / 7.121 | 1.272 / 6.991 → 1.262 / 6.991 |
 
-The table shows the first set of runs. We repeated each order five more times. The working tree had a lower p50 in 19 of 20 comparisons for key repeats and in all 20 for presses while awaiting confirmation. Single **⌘P** presses and pin clicks showed no consistent speedup. These mock DOM and IPC measurements exclude native window changes and painting.
+For presses while awaiting confirmation, p50 fell by 9.0% and 9.7% across the two orders with the page body focused, and by 6.6% and 8.7% with another button focused. Same-version p50 differences were under 1% for both cases. The p95 results varied. Holding the key with another button focused was slightly slower. Single presses and clicks showed no consistent speedup. The simulation excludes real IPC, native window level changes and painting.
 
 When you return to the main window, Glance still checks screen recording access and refreshes the review count. It reuses highlights when the list of saved words is unchanged. Run `./scripts/bench-window.sh --focus` with local Git history, Node.js and cached Rust dependencies to compare focus refreshes on synthetic wordbooks. The benchmark reports p50 / p95 in microseconds separately for Rust queries with JSON encoding and for mock page handling. It excludes real permission checks, IPC and drawing.
 

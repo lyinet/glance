@@ -1024,6 +1024,8 @@ el.edit.onclick = () => toggleEdit();
 el.mode.onclick = () => retranslate(mode === 'dict' ? 'translate' : 'dict');
 
 const pinButton = $('#btn-pin');
+// Mirror the initial HTML and update both flags together, without reading the DOM.
+let pinBusy = true;
 const setPin = (value) => {
   if (typeof value !== 'boolean') throw new TypeError('pinFailed');
   // The initial HTML already represents an unpinned window.
@@ -1038,7 +1040,7 @@ const setPin = (value) => {
     : (localLabels.pinTip ??= msg(key));
 };
 const changePin = async () => {
-  pinButton.disabled = true;
+  pinButton.disabled = pinBusy = true;
   try {
     if (pinned === null) setPin(await invoke('is_pinned'));
     const next = !pinned;
@@ -1048,14 +1050,12 @@ const changePin = async () => {
   } catch {
     showNotice('pinFailed');
   } finally {
-    pinButton.disabled = false;
+    pinButton.disabled = pinBusy = false;
   }
 };
-// Ignore overlapping requests before allocating another async operation.
-const togglePin = () => {
-  if (!pinButton.disabled) return changePin();
+pinButton.onclick = () => {
+  if (!pinBusy) return changePin();
 };
-pinButton.onclick = togglePin;
 
 // ---------- 快捷键 ----------
 // 焦点在 input/textarea/select 里时，除 Esc 与 ⌘↩ 外快捷键全部让位（不抢输入语义）；
@@ -1071,7 +1071,10 @@ shortcutDocument.addEventListener('keydown', (e) => {
   if (metaKey && ctrlKey) return;
   const meta = metaKey || ctrlKey;
   const key = e.key;
-  if (curView === 'settings' && meta && (key === 'f' || key === 'F') && !e.shiftKey) {
+  const pinShortcut = meta && (key === 'p' || key === 'P');
+  if (pinShortcut) {
+    if (e.shiftKey) return;
+  } else if (curView === 'settings' && meta && (key === 'f' || key === 'F') && !e.shiftKey) {
     e.preventDefault();
     if (!applyingSettings) {
       settingsSearch.focus();
@@ -1079,8 +1082,6 @@ shortcutDocument.addEventListener('keydown', (e) => {
     }
     return;
   }
-  const pinShortcut = meta && (key === 'p' || key === 'P');
-  if (pinShortcut && e.shiftKey) return;
   // Check live focus even on repeats. The page body needs no DOM tag lookup.
   const active = shortcutDocument.activeElement;
   const activeTag = active === shortcutBody ? 'BODY' : active?.tagName;
@@ -1089,7 +1090,7 @@ shortcutDocument.addEventListener('keydown', (e) => {
   // Handle the pin before normalizing or routing unrelated shortcuts.
   if (pinShortcut) {
     e.preventDefault();
-    if (!e.repeat) togglePin();
+    if (!pinBusy && !e.repeat) changePin();
     return;
   }
   handleViewKey(e, active, activeTag, meta);
@@ -3936,7 +3937,7 @@ async function initWindowStatus() {
   } catch {
     showNotice('pinFailed');
   } finally {
-    pinButton.disabled = false;
+    pinButton.disabled = pinBusy = false;
   }
 }
 

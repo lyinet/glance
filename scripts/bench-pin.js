@@ -52,6 +52,7 @@ async function runner(before) {
   // A fresh WebView has no tooltips cached by a previous click or reload.
   const reset = vm.runInContext(`() => {
     pinned = null;
+    if (typeof pinBusy === 'boolean') pinBusy = true;
     if (typeof readLocalLabels === 'function') localLabels = readLocalLabels();
   }`, page.window);
   const render = vm.runInContext(
@@ -150,13 +151,13 @@ async function runner(before) {
     }
     return total / batch / 1000;
   }
-  // Install the setter only after all timed samples, so it cannot skew dispatch.
-  async function startupWrites() {
+  // Install access counters only after timing, so they cannot skew dispatch.
+  async function buttonAccesses() {
     resetStartup(false);
-    let disabled = button.disabled;
+    let disabled = button.disabled, disabledReads = 0;
     const changes = [];
     Object.defineProperty(button, 'disabled', {
-      get: () => disabled,
+      get() { disabledReads++; return disabled; },
       set(value) { changes.push(value); disabled = value; },
     });
     startup();
@@ -165,7 +166,35 @@ async function runner(before) {
     assert.equal(button.disabled, false);
     checkPin(false);
     if (!legacy) assert.deepEqual(changes, initiallyDisabled ? [false] : [true, false]);
-    return changes.length;
+    const startupWrites = changes.length;
+
+    // Count a fresh press while a real click handler awaits mock confirmation.
+    page.document.activeElement = targets.body;
+    reads = writes = 0;
+    hold = true;
+    const pending = button.click();
+    assert.equal(disabled, true);
+    disabledReads = 0;
+    let repeatReads = 0, handled = false;
+    page.document.dispatchEvent({
+      type: 'keydown', key: 'p', metaKey: true,
+      get repeat() { repeatReads++; return false; },
+      preventDefault() { handled = true; },
+    });
+    assert.equal(handled, true);
+    const pendingReads = [disabledReads, repeatReads];
+    if (!before) assert.deepEqual(pendingReads, [0, 0]);
+    assert.equal(reads, 0);
+    assert.equal(writes, 1);
+    checkPin(false);
+    hold = false;
+    release();
+    release = undefined;
+    await pending;
+    assert.equal(disabled, false);
+    assert.equal(writes, 1);
+    checkPin(true);
+    return { startupWrites, pendingReads };
   }
   // Count a partial startup reply superseded by a save, outside timed batches.
   async function readsAfterSave() {
@@ -207,7 +236,7 @@ async function runner(before) {
     page.window.showView('settings');
     return { main, settings: [repeat(true), repeat(false)] };
   }
-  return { sample, expectedReads, startupWrites, readsAfterSave, chordReads, index: before ? 0 : 1 };
+  return { sample, expectedReads, buttonAccesses, readsAfterSave, chordReads, index: before ? 0 : 1 };
 }
 
 function stats(samples) {
@@ -268,8 +297,12 @@ async function main() {
     console.log('%s  %s → %s', label, stats(operations[0]), stats(operations[1]));
   }
   console.log('Status reads / 状态读取 / 狀態讀取  %d → %d', versions[0].expectedReads, versions[1].expectedReads);
+  const base = await versions[0].buttonAccesses();
+  const work = await versions[1].buttonAccesses();
   console.log('Startup disabled writes / 启动禁用属性写入 / 啟動停用屬性寫入  %d → %d',
-    await versions[0].startupWrites(), await versions[1].startupWrites());
+    base.startupWrites, work.startupWrites);
+  console.log('Pending ⌘P reads / 等待确认时再按 ⌘P 的读取次数 / 等待確認時再按 ⌘P 的讀取次數 (disabled/repeat)  %s → %s',
+    base.pendingReads.join('/'), work.pendingReads.join('/'));
   // Older windows always used two independent reads, with no combined reply.
   if (versions[0].expectedReads === 1) {
     console.log('Startup reads across save / 保存期间启动读取 / 儲存期間啟動讀取  %d → %d',

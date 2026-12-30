@@ -193,6 +193,67 @@ test('pin waits for native confirmation and ignores overlapping clicks and key r
   checkPin(button, false);
 });
 
+test('startup, retry and in-flight pin presses skip disabled and repeat reads while busy', async () => {
+  const writes = [];
+  let failRead, finishRead, finishWrite;
+  const page = await start('index', {}, {
+    window_startup_status: () => ({}),
+    is_pinned: () => new Promise((resolve, reject) => {
+      finishRead = resolve;
+      failRead = reject;
+    }),
+    set_pinned: ({ pinned }) => new Promise(resolve => {
+      writes.push(pinned);
+      finishWrite = resolve;
+    }),
+  });
+  const button = page.id('btn-pin');
+  let disabled = button.disabled, disabledReads = 0, repeatReads = 0;
+  const changes = [];
+  Object.defineProperty(button, 'disabled', {
+    get() { disabledReads++; return disabled; },
+    set(value) { changes.push(value); disabled = value; },
+  });
+  function press(repeat) {
+    let handled = false;
+    page.document.dispatchEvent({
+      type: 'keydown', key: 'P', ctrlKey: true,
+      get repeat() { repeatReads++; return repeat; },
+      preventDefault() { handled = true; },
+    });
+    assert.equal(handled, true);
+  }
+  function checkBusy() {
+    assert.equal(disabled, true);
+    const before = repeatReads;
+    press(false);
+    press(true);
+    assert.equal(button.click(), undefined);
+    assert.equal(repeatReads, before);
+    assert.equal(disabledReads, 0);
+  }
+  checkBusy();
+  failRead(Error('unavailable'));
+  await flush();
+  press(false); // The retry must lock before the extra read, not just before the write.
+  assert.equal(repeatReads, 1);
+  checkBusy();
+  assert.deepEqual(writes, []);
+  finishRead(true);
+  await flush();
+  checkPin(button, true);
+  checkBusy();
+  assert.deepEqual(writes, [false]);
+  finishWrite();
+  await flush();
+  checkPin(button, false);
+  press(true);
+  assert.equal(repeatReads, 2);
+  assert.equal(disabledReads, 0);
+  assert.deepEqual(changes, [false, true, false]);
+  assert.deepEqual(writes, [false]);
+});
+
 test('only a plain Command or Control P outside editable controls can toggle the pin', async () => {
   const changes = [];
   const page = await start('index', {}, { set_pinned: ({ pinned }) => changes.push(pinned) });
