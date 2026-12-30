@@ -252,9 +252,13 @@ test('rejoining reads the subscription method once and keeps its media query rec
     const page = themeStartup({ stored: 'dark', dark: false });
     const group = {};
     page.document.getElementById = id => ({ 'ui-theme': group, 'theme-dark': {} })[id];
-    let queries = 0, addReads = 0, removeReads = 0, listener;
+    let queries = 0, snapshots = 0, addReads = 0, removeReads = 0, listener;
     const display = {
-      matches: false,
+      get matches() {
+        assert.equal(typeof listener, 'function', 'subscribe before taking the snapshot');
+        snapshots++;
+        return this.dark;
+      },
       get addEventListener() {
         addReads++;
         return legacy ? undefined : function (type, fn) {
@@ -293,10 +297,11 @@ test('rejoining reads the subscription method once and keeps its media query rec
     choose('system');
     assert.equal(page.theme(), 'light');
     choose('dark');
-    for (const matches of [true, false, true, false]) {
-      display.matches = matches;
+    for (const [i, matches] of [true, false, true, false].entries()) {
+      display.dark = matches;
       choose('system');
       assert.equal(typeof listener, 'function');
+      assert.equal(snapshots, i + 1);
       assert.equal(page.theme(), matches ? 'dark' : 'light');
       const late = listener;
       choose('dark');

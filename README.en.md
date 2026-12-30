@@ -1007,6 +1007,12 @@ On Linux with Node.js v24.22.1 pinned to CPU 2, we ran `./scripts/bench-theme.sh
 
 Repeated light → dark p50 fell 11.6% / 10.2% in forward / reverse order, and dark → light fell 10.9% / 9.2%. Same-version differences were 1.0% and 0.8%. On the first switch from fixed dark back to system, p50 rose 5.6% / 3.3% for the same color and 9.4% / 8.7% for a color change. Fixed-dark startup p95 rose 13.5% / 5.8%. The simulation excludes disk I/O and native rendering.
 
+Round fourteen tested a local reference to the media query for subscribing and reading the color when returning to System. **We reverted the change.** We ran the same 12 simulated switch cases as in round thirteen five times per order on CPU 2. After the revert these commands measure same-version variation only.
+
+`./scripts/bench-theme.sh --switch dd1704724f4d` · `./scripts/bench-theme.sh --switch --reverse dd1704724f4d` · `./scripts/bench-theme.sh --switch --self`
+
+For the first switch from fixed Dark to a light system appearance, the median paired p50 change was −1.61% forward (faster in 5/5 runs) and +0.31% in reverse (1/5). The median absolute change between identical versions was 1.79%. Neither order met the required reduction of more than 5%. Repeating that switch changed p50 by −0.73% / +3.56%. On the first switch from system dark to fixed Dark, p95 changed by −4.40% / +32.91%, with 48.20% same-version variation.
+
 Run `./scripts/bench-theme.sh --window` to compare with local commit `a86c6c1e95d7`. The first table times the pre-CSS script in batches of 16 simulated pages, each with its own Node VM globals for `window` and `document`. The second times radio setup and repeated manual switches in batches of 128. VM creation and compilation happen before timing. Global access costs depend on the JavaScript engine, so these numbers describe the Node simulation only.
 
 Run `./scripts/bench-theme.sh --startup` to compare the working tree with local commit `22945c885a28`. The first table measures the script before CSS loads, using each version’s initial HTML attributes. It covers both system colors and both fixed modes, counting accesses to `dataset`, root attribute writes and system appearance reads. The second table measures radio setup and manual switching separately. Timings exclude HTML parsing, script compilation and full window startup.
