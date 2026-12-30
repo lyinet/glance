@@ -64,21 +64,36 @@ pub enum ScriptKind {
 
 /// 识别一段文字的主要文字体系：
 /// 假名/谚文是日文、韩文独有，出现即归入；汉字与拉丁字母混排时占比 ≥70% 才算主导
-pub fn detect_dominant_script(text: &str) -> ScriptKind {
-    let (mut han, mut kana, mut hangul, mut latin) = (0u32, 0u32, 0u32, 0u32);
-    for c in text.chars() {
+pub fn detect_dominant_script(mut text: &str) -> ScriptKind {
+    let (mut han, mut latin) = (0u32, 0u32);
+    let mut hangul = false;
+    while let Some(&lead) = text.as_bytes().first() {
+        if lead.is_ascii() {
+            latin += u32::from(lead.is_ascii_alphabetic());
+            text = &text[1..];
+            continue;
+        }
+        // 有效 UTF-8 中，E4 B8..BF 和 E5..E9 开头的字符恰好是 U+4E00..U+9FFF。
+        if matches!(text.as_bytes(), [0xe5..=0xe9, ..] | [0xe4, 0xb8..=0xbf, ..]) {
+            han += 1;
+            text = &text[3..];
+            continue;
+        }
+        let mut chars = text.chars();
+        let c = chars.next().unwrap(); // 循环入口已确认非空
+        text = chars.as_str();
         match c {
-            '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}' => han += 1,
-            '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => kana += 1,
-            '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' => hangul += 1,
+            '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}' => han += 1,
+            // 假名优先级最高，遇到谚文仍需继续找假名。
+            '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => return ScriptKind::Japanese,
+            '\u{AC00}'..='\u{D7AF}' | '\u{1100}'..='\u{11FF}' | '\u{3130}'..='\u{318F}' => hangul = true,
+            // 通用标点、全角空格和顿句号、全角字母之前的符号和数字都不参与计数。
+            '\u{2000}'..='\u{206F}' | '\u{3000}'..='\u{3002}' | '\u{FF01}'..='\u{FF20}' => {}
             c if c.is_alphabetic() => latin += 1,
             _ => {}
         }
     }
-    if kana > 0 {
-        return ScriptKind::Japanese;
-    }
-    if hangul > 0 {
+    if hangul {
         return ScriptKind::Korean;
     }
     match (han > 0, latin > 0) {
@@ -1678,6 +1693,41 @@ mod tests {
         assert_eq!(detect_dominant_script("这是一句很长的话 x"), ScriptKind::Chinese); // 汉字 ≥70% → 中文
         assert_eq!(detect_dominant_script(""), ScriptKind::Latin);               // 空串 → 拉丁
         assert_eq!(detect_dominant_script("12345"), ScriptKind::Latin);
+    }
+
+    #[test]
+    fn script_utf8_boundaries_and_mixed_thresholds() {
+        use ScriptKind::*;
+        for (text, kind) in [
+            ("\u{4dff}", Latin),
+            ("\u{4e00}\u{4fff}\u{5000}\u{9fff}", Chinese),
+            ("\u{a000}", Latin),
+            ("\u{3400}\u{4dbf}\u{f900}\u{faff}", Chinese),
+            ("中英混排的示例（ABC）。🦀", Chinese), // 7/10
+            ("中英混排的示例（ABC）。é", Mixed),
+            ("中英混 ABCdéΩЖ", Latin), // 3/10
+            ("中英混 ABCdéΩ", Mixed),
+            ("가中あ", Japanese),
+            ("中\u{31ff}한", Japanese),
+            ("汉字한", Korean),
+        ] {
+            assert_eq!(detect_dominant_script(text), kind, "{text:?}");
+            let expected = if kind == Chinese { "en" } else { "zh-CN" };
+            assert_eq!(resolve_target_lang(text, "auto"), expected, "{text:?}");
+            assert_eq!(resolve_target_lang(text, "ja"), "ja");
+        }
+    }
+
+    #[test]
+    fn script_skips_only_non_letters_in_punctuation_ranges() {
+        let mut text = String::from("中英混排的示例ABC");
+        for c in ('\u{2000}'..='\u{206F}').chain('\u{3000}'..='\u{3002}').chain('\u{FF01}'..='\u{FF20}') {
+            assert!(!c.is_alphabetic(), "{c:?}");
+            text.push(c);
+        }
+        assert_eq!(detect_dominant_script(&text), ScriptKind::Chinese);
+        text.push('Ａ'); // U+FF21
+        assert_eq!(detect_dominant_script(&text), ScriptKind::Mixed);
     }
 
     #[test]

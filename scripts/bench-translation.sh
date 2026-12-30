@@ -158,7 +158,7 @@ if [[ ${1:-} == --clipboard || ${1:-} == --round8 || ${1:-} == --round9 || ${1:-
   [[ $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]] || usage
   flags+=(--cfg "${1#--}")
   if [[ $1 == --clipboard ]]; then
-    base=${2:-1b679d518e5e}
+    base=${2:-77eadf66ec56}
   elif [[ $1 == --round12 ]]; then
     # Keep all earlier traces, including the repeated-slot controls.
     flags+=(--cfg round10 --cfg round11)

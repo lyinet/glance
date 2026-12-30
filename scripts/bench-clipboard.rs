@@ -81,6 +81,39 @@ fn clipboard_checks_mode_and_target_before_promoting_the_trimmed_source() {
     assert_eq!(rows.items[0].result, response(0));
 }
 
+#[test]
+fn clipboard_promotes_only_the_resolved_target_for_the_same_source() {
+    let cfg = Arc::new(Config::default());
+    for (source, expected) in [
+        ("中英混排的示例（ABC）。", "en"),
+        ("中英混排的示例（ABC）。é", "zh-CN"),
+        ("中英混排的示例（ABC）。の", "zh-CN"),
+    ] {
+        let items = ["en", "zh-CN"]
+            .into_iter()
+            .map(|lang| Record {
+                cache_tag: Some(Mode::Translate.cache_tag(&cfg, lang, source)),
+                source: source.into(),
+                mode: "translate".into(),
+                result: lang.into(),
+            })
+            .collect();
+        let app = state(items);
+        let other = if expected == "en" { "zh-CN" } else { "en" };
+        for (target, result, history) in [
+            ("auto", expected, true),
+            (expected, expected, false),
+            (other, other, true),
+            ("auto", expected, false),
+        ] {
+            assert_eq!(
+                app.clipboard_hit(&cfg, target, format!("　{source}\n")),
+                Some((result.to_string(), history))
+            );
+        }
+    }
+}
+
 fn batch(inputs: &[String], history: bool, lookup: &impl Fn(String) -> Hit) -> f64 {
     // The OS already hands start_clipboard an owned string. Prepare it and
     // choose the cache tier before starting the timer.
@@ -167,6 +200,12 @@ pub(super) fn run() {
     println!("Batch means / 批均值 / 批次平均 (ns/op) · A p50 p95 · B p50 p95 · B < A (rounds / 轮数 / 輪數)");
     let ascii = "sample ".repeat(584) + "end.";
     let han = "合成文本".repeat(341);
+    // Exactly 70% Han among letters. Punctuation and the row id don't vote.
+    let mixed = "中英混排的示例（ABC）。".repeat(124);
+    let kana = "日本語の".repeat(341);
+    for body in [&ascii, &han, &mixed, &kana] {
+        assert_eq!(4 + body.len(), 4096);
+    }
     let pad = "\u{3000}\t\r\n";
     measure(
         "history/short",
@@ -181,6 +220,9 @@ pub(super) fn run() {
     measure("history/han", &han, "", "zh-CN", "zh-CN", true);
     measure("history/auto-ascii", &ascii, "", "auto", "zh-CN", true);
     measure("history/auto-han", &han, pad, "auto", "en", true);
+    measure("history/auto-mixed", &mixed, "", "auto", "en", true);
+    measure("history/auto-kana", &kana, "", "auto", "zh-CN", true);
     measure("memory/ascii", &ascii, "", "zh-CN", "zh-CN", false);
     measure("memory/han", &han, "", "zh-CN", "zh-CN", false);
+    measure("memory/auto-han", &han, pad, "auto", "en", false);
 }
