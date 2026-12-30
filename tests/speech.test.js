@@ -521,6 +521,30 @@ test('fullwidth cuts keep combining and halfwidth voicing marks and prepended ch
   }
 });
 
+test('halfwidth kana and punctuation skip grapheme indexing at simple cuts', async (t) => {
+  const { read } = reader();
+  const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
+  const notices = ['駅の案内。', '｢特急｣は通過します。', 'ﾊﾞｽは東口です。'];
+  const parts = await read(notices.join(''));
+  assert.deepEqual(parts.map(u => [u.text, u.lang]), notices.map(s => [s, 'ja-JP']));
+  const prefix = 'あ'.repeat(219);
+  for (const [left, right] of [['｡', 'ﾝ'], ['ﾝ', '🚉駅'], ['、', 'ﾊﾟｽ']]) {
+    const text = prefix + left + right;
+    assert.deepEqual((await read(text)).map(u => u.text), [prefix + left, right]);
+  }
+  assert.equal(segment.mock.callCount(), 0);
+});
+
+test('halfwidth kana stay with voicing marks and prepended characters at the limit', async () => {
+  const { read } = reader();
+  const prefix = 'あ'.repeat(219);
+  for (const cluster of ['ｶﾞ', 'ﾊﾟ', 'ﾝ\u3099', '｡\u0301', '\u0600ﾊ']) {
+    const tail = cluster + 'です。';
+    const parts = await read('始。' + prefix + tail);
+    assert.deepEqual(parts.map(u => u.text), ['始。', prefix, tail]);
+  }
+});
+
 test('icons and flags after simple cuts keep their full text without indexing graphemes', async (t) => {
   const { read } = reader();
   const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');

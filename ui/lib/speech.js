@@ -16,9 +16,9 @@
   // Sticky matching gives the greedy scan a single starting point, even on a miss.
   const finalSoftBreak = new RegExp('.*' + softBreak.source + '(?=.)', 'sy');
   // Include JS whitespace except CR (handled separately to protect CRLF).
-  // The punctuation ranges stop short of joiners, combining tone marks and
-  // halfwidth voicing marks.
-  const simpleUnit = /[\t-\f -~\u00a0\u1680\u2000-\u200a\u2010-\u2029\u202f\u205f\u3000-\u301fぁ-ゖァ-ヺ一-鿿가-힣\ufeff\uff01-\uff5e]/;
+  // Exclude joiners and combining tone marks. Halfwidth punctuation and kana
+  // stop at U+FF9D because U+FF9E and U+FF9F attach to the preceding character.
+  const simpleUnit = /[\t-\f -~\u00a0\u1680\u2000-\u200a\u2010-\u2029\u202f\u205f\u3000-\u301fぁ-ゖァ-ヺ一-鿿가-힣\ufeff\uff01-\uff5e\uff61-\uff9d]/;
   const simplePair = new RegExp(simpleUnit.source + '{2}', 'y');
   // A simple left neighbour rules out a preceding ZWJ, Prepend or regional
   // indicator. Only recognise the start of the icon, never a cut inside it.

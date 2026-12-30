@@ -217,6 +217,12 @@ async function run() {
     ['Inline icons / 行内图标 / 行內圖示', icons.map(([s]) => s).join(''), icons],
     ['Route flags / 路线旗帜 / 路線旗幟', routes.map(([s]) => s).join(''), routes],
   ], runners);
+  // Halfwidth labels follow sentence ends. Voicing marks stay inside words.
+  const notices = Array(16).fill([
+    ['ﾎｰﾑは二階です。', 'ja-JP'], ['ﾊﾞｽは東口から出ます。', 'ja-JP'],
+    ['｢特急｣は通過します。', 'ja-JP'], ['ﾛｯｶｰは改札の外です。', 'ja-JP'],
+  ]).flat();
+  await runGroup([['Halfwidth kana / 半角片假名 / 半形片假名', notices.map(([s]) => s).join(''), notices]], runners);
   // Each result card has its own VM and queue.
   for (const item of buttonCases) {
     const [, text, , { targetLang }] = item;

@@ -1189,6 +1189,21 @@ Run `./scripts/bench-tts.sh` offline with Bash and Node.js. Use `./scripts/bench
 
 Nine rotating queue cases cover a short sentence, two 64-segment multilingual passages with and without quotes, three 8,000-character passages (repeated Han, varying endings and mixed Han, Hangul and kana), sparsely punctuated clauses, English prose and long words with a space at UTF-16 unit 221. The queue rotates cases every two pairs. A separate table of contents test uses 16 lines with 96 dots between each title and page number. Two more multilingual cases use 64 lines each. One separates punctuated sentences with CRLF. The other uses LF between list items that start with an icon and omit final punctuation. Technical English and Chinese lists each contain 36 segments. Both cases require an earlier separator because UTF-16 units 213–220 contain none. Separate **Read translation** clicks cover a 64-segment result targeting Japanese and an 8,000-character Traditional Chinese result. Each case and version warms up for 10 pairs, then alternates cold reads and replays for 101 timed pairs. The script reports first submission and full-run p50 / p95 in µs. It checks text, language, order and callback cleanup after timing. The three 37-segment passages require 2, 37 and 37 cold language checks in the worktree. All queue replays require zero. Times exclude translation, rendering, audible startup and playback.
 
+Round thirteen adds 64 Japanese station announcements. Each internal sentence break precedes halfwidth katakana or a halfwidth quotation mark. First-pass grapheme lookups fell from 63 to zero. The queue still checks the grapheme boundary before a halfwidth voicing or semi-voicing mark.
+
+We ran the mock on one pinned CPU core under Linux x86_64 with Node.js v24.22.1. Each cell gives the median of the indicated percentile across five short runs for the full first pass, in microseconds. Both orders show baseline `41d73ca61ff9` → round thirteen. The same-version column compares copies A → B of round thirteen.
+
+| Case | Forward p50 | Forward p95 | Reverse p50 | Reverse p95 | Same version p50 |
+|---|---:|---:|---:|---:|---:|
+| Halfwidth kana | 80.45 → 30.68 | 105.66 → 43.38 | 80.37 → 28.30 | 105.20 → 45.25 | 26.92 → 27.94 |
+| Route flags | 66.07 → 67.45 | 80.59 → 81.60 | 66.02 → 68.96 | 82.40 → 86.41 | 69.66 → 70.40 |
+| Quotes | 29.77 → 35.86 | 65.69 → 68.87 | 36.04 → 29.52 | 66.23 → 81.85 | 31.45 → 30.39 |
+| Result JA | 167.11 → 169.17 | 428.58 → 362.79 | 165.02 → 165.60 | 354.20 → 693.11 | 168.70 → 168.56 |
+
+First-pass p50 for halfwidth kana fell by 61.9% in forward order and 64.8% in reverse. Both first-pass p50 and p95 fell in all ten comparisons. Replay p50 was 11.03 → 11.07 µs in forward order and 11.08 → 11.00 µs in reverse. Replay p95 rose in both orders (14.14 → 19.15 and 15.24 → 15.34 µs).
+
+First-pass p50 for route flags rose by 2.1% and 4.5% respectively. Mixed text had higher replay p95 in all ten comparisons. First-pass p95 for the Japanese result button rose in all five reverse runs and fell in four forward runs. Two identical copies measured 617.37 → 348.07 µs for that percentile. Load and timing order matter here. Actual speech onset still needs testing on a device.
+
 Round twelve adds two cases. The inline icons case uses 64 Chinese, Japanese and Korean sentences. Each sentence starts with an icon, with no space between sentences. The route flags case alternates between Japanese and Korean across 36 long clauses. Each internal break falls between a fullwidth comma and a flag. First-pass grapheme lookups fell from 63 and 35 respectively to zero. The queue still consults the grapheme segmenter for cuts inside joined emoji, skin tone sequences and flags.
 
 We compared against `67413a28b5ab` on one pinned CPU core under Linux x86_64 with Node.js v24.22.1. Each cell shows total time for the first pass through the mock queue in microseconds, using the median of each percentile across three short runs. Both orders show baseline → round twelve. The same-version column compares two copies of round twelve.
