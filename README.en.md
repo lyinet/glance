@@ -1273,6 +1273,18 @@ The table reports microseconds on one Linux x86_64 core with Node.js 24.22.1 and
 
 Across the two orders, p50 fell by 16.9–17.2% for preview plus confirmation with one profile, 17.6–18.5% for a blocked preview and 6.8–9.3% for confirmation with 12 profiles. Confirmation alone with one profile rose by 2.3% forward and fell by 3.9% in reverse at p50. When cycling languages with one profile, p95 rose by 102.3% forward and fell by 61.9% in reverse, with a 186.7% A/A gap. With 12 profiles, cycling p95 rose by 13.9–18.4% across both orders. These results are specific to the simulation and need checking in WKWebView.
 
+**Settings sync, round 12.** We reverted a trial that gave each of the 13 preferences its own comparison function with named property reads. With four OCR languages in the same order, p50 rose in all 12 rounds in each direction. The median paired increases were 8.17% and 7.59%, against 1.04% median absolute variation in A/A. The p95 increases were 19.06% and 6.20% (9 and 11 slower rounds, A/A 1.47%). Ordinary unchanged previews also took 1.86% and 1.62% longer at p50. The original loop is back in place.
+
+Run `./scripts/bench-settings.sh --twelve` to compare local commit `cea3888d28ff` with the worktree, `./scripts/bench-settings.sh --twelve --reverse` to swap sides, or `./scripts/bench-settings.sh --twelve --self` for two copies of the worktree. This keeps the previous 24 rows and sample counts and adds a preview and discard of an opacity change from 90% to 75%. Each group runs 12 processes in sequence. The table shows the trial before rollback on one Linux core with Node.js 24.22.1 and a simulated DOM. Each p50/p95 value in µs averages the sixth and seventh sorted measurements. Both orders show baseline → candidate. A/A shows candidate A → B. Percentages are medians of unrounded per-round changes. Reruns use the current worktree after rollback.
+
+| Case | Forward | Reversed | A/A |
+|---|---:|---:|---:|
+| Unchanged preview | 3.87/11.08 → 3.86/11.41 | 3.95/9.61 → 3.99/12.48 | 3.80/11.68 → 3.76/9.39 |
+| Preview and discard four changes | 17.09/31.23 → 17.27/33.90 | 16.80/30.85 → 17.02/35.05 | 16.75/30.21 → 16.51/28.79 |
+| Same order for four OCR languages | 2.72/4.06 → 2.96/4.30 | 2.74/3.15 → 2.95/3.39 | 2.91/3.41 → 2.93/3.39 |
+| Preview and confirm one change, 1 profile | 8.28/11.33 → 8.39/10.90 | 8.28/10.54 → 8.59/11.10 | 8.41/11.34 → 8.38/11.37 |
+| Preview and discard only an opacity change | 6.40/10.16 → 6.42/9.10 | 6.37/8.53 → 6.50/9.04 | 6.33/9.02 → 6.32/10.03 |
+
 Run `./scripts/bench-settings.sh --font-size` to compare Lens font controls with local commit `9a90b7d86453`. Append a compatible commit ID, use `--font-size --reverse` to swap the order, or use `--font-size --self` to compare two copies of the worktree. Cases cover one click, four clicks in one direction, 11 clicks from 14 to 36 px or back, an increase followed by a decrease, another increase at the upper limit and a reversal during a save. Each sample averages 16 operations. A virtual clock skips the wait. Timing includes early callbacks and simulated saves. The benchmark checks preview updates, cache keys and values, and the 350 ms delay after the last effective change.
 
 Lens reuses CSS strings for previously displayed sizes and skips formatting unchanged opacity when confirming a save. Across five runs on Linux x86_64 with Node.js v24.22.1, median p50/p95 times in µs fell from 3.10/4.69 to 2.54/4.08 for one click, from 5.00/6.61 to 4.31/5.79 for four clicks and from 7.55/11.01 to 6.88/9.14 for 11 clicks. All three p50s also fell in reverse order. For an increase followed by a decrease, p95 rose slightly in the original order and fell in reverse order. Timing excludes real IPC, disk access, layout and painting.

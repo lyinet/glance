@@ -252,6 +252,30 @@ test('discard and apply clear detached rows before a shorter preview reuses them
   assert.equal(list.textContent, messages.autoCopy[1] + messages.settingsOff[1] + ' → ' + messages.settingsOn[1]);
 });
 
+test('each portable preference alone produces just its own localized preview row', async () => {
+  const titles = [
+    'uiLanguage', 'target', 'ocr', 'style', 'autoDict', 'dictionaryOnly', 'autoCollect',
+    'autoCopy', 'autoHide', 'lensInterval', 'settingsFontSize', 'settingsSource', 'opacity',
+  ];
+  for (const [i, locale] of locales.entries()) {
+    const current = prefs(locale);
+    let next;
+    const main = await open(current, { preview_settings: () => ({ current, incoming: next }) });
+    const list = main.id('settings-changes');
+    const fields = Object.keys(current);
+    assert.equal(fields.length, titles.length);
+    for (const [j, key] of fields.entries()) {
+      next = { ...current, ocr_languages: current.ocr_languages.slice(),
+        [key]: key === 'ui_lang' ? locales[(i + 1) % locales.length] : incoming[key] };
+      await main.choose();
+      assert.equal(list.children.length, 1, key);
+      const values = list.firstElementChild.firstElementChild.textContent;
+      assert.equal(list.textContent, messages[titles[j]][i] + values, key);
+      main.id('settings-discard').click();
+    }
+  }
+});
+
 test('equal OCR lists, reordered tails and lens-only changes stay distinct across repeated previews', async () => {
   for (const [i, locale] of locales.entries()) {
     const order = ['fr-FR', 'zh-Hant', 'en-US', 'ja-JP'];

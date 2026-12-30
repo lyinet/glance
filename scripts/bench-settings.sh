@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 if (( $# )); then
   bench=(node --single-threaded scripts/bench-settings-sync.js)
   usage() {
-    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --eleven | --font-size) [COMMIT | --reverse [COMMIT] | --self]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --eleven | --twelve | --font-size) [COMMIT | --reverse [COMMIT] | --self]]' >&2
     exit 2
   }
   mode=$1
@@ -16,12 +16,13 @@ if (( $# )); then
       (( $# == 0 )) || usage
       exec "${bench[@]}" --self ;;
     --compare) default=8e7fc62926f6 ;;
-    --nine|--ten|--eleven)
+    --nine|--ten|--eleven|--twelve)
       bench+=("$mode")
       case $mode in
         --nine) count=9; default=9266ced06e42 ;;
         --ten) count=10; default=7f1436409d6e ;;
         --eleven) count=11; default=542dbd6cf45a ;;
+        --twelve) count=12; default=cea3888d28ff ;;
       esac ;;
     --font-size)
       bench+=(--font-size)
