@@ -1647,6 +1647,28 @@ The first jump checks only the final digit. On later jumps, if all three lowerca
 
 Repeated jumps reduced p50 by 33.3%–34.2%. Six searches starting with an empty cache took 5.0%–5.2% less time at p50, or 11.2%–17.6% less with IDs spread across fields. The first ID change cost 1.8%–2.4% more at p50. Two searches gave mixed results. Dense digits reduced p50 by 12.5% in forward order and raised it by 18.1% in reverse, with a 15.7% gap between copies of the same build. The first English search raised p95 by 47.9% in forward order and lowered it by 47.7% in reverse. Of 47 cases, 12 had lower p50 in both orders, 5 had higher p50 and 30 were mixed or tied. Synthetic rows and a mock DOM cannot predict whole-page speedups.
 
+Round twelve only changed how history search returns an exact cache hit. Empty and single hits get fresh array literals. For more hits, a helper allocates the result at its final length and fills it with the original objects in order. Restoring 111 rows on backspace and repeating queries with 100 and 1,000 hits were faster at p50 in all 12 rounds in each order. The paired reductions were 44.09% / 45.56%, 79.47% / 79.73% and 84.42% / 84.80%, respectively.
+
+Run `./scripts/bench-history.sh --twelve`, `./scripts/bench-history.sh --twelve --reverse` and `./scripts/bench-history.sh --twelve --self` to repeat the comparison. We ran 51 cases in 12 serial rounds per group on Linux x86_64, Node.js 24.22.1, CPU 2. Both columns show baseline `aae0cfffc11d` → working tree in µs for selected cases. Each value is the median of the round percentiles. We calculated percentage changes within each round before taking the median.
+
+| Case | Forward p50/p95 | Reversed p50/p95 |
+|---|---|---|
+| `backspace/1000` | 1.95/3.02 → 1.09/1.65 | 1.95/2.91 → 1.07/1.71 |
+| `repeat-0/1000` | 0.17/0.20 → 0.16/0.18 | 0.17/0.19 → 0.15/0.16 |
+| `repeat-1/1000` | 0.21/0.24 → 0.17/0.19 | 0.20/0.22 → 0.16/0.19 |
+| `repeat-100/1000` | 2.33/2.52 → 0.48/0.63 | 2.32/2.61 → 0.47/0.66 |
+| `repeat-1000/1000` | 13.93/15.56 → 2.21/2.55 | 13.81/15.30 → 2.12/2.48 |
+| `mixed/1000` | 0.85/3.12 → 0.80/3.10 | 0.84/3.11 → 0.81/3.03 |
+| `mixed/5000` | 0.79/2.64 → 0.74/2.99 | 0.78/3.08 → 0.74/2.19 |
+| `sparse-prefix/200` | 2.32/2.41 → 2.32/2.45 | 2.30/2.43 → 2.31/2.41 |
+| `first-source/200` | 95.54/186.46 → 96.00/173.00 | 93.76/143.48 → 96.14/152.54 |
+| `new-cjk/200` | 16.86/186.43 → 16.97/189.50 | 16.97/188.47 → 16.95/197.44 |
+| `jump-miss/1000` | 6.00/10.07 → 5.86/13.16 | 6.04/11.75 → 5.87/13.81 |
+| `new-hit/1000` | 4.52/22.49 → 4.95/98.15 | 4.98/94.12 → 4.18/19.54 |
+| `input×5/200` | 1233.36/3698.61 → 1216.90/2385.85 | 1183.97/2462.72 → 1251.86/3304.57 |
+
+We reverted two versions. Calling a helper for every hit increased mixed-query p50 by 5.35% / 5.91% for 1,000 rows and 5.12% / 6.32% for 5,000. Inlining the loop raised backspace p50 by 108.04% / 105.97% and sparse-prefix p50 by 23.66% / 24.10%. The final version calls the helper only for multiple hits. Four p50 and nine p95 cases still got slower in both orders. A first search of long sources took 12.49% / 11.72% longer at p95, with a median absolute same-build difference of 43.18%. New-term hits changed by +353.15% / −77.96% at p95 and five input events by −1.24% / +4.29% at p50. No case met the preset threshold for a consistent slowdown. These results do not establish a page-wide speedup.
+
 Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deleting 8 of 200 synthetic entries individually and in one batch. The script needs local commit `40410fe28cd9` and cached Cargo dependencies. It alternates the two paths for 2 warm-up pairs and 21 measured pairs per action, reporting p50 / p95 in milliseconds per batch. Timings include atomic writes and exclude IPC and rendering. After each pair the script reloads both files and compares their bytes.
 
 Add `--compare` to compare batch operations against local commit `20baad62b1a5` by default and test pinning entries that are already pinned. You can pass the hash of another local commit that supports batch operations. To measure the effect of sharing records with snapshots, run `./scripts/bench-history-batch.sh --compare 7d47d71b039e` four times in sequence. Take the median of the four p50 values and the median of the four p95 values separately.

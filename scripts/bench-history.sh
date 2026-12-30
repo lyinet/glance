@@ -5,7 +5,7 @@ if (( $# == 0 )); then
   exec node --single-threaded scripts/bench-history.js
 fi
 usage() {
-  echo 'Usage / 用法 / 用法  ./scripts/bench-history.sh [--compare|--nine|--ten|--eleven [COMMIT | --reverse [COMMIT] | --self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-history.sh [--compare|--nine|--ten|--eleven|--twelve [COMMIT | --reverse [COMMIT] | --self]]' >&2
   exit 2
 }
 case $1 in
@@ -13,6 +13,7 @@ case $1 in
   --nine) default=8ed7cbc27f86; rounds=9 ;;
   --ten) default=158e609ac02f; rounds=10 ;;
   --eleven) default=941d3b04e775; rounds=11 ;;
+  --twelve) default=aae0cfffc11d; rounds=12 ;;
   *) usage ;;
 esac
 mode=$1

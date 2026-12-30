@@ -7,7 +7,7 @@ const { performance } = require('node:perf_hooks');
 
 const BASE = process.argv[2];
 const mode = BASE === '--summary' ? process.argv[3] || '--nine' : process.argv[4];
-const rounds = mode === '--eleven' ? 11 : mode === '--ten' ? 10 : mode === '--nine' ? 9 : 1;
+const rounds = { '--nine': 9, '--ten': 10, '--eleven': 11, '--twelve': 12 }[mode] || 1;
 const WARMUP = 20, SAMPLES = 101;
 const cases = {};
 
@@ -37,7 +37,7 @@ function summarize() {
   assert.equal(runs.length, rounds);
   const { labels, cases: first } = runs[0];
   const names = Object.keys(first);
-  assert.equal(names.length, rounds === 11 ? 47 : rounds === 10 ? 43 : 39);
+  assert.equal(names.length, { 9: 39, 10: 43, 11: 47, 12: 51 }[rounds]);
   for (const round of runs) {
     assert.deepEqual(round.labels, labels);
     assert.deepEqual(Object.keys(round.cases), names);
@@ -404,7 +404,7 @@ async function compare() {
       }), warmup, 31);
     }
   }
-  if (rounds === 11) {
+  if (rounds >= 11) {
     // Measure the first jump separately and charge the first search to
     // the pair as well. Both have the same hit/miss mix as jump-sequence.
     for (const label of ['jump-edit', 'jump-pair']) {
@@ -432,6 +432,23 @@ async function compare() {
         const burst = Array.from({ length }, (_, j) => steps[((i + warmup + j) * 37) % steps.length]);
         return sequence(create, varied, burst);
       }), warmup, 31);
+    }
+  }
+  if (rounds === 12) {
+    // Repeat a cached query with zero, one, scattered or all rows matching.
+    // The original backspace case also includes the intervening refinement.
+    const rows = makeEntries(1000);
+    rows.forEach((row, i) => { row.app = 'Reader ' + (i % 10); });
+    for (const [query, hits] of [['absent', 0], ['word-999', 1], ['reader 3', 100], ['reader', 1000]]) {
+      const expected = rows.filter(row => [row.source, row.result, row.app]
+        .some(field => field.toLowerCase().includes(query)));
+      assert.equal(expected.length, hits);
+      const step = { options: { query }, expected };
+      pairs('repeat-' + hits + '/1000', versions.map(create => {
+        const search = create(rows);
+        scan(search, step);
+        return () => scan(search, step);
+      }));
     }
   }
   if (rounds > 1) console.log(JSON.stringify({ labels, cases }));

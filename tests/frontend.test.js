@@ -823,6 +823,23 @@ test('history backspace and branching reuse only compatible positions and return
   check('none!', 'all', [], [0, 1, 2, 3]);
 });
 
+test('history exact repeats restore scattered positions and duplicates after result mutation', () => {
+  const shared = Object.freeze({ app: 'Reader', pinned: true });
+  const records = Object.freeze(Array.from({ length: 200 }, (_, i) =>
+    i % 5 === 0 ? shared : Object.freeze({ source: 'READ ' + i, pinned: i % 2 === 0 })));
+  const search = H.createHistorySearch(records);
+  for (const [query, filter] of [['read', 'all'], ['read', 'pinned'], ['reader', 'all'], ['absent', 'all']]) {
+    const expected = records.filter(row => (filter === 'all' || row.pinned) &&
+      (row.source || row.app).toLowerCase().includes(query));
+    const first = search({ query, filter });
+    first.splice(0, first.length, shared);
+    const again = search({ query: ' ' + query.toUpperCase() + ' ', filter });
+    assert.notEqual(again, first);
+    assert.equal(again.length, expected.length);
+    expected.forEach((row, i) => assert.equal(again[i], row));
+  }
+});
+
 test('history lowercase shortcut preserves Unicode mappings inside mixed scripts in every field', () => {
   for (const [text, query] of [
     ['中文ＡＢＣ。', 'ａｂｃ'], ['漢İ字', 'i\u0307'], ['中文ẞ。', 'ß'], ['あΣい', 'σ'],

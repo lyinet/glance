@@ -348,6 +348,13 @@
     return mask;
   }
 
+  // Exact repeats need a fresh array, but its size is already known.
+  function historyRowsAt(entries, positions) {
+    const rows = new Array(positions.length);
+    for (let i = 0; i < positions.length; i++) rows[i] = entries[positions[i]];
+    return rows;
+  }
+
   // Cache each field separately by position in this immutable snapshot.
   // Joining fields would let a query match across their boundaries.
   function createHistorySearch(entries) {
@@ -363,7 +370,12 @@
       // after folding. Only search a subset if it covers the new filter.
       let from = null;
       for (const hit of recent) {
-        if (hit.filter === f && hit.query === q) return hit.matches.map(i => entries[i]);
+        if (hit.filter === f && hit.query === q) {
+          const positions = hit.matches;
+          if (!positions.length) return [];
+          if (positions.length === 1) return [entries[positions[0]]];
+          return historyRowsAt(entries, positions);
+        }
         if ((hit.filter === 'all' || hit.filter === f) && q.includes(hit.query) &&
             (!from || hit.matches.length < from.length)) from = hit.matches;
       }
