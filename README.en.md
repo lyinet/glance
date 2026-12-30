@@ -1756,6 +1756,54 @@ On macOS, quit any running instance, run `./scripts/bench-capture.sh --live` and
 
 Run `./scripts/bench-ocr.sh` with Bash, Git and Rust for a short offline OCR language benchmark. It alternates automatic and manual request setup against `4f7b9b35dabd` and separately checks language estimates on synthetic text. Each case warms up for 10 batches and measures 101 batches of 128 calls. Results are p50 / p95 of batch averages in nanoseconds. Capabilities and model candidates are simulated. Timings exclude capture, Vision OCR and system model inference.
 
+**OCR language round twelve · Japanese mixed with ASCII**
+
+Run `./scripts/bench-ocr.sh --twelve` to compare with round eleven at `d2b2ac76af53`. An optional final argument selects a compatible local commit. The mixed scan now counts common hiragana and katakana as it goes. Both versions use the same 33 previous samples and two new ones. Hangul at Unicode scalar 512 requires a simulated model call. At 513 it falls outside the sample and the detector returns Japanese directly.
+
+Linux x86_64, Rust 1.99.1, one pinned core, 12 rounds with process order reversed on even rounds. Each case warms up for 10 batches and measures 101 batches of 128 calls. The separate builds show each side’s median p50/p95 in ns per call. Wins count strictly faster rounds before rounding. Changes compare the two medians. Positive values mean slower calls. Forward and reverse both show baseline → working tree. Same-source variation is the median of |B/A − 1| across rounds.
+
+Both primary cases passed, so we kept the change. In all three layouts, `ja+ASCII` and `ASCII+ja` each had lower p50 in at least 11/12 rounds. Each drop exceeded both 5% and same-source variation. Across 35 cases in separate builds, p50 fell in 19, rose in 15 and tied in one. The p95 fell in 21 and rose in 14.
+
+| Sample | Round 11 p50/p95 | Round 12 p50/p95 | Separate wins p50/p95 | Separate change p50/p95 | Forward p50 | Reverse p50 | Same-source variation p50 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `ja+ASCII` | 2015.02/2599.10 | 1666.09/2112.00 | 12/10 | -17.32%/-18.74% | -21.25% | -20.03% | 0.27% |
+| `ASCII+ja` | 2564.32/3373.74 | 2013.18/2420.43 | 12/10 | -21.49%/-28.26% | -21.00% | -20.64% | 0.11% |
+| `ASCII+ja+ko@512` | 2323.96/2887.81 | 1855.88/2333.70 | 11/10 | -20.14%/-19.19% | -22.62% | -22.80% | 1.19% |
+| `ASCII+ja+ko@513` | 2284.68/2729.14 | 1744.26/2107.30 | 11/12 | -23.65%/-22.79% | -24.13% | -23.42% | 0.71% |
+| `ja` | 31.45/33.02 | 31.30/32.62 | 5/5 | -0.50%/-1.21% | +4.76% | -1.44% | 0.48% |
+| `ko` | 36.62/36.70 | 34.04/34.35 | 8/7 | -7.05%/-6.39% | -2.44% | -17.83% | 0.00% |
+| `fr` | 59.03/59.70 | 58.61/59.54 | 7/5 | -0.72%/-0.26% | -2.60% | -1.06% | 0.14% |
+| `ASCII-8k` | 64.16/64.67 | 64.75/65.33 | 3/2 | +0.91%/+1.03% | -0.36% | -0.30% | 0.12% |
+| `0–9` | 82.54/83.09 | 82.47/82.59 | 4/5 | -0.09%/-0.61% | -40.59% | +0.29% | 0.25% |
+| `ASCII-late` | 149.01/181.99 | 181.68/283.35 | 1/2 | +21.92%/+55.69% | -30.89% | -17.22% | 19.10% |
+| `zh` | 67.09/67.56 | 67.80/68.74 | 3/3 | +1.05%/+1.75% | +4.85% | +2.12% | 0.29% |
+| `es` | 82.35/83.76 | 82.51/87.25 | 5/5 | +0.19%/+4.16% | +2.55% | -1.04% | 0.10% |
+| `zh+ASCII` | 1200.86/1748.72 | 1204.50/1520.02 | 2/8 | +0.30%/-13.08% | -15.47% | -9.04% | 0.06% |
+| `ja-long` | 1161.20/1735.73 | 1163.82/1480.70 | 3/6 | +0.23%/-14.69% | +5.22% | +0.20% | 0.21% |
+| `ko-long` | 1281.18/1591.72 | 1181.93/1548.38 | 11/8 | -7.75%/-2.72% | -0.06% | -22.45% | 0.02% |
+| `zh+quotes` | 1808.14/2154.05 | 1885.65/2326.46 | 1/3 | +4.29%/+8.00% | -5.40% | -3.89% | 0.79% |
+| `ja+ko@512` | 1245.58/1571.46 | 1244.17/1706.47 | 5/5 | -0.11%/+8.59% | +1.78% | -0.24% | 0.16% |
+| `UTF-8` | 1578.58/2045.10 | 1573.61/2057.35 | 8/5 | -0.31%/+0.60% | -2.13% | -5.44% | 0.35% |
+| `de+ASCII` | 970.25/1154.43 | 937.15/1134.59 | 11/7 | -3.41%/-1.72% | -13.16% | -3.36% | 0.04% |
+| `es-long` | 983.82/1276.14 | 981.36/1359.90 | 6/7 | -0.25%/+6.56% | -18.09% | -0.82% | 0.04% |
+| `zh+fr` | 1046.26/1326.80 | 1026.54/1375.34 | 7/5 | -1.88%/+3.66% | -10.48% | -7.53% | 0.04% |
+| `fr@512` | 1944.88/2318.32 | 1964.52/2387.77 | 2/6 | +1.01%/+3.00% | -17.09% | -12.02% | 0.22% |
+| `ja+ko@513` | 1458.05/1850.98 | 1480.74/1753.61 | 4/7 | +1.56%/-5.26% | +0.96% | +2.25% | 0.81% |
+| `ja+U3007` | 38.61/39.04 | 35.60/35.68 | 11/11 | -7.80%/-8.61% | +1.51% | -6.66% | 2.35% |
+| `zh+UTF-8@512` | 1168.52/1599.36 | 1168.40/1591.38 | 6/6 | -0.01%/-0.50% | +23.11% | -0.17% | 0.27% |
+| `zh+codes` | 1182.44/1720.39 | 1187.60/1611.41 | 2/8 | +0.44%/-6.34% | -17.30% | -11.64% | 0.30% |
+| `zh+fr@512` | 2252.13/2885.78 | 2522.70/3173.87 | 0/5 | +12.01%/+9.98% | -9.89% | +12.16% | 0.54% |
+| `zh+emoji` | 2280.57/2774.71 | 2283.94/2771.31 | 7/5 | +0.15%/-0.12% | +0.04% | -7.14% | 0.59% |
+| `es+digits` | 990.90/1241.67 | 995.05/1208.10 | 0/6 | +0.42%/-2.70% | -19.78% | -1.32% | 0.05% |
+| `ja+digits` | 49.41/51.17 | 44.05/45.61 | 11/10 | -10.86%/-10.86% | +2.20% | -5.39% | 0.19% |
+| `ja+latin` | 24.61/24.88 | 24.77/24.84 | 7/8 | +0.63%/-0.17% | +4.06% | +1.95% | 0.00% |
+| `ja+ko-short` | 62.20/63.73 | 61.23/69.91 | 9/5 | -1.57%/+9.70% | -0.26% | +0.57% | 0.39% |
+| `zh+id` | 64.67/65.41 | 63.69/64.35 | 8/8 | -1.51%/-1.62% | +1.99% | -1.80% | 0.12% |
+| `mixed` | 20.97/21.09 | 20.97/21.16 | 6/5 | +0.00%/+0.37% | +2.13% | +0.00% | 0.00% |
+| `8k` | 1148.99/1370.15 | 1154.50/1431.52 | 1/6 | +0.48%/+4.48% | +23.52% | +0.15% | 0.08% |
+
+In separate builds, `ASCII-late` p50/p95 rose 21.92%/55.69%. Both fell in the forward and reverse layouts. The p50 for `zh+fr@512` rose 12.16% in reverse and 12.01% in separate builds, slower in 12/12 rounds each, but fell 9.89% in forward order. Forward p50 rose 23.52% for `8k` and 23.11% for `zh+UTF-8@512`. No p50 or p95 was slower in at least 9/12 rounds with a rise above both 5% and its same-source variation in all three layouts. The benchmark covers language detection only. It excludes capture, Vision recognition and system model inference. Older tables below retain their original results.
+
 Run `./scripts/bench-ocr.sh --eleven` with Bash, Git, Rust and awk to compare against OCR language round ten at `92ad2cc1b7cd`. An optional final argument selects a compatible local commit. Round eleven inlines the initial Han and kana scan and caps it at 512 three-byte groups. Scanning resumes after the last complete match. Punctuation still takes a slot and 〇 counts as another letter. Both versions run the same 29 existing cases and four new short labels covering Japanese with digits, Latin letters or Hangul, and a Chinese order number.
 
 Linux x86_64, Rust 1.99.1, one pinned core. Each layout is built once. Five processes run sequentially per round, in reverse order on even rounds. Each case uses 10 warm-up batches and 101 timed batches of 128 calls. After timing, the benchmark checks the result, model invocation, input pointer and length. The table shows separate builds in ns/call, taking the median of 11 rounds independently for p50 and p95 of batch means. Wins count strictly lower working-tree times before rounding. The last four columns divide baseline p50 by working-tree p50 for each layout. Reverse columns are normalized. The same-source ratio divides the left working-tree result by the right. Synthetic text and a simulated model exclude capture, Vision and system model inference.

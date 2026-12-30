@@ -403,7 +403,7 @@ fn main() {
             Some("zh-Hant"),
         );
     }
-    #[cfg(any(ten, eleven))]
+    #[cfg(any(ten, eleven, twelve))]
     {
         sample(
             "zh+codes",
@@ -431,7 +431,7 @@ fn main() {
             Some("es-ES"),
         );
     }
-    #[cfg(eleven)]
+    #[cfg(any(eleven, twelve))]
     {
         sample("ja+digits", "第12話「再会です」", None, Some("ja-JP"));
         sample("ja+latin", "字幕ですABC", None, None);
@@ -442,6 +442,23 @@ fn main() {
             "訂單編號 A12",
             Some(("zh-Hant", 0.94)),
             Some("zh-Hant"),
+        );
+    }
+    #[cfg(twelve)]
+    {
+        // Same mixed prefix. Move Hangul across the 512-scalar sample boundary.
+        let head = "1かな".repeat(170);
+        sample(
+            "ASCII+ja+ko@512",
+            &format!("{head}カ한ナ"),
+            Some(("ja", 0.69)),
+            None,
+        );
+        sample(
+            "ASCII+ja+ko@513",
+            &format!("{head}カナ한"),
+            None,
+            Some("ja-JP"),
         );
     }
     sample("mixed", "你好 hi", None, None);

@@ -8,8 +8,8 @@ function fail() {
 
 BEGIN {
     if (rounds == "") rounds = 9
-    if (rounds !~ /^(9|10|11)$/) fail()
-    cases = rounds == 11 ? 33 : (rounds == 10 ? 29 : 25)
+    if (rounds !~ /^(9|1[0-2])$/) fail()
+    cases = rounds == 12 ? 35 : (rounds == 11 ? 33 : (rounds == 10 ? 29 : 25))
 }
 
 function record(side, value,    pair, q) {
@@ -35,7 +35,7 @@ function wins(a, b, label, q,    n, i) {
 }
 
 $1 == "@" {
-    if (NF != 3 || $2 !~ /^([1-9]|10|11)$/ || $2 + 0 > rounds || $3 !~ /^(ab|ba|aa|left|right)$/) fail()
+    if (NF != 3 || $2 !~ /^([1-9]|1[0-2])$/ || $2 + 0 > rounds || $3 !~ /^(ab|ba|aa|left|right)$/) fail()
     if (runs && rows != cases) fail()
     round = $2
     mode = $3

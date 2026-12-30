@@ -225,6 +225,12 @@ fn common_han(first: u8, second: u8) -> bool {
     (0xe4b8..=0xe9bf).contains(&u16::from_be_bytes([first, second]))
 }
 
+// Last two bytes of U+3041..3096 and U+30A1..30FA after a leading E3.
+#[inline]
+fn common_kana(code: u16) -> bool {
+    matches!(code, 0x8181..=0x8296 | 0x82a1..=0x83ba)
+}
+
 /// Number of consumed scalars (three bytes each), Han and kana counts.
 /// Inline the first scan even for size-optimized builds with short labels.
 #[inline(always)]
@@ -241,8 +247,7 @@ fn cjk_prefix(text: &str) -> (usize, i32, i32) {
     while let [first, second, third, tail @ ..] = remaining {
         match first {
             0xe3 => match u16::from_be_bytes([*second, *third]) {
-                // U+3041..3096 and U+30A1..30FA
-                0x8181..=0x8296 | 0x82a1..=0x83ba => kana += 1,
+                code if common_kana(code) => kana += 1,
                 // U+3001, U+3002 and U+3008..301F still occupy sample slots.
                 0x8081 | 0x8082 | 0x8088..=0x809f => {}
                 _ => break,
@@ -257,10 +262,15 @@ fn cjk_prefix(text: &str) -> (usize, i32, i32) {
 }
 
 /// Continue on a UTF-8 boundary after the CJK run. Return the remaining
-/// bytes, total scalar and Han counts, and the number of other letters.
+/// bytes and total counts of scalars, Han, kana and other letters.
 /// Leave unknown scalars and tails shorter than three bytes to chars().
 #[inline(never)]
-fn mixed_prefix(mut bytes: &[u8], mut count: usize, mut han: i32) -> (&[u8], usize, i32, i32) {
+fn mixed_prefix(
+    mut bytes: &[u8],
+    mut count: usize,
+    mut han: i32,
+    mut kana: i32,
+) -> (&[u8], usize, i32, i32, i32) {
     let mut other = 0;
 
     while let [first, second, third, tail @ ..] = bytes {
@@ -282,6 +292,9 @@ fn mixed_prefix(mut bytes: &[u8], mut count: usize, mut han: i32) -> (&[u8], usi
                 !matches!(*second, 0x97 | 0xb7)
             });
             bytes = &bytes[2..];
+        } else if *first == 0xe3 && common_kana(u16::from_be_bytes([*second, *third])) {
+            kana += 1;
+            bytes = tail;
         } else if matches!(
             (*first, *second, *third),
             (0xe3, 0x80, 0x81 | 0x82 | 0x88..=0x9f) | (0xef, 0xbc, 0x81 | 0x8c | 0x9f)
@@ -293,7 +306,7 @@ fn mixed_prefix(mut bytes: &[u8], mut count: usize, mut han: i32) -> (&[u8], usi
         }
         count += 1;
     }
-    (bytes, count, han, other)
+    (bytes, count, han, kana, other)
 }
 
 /// Limit work on a large capture. Never infer English from digits, an empty
@@ -310,13 +323,13 @@ pub fn detect(
         }
         return candidate(model(&text[..prefix.len()]));
     }
-    let (count, han, mut kana) = cjk_prefix(text);
+    let (count, han, kana) = cjk_prefix(text);
     let bytes = &text.as_bytes()[count * 3..];
     // For short labels the extra scan costs more than decoding the suffix.
-    let (bytes, count, mut han, mut other) = if bytes.len() >= 32 {
-        mixed_prefix(bytes, count, han)
+    let (bytes, count, mut han, mut kana, mut other) = if bytes.len() >= 32 {
+        mixed_prefix(bytes, count, han, kana)
     } else {
-        (bytes, count, han, 0)
+        (bytes, count, han, kana, 0)
     };
     let mut hangul = 0;
     // Each step consumed a complete scalar. Use the untouched suffix to
@@ -821,16 +834,16 @@ mod tests {
         for c in '\0'..='\u{ff}' {
             let text = format!("{c}漢🌐");
             assert_eq!(
-                mixed_prefix(text.as_bytes(), 3, 2),
-                ("🌐".as_bytes(), 5, 3, i32::from(c.is_alphabetic())),
+                mixed_prefix(text.as_bytes(), 3, 2, 1),
+                ("🌐".as_bytes(), 5, 3, 1, i32::from(c.is_alphabetic())),
                 "{c:?}"
             );
         }
-        for tail in ["a", "ab", "é", "œabc", "〇。", "한", "あ", "🌐"] {
-            let text = format!("A詞，12é。！？「」{tail}");
+        for tail in ["a", "ab", "é", "œabc", "〇。", "한", "ー", "🌐"] {
+            let text = format!("A詞，12é。！？「あカ」{tail}");
             assert_eq!(
-                mixed_prefix(text.as_bytes(), 0, 0),
-                (tail.as_bytes(), 11, 1, 2),
+                mixed_prefix(text.as_bytes(), 0, 0, 0),
+                (tail.as_bytes(), 13, 1, 2, 2),
                 "{tail}"
             );
         }
@@ -848,7 +861,8 @@ mod tests {
         ] {
             let prefix = format!("{start}{last}");
             let text = format!("{prefix}é漢");
-            let (remaining, count, han, other) = mixed_prefix(&text.as_bytes()[head.len()..], 7, 7);
+            let (remaining, count, han, kana, other) =
+                mixed_prefix(&text.as_bytes()[head.len()..], 7, 7, 0);
             let fast = matches!(last, "×" | "é");
             assert_eq!(
                 remaining,
@@ -859,8 +873,8 @@ mod tests {
                 }
             );
             assert_eq!(
-                (count, han, other),
-                (511 + usize::from(fast), 7, 3 + i32::from(last == "é"))
+                (count, han, kana, other),
+                (511 + usize::from(fast), 7, 0, 3 + i32::from(last == "é"))
             );
             let mut called = false;
             let result = detect(&text, |sample| {
@@ -887,6 +901,48 @@ mod tests {
                 });
                 assert_eq!((found, called), (expected, expected.is_some()));
             }
+        }
+    }
+
+    #[test]
+    fn mixed_kana_uses_the_last_sample_slot_before_hangul() {
+        let head = format!("{}カ", "1かな".repeat(170));
+        for (end, expected, calls_model) in [("한ナ", None, true), ("ナ한", Some("ja-JP"), false)]
+        {
+            let text = format!("{head}{end}");
+            let mut called = false;
+            let result = detect(&text, |sample| {
+                called = true;
+                assert_eq!(sample.as_ptr(), text.as_ptr());
+                assert_eq!(sample, format!("{head}한"));
+                Some(("ja".into(), 0.69))
+            });
+            assert_eq!((result, called), (expected, calls_model));
+        }
+    }
+
+    #[test]
+    fn kana_before_and_after_ascii_share_the_same_evidence() {
+        // One initial kana, one digit and eight Han. Only a second kana in
+        // slot 512 should skip the model. The trailing kana is out of range.
+        let head = format!("あ1漢字漢字漢字漢字{}", "，".repeat(501));
+        for last in [
+            'ぁ', 'ゖ', 'ァ', 'ヺ', 'ㇰ', 'ﾃ', '゠', '・', 'ー', '〇', '🌐',
+        ] {
+            let prefix = format!("{head}{last}");
+            let text = format!("{prefix}カ");
+            let kana = matches!(last, 'ぁ' | 'ゖ' | 'ァ' | 'ヺ' | 'ㇰ' | 'ﾃ');
+            let result = detect(&text, |sample| {
+                assert!(!kana);
+                assert_eq!(sample.as_ptr(), text.as_ptr());
+                assert_eq!(sample, prefix);
+                Some(("zh-Hant".into(), 0.70))
+            });
+            assert_eq!(
+                result,
+                Some(if kana { "ja-JP" } else { "zh-Hant" }),
+                "{last}"
+            );
         }
     }
 
