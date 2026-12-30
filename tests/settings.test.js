@@ -710,6 +710,53 @@ test('draft checks read the current sample interval string at preview and confir
   assert.equal(applied, 0);
 });
 
+test('reset retries check live controls even when only a Lens preference would change', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const current = { ...prefs(locale), ocr_languages: ['fr-FR', 'en-US'] };
+    const incoming = { ...current, ocr_languages: current.ocr_languages.slice(), lens_font_size: 30 };
+    const preview = { current, incoming };
+    const writes = [];
+    const main = await open(current, {
+      preview_settings_reset: () => preview,
+      import_settings: args => { writes.push(args.preview); },
+    });
+    const { id, form, document } = main;
+    const fields = form.elements;
+    const reset = id('settings-reset'), apply = id('settings-apply');
+    fields.model.value = 'draft';
+    fields.lens_interval_ms.value = '800';
+    fields.hide_on_blur.checked = false;
+    await reset.click();
+    assert.equal(main.status(), messages.settingsDraft[i]);
+    assert.equal(id('settings-preview').hidden, true);
+
+    fields.hide_on_blur.checked = true;
+    for (const [field, edit, original] of [
+      [fields.ocr_languages, 'en-US', 'fr-FR'],
+      [fields.lens_interval_ms, '800.0', '800'],
+    ]) {
+      await reset.click();
+      assert.equal(id('settings-changes').children.length, 1);
+      field.value = edit;
+      await apply.click();
+      assert.equal(main.status(), messages.settingsDraft[i]);
+      assert.equal(writes.length, 0);
+      assert.equal(field.value, edit);
+      assert.equal(id('settings-changes').children.length, 0);
+      assert.ok(document.activeElement === reset);
+      field.value = original;
+    }
+
+    await reset.click();
+    await apply.click();
+    assert.equal(writes.length, 1);
+    assert.ok(writes[0] === preview);
+    assert.equal(main.status(), messages.settingsResetDone[i]);
+    assert.equal(fields.model.value, 'draft');
+    assert.equal(main.locale(), locale);
+  }
+});
+
 test('draft edits, duplicate confirmation, stale previews and disk failures cannot silently apply', async () => {
   let attempts = 0;
   const main = await open(prefs(), {

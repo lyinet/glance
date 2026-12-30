@@ -25,7 +25,7 @@ function summarize(count) {
   const { header, cases } = rounds[0];
   assert.ok(typeof header === 'string' && header.trim());
   const labels = Object.keys(cases);
-  assert.equal(labels.length, count === 10 ? 20 : 14);
+  assert.equal(labels.length, { 9: 14, 10: 20, 11: 24 }[count]);
   for (const round of rounds) {
     assert.equal(round.header, header);
     assert.deepEqual(Object.keys(round.cases), labels);
@@ -46,12 +46,13 @@ function summarize(count) {
   }
 }
 
-const ten = process.argv[2] === '--ten';
-const multi = ten || process.argv[2] === '--nine';
+const modes = new Map([['--nine', 9], ['--ten', 10], ['--eleven', 11]]);
+const rounds = modes.get(process.argv[2]) ?? 0;
+const multi = rounds > 0;
 const fontOnly = process.argv[2] === '--font-size';
 const modeIndex = fontOnly || multi ? 3 : 2;
 if (!fontOnly && process.argv[modeIndex] === '--summarize' && process.argv.length === modeIndex + 1) {
-  summarize(ten ? 10 : 9);
+  summarize(rounds || 9);
   return;
 }
 const cases = {};
@@ -61,7 +62,7 @@ const base = process.argv[baseIndex];
 const self = base === '--self';
 if (process.argv.length !== baseIndex + 1 ||
     (self ? reverse : !/^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --font-size) [COMMIT | --reverse [COMMIT] | --self]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --eleven | --font-size) [COMMIT | --reverse [COMMIT] | --self]]');
   process.exit(2);
 }
 let before;
@@ -143,7 +144,11 @@ async function mainWindow(scripts, count, operation) {
     if (operation === 'language' || operation === 'reopen') {
       next.ui_lang = locales[(locales.indexOf(current.ui_lang) + 1) % locales.length];
     }
-    if (operation === 'one' || operation === 'draft') next.auto_copy = !current.auto_copy;
+    if (operation === 'one' || operation === 'draft' || operation === 'combined') next.auto_copy = !current.auto_copy;
+    if (operation === 'previewDraft') {
+      next.target_lang = 'ja';
+      form.elements.hide_on_blur.checked = !current.hide_on_blur;
+    }
     if (operation === 'options') {
       next.ui_lang = 'zh-TW';
       next.target_lang = 'ja';
@@ -158,6 +163,17 @@ async function mainWindow(scripts, count, operation) {
     const startPreview = clock();
     await file.onchange({ target: file });
     const elapsed = clock() - startPreview;
+    if (operation === 'previewDraft') {
+      assert.equal(id('settings-transfer-msg').textContent, messages.settingsDraft[0]);
+      assert.equal(id('settings-preview').hidden, true);
+      assert.equal(id('settings-changes').children.length, 0);
+      assert.equal(form.elements.target_lang.value, current.target_lang);
+      assert.equal(form.elements.hide_on_blur.checked, !current.hide_on_blur);
+      assert.equal(form.elements.model.value, 'draft');
+      assert.equal(applied, null);
+      form.elements.hide_on_blur.checked = current.hide_on_blur;
+      return Number(elapsed) / 1000;
+    }
     if (operation === 'same' || operation === 'sameOcr') {
       assert.equal(id('settings-transfer-msg').textContent, messages.settingsSame[0]);
       assert.equal(id('settings-preview').hidden, true);
@@ -232,7 +248,8 @@ async function mainWindow(scripts, count, operation) {
       }
     }
     current = next;
-    return Number(time) / 1000;
+    // Sum paired handler timings before computing percentiles.
+    return Number(operation === 'combined' ? elapsed + time : time) / 1000;
   };
 }
 
@@ -356,7 +373,8 @@ async function compare(label, fixture, ...args) {
   // Each position contains both VM creation orders and all three locale changes.
   const [profiles, operation] = args;
   const split = (multi && (operation === 'reopen' || (operation === 'language' && profiles === 1))) ||
-    (ten && (operation === 'same' || (operation === 'one' && profiles === 12)));
+    (rounds >= 10 && (operation === 'same' || (operation === 'one' && profiles === 12))) ||
+    (rounds === 11 && operation === 'one' && profiles === 1);
   const positions = split ? [[[], []], [[], []]] : null;
   // Reverse VM creation as well as execution order. In A/A mode both
   // independent windows load the worktree and run all the same checks.
@@ -411,9 +429,13 @@ async function compare(label, fixture, ...args) {
   await compare('Preview + discard / 预览并取消 / 預覽並取消 ×4', mainWindow, 1, 'options');
   await compare('Language after reopening / 重开后切换语言 / 重開後切換語言 ×12', mainWindow, 12, 'reopen');
   await compare('First language change / 新窗首次切换语言 / 新視窗首次切換語言 ×12', firstLanguage);
-  if (ten) {
+  if (rounds >= 10) {
     await compare('Same OCR order / 相同识别顺序 / 相同辨識順序 ×4', mainWindow, 1, 'sameOcr');
     await compare('Draft at confirmation / 确认时有草稿 / 確認時有草稿 ×12', mainWindow, 12, 'draft');
+  }
+  if (rounds === 11) {
+    await compare('Draft at preview / 预览时有草稿 / 預覽時有草稿 ×1', mainWindow, 1, 'previewDraft');
+    await compare('Preview + apply / 预览并确认 / 預覽並確認 ×1', mainWindow, 1, 'combined');
   }
   if (multi) console.log(JSON.stringify({ header, cases }));
 })();

@@ -1096,6 +1096,39 @@ Across the two orders, p50 fell by 15.7–28.6% for unchanged previews, with gai
 
 For confirmation with 12 profiles, p50 rose by 0.7–0.9% and p95 fell by 2.8–7.4%, with a 12.7% A/A gap in p95. With one profile, confirmation p95 rose by 3.4–6.8%. Cycling languages with one profile raised p95 by 107.5% forward and lowered it by 55.3% in reverse, with a 186.0% A/A gap. The simulated DOM measurements leave overall tail latency inconclusive. Timings exclude real IPC, disk writes, layout and painting.
 
+Run `./scripts/bench-settings.sh --eleven` against local commit `542dbd6cf45a`, `./scripts/bench-settings.sh --eleven --reverse` to swap sides, or `./scripts/bench-settings.sh --eleven --self` for two worktree copies. The first two accept a local commit as the last argument. Sampling follows the ten-round run. Single-profile confirmations now also have separate rows for each execution position. Two new cases cover a pending auto-hide edit that blocks preview and a preview followed by confirmation of an auto-copy change. The combined case adds the two timings for each transfer before computing percentiles.
+
+The table reports microseconds on one Linux x86_64 core with Node.js 24.22.1 and a simulated DOM. Each mode runs 11 processes in sequence. Sort p50 and p95 separately and take the sixth of each. Both orders show baseline → worktree. A/A shows left → right. The script counts B<A using unrounded values in the original column order. Timings exclude real IPC, disk writes, layout and painting.
+
+| Case | Forward | Reversed | A/A |
+|---|---:|---:|---:|
+| Unchanged preview | 4.93/12.83 → 3.89/11.45 | 4.71/11.95 → 3.71/12.23 | 3.73/9.42 → 3.73/7.72 |
+| Unchanged preview, ran first | 4.82/12.75 → 3.67/9.96 | 4.57/8.77 → 3.65/9.08 | 3.65/9.08 → 3.66/7.27 |
+| Unchanged preview, ran second | 5.11/13.33 → 4.04/10.66 | 4.88/14.47 → 3.79/12.23 | 3.78/9.42 → 3.85/8.18 |
+| Confirm one change, 1 profile | 5.17/12.26 → 5.29/15.19 | 5.07/13.42 → 4.87/9.37 | 4.77/11.85 → 4.67/12.40 |
+| Confirm with 1 profile, ran first | 4.42/9.13 → 4.79/11.77 | 4.68/11.59 → 4.00/8.39 | 4.06/11.26 → 4.34/12.12 |
+| Confirm with 1 profile, ran second | 6.24/13.09 → 5.85/17.29 | 5.29/12.69 → 5.25/10.39 | 6.03/12.19 → 4.80/12.76 |
+| Confirm one change, 12 profiles | 4.61/8.83 → 4.18/8.02 | 4.53/12.76 → 4.22/11.18 | 4.01/7.39 → 4.03/6.79 |
+| Confirm with 12 profiles, ran first | 4.25/6.80 → 3.81/7.39 | 4.19/12.83 → 3.83/7.73 | 3.80/6.35 → 3.79/6.42 |
+| Confirm with 12 profiles, ran second | 4.86/12.02 → 4.58/8.11 | 4.70/11.69 → 4.53/17.64 | 4.15/7.43 → 4.18/7.33 |
+| Cycle languages, 1 profile | 94.08/263.27 → 91.75/532.52 | 89.51/482.77 → 87.99/183.82 | 90.39/161.83 → 89.70/463.95 |
+| 1 profile, ran first | 86.63/235.24 → 85.89/516.22 | 84.00/482.77 → 82.94/152.42 | 84.86/137.00 → 86.06/463.95 |
+| 1 profile, ran second | 96.20/270.35 → 96.78/296.71 | 93.51/230.47 → 92.90/239.98 | 93.61/191.78 → 92.74/149.46 |
+| Cycle languages, 12 profiles | 91.85/192.36 → 96.32/227.84 | 97.69/194.57 → 92.19/221.57 | 91.19/173.46 → 91.62/170.94 |
+| Lens font size | 2.45/3.21 → 2.46/3.30 | 2.45/3.55 → 2.44/3.30 | 2.42/3.13 → 2.48/3.25 |
+| Revert Lens font size | 1.00/1.20 → 1.01/1.12 | 0.99/1.24 → 0.99/1.27 | 1.00/1.28 → 1.01/1.16 |
+| Preview and discard four changes | 24.39/43.16 → 22.73/35.09 | 18.34/32.38 → 16.30/29.16 | 16.14/28.92 → 16.13/28.75 |
+| Switch after reopening Settings, 12 profiles | 127.40/317.60 → 121.64/299.46 | 111.20/249.31 → 113.07/237.66 | 112.31/194.84 → 114.42/189.21 |
+| After reopening, ran first | 117.67/295.13 → 115.25/256.06 | 106.01/219.99 → 107.86/195.72 | 109.86/169.00 → 113.57/179.77 |
+| After reopening, ran second | 133.94/350.98 → 127.92/300.11 | 114.60/257.52 → 117.91/244.43 | 113.90/186.90 → 114.30/195.42 |
+| First switch in a fresh window, 12 profiles | 1405.85/2158.56 → 1417.07/2690.03 | 1395.77/2388.29 → 1344.50/2073.21 | 1284.44/1762.10 → 1326.92/1776.68 |
+| Same order for four OCR languages | 3.72/5.31 → 2.75/4.37 | 3.77/5.69 → 2.76/4.57 | 2.69/3.12 → 2.68/3.04 |
+| Draft blocked at confirmation, 12 profiles | 3.31/5.65 → 2.72/3.11 | 3.27/4.18 → 2.73/4.30 | 2.78/3.23 → 2.73/3.21 |
+| Draft blocked at preview, 1 profile | 4.54/5.76 → 3.74/4.34 | 4.59/8.33 → 3.74/6.30 | 3.68/4.22 → 3.69/4.12 |
+| Preview and confirm one change, 1 profile | 9.69/13.37 → 8.02/10.54 | 9.71/19.15 → 8.07/10.93 | 8.15/12.68 → 8.18/11.63 |
+
+Across the two orders, p50 fell by 16.9–17.2% for preview plus confirmation with one profile, 17.6–18.5% for a blocked preview and 6.8–9.3% for confirmation with 12 profiles. Confirmation alone with one profile rose by 2.3% forward and fell by 3.9% in reverse at p50. When cycling languages with one profile, p95 rose by 102.3% forward and fell by 61.9% in reverse, with a 186.7% A/A gap. With 12 profiles, cycling p95 rose by 13.9–18.4% across both orders. These results are specific to the simulation and need checking in WKWebView.
+
 Run `./scripts/bench-settings.sh --font-size` to compare Lens font controls with local commit `9a90b7d86453`. Append a compatible commit ID, use `--font-size --reverse` to swap the order, or use `--font-size --self` to compare two copies of the worktree. Cases cover one click, four clicks in one direction, 11 clicks from 14 to 36 px or back, an increase followed by a decrease, another increase at the upper limit and a reversal during a save. Each sample averages 16 operations. A virtual clock skips the wait. Timing includes early callbacks and simulated saves. The benchmark checks preview updates, cache keys and values, and the 350 ms delay after the last effective change.
 
 Lens reuses CSS strings for previously displayed sizes and skips formatting unchanged opacity when confirming a save. Across five runs on Linux x86_64 with Node.js v24.22.1, median p50/p95 times in µs fell from 3.10/4.69 to 2.54/4.08 for one click, from 5.00/6.61 to 4.31/5.79 for four clicks and from 7.55/11.01 to 6.88/9.14 for 11 clicks. All three p50s also fell in reverse order. For an increase followed by a decrease, p95 rose slightly in the original order and fell in reverse order. Timing excludes real IPC, disk access, layout and painting.

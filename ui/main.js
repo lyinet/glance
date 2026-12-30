@@ -3589,14 +3589,16 @@ let transferRequest = 0;
 let pendingSettings = null;
 let applyingSettings = false;
 
-function transferStatus(text, error = false) {
+// main.js is a classic script. Keep the transfer helpers in lexical bindings
+// so event handlers need no window-property lookup for each call.
+const transferStatus = (text, error = false) => {
   const { status } = transferUI;
   status.textContent = text;
   const kind = error ? 'err' : 'ok';
   if (!status.classList.contains(kind)) status.className = 'msg ' + kind;
-}
+};
 
-function resetTransfer() {
+const resetTransfer = () => {
   if (pendingSettings) {
     transferUI.preview.hidden = true;
     transferUI.changes.textContent = '';
@@ -3606,9 +3608,9 @@ function resetTransfer() {
   if (transferUI.status.textContent) transferStatus('');
   // Invalidate late replies even when no preview has been displayed yet.
   return ++transferRequest;
-}
+};
 
-function preferenceText(entry, value) {
+const preferenceText = (entry, value) => {
   if (typeof value === 'boolean') return msg(value ? 'settingsOn' : 'settingsOff');
   const { key, field } = entry;
   if (key === 'lens_interval_ms') return value + ' ms';
@@ -3622,32 +3624,34 @@ function preferenceText(entry, value) {
     entry.optionLabel = code => options.get(code)?.textContent || code;
   }
   return Array.isArray(value) ? value.map(entry.optionLabel).join(', ') : entry.optionLabel(value);
-}
+};
 
 // Preserve unrelated edits (including service settings) without reading them.
-function hasPreferenceDraft(current) {
+const hasPreferenceDraft = (current) => {
   for (let i = 0; i < transferControls.length; i++) {
     const { key, field, checkbox } = transferControls[i];
     if (checkbox) {
       if (field.checked !== current[key]) return true;
-    } else {
-      const saved = key === 'ocr_languages' ? current[key][0] : current[key];
-      const value = field.value;
+    } else if (key === 'lens_interval_ms') {
+      // Preserve exact text: an edit such as "0800" is still a draft.
+      const value = field.value, saved = current.lens_interval_ms;
       if (value !== saved && value !== `${saved}`) return true;
+    } else if (field.value !== (key === 'ocr_languages' ? current.ocr_languages[0] : current[key])) {
+      return true;
     }
   }
   return false;
-}
+};
 
 // The form shows only the first OCR language. The transfer compares the
 // complete ordered list, including two separately decoded but equal lists.
-function sameOcrOrder(a, b) {
+const sameOcrOrder = (a, b) => {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
   return true;
-}
+};
 
-function previewSettings(preview, reset = false) {
+const previewSettings = (preview, reset = false) => {
   const { current, incoming } = preview;
   if (hasPreferenceDraft(current)) return transferStatus(msg('settingsDraft'), true);
   let changes;
@@ -3679,7 +3683,7 @@ function previewSettings(preview, reset = false) {
   if (transferUI.apply.textContent !== confirm) transferUI.apply.textContent = confirm;
   transferUI.preview.hidden = false;
   transferUI.preview.focus();
-}
+};
 
 $('#settings-export').onclick = async () => {
   const request = resetTransfer();
