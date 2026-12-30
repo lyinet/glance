@@ -5,26 +5,33 @@ cd "$(dirname "$0")/.."
 if (( $# )); then
   bench=(node --single-threaded scripts/bench-settings-sync.js)
   usage() {
-    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --font-size) [COMMIT | --reverse [COMMIT] | --self]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --font-size) [COMMIT | --reverse [COMMIT] | --self]]' >&2
     exit 2
   }
   mode=$1
   shift
+  count=0
   case $mode in
     --self)
       (( $# == 0 )) || usage
       exec "${bench[@]}" --self ;;
     --compare) default=8e7fc62926f6 ;;
-    --nine)
-      bench+=(--nine)
-      default=9266ced06e42 ;;
+    --nine|--ten)
+      bench+=("$mode")
+      if [[ $mode == --ten ]]; then
+        count=10
+        default=7f1436409d6e
+      else
+        count=9
+        default=9266ced06e42
+      fi ;;
     --font-size)
       bench+=(--font-size)
       if [[ ${1-} == --self && $# == 1 ]]; then exec "${bench[@]}" --self; fi
       default=9a90b7d86453 ;;
     *) usage ;;
   esac
-  if [[ $mode == --nine && ${1-} == --self && $# == 1 ]]; then
+  if (( count )) && [[ ${1-} == --self && $# == 1 ]]; then
     base=--self
   else
     if [[ ${1-} == --reverse ]]; then
@@ -54,14 +61,14 @@ if (( $# )); then
       } | "${bench[@]}" "$base"
     fi
   }
-  if [[ $mode == --nine ]]; then
+  if (( count )); then
     # Start each round with two cold VMs in a fresh Node process.
     rounds=()
-    for ((i=0; i<9; i++)); do
+    for ((i=0; i<count; i++)); do
       sample=$(measure)
       rounds+=("$sample")
     done
-    printf '%s\n' "${rounds[@]}" | node --single-threaded scripts/bench-settings-sync.js --summarize
+    printf '%s\n' "${rounds[@]}" | node --single-threaded scripts/bench-settings-sync.js "$mode" --summarize
   else
     measure
   fi

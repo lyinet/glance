@@ -13,12 +13,19 @@ function format(pair) {
   return pair.map(x => x.toFixed(2)).join('/');
 }
 
-function summarize() {
+function median(values) {
+  values.sort((a, b) => a - b);
+  const mid = Math.floor(values.length / 2);
+  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
+}
+
+function summarize(count) {
   const rounds = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(rounds.length, 9);
+  assert.equal(rounds.length, count);
   const { header, cases } = rounds[0];
+  assert.ok(typeof header === 'string' && header.trim());
   const labels = Object.keys(cases);
-  assert.equal(labels.length, 14);
+  assert.equal(labels.length, count === 10 ? 20 : 14);
   for (const round of rounds) {
     assert.equal(round.header, header);
     assert.deepEqual(Object.keys(round.cases), labels);
@@ -30,30 +37,31 @@ function summarize() {
       }
     }
   }
-  console.log(header, '· ×9 · B<A p50/p95');
+  console.log(header, '· ×' + count + ' · B<A p50/p95');
   for (const label of labels) {
     const pairs = rounds.map(round => round.cases[label]);
-    const medians = [0, 1].map(side => [0, 1].map(p => stats(pairs.map(pair => pair[side][p]))[0]));
+    const medians = [0, 1].map(side => [0, 1].map(p => median(pairs.map(pair => pair[side][p]))));
     const wins = [0, 1].map(p => pairs.filter(([a, b]) => b[p] < a[p]).length);
     console.log([label, ...medians.map(format), wins.join('/')].join('\t'));
   }
 }
 
-if (process.argv[2] === '--summarize' && process.argv.length === 3) {
-  summarize();
+const ten = process.argv[2] === '--ten';
+const multi = ten || process.argv[2] === '--nine';
+const fontOnly = process.argv[2] === '--font-size';
+const modeIndex = fontOnly || multi ? 3 : 2;
+if (!fontOnly && process.argv[modeIndex] === '--summarize' && process.argv.length === modeIndex + 1) {
+  summarize(ten ? 10 : 9);
   return;
 }
-const nine = process.argv[2] === '--nine';
 const cases = {};
-const fontOnly = process.argv[2] === '--font-size';
-const modeIndex = fontOnly || nine ? 3 : 2;
 const reverse = process.argv[modeIndex] === '--reverse';
 const baseIndex = reverse ? modeIndex + 1 : modeIndex;
 const base = process.argv[baseIndex];
 const self = base === '--self';
 if (process.argv.length !== baseIndex + 1 ||
     (self ? reverse : !/^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --font-size) [COMMIT | --reverse [COMMIT] | --self]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --font-size) [COMMIT | --reverse [COMMIT] | --self]]');
   process.exit(2);
 }
 let before;
@@ -97,8 +105,10 @@ async function mainWindow(scripts, count, operation) {
     base_url: 'http://localhost:1234', model: 'local', temperature: 0.2,
   }));
   const active = profiles.at(-1);
-  const state = { ...defaults, ...active, profiles, active_profile_id: active.id };
-  let current = defaults, preview, applied;
+  let current = operation === 'sameOcr'
+    ? { ...defaults, ocr_languages: ['fr-FR', 'zh-Hant', 'en-US', 'ja-JP'] } : defaults;
+  let preview, applied;
+  const state = { ...current, ...active, profiles, active_profile_id: active.id };
   const { id, form, locale, document } = await start('index', state, {
     preview_settings: () => preview,
     import_settings: args => { applied = args.preview; },
@@ -133,7 +143,7 @@ async function mainWindow(scripts, count, operation) {
     if (operation === 'language' || operation === 'reopen') {
       next.ui_lang = locales[(locales.indexOf(current.ui_lang) + 1) % locales.length];
     }
-    if (operation === 'one') next.auto_copy = !current.auto_copy;
+    if (operation === 'one' || operation === 'draft') next.auto_copy = !current.auto_copy;
     if (operation === 'options') {
       next.ui_lang = 'zh-TW';
       next.target_lang = 'ja';
@@ -148,9 +158,12 @@ async function mainWindow(scripts, count, operation) {
     const startPreview = clock();
     await file.onchange({ target: file });
     const elapsed = clock() - startPreview;
-    if (operation === 'same') {
+    if (operation === 'same' || operation === 'sameOcr') {
       assert.equal(id('settings-transfer-msg').textContent, messages.settingsSame[0]);
       assert.equal(id('settings-preview').hidden, true);
+      assert.equal(id('settings-changes').children.length, 0);
+      assert.equal(form.elements.ocr_languages.value, current.ocr_languages[0]);
+      assert.equal(form.elements.model.value, 'draft');
       assert.equal(applied, null);
       return Number(elapsed) / 1000;
     }
@@ -175,10 +188,22 @@ async function mainWindow(scripts, count, operation) {
       return Number(elapsed + cleanup) / 1000;
     }
     assert.equal(id('settings-changes').children.length, 1);
+    if (operation === 'draft') form.elements.lens_interval_ms.value = '0800';
     await flush();
     const startApply = clock();
     await apply.click();
     const time = clock() - startApply;
+    if (operation === 'draft') {
+      assert.equal(applied, null);
+      assert.equal(id('settings-transfer-msg').textContent, messages.settingsDraft[0]);
+      assert.equal(id('settings-preview').hidden, true);
+      assert.equal(id('settings-changes').children.length, 0);
+      assert.equal(form.elements.auto_copy.checked, current.auto_copy);
+      assert.equal(form.elements.lens_interval_ms.value, '0800');
+      assert.ok(document.activeElement === id('settings-import'));
+      form.elements.lens_interval_ms.value = String(current.lens_interval_ms);
+      return Number(time) / 1000;
+    }
     assert.ok(applied === preview);
     assert.equal(form.elements.auto_copy.checked, next.auto_copy);
     assert.equal(form.elements.model.value, 'draft');
@@ -329,8 +354,10 @@ async function compare(label, fixture, ...args) {
   const times = [[], []];
   // Compare the same execution position on both sides, using existing samples.
   // Each position contains both VM creation orders and all three locale changes.
-  const positions = nine && (args[1] === 'reopen' || (args[1] === 'language' && args[0] === 1))
-    ? [[[], []], [[], []]] : null;
+  const [profiles, operation] = args;
+  const split = (multi && (operation === 'reopen' || (operation === 'language' && profiles === 1))) ||
+    (ten && (operation === 'same' || (operation === 'one' && profiles === 12)));
+  const positions = split ? [[[], []], [[], []]] : null;
   // Reverse VM creation as well as execution order. In A/A mode both
   // independent windows load the worktree and run all the same checks.
   for (const first of [0, 1]) {
@@ -351,7 +378,7 @@ async function compare(label, fixture, ...args) {
   for (const side of times) assert.equal(side.length, 2 * count);
   const sampling = fixture === firstLanguage ? ' · 2 × (' + warm + ' + ' + count + ')' : '';
   const pair = times.map(stats);
-  if (!nine) return console.log(label + sampling, format(pair[0]), '→', format(pair[1]));
+  if (!multi) return console.log(label + sampling, format(pair[0]), '→', format(pair[1]));
   cases[label + sampling] = pair;
   if (positions) {
     for (const group of positions) for (const side of group) assert.equal(side.length, count);
@@ -364,7 +391,7 @@ async function compare(label, fixture, ...args) {
   const local = 'Worktree / 工作区 / 工作區';
   const source = self ? 'A/A ' + local : reverse ? local + ' → ' + base : base + ' → ' + local;
   const header = 'µs p50/p95 · ' + source + ' · 2 × (' + warmup + ' + ' + samples + ')';
-  if (!nine) console.log(header);
+  if (!multi) console.log(header);
   if (fontOnly) {
     await compare('Single / 单次 / 單次', lensWindow, 'single');
     await compare('Burst ×4 / 连点四次 / 連按四次', lensWindow, 'burst');
@@ -384,5 +411,9 @@ async function compare(label, fixture, ...args) {
   await compare('Preview + discard / 预览并取消 / 預覽並取消 ×4', mainWindow, 1, 'options');
   await compare('Language after reopening / 重开后切换语言 / 重開後切換語言 ×12', mainWindow, 12, 'reopen');
   await compare('First language change / 新窗首次切换语言 / 新視窗首次切換語言 ×12', firstLanguage);
-  if (nine) console.log(JSON.stringify({ header, cases }));
+  if (ten) {
+    await compare('Same OCR order / 相同识别顺序 / 相同辨識順序 ×4', mainWindow, 1, 'sameOcr');
+    await compare('Draft at confirmation / 确认时有草稿 / 確認時有草稿 ×12', mainWindow, 12, 'draft');
+  }
+  if (multi) console.log(JSON.stringify({ header, cases }));
 })();

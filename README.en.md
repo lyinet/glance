@@ -936,6 +936,37 @@ With 12 profiles, p50 fell by 9.9–11.2% for cycling languages and by 8.9–11.
 
 For one profile the A/A gap in cycling p95 reached 112.1%. Fresh-window p95 rose by 19.2% forward and fell by 0.6% in reverse. Unchanged preview p50 rose by 3.7–15.3% and confirming one change with 12 profiles raised p95 by 12.3–17.6%. These simulated DOM results cannot establish an app-wide speedup or consistently lower tail latency.
 
+Run `./scripts/bench-settings.sh --ten` for ten rounds against local commit `7f1436409d6e`. Use `./scripts/bench-settings.sh --ten --reverse` to swap sides or `./scripts/bench-settings.sh --ten --self` to compare two copies of the worktree. The first two commands accept a compatible commit ID. Each round runs in a fresh process with the round nine sampling schedule. The report also splits unchanged previews and single changes with 12 profiles by which side ran first in each pair. Two more cases time a preview with four OCR languages in the same order and a blocked confirmation after editing the sampling interval from `800` to `0800`.
+
+Sort the ten p50 and p95 values separately and average the fifth and sixth values of each. Both comparisons show baseline → worktree in µs. A/A shows left → right. The script counts B<A using unrounded values in the original column order. These runs used Linux x86_64 and Node.js 24.22.1 on CPU 2.
+
+| Case | Forward | Reversed | A/A |
+|---|---:|---:|---:|
+| Unchanged preview | 5.74/12.24 → 4.84/10.53 | 6.99/18.77 → 4.99/17.32 | 4.94/12.53 → 4.86/9.97 |
+| Unchanged preview, ran first | 6.13/10.68 → 4.76/9.39 | 6.70/22.74 → 4.88/14.51 | 4.88/12.74 → 4.75/8.35 |
+| Unchanged preview, ran second | 5.64/12.89 → 4.87/10.20 | 7.04/16.14 → 5.55/16.50 | 4.97/11.11 → 5.07/10.17 |
+| Confirm one change, 1 profile | 5.10/10.51 → 4.90/10.87 | 5.54/11.11 → 4.92/11.87 | 5.10/9.35 → 5.03/12.37 |
+| Confirm one change, 12 profiles | 4.55/7.95 → 4.58/7.36 | 4.50/7.85 → 4.54/7.63 | 4.53/7.97 → 4.53/8.98 |
+| Confirm with 12 profiles, ran first | 4.31/7.58 → 4.25/6.92 | 4.21/7.33 → 4.24/6.60 | 4.30/7.80 → 4.37/9.27 |
+| Confirm with 12 profiles, ran second | 4.65/7.33 → 4.73/7.36 | 4.68/9.19 → 4.67/8.99 | 4.67/8.48 → 4.75/7.65 |
+| Cycle languages, 1 profile | 87.50/195.15 → 87.84/404.87 | 88.32/437.97 → 88.96/195.80 | 86.47/174.33 → 87.36/498.55 |
+| 1 profile, ran first | 85.36/140.61 → 85.46/404.87 | 86.06/437.97 → 87.20/131.57 | 83.09/127.32 → 84.00/484.18 |
+| 1 profile, ran second | 95.36/208.50 → 95.31/255.86 | 94.54/244.94 → 96.94/258.61 | 94.11/187.44 → 94.31/228.40 |
+| Cycle languages, 12 profiles | 101.50/214.68 → 100.95/212.80 | 104.21/227.53 → 105.34/212.77 | 91.80/170.32 → 92.79/171.00 |
+| Lens font size | 2.44/3.14 → 2.48/3.26 | 2.45/3.29 → 2.42/3.24 | 2.42/3.10 → 2.48/3.28 |
+| Revert Lens font size | 1.02/1.15 → 1.02/1.18 | 1.03/1.24 → 1.03/1.50 | 1.00/1.16 → 1.01/1.11 |
+| Preview and discard four changes | 19.93/39.45 → 18.79/35.92 | 19.60/34.74 → 18.52/36.41 | 18.39/30.16 → 18.50/33.24 |
+| Switch after reopening Settings, 12 profiles | 116.51/193.49 → 120.40/180.88 | 118.06/211.81 → 117.04/217.19 | 109.99/199.65 → 111.80/202.56 |
+| After reopening, ran first | 111.36/174.38 → 114.99/166.43 | 112.03/185.51 → 112.33/190.36 | 107.98/196.03 → 109.26/202.12 |
+| After reopening, ran second | 127.36/193.73 → 126.75/206.37 | 120.37/225.06 → 121.76/233.86 | 112.17/215.39 → 112.72/207.31 |
+| First switch in a fresh window, 12 profiles | 1795.49/2683.75 → 1797.24/2507.12 | 1935.50/2677.91 → 1931.08/2884.55 | 1847.31/2468.47 → 1779.08/2433.12 |
+| Same order for four OCR languages | 3.97/4.61 → 3.76/4.11 | 3.90/5.23 → 3.72/4.45 | 3.78/4.52 → 3.81/5.26 |
+| Draft blocked at confirmation, 12 profiles | 3.34/3.65 → 3.37/3.71 | 3.38/3.82 → 3.35/3.73 | 3.35/3.86 → 3.39/3.86 |
+
+Across the two orders, p50 fell by 15.7–28.6% for unchanged previews, with gains in both positions. It fell by 4.6–5.3% for equal four-language OCR lists and by 5.5–5.7% for previewing and discarding four changes. For all three cases the worktree had a lower p50 in all ten rounds in both orders.
+
+For confirmation with 12 profiles, p50 rose by 0.7–0.9% and p95 fell by 2.8–7.4%, with a 12.7% A/A gap in p95. With one profile, confirmation p95 rose by 3.4–6.8%. Cycling languages with one profile raised p95 by 107.5% forward and lowered it by 55.3% in reverse, with a 186.0% A/A gap. The simulated DOM measurements leave overall tail latency inconclusive. Timings exclude real IPC, disk writes, layout and painting.
+
 Run `./scripts/bench-settings.sh --font-size` to compare Lens font controls with local commit `9a90b7d86453`. Append a compatible commit ID, use `--font-size --reverse` to swap the order, or use `--font-size --self` to compare two copies of the worktree. Cases cover one click, four clicks in one direction, 11 clicks from 14 to 36 px or back, an increase followed by a decrease, another increase at the upper limit and a reversal during a save. Each sample averages 16 operations. A virtual clock skips the wait. Timing includes early callbacks and simulated saves. The benchmark checks preview updates, cache keys and values, and the 350 ms delay after the last effective change.
 
 Lens reuses CSS strings for previously displayed sizes and skips formatting unchanged opacity when confirming a save. Across five runs on Linux x86_64 with Node.js v24.22.1, median p50/p95 times in µs fell from 3.10/4.69 to 2.54/4.08 for one click, from 5.00/6.61 to 4.31/5.79 for four clicks and from 7.55/11.01 to 6.88/9.14 for 11 clicks. All three p50s also fell in reverse order. For an increase followed by a decrease, p95 rose slightly in the original order and fell in reverse order. Timing excludes real IPC, disk access, layout and painting.

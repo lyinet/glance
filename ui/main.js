@@ -3586,19 +3586,26 @@ function hasPreferenceDraft(current) {
   return false;
 }
 
+// The form shows only the first OCR language. The transfer compares the
+// complete ordered list, including two separately decoded but equal lists.
+function sameOcrOrder(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 function previewSettings(preview, reset = false) {
   const { current, incoming } = preview;
   if (hasPreferenceDraft(current)) return transferStatus(msg('settingsDraft'), true);
-  // OCR is the only list. Its order matters even when the first option stays put.
-  const changes = [];
-  for (const entry of transferFields) {
+  let changes;
+  for (let i = 0; i < transferFields.length; i++) {
+    const entry = transferFields[i];
     const { key } = entry;
     const a = current[key], b = incoming[key];
-    if (a === b) continue;
-    if (key === 'ocr_languages' && a.length === b.length && a.every((code, i) => code === b[i])) continue;
-    changes.push(entry);
+    if (a === b || (key === 'ocr_languages' && sameOcrOrder(a, b))) continue;
+    (changes ??= []).push(entry);
   }
-  if (!changes.length) return transferStatus(reset ? msg('settingsResetSame') : msg('settingsSame'));
+  if (!changes) return transferStatus(reset ? msg('settingsResetSame') : msg('settingsSame'));
   for (let i = 0; i < changes.length; i++) {
     const entry = changes[i];
     const { key, title } = entry;

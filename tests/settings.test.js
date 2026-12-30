@@ -252,6 +252,45 @@ test('discard and apply clear detached rows before a shorter preview reuses them
   assert.equal(list.textContent, messages.autoCopy[1] + messages.settingsOff[1] + ' → ' + messages.settingsOn[1]);
 });
 
+test('equal OCR lists, reordered tails and lens-only changes stay distinct across repeated previews', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const order = ['fr-FR', 'zh-Hant', 'en-US', 'ja-JP'];
+    const current = { ...prefs(locale), ocr_languages: order };
+    const next = { ...current, ocr_languages: order.slice() };
+    let saved;
+    const preview = () => ({ current, incoming: next });
+    const main = await open(current, {
+      preview_settings: preview, preview_settings_reset: preview,
+      import_settings: args => { saved = args.preview; },
+    });
+    const { id, form } = main;
+    const list = id('settings-changes');
+    form.elements.model.value = 'draft';
+    await main.choose();
+    assert.equal(main.status(), messages.settingsSame[i]);
+    assert.equal(list.children.length, 0);
+    next.ocr_languages = [order[0], order[1], order[3], order[2]];
+    await main.choose();
+    assert.equal(list.children.length, 1);
+    assert.ok(list.textContent.includes(messages.ocr[i]));
+    next.ocr_languages = order.slice();
+    await id('settings-reset').click();
+    assert.equal(main.status(), messages.settingsResetSame[i]);
+    assert.equal(list.children.length, 0);
+    assert.equal(id('settings-preview').hidden, true);
+    await id('settings-apply').click();
+    assert.equal(saved, undefined);
+    next.lens_opacity = 0.75;
+    await main.choose();
+    assert.equal(list.children.length, 1);
+    assert.match(list.textContent, /90% → 75%/);
+    await id('settings-apply').click();
+    assert.equal(saved.current, current);
+    assert.equal(saved.incoming, next);
+    assert.equal(form.elements.model.value, 'draft');
+  }
+});
+
 test('same-language transfers update only changed controls and keep the full OCR sequence', async () => {
   for (const [i, locale] of locales.entries()) {
     const current = { ...prefs(locale), ocr_languages: ['fr-FR', 'en-US', 'ja-JP'] };
