@@ -476,9 +476,9 @@ mod baseline {
     }
 }
 
-const ROUNDS: usize = if cfg!(round13) {
+const ROUNDS: usize = if cfg!(round13) || cfg!(clipboard) {
     13
-} else if cfg!(round12) || cfg!(clipboard) {
+} else if cfg!(round12) {
     12
 } else if cfg!(round11) {
     11

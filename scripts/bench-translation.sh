@@ -158,7 +158,7 @@ if [[ ${1:-} == --clipboard || ${1:-} == --round8 || ${1:-} == --round9 || ${1:-
   [[ $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]] || usage
   flags+=(--cfg "${1#--}")
   if [[ $1 == --clipboard ]]; then
-    base=${2:-73fd72d27a72}
+    base=${2:-e423fff238da}
   elif [[ $1 == --round13 ]]; then
     base=${2:-4c5a3b789782}
   elif [[ $1 == --round12 ]]; then

@@ -346,7 +346,22 @@ Switching target languages keeps your pinned translations intact. Saving a new t
 
 Outside dictionary-only mode, a cache miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
 
-**Clipboard translation from history**　Run `./scripts/bench-translation.sh --clipboard`, `./scripts/bench-translation.sh --clipboard --reverse` and `./scripts/bench-translation.sh --clipboard --self` to compare against `73fd72d27a72`, reverse the order and check same-build noise. Each batch uses 32 distinct synthetic inputs. Each input except the short sentence is 4 KiB after trimming. History batches start with an empty memory cache. Memory batches use primed entries. The target is Simplified Chinese unless marked automatic.
+**Clipboard translation from history**　Run `./scripts/bench-translation.sh --clipboard`, `./scripts/bench-translation.sh --clipboard --reverse` and `./scripts/bench-translation.sh --clipboard --self` to compare against `e423fff238da`, reverse the order and check same-build noise. Each batch uses 32 distinct synthetic inputs. Each input except the short sentence is 4 KiB after trimming. History batches start with an empty memory cache. Memory batches use primed entries. The target is Simplified Chinese unless marked automatic.
+
+**Round 13 reverted the punctuation change.** The candidate skipped an ideographic comma, ideographic full stop or fullwidth comma immediately after counting one or two Han characters. On Linux x86_64 with rustc 1.99.1 on CPU 2, we ran the original 11 cases and 5 interruption cases for 13 rounds each. Each round alternated the order across 2 warmup pairs and 21 timed pairs. These selected changes compare the medians of the per-round batch-mean percentiles. Positive values mean slower. The same-build column compares two copies of the candidate, A → B.
+
+| Automatic target | p50 forward / reverse | p95 forward / reverse | Same build p50 / p95 |
+|---|---:|---:|---:|
+| History, punctuation every two Han characters | -41.2% / -42.8% | -38.4% / -40.7% | -6.0% / -8.6% |
+| History, punctuation after each Han character | -48.9% / -38.5% | -45.7% / -39.6% | -21.4% / -24.1% |
+| History, repeated sentence | -21.9% / -21.6% | -19.5% / -16.0% | -2.4% / -9.3% |
+| History, continuous Han | +8.7% / +17.5% | +13.3% / +38.9% | -5.5% / -5.5% |
+| Memory, continuous Han | +29.6% / +34.5% | +26.1% / +25.3% | -9.5% / -9.5% |
+| History, alternating Han and English | +8.9% / +29.5% | -0.6% / +15.7% | -13.3% / -18.3% |
+
+Punctuation after one or two characters got faster. Continuous Han slowed down in both orders for history and memory hits. A separate check counted slower memory hits for continuous Han in 13/13 rounds in each order, though the reverse increase of 11.4% fell below that check’s same-build difference of 12.2%. The size of the regression varied. The commands retain all 16 cases and compare identical production code by default after the revert.
+
+**Round 12 results**　The baseline was `73fd72d27a72`. The 11 default cases and 5 interruption cases ran separately.
 
 Linux x86_64, rustc 1.99.1, CPU 2. Each of 12 serial rounds alternates which version runs first, with 2 warm-up pairs and 21 timed pairs. The table shows the median across rounds for each percentile (p50 / p95) of the batch means in ns per operation. Both orders show baseline → working tree.
 

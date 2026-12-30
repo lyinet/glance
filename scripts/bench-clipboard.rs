@@ -91,6 +91,10 @@ fn clipboard_promotes_only_the_resolved_target_for_the_same_source() {
         ("合成文本合成文ABC", "en"),
         ("合成文。合成文ABC", "zh-CN"),
         ("合成文本合成文한", "zh-CN"),
+        ("甲，乙。丙、丁，戊。己、庚ABC", "en"),
+        ("天地，天地。天地、天ABC", "en"),
+        ("天地，天地。天地ＡBC", "zh-CN"),
+        ("甲，乙。丙、丁，戊。己、庚の", "zh-CN"),
     ] {
         let items = ["en", "zh-CN"]
             .into_iter()
@@ -228,4 +232,17 @@ pub(super) fn run() {
     measure("memory/ascii", &ascii, "", "zh-CN", "zh-CN", false);
     measure("memory/han", &han, "", "zh-CN", "zh-CN", false);
     measure("memory/auto-han", &han, pad, "auto", "en", false);
+
+    // Keep the five interruption controls from the previous round.
+    println!("Auto history / 自动目标历史 / 自動目標歷史 · prose / 短文 / 短文 · pairs / 双字 / 雙字 · single / 单字 / 單字 · e4 / 一二三， · alternating / 汉英交替 / 漢英交替");
+    for (name, body, expected) in [
+        ("history/prose", "春天到了，河边开满花。".repeat(124), "en"),
+        ("history/pairs", "天地，".repeat(454) + "天地", "en"),
+        ("history/single", "甲，乙。".repeat(341), "en"),
+        ("history/e4", "一二三，".repeat(341), "en"),
+        ("history/alternating", "汉A".repeat(1023), "zh-CN"),
+    ] {
+        assert_eq!(4 + body.len(), 4096);
+        measure(name, &body, "", "auto", expected, true);
+    }
 }
