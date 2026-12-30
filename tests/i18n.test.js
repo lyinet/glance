@@ -302,6 +302,46 @@ test('neighbouring bindings keep independent keys across the first refresh and m
   assert.equal(queried.size, 1 + markers.length);
 });
 
+test('attribute-only controls keep independent live markers and leave unrelated attributes alone', (t) => {
+  t.after(() => i18n.apply('en'));
+  const writes = [];
+  const control = fields => ({
+    ...fields,
+    getAttribute(name) { return this[name] ?? null; },
+    setAttribute(name, value) { writes.push(name); this[name] = value; },
+  });
+  const input = control({ 'data-i18n-placeholder': 'show', 'data-i18n-aria-label': 'hide', title: 'custom' });
+  const image = control({ 'data-i18n-alt': 'cancel', 'data-i18n-title': 'show' });
+  const doc = {
+    documentElement: { lang: 'en' },
+    querySelectorAll(selector) {
+      return [input, image].filter(node => Object.hasOwn(node, selector.slice(1, -1)));
+    },
+  };
+  i18n.apply('en', doc);
+  assert.deepEqual(writes.sort(), [...markers].sort());
+  assert.equal(input.placeholder, messages.show[0]);
+  assert.equal(image.alt, messages.cancel[0]);
+  writes.length = 0;
+  i18n.apply('en', doc);
+  assert.deepEqual(writes, []);
+  input['data-i18n-aria-label'] = 'cancel';
+  delete image['data-i18n-title'];
+  i18n.apply('en', doc);
+  assert.deepEqual(writes.sort(), ['aria-label', 'title']);
+  assert.equal(input['aria-label'], messages.cancel[0]);
+  assert.equal(image.title, null);
+  image['data-i18n-title'] = 'hide';
+  for (const code of ['zh-CN', 'zh-TW', 'en']) {
+    i18n.apply(code, doc);
+    assert.equal(input.title, 'custom');
+    assert.equal(input.placeholder, i18n.msg('show'));
+    assert.equal(input['aria-label'], i18n.msg('cancel'));
+    assert.equal(image.alt, i18n.msg('cancel'));
+    assert.equal(image.title, i18n.msg('hide'));
+  }
+});
+
 test('missing markers on a newly collected binding fall back without a cached row', (t) => {
   t.after(() => i18n.apply('en'));
   const node = {
@@ -313,6 +353,9 @@ test('missing markers on a newly collected binding fall back without a cached ro
     documentElement: {},
     querySelectorAll(selector) { return selector === '[data-i18n]' ? [node] : []; },
   };
+  i18n.apply('zh-TW', doc);
+  assert.equal(node.textContent, undefined);
+  // A warm pass can still have no catalog row for this node.
   i18n.apply('zh-TW', doc);
   assert.equal(node.textContent, undefined);
   node.dataset.i18n = 'show';

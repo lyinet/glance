@@ -208,7 +208,9 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
       if (selector === '#lex-filters .fpill') return nodes.filter(n => n.dataset.filter);
       if (selector === '#hist-filters .fpill') return nodes.filter(n => n.dataset.hfilter);
       if (selector === '.rv-grade') return grades;
-      return selector.startsWith('[') ? nodes.filter(n => selector.slice(1, -1) in n) : [];
+      if (!selector.startsWith('[')) return [];
+      const key = selector.slice(1, -1);
+      return nodes.filter(node => key in node);
     },
   };
   const listeners = {}, windowEvents = {};

@@ -55,21 +55,27 @@
     return output;
   }
 
+  // Build the same four selectors once. Each document keeps its own matches.
+  const attributes = ['title', 'aria-label', 'placeholder', 'alt'].map(attr => {
+    const marker = 'data-i18n-' + attr;
+    return { attr, marker, selector: '[' + marker + ']' };
+  });
+
   // Store each node, last known key and catalog row together. This avoids
   // allocating a separate object per binding on a document's first apply.
   const bindingStride = 3;
-  function collectBindings(doc, marker) {
-    const nodes = doc.querySelectorAll('[' + marker + ']');
+  function collectBindings(doc, selector) {
+    const nodes = doc.querySelectorAll(selector);
     const count = nodes.length;
     const entries = new Array(count * bindingStride);
     for (let i = 0; i < count; i++) entries[i * bindingStride] = nodes[i];
     return entries;
   }
 
-  // Read the marker on every pass. Only retain known catalog keys and rows,
-  // never an unknown marker or the rendered value of a live control.
-  function boundText(entries, i, key) {
-    if (key === entries[i + 1] && key != null) {
+  // Fresh arrays have no cached keys. On later passes a missing marker can
+  // still match an empty slot, so only reuse rows for known, non-null keys.
+  function boundText(entries, i, key, fresh) {
+    if (!fresh && key === entries[i + 1] && key != null) {
       const row = entries[i + 2];
       return row[column] ?? row[0] ?? key;
     }
@@ -88,14 +94,15 @@
     const sameLanguage = doc.documentElement.lang === lang;
     if (!sameLanguage) doc.documentElement.lang = lang;
     let bindings = bindingCache.get(doc);
-    if (!bindings) {
-      bindings = {
-        text: collectBindings(doc, 'data-i18n'),
-        attrs: ['title', 'aria-label', 'placeholder', 'alt'].map(attr => {
-          const marker = 'data-i18n-' + attr;
-          return { attr, marker, entries: collectBindings(doc, marker) };
-        }),
-      };
+    const fresh = !bindings;
+    if (fresh) {
+      const text = collectBindings(doc, '[data-i18n]');
+      const attrs = [];
+      for (const { attr, marker, selector } of attributes) {
+        const entries = collectBindings(doc, selector);
+        if (entries.length) attrs.push({ attr, marker, entries });
+      }
+      bindings = { text, attrs };
       bindingCache.set(doc, bindings);
     }
     // English HTML and repeated events often already match. Check the live
@@ -103,14 +110,14 @@
     const text = bindings.text;
     for (let i = 0; i < text.length; i += bindingStride) {
       const node = text[i];
-      const value = boundText(text, i, node.dataset.i18n);
+      const value = boundText(text, i, node.dataset.i18n, fresh);
       if (!sameLanguage || node.textContent !== value) node.textContent = value;
     }
     // Marker names are static, but controls can change the bound key at runtime.
     for (const { attr, marker, entries } of bindings.attrs) {
       for (let i = 0; i < entries.length; i += bindingStride) {
         const node = entries[i];
-        const value = boundText(entries, i, node.getAttribute(marker));
+        const value = boundText(entries, i, node.getAttribute(marker), fresh);
         if (!sameLanguage || node.getAttribute(attr) !== value) node.setAttribute(attr, value);
       }
     }

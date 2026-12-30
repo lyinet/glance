@@ -7,12 +7,13 @@ const { read, start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const locales = ['en', 'zh-CN', 'zh-TW'];
 const [, , revision, mode, option] = process.argv;
-const rounds = Number(/^--audit((?:[6-9]|10))$/.exec(mode)?.[1] ?? 1);
+const rounds = Number(/^--audit([6-9]|10|11)$/.exec(mode)?.[1] ?? 1);
+const reverse = rounds === 11 && option === '--reverse';
 const self = revision === 'workspace' && rounds > 1 && option === '--self';
-const compare = (revision === undefined || /^[a-f0-9]{12}$/.test(revision)) && option === undefined &&
+const compare = (revision === undefined || /^[a-f0-9]{12}$/.test(revision)) && (option === undefined || reverse) &&
   (rounds > 1 || [undefined, '--compare', '--audit4', '--audit5'].includes(mode));
 if ((!self && !compare) || process.argv.length > 5) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]|--audit9 [--self]|--audit10 [--self]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]|--audit9 [--self]|--audit10 [--self]|--audit11 [--reverse|--self]]');
   process.exit(2);
 }
 const warmup = rounds > 1 ? 48 : 20;
@@ -68,7 +69,7 @@ function measure(versions, round, name, count, run, verify, prepare = () => {}) 
   const samples = [[], []];
   for (let i = -warmup; i < 101; i++) {
     const column = (i + warmup) % locales.length;
-    const first = (i + round) & 1;
+    const first = (i + round + Number(reverse)) & 1;
     for (const v of [first, 1 - first]) {
       prepare(versions[v], column, v);
       const begin = process.hrtime.bigint();
@@ -100,7 +101,7 @@ function summarize() {
   }
 }
 
-async function openPages() {
+async function openPages(api) {
   const docs = [];
   const bindings = [];
   const queries = [], indexed = [];
@@ -112,34 +113,46 @@ async function openPages() {
       const marker = attr === 'textContent' ? 'data-i18n' : 'data-i18n-' + attr;
       const selector = '[' + marker + ']';
       const nodes = document.querySelectorAll(selector);
-      if (rounds >= 9) {
-        queries.push({ document, selector, nodes });
-        index.set(selector, nodes);
-      }
       for (const node of nodes) {
         const key = attr === 'textContent' ? node.dataset.i18n : node.getAttribute(marker);
         bindings.push({ node, attr, marker, row: messages[key] });
       }
     }
-    if (rounds >= 9) indexed.push({
-      documentElement: document.documentElement,
-      querySelectorAll: selector => index.get(selector),
-    });
+    if (rounds >= 9) {
+      // Record the selectors actually issued by this revision. Keep the
+      // independent per-marker bindings above as the oracle for both sides.
+      api.apply('en', {
+        documentElement: document.documentElement,
+        querySelectorAll(selector) {
+          const nodes = document.querySelectorAll(selector);
+          queries.push({ document, selector, nodes });
+          index.set(selector, nodes);
+          return nodes;
+        },
+      });
+      indexed.push({
+        documentElement: document.documentElement,
+        querySelectorAll: selector => index.get(selector),
+      });
+    }
   }
   return { docs, bindings, queries, indexed };
 }
 
 async function runRound(round) {
   const pages = [], versions = [];
-  for (const v of [round & 1, 1 - (round & 1)]) {
+  const first = (round + Number(reverse)) & 1;
+  for (const v of [first, 1 - first]) {
     versions[v] = load(sources[v]);
-    pages[v] = await openPages();
+    pages[v] = await openPages(versions[v]);
   }
   const size = pages[0].bindings.length;
   assert.ok(size > 0);
   assert.equal(size, pages[1].bindings.length);
   if (!round) console.log(revision || 'stdin', '-> workspace |', catalog.length, 'keys |', size,
-    'bindings |', (rounds > 1 ? rounds + ' rounds | ' : '') + warmup, '+ 101 pairs');
+    'bindings |', (rounds > 1 ? rounds + ' rounds | ' : '') + warmup, '+ 101 pairs',
+    ...(rounds === 11 ? ['| queries', pages[0].queries.length, '->', pages[1].queries.length,
+      reverse ? 'reverse' : self ? 'self' : 'forward'] : []));
   const cases = ['plain', 'formatted'];
   if (rounds > 1 || mode === '--audit5') cases.push('partial');
   if (rounds >= 7) cases.push('empty');
@@ -212,9 +225,8 @@ async function runRound(round) {
   });
   if (rounds < 9) return;
 
-  // Control for the cost of the harness's 15 selector scans. Both sides run
-  // the same queries. Check node identity and order outside the timer.
-  const found = new Array(pages[0].queries.length);
+  // Time each revision's queries. Check node identity and order outside the timer.
+  const found = new Array(Math.max(...pages.map(page => page.queries.length)));
   measure(versions, round, 'query (3 pages)', 1, (api, column, v) => {
     const queries = pages[v].queries;
     for (let i = 0; i < queries.length; i++) {
