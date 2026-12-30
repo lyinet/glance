@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 usage() {
-  echo "Usage / 用法 / 用法  $0 [REV | --clipboard [REV | --self | --reverse [REV]] | --round12 [REV | --self | --reverse [REV]] | --round11 [REV | --self | --reverse [REV]] | --round10 [REV | --self | --reverse [REV]] | --round9 [REV | --self | --reverse [REV]] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --clipboard [REV | --self | --reverse [REV]] | --round13 [REV | --self | --reverse [REV]] | --round12 [REV | --self | --reverse [REV]] | --round11 [REV | --self | --reverse [REV]] | --round10 [REV | --self | --reverse [REV]] | --round9 [REV | --self | --reverse [REV]] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
   exit 2
 }
 
@@ -149,16 +149,18 @@ TOML
 fi
 flags=(--edition=2021 -D warnings -C codegen-units=1)
 reverse=false
-if [[ ( ${1:-} == --clipboard || ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 || ${1:-} == --round12 ) && ${2:-} == --reverse ]]; then
+if [[ ( ${1:-} == --clipboard || ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 || ${1:-} == --round12 || ${1:-} == --round13 ) && ${2:-} == --reverse ]]; then
   [[ ${3:-} != --self ]] || usage
   reverse=true
   set -- "$1" "${@:3}"
 fi
-if [[ ${1:-} == --clipboard || ${1:-} == --round8 || ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 || ${1:-} == --round12 ]]; then
+if [[ ${1:-} == --clipboard || ${1:-} == --round8 || ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 || ${1:-} == --round12 || ${1:-} == --round13 ]]; then
   [[ $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]] || usage
   flags+=(--cfg "${1#--}")
   if [[ $1 == --clipboard ]]; then
     base=${2:-77eadf66ec56}
+  elif [[ $1 == --round13 ]]; then
+    base=${2:-4c5a3b789782}
   elif [[ $1 == --round12 ]]; then
     # Keep all earlier traces, including the repeated-slot controls.
     flags+=(--cfg round10 --cfg round11)

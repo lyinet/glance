@@ -368,6 +368,29 @@ On Linux x86_64, `TranslationCache` occupies 1,008 bytes. Each long passage uses
 
 The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
 
+**Round thirteen · Filling the translation cache from history**
+
+History hits and completed translations in the main window now pass borrowed strings to the cache. On eviction, the cache compares the byte lengths of the old and new source and translation separately. It reuses each allocation whose length matches. An update to an existing key only writes the translation. Subtitles still transfer ownership of both strings.
+
+Run `./scripts/bench-translation.sh --round13`, `./scripts/bench-translation.sh --round13 --reverse` and `./scripts/bench-translation.sh --round13 --self`. The default baseline is the round twelve follow-up `4c5a3b789782`. You can specify another revision. On Linux x86_64 with rustc 1.99.1 on CPU 2, the builds alternated going first. Each round included 2 warmup batches and 21 timed batches of 1,000 lookups. Each cell shows the medians of the 13 per-round p50 and p95 batch means in ns/op. Both orders show baseline → working tree. The last column compares working tree B with A.
+
+`history` uses the original 1,000 rows. Each new replay cycles through 1,000 distinct keys in a 512-slot cache, so every lookup hits history. In `fixed`, sources and results are 32 and 131 bytes. In `var-src`, source lengths cycle through 29, 32 and 35 bytes. In `var-out`, result lengths cycle through 110, 131 and 152 bytes. In `var-both`, both lengths change. The benchmark checks the full result and hit tier outside the timed batches.
+
+| Case | Forward | Reversed | Same build |
+|---|---:|---:|---:|
+| `memory` | 71.87 / 81.90 → 71.21 / 81.88 | 70.31 / 81.90 → 71.35 / 81.69 | -0.6% / -4.5% |
+| `memory-switch` | 77.58 / 89.42 → 76.75 / 86.28 | 73.24 / 89.17 → 77.69 / 92.15 | +4.1% / +4.4% |
+| `memory-4KiB` | 150.37 / 160.75 → 127.13 / 156.14 | 127.51 / 157.48 → 143.47 / 157.63 | -11.0% / -5.1% |
+| `history` | 287.33 / 323.79 → 264.24 / 309.09 | 286.06 / 313.97 → 259.22 / 283.96 | +2.0% / +3.1% |
+| `miss` | 90.64 / 100.01 → 91.76 / 101.44 | 118.78 / 132.09 → 118.10 / 130.49 | +1.2% / +0.8% |
+| `miss-4KiB` | 1475.64 / 1579.70 → 1473.71 / 1563.56 | 1482.55 / 1586.66 → 1476.35 / 1594.66 | -0.6% / -0.8% |
+| `history-fixed` | 257.89 / 321.05 → 236.19 / 259.19 | 253.02 / 276.20 → 220.37 / 242.63 | +3.1% / -1.2% |
+| `history-var-src` | 245.65 / 269.89 → 237.03 / 272.88 | 247.78 / 279.16 → 229.26 / 261.24 | +2.5% / -0.5% |
+| `history-var-out` | 253.25 / 290.46 → 236.97 / 259.67 | 253.95 / 279.58 → 237.07 / 254.49 | +1.8% / +3.0% |
+| `history-var-both` | 251.05 / 259.73 → 240.29 / 247.74 | 250.21 / 273.40 → 234.82 / 265.25 | +2.1% / -1.3% |
+
+Standard history p50 fell by 8.0% and 9.4%. Fixed-length history p50 fell by 8.4% and 12.9%. When only source lengths varied, forward p95 rose by 1.1%. Switching models raised p50 by 6.1% in reverse order. For 4 KiB memory hits, p50 fell by 15.5% going forward and rose by 12.5% in reverse. Even the same-build comparison differed by 11.0%. These offline results cannot predict end-to-end translation times or performance on macOS.
+
 **Round twelve · Smaller translation cache slots**
 
 Run `./scripts/bench-translation.sh --round12`, `./scripts/bench-translation.sh --round12 --reverse` and `./scripts/bench-translation.sh --round12 --self`. The default baseline is the round-eleven follow-up `a01a798f14ab`. Six cases extend the original 68. With 128-byte sources, random draws from 31, 32 and 33 passages straddle the threshold for indexing mixed check bytes. Pools of 32, 128 and 512 passages also include one equal-length miss after every eight hits.

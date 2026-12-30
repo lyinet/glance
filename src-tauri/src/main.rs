@@ -252,7 +252,7 @@ impl AppState {
         let Some(hit) = history.cached(text, mode, tag) else {
             return (tag, None);
         };
-        self.cache.lock().put(tag, text.to_owned(), hit.clone());
+        self.cache.lock().put_borrowed(tag, text, &hit);
         (tag, Some((hit, true)))
     }
 
@@ -435,7 +435,7 @@ fn run_translation(app: AppHandle, id: u64, text: String, mode: &'static str, co
                 let ms = started.elapsed().as_millis() as u64;
                 logging::record_translate_ms(ms);
                 log::info!("翻译完成 mode={mode} 耗时={ms}ms");
-                state.cache.lock().put(tag, text.clone(), full.clone());
+                state.cache.lock().put_borrowed(tag, &text, &full);
                 finish(&full, Some(tag));
                 emit(&app, UiEvent::Done {
                     id, local_text: None, ms, cached: false, from_history: false,

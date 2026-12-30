@@ -84,11 +84,32 @@ fn other_model(cfg: &Config) -> Arc<Config> {
     })
 }
 
+#[derive(Clone, Copy)]
 enum Corpus {
     Standard,
     Extended,
+    Replay {
+        vary_source: bool,
+        vary_result: bool,
+    },
     #[cfg(any(round9, round10))]
     Compact,
+}
+
+impl Corpus {
+    fn result(self, i: usize) -> String {
+        if matches!(
+            self,
+            Self::Replay {
+                vary_result: true,
+                ..
+            }
+        ) {
+            format!("{i:04} {}", "A complete response. ".repeat(5 + i % 3))
+        } else {
+            response(i)
+        }
+    }
 }
 
 fn fixture(corpus: Corpus) -> (Arc<Config>, AppState, Vec<String>) {
@@ -190,6 +211,14 @@ fn fixture(corpus: Corpus) -> (Arc<Config>, AppState, Vec<String>) {
         texts[LONG_MISS] = format!("{}512", "v".repeat(125));
     }
     texts[SECOND_LONG] = texts[COUNT - 1].clone();
+    if let Corpus::Replay { vary_source, .. } = corpus {
+        // A three-row cycle changes length across both the 512-slot eviction
+        // distance and the 488-row wrap. Center the sizes on 32 bytes.
+        for (i, text) in texts[..COUNT].iter_mut().enumerate() {
+            let count = if vary_source { 8 + i % 3 } else { 9 };
+            *text = format!("{i:04} {}", "例".repeat(count));
+        }
+    }
     let items = texts[..COUNT]
         .iter()
         .enumerate()
@@ -201,7 +230,7 @@ fn fixture(corpus: Corpus) -> (Arc<Config>, AppState, Vec<String>) {
             )),
             source: source.clone(),
             mode: "translate".into(),
-            result: response(i),
+            result: corpus.result(i),
         })
         .collect();
     let mut history = History {
@@ -447,7 +476,9 @@ mod baseline {
     }
 }
 
-const ROUNDS: usize = if cfg!(round12) {
+const ROUNDS: usize = if cfg!(round13) {
+    13
+} else if cfg!(round12) {
     12
 } else if cfg!(round11) || cfg!(clipboard) {
     11
@@ -513,11 +544,16 @@ fn paired_rounds_keep_ties_and_percentiles_separate() {
 }
 
 // Validate the complete response and tier outside the timed region.
-fn verify(trace: &[usize], from_history: Option<bool>, lookup: impl Fn(usize) -> Hit) {
+fn verify(
+    corpus: Corpus,
+    trace: &[usize],
+    from_history: Option<bool>,
+    lookup: impl Fn(usize) -> Hit,
+) {
     for &i in trace {
         let expected = from_history
             .filter(|_| i < COUNT)
-            .map(|tier| (response(i), tier));
+            .map(|tier| (corpus.result(i), tier));
         assert_eq!(lookup(i), expected, "record {i}");
     }
 }
@@ -575,16 +611,16 @@ fn measure(corpus: Corpus, cases: &[(&str, Vec<usize>, Option<bool>)]) -> AppSta
                 let long = trace[0] == LONG_MISS;
                 let first = if long { COUNT - CACHE_CAP } else { 0 };
                 for i in first..first + CACHE_CAP {
-                    assert_eq!(lookup(i), Some((response(i), true)));
+                    assert_eq!(lookup(i), Some((corpus.result(i), true)));
                     #[cfg(compare)]
-                    assert_eq!(baseline(i), Some((response(i), true)));
+                    assert_eq!(baseline(i), Some((corpus.result(i), true)));
                 }
                 // Writes invalidate hints. Prime them with reads before a long miss.
                 if long {
                     for i in INNER_START..COUNT {
-                        assert_eq!(lookup(i), Some((response(i), false)));
+                        assert_eq!(lookup(i), Some((corpus.result(i), false)));
                         #[cfg(compare)]
-                        assert_eq!(baseline(i), Some((response(i), false)));
+                        assert_eq!(baseline(i), Some((corpus.result(i), false)));
                     }
                 }
             }
@@ -608,9 +644,9 @@ fn measure(corpus: Corpus, cases: &[(&str, Vec<usize>, Option<bool>)]) -> AppSta
                     before.push(a);
                 }
             }
-            verify(trace, tier, lookup);
+            verify(corpus, trace, tier, lookup);
             #[cfg(compare)]
-            verify(trace, tier, baseline);
+            verify(corpus, trace, tier, baseline);
             assert!(state.cache.lock().len() <= CACHE_CAP);
             debug_assert_eq!(current.len(), round);
             current.push(percentiles(after));
@@ -744,10 +780,90 @@ fn main() {
     run_lookup();
 }
 
+// Each replay visits more distinct keys than fit in the cache.
+const REPLAYS: [(&str, bool, bool); 4] = [
+    ("history-fixed", false, false),
+    ("history-var-src", true, false),
+    ("history-var-out", false, true),
+    ("history-var-both", true, true),
+];
+
+#[cfg(round13)]
+#[test]
+fn replays_control_length_changes_across_evictions_and_wraparound() {
+    for (_, vary_source, vary_result) in REPLAYS {
+        let corpus = Corpus::Replay {
+            vary_source,
+            vary_result,
+        };
+        let (cfg, state, texts) = fixture(corpus);
+        let other = other_model(&cfg);
+        for i in (0..COUNT).cycle().take(COUNT * 2) {
+            let evicted = (i + COUNT - CACHE_CAP) % COUNT;
+            let src_len = if vary_source { [29, 32, 35][i % 3] } else { 32 };
+            let out_len = if vary_result {
+                [110, 131, 152][i % 3]
+            } else {
+                131
+            };
+            assert_eq!(texts[i].len(), src_len);
+            assert_eq!(corpus.result(i).len(), out_len);
+            assert_eq!(texts[i].len() != texts[evicted].len(), vary_source);
+            assert_eq!(
+                corpus.result(i).len() != corpus.result(evicted).len(),
+                vary_result
+            );
+            let settings = if uses_other_model(i) { &other } else { &cfg };
+            assert_eq!(
+                state.lookup(settings, &texts[i]),
+                Some((corpus.result(i), true))
+            );
+        }
+    }
+}
+
+fn run_replays() {
+    println!("# {ROUNDS} rounds, median and faster rounds p50/p95 / 各轮中位数和下降轮数 / 各輪中位數和下降輪數");
+    println!("# switch · alternate models / 交替模型 / 交替模型");
+    println!(
+        "# fixed · 32 / 131 B · var-src / var-out / var-both · varying source / result / both"
+    );
+    println!("# 固定 32 / 131 字节 · 原文 / 译文 / 两者长度变化");
+    println!("# 固定 32 / 131 位元組 · 原文 / 譯文 / 兩者長度變化");
+    println!("path                   A p50     A p95     B p50     B p95    p50    p95");
+    measure(
+        Corpus::Standard,
+        &[
+            ("memory", vec![0; COUNT], Some(false)),
+            (
+                "memory-switch",
+                [0, SECOND_MODEL].into_iter().cycle().take(COUNT).collect(),
+                Some(false),
+            ),
+            ("memory-4KiB", vec![COUNT - 1; COUNT], Some(false)),
+            ("history", (0..COUNT).collect(), Some(true)),
+            ("miss", vec![COUNT; COUNT], None),
+            ("miss-4KiB", vec![LONG_MISS; COUNT], None),
+        ],
+    );
+    for (name, vary_source, vary_result) in REPLAYS {
+        measure(
+            Corpus::Replay {
+                vary_source,
+                vary_result,
+            },
+            &[(name, (0..COUNT).collect(), Some(true))],
+        );
+    }
+}
+
 #[cfg_attr(clipboard, allow(dead_code))]
 fn run_lookup() {
     println!("{COUNT} rows / 条 / 筆 | {WARMUP} warmups / 预热 / 預熱 + {SAMPLES} × {COUNT} | p50/p95 ns/op (batch means / 批均值 / 批次平均)");
     println!("memory / 内存 / 記憶體 · history / 历史 / 歷史 · miss / 未命中 / 未命中");
+    if cfg!(round13) {
+        return run_replays();
+    }
     println!("# pair, 4, 8, 16, 17, 32, 33, 64 · cycle texts / 轮换原文 / 輪替原文 | switch · alternate models / 交替模型 / 交替模型");
     println!(
         "# inner, inner-64 · 8 or 64 interior edits / 8 或 64 段正文改字 / 8 或 64 段內文改字"

@@ -562,13 +562,24 @@ impl TranslationCache {
         self.entries.get(tag, source)
     }
 
-    pub fn put(&mut self, tag: u64, source: String, value: String) {
+    fn clear_hits(&mut self) {
         // Reads only reorder the LRU. Writes can reuse a slot even for a
         // different source with the same tag, invalidating both prefixes.
         for prefix in &mut self.prefixes {
             prefix.clear_hits();
         }
+    }
+
+    pub fn put(&mut self, tag: u64, source: String, value: String) {
+        self.clear_hits();
         self.entries.put(tag, source, value);
+    }
+
+    // Keep history promotion out of the memory-hit path.
+    #[inline(never)]
+    pub fn put_borrowed(&mut self, tag: u64, source: &str, value: &str) {
+        self.clear_hits();
+        self.entries.put_borrowed(tag, source, value);
     }
 
     pub fn len(&self) -> usize {
@@ -727,30 +738,40 @@ mod tests {
     }
 
     fn check_recycled_slot(a: String, b: String) {
+        for borrowed in [false, true] {
+            check_recycled_write(&a, &b, borrowed);
+        }
+    }
+
+    fn check_recycled_write(a: &str, b: &str, borrowed: bool) {
         let cfg = Arc::new(Config::default());
         let mut cache = TranslationCache::new(2);
-        let en = Mode::Translate.cache_tag(&cfg, "en", &a);
-        let ja = Mode::Translate.cache_tag(&cfg, "ja", &a);
-        let other = Mode::Translate.cache_tag(&cfg, "en", &b);
+        let en = Mode::Translate.cache_tag(&cfg, "en", a);
+        let ja = Mode::Translate.cache_tag(&cfg, "ja", a);
+        let other = Mode::Translate.cache_tag(&cfg, "en", b);
         assert_ne!(en, other);
-        cache.put(en, a.clone(), "english".into());
-        cache.put(ja, a.clone(), "japanese".into());
+        cache.put(en, a.into(), "english".into());
+        cache.put(ja, a.into(), "japanese".into());
         for _ in 0..2 {
             for (target, tag, value) in [("en", en, "english"), ("ja", ja, "japanese")] {
                 assert_eq!(
-                    cache.lookup_translation(&cfg, target, &a),
+                    cache.lookup_translation(&cfg, target, a),
                     (tag, Some(value.into()))
                 );
             }
         }
         // Recycle the English slot while Japanese is active. Checking only
         // the old tag and the *new* source at this position would be wrong.
-        cache.put(en, b.clone(), "unrelated".into());
-        assert_eq!(cache.lookup_translation(&cfg, "en", &b), (other, None));
-        assert_eq!(cache.lookup_translation(&cfg, "en", &a), (en, None));
-        assert_eq!(cache.get(en, &b).as_deref(), Some("unrelated"));
+        if borrowed {
+            cache.put_borrowed(en, b, "unrelated");
+        } else {
+            cache.put(en, b.into(), "unrelated".into());
+        }
+        assert_eq!(cache.lookup_translation(&cfg, "en", b), (other, None));
+        assert_eq!(cache.lookup_translation(&cfg, "en", a), (en, None));
+        assert_eq!(cache.get(en, b).as_deref(), Some("unrelated"));
         assert_eq!(
-            cache.lookup_translation(&cfg, "ja", &a),
+            cache.lookup_translation(&cfg, "ja", a),
             (ja, Some("japanese".into()))
         );
     }

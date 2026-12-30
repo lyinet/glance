@@ -131,12 +131,22 @@ fn replace_text(dst: &mut Box<str>, src: String) {
     }
 }
 
-// Keep the copy out of the three replacement sites in Cache::put.
+// Only equal byte lengths can reuse an exact-size allocation.
 #[inline(never)]
 fn copy_into_box(dst: &mut Box<str>, src: &str) {
+    debug_assert_eq!(dst.len(), src.len());
     let mut buf = String::from(std::mem::take(dst));
     src.clone_into(&mut buf);
     *dst = buf.into_boxed_str();
+}
+
+#[inline]
+fn replace_borrowed(dst: &mut Box<str>, src: &str) {
+    if dst.len() == src.len() {
+        copy_into_box(dst, src);
+    } else {
+        *dst = src.into();
+    }
 }
 
 impl Cache {
@@ -223,34 +233,62 @@ impl Cache {
             self.touch(i);
             return;
         }
-        let i = self.slots.len();
-        if i == self.cap {
-            // 最新项的下一项就是最旧项，覆盖它再移动游标，环的顺序无需调整。
-            let oldest = self.slots[self.newest].next;
-            let slot = &mut self.slots[oldest];
-            self.index.remove(slot.tag, oldest);
-            slot.tag = tag;
+        if self.slots.len() == self.cap {
+            let slot = self.evict_oldest(tag);
             replace_text(&mut slot.source, source);
             replace_text(&mut slot.value, value);
-            self.newest = oldest;
         } else {
-            if i == 0 {
-                self.index.reset(self.cap);
-            }
-            // 首个槽位自成一环，后续新项插在最新项与最旧项之间。
-            let next = self.slots.get(self.newest).map_or(0, |s| s.next);
-            self.slots.push(Slot {
-                tag,
-                source: source.into_boxed_str(),
-                value: value.into_boxed_str(),
-                prev: self.newest,
-                next,
-            });
-            self.slots[self.newest].next = i;
-            self.slots[next].prev = i;
-            self.newest = i;
+            self.insert_new(tag, source.into_boxed_str(), value.into_boxed_str());
         }
-        self.index.insert(tag, self.newest);
+    }
+
+    pub(crate) fn put_borrowed(&mut self, tag: u64, source: &str, value: &str) {
+        if self.cap == 0 {
+            return;
+        }
+        if let Some(i) = self.find(tag, source) {
+            replace_borrowed(&mut self.slots[i].value, value);
+            self.touch(i);
+        } else if self.slots.len() == self.cap {
+            let slot = self.evict_oldest(tag);
+            replace_borrowed(&mut slot.source, source);
+            replace_borrowed(&mut slot.value, value);
+        } else {
+            self.insert_new(tag, source.into(), value.into());
+        }
+    }
+
+    // The successor of the newest slot is the oldest. Reuse it without
+    // relinking the ring. Both write paths install the same index entry.
+    #[inline(always)]
+    fn evict_oldest(&mut self, tag: u64) -> &mut Slot {
+        let oldest = self.slots[self.newest].next;
+        let slot = &mut self.slots[oldest];
+        self.index.remove(slot.tag, oldest);
+        slot.tag = tag;
+        self.newest = oldest;
+        self.index.insert(tag, oldest);
+        slot
+    }
+
+    fn insert_new(&mut self, tag: u64, source: Box<str>, value: Box<str>) {
+        let i = self.slots.len();
+        if i == 0 {
+            self.index.reset(self.cap);
+        }
+        // 首个槽位自成一环，后续新项插在最新项与最旧项之间。
+        let next = self.slots.get(self.newest).map_or(0, |s| s.next);
+        self.slots.push(Slot {
+            tag,
+            source,
+            value,
+            prev: self.newest,
+            next,
+        });
+        self.slots[self.newest].next = i;
+        self.slots[next].prev = i;
+        self.newest = i;
+        self.index.insert(tag, i);
     }
 
     pub fn len(&self) -> usize {
@@ -362,6 +400,32 @@ mod tests {
             let slot = &cache.slots[0];
             assert_eq!((slot.source.as_ptr(), slot.value.as_ptr()), transferred);
             assert_eq!(cache.get(7, &c).as_ref(), Some(&b));
+        }
+    }
+
+    #[test]
+    fn borrowed_replacements_reuse_each_equal_length_box_independently() {
+        for len in [4, 127, 128, 256, 257, 4096] {
+            let tail = "x".repeat(len - 4);
+            let (a, b) = (format!("猫\0{tail}"), format!("🦀{tail}"));
+            let mut cache = Cache::new(1);
+            cache.put_borrowed(7, &a, &b);
+            let (hit, _) = cache.get_with_slot(7, &a).unwrap();
+            let source = cache.slots[0].source.as_ptr();
+            let value = cache.slots[0].value.as_ptr();
+
+            cache.put_borrowed(7, &a, &a);
+            assert_eq!(cache.get(7, &a).as_ref(), Some(&a));
+            assert_eq!(cache.slots[0].value.as_ptr(), value);
+            cache.put_borrowed(7, &b, "");
+            assert_eq!(cache.get_at(hit, &a), None);
+            assert_eq!(cache.get(7, &b).as_deref(), Some(""));
+            assert_eq!(cache.slots[0].source.as_ptr(), source);
+            cache.put_borrowed(7, &b, &a);
+            let value = cache.slots[0].value.as_ptr();
+            cache.put_borrowed(8, "", &b);
+            assert_eq!(cache.get(8, "").as_ref(), Some(&b));
+            assert_eq!(cache.slots[0].value.as_ptr(), value);
         }
     }
 
@@ -525,7 +589,11 @@ mod tests {
                     if seed & 8 != 0 {
                         output.reserve(256);
                     }
-                    cache.put(tag(&key), input, output);
+                    if seed & 16 == 0 {
+                        cache.put(tag(&key), input, output);
+                    } else {
+                        cache.put_borrowed(tag(&key), &input, &output);
+                    }
                     model.push((key, value));
                     if model.len() > cap {
                         model.remove(0);
