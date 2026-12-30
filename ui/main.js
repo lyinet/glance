@@ -1646,18 +1646,19 @@ function navigateLibrary(e, active) {
   if (!end && key !== 'ArrowUp' && key !== 'ArrowDown') return;
   // Only reuse the row for its own Tab stops. Expanded editors have other controls.
   const item = currentEntry?.stops.includes(active) ? currentEntry : active?.closest('.lex-item');
-  if (!el.lexList.firstElementChild || (end && !item)) return;
+  if (end && !item) return;
+  const forward = key === 'ArrowDown' || key === 'Home';
+  const sibling = !end && (forward ? item?.nextElementSibling : item?.previousElementSibling);
+  const target = sibling || (forward ? el.lexList.firstElementChild : el.lexList.lastElementChild);
+  if (!target) return;
   e.preventDefault();
   if (histRange) clearHistRange();
-  const forward = key === 'ArrowDown' || key === 'Home';
-  const sibling = forward ? item?.nextElementSibling : item?.previousElementSibling;
   if (!end && item && !sibling && lexTab === 'words' && !el.lexPages.hidden) {
     const pages = Math.ceil(lexResults.length / LEX_PAGE_SIZE);
     renderLexPage((lexPage + (forward ? 1 : -1) + pages) % pages, null, forward ? 0 : -1);
     return;
   }
-  const edge = forward ? el.lexList.firstElementChild : el.lexList.lastElementChild;
-  (end || !sibling ? edge : sibling).firstElementChild.focus();
+  target.firstElementChild.focus();
 }
 
 // 切换 遇见本/历史 页签；render=true 时顺带重取历史并重绘（⌘4 直达历史走这里）

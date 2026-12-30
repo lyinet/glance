@@ -343,7 +343,7 @@ async function rowFocusFixture([view, count], baseline) {
       index = key === 'End' ? count - 1 : key === 'Home' ? 0 : index + (key === 'ArrowDown' ? 1 : -1);
       check(index);
     }
-    const expectLookup = baseline && process.argv[3] !== '--self';
+    const expectLookup = process.argv[2] === '--row-focus' && baseline && process.argv[3] !== '--self';
     assert.equal(lookups, expectLookup ? keys.length : 0);
     operations[name] = [keys.length, lookups].join('\t');
     times[name] = [];
@@ -486,7 +486,7 @@ async function run() {
   if (process.argv[2] === '--select-all') return compareSelection(selectAllFixture, 80, 201, 'pressed_writes');
   if (process.argv[2] === '--range') return compareSelection(rangeFixture, 32, 81, 'keys\tstatus_writes');
   if (process.argv[2] === '--page') return compareSelection(rangeFixture, 48, 101, 'keys\tstatus_writes');
-  if (process.argv[2] === '--row-focus') return compareSelection(rowFocusFixture, warmup, samples,
+  if (process.argv[2] === '--row-focus' || process.argv[2] === '--row-target') return compareSelection(rowFocusFixture, warmup, samples,
     'keys\tclosest_calls', [['words', 40], ['history', 40], ['history', 400]]);
   if (process.argv[2] === '--word-page') return compareSelection(wordPageFixture, 48, 101, 'keys\tfocus_calls');
   if (process.argv[2] === '--word-edge') return compareSelection(wordEdgeFixture, 5, 21, 'keys\tcards', [120, 360]);

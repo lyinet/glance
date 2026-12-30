@@ -431,6 +431,35 @@ test('list navigation reuses the row for its Tab stops and respects focus outsid
   assert.equal(document.activeElement, id('lex-list').firstElementChild.firstElementChild);
 });
 
+test('list navigation reads an edge only for a jump or wrap', async () => {
+  const { id, emit, keydown, document } = await app();
+  await emit('open-lexicon');
+  const list = id('lex-list');
+  const edges = [];
+  for (const name of ['firstElementChild', 'lastElementChild']) {
+    const { get } = Object.getOwnPropertyDescriptor(list, name);
+    Object.defineProperty(list, name, { get() { edges.push(name); return get.call(this); } });
+  }
+  for (const tab of ['words', 'history']) {
+    if (tab === 'history') await id('tab-history').click();
+    const rows = list.children;
+    function move(key, index, edge) {
+      edges.length = 0;
+      assert.ok(keydown(key));
+      assert.ok(document.activeElement === rows[index].firstElementChild);
+      assert.deepEqual(edges, edge ? [edge] : []);
+    }
+    rows[0].firstElementChild.focus();
+    move('ArrowDown', 1);
+    rows[1].stops[1].focus();
+    move('ArrowUp', 0);
+    move('ArrowUp', 2, 'lastElementChild');
+    move('ArrowDown', 0, 'firstElementChild');
+    move('End', 2, 'lastElementChild');
+    move('Home', 0, 'firstElementChild');
+  }
+});
+
 test('arrow navigation uses sibling links without querying the whole history', async () => {
   const { id, emit, keydown, document } = await app('en', { history_list: () => ({ revision: 0, entries: records(120) }) });
   await emit('open-lexicon');
