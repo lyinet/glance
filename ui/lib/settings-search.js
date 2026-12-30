@@ -8,6 +8,19 @@
     return text.toLowerCase();
   }
 
+  // Already normalized input: zero for one word, or the space between two.
+  // Other casing, separators and longer phrases need the full parser.
+  function simpleSeparator(text) {
+    let space = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      if ((c >= 97 && c <= 122) || (c >= 48 && c <= 57) || (c >= 0x4e00 && c <= 0x9fff)) continue;
+      if (c !== 32 || space || i === 0 || i === text.length - 1) return -1;
+      space = i;
+    }
+    return space;
+  }
+
   const { clz32 } = Math;
 
   // Index prefixes on demand in blocks of 32 rows. A block has 256
@@ -109,17 +122,30 @@
     const words = [];
     const recent = [];
     return query => {
-      const simpleWord = /^[a-z0-9\u4e00-\u9fff]+$/.test(query);
-      const normalized = simpleWord ? query : normalizeQuery(query).trim();
-      if (!normalized) return index.slice();
+      if (!query.length) return index.slice();
+      let first = query;
+      let second, terms;
+      const space = simpleSeparator(query);
+      if (space > 0) {
+        first = query.slice(0, space);
+        second = query.slice(space + 1);
+      } else if (space < 0) {
+        first = normalizeQuery(query).trim();
+        if (!first) return index.slice();
+        if (/\s/.test(first)) {
+          terms = first.split(/\s+/);
+          first = terms[0];
+        }
+      }
 
       // Cached terms are independent, including on backspace or reordering.
       // No query string needs to survive this call.
-      const terms = !simpleWord && /\s/.test(normalized) ? normalized.split(/\s+/) : null;
       const next = [];
       for (let base = 0; base < index.length; base += 32) {
-        let mask = termMask(prefixes, words, recent, texts, base, terms ? terms[0] : normalized);
-        if (terms) {
+        let mask = termMask(prefixes, words, recent, texts, base, first);
+        if (second && mask) {
+          mask &= termMask(prefixes, words, recent, texts, base, second);
+        } else if (terms) {
           for (let j = 1; j < terms.length && mask; j++) {
             mask &= termMask(prefixes, words, recent, texts, base, terms[j]);
           }

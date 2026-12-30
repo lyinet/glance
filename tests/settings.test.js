@@ -1016,6 +1016,30 @@ test('settings word extensions can recover rows excluded by an earlier term or a
   assert.deepEqual(indices('copy'), [0, 31, 32, 63, 64]);
 });
 
+test('settings edits preserve word boundaries when switching between simple and normalized input', () => {
+  const labels = Array(65).fill('other');
+  labels[0] = 'a0 z9 目標';
+  labels[31] = 'z9 a0';
+  labels[32] = 'a0 目標';
+  labels[63] = 'a0z9';
+  labels[64] = '目標 z9';
+  const rows = labels.map((_, i) => ({
+    getAttribute: name => name === 'data-setting' ? String(i) : '',
+  }));
+  const find = indexSettings(rows, labels.map(text => [text]));
+  const indices = query => find(query).map(hit => rows.indexOf(hit.row));
+  for (const query of ['a0 z9', ' a0 z9', 'a0 z9 ', 'a0  z9', 'a0\tz9', 'Ａ０　Ｚ９', 'z9 a0']) {
+    assert.deepEqual(indices(query), [0, 31, 63]);
+  }
+  assert.deepEqual(indices('a0 z9 目標'), [0]);
+  assert.deepEqual(indices('a0 目標'), [0, 32]);
+  assert.deepEqual(indices('目標 z9'), [0, 64]);
+  assert.deepEqual(indices('目標 '), [0, 32, 64]);
+  assert.deepEqual(indices('a0z9'), [63]);
+  assert.deepEqual(indices('a0 z9!'), []);
+  assert.deepEqual(indices(' '), labels.map((_, i) => i));
+});
+
 test('settings edits match an independent full scan across whitespace and Unicode normalization', () => {
   const labels = ['ＣＡＦＥ', 'café', 'caffè', 'ﬃ', 'ＯＣＲ', '复制', '複製', '快捷鍵', '快捷键'];
   const rows = labels.map((_, i) => ({

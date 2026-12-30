@@ -11,6 +11,7 @@ const { start } = require('../tests/ui-harness.js');
 const [, , mode, revision] = process.argv;
 const rounds = new Map([
   ['--six', 6], ['--seven', 7], ['--eight', 8], ['--nine', 9], ['--ten', 10], ['--eleven', 11],
+  ['--twelve', 12],
 ]).get(mode) ?? 1;
 const repeated = rounds > 1;
 const extended = repeated || mode === '--five';
@@ -19,7 +20,7 @@ const compare = self || ((extended || mode === '--compare') && /^[a-f0-9]{12}$/.
 const withFresh = rounds >= 10;
 const reversed = withFresh && !self && process.argv[4] === '--reverse';
 if (process.argv.length !== (compare ? (reversed ? 5 : 4) : 2)) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]|--ten [--self|--reverse]|--eleven [--self|--reverse]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]|--ten [--self|--reverse]|--eleven [--self|--reverse]|--twelve [--self|--reverse]]');
   process.exit(2);
 }
 

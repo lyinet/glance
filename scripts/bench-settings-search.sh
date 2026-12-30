@@ -19,10 +19,12 @@ elif [[ $# == 1 && $1 == --ten ]] || [[ $# == 2 && $1 == --ten && $2 == --revers
   baseline=2be5e746c472
 elif [[ $# == 1 && $1 == --eleven ]] || [[ $# == 2 && $1 == --eleven && $2 == --reverse ]]; then
   baseline=ec162ddcce68
-elif [[ $# == 2 && ( $1 == --seven || $1 == --eight || $1 == --nine || $1 == --ten || $1 == --eleven ) && $2 == --self ]]; then
+elif [[ $# == 1 && $1 == --twelve ]] || [[ $# == 2 && $1 == --twelve && $2 == --reverse ]]; then
+  baseline=ff2211042e8c
+elif [[ $# == 2 && ( $1 == --seven || $1 == --eight || $1 == --nine || $1 == --ten || $1 == --eleven || $1 == --twelve ) && $2 == --self ]]; then
   exec node --single-threaded scripts/bench-settings-search.js "$1" --self
 else
-  echo 'Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]|--ten [--self|--reverse]|--eleven [--self|--reverse]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]|--ten [--self|--reverse]|--eleven [--self|--reverse]|--twelve [--self|--reverse]]' >&2
   exit 2
 fi
 
