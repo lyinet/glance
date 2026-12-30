@@ -215,6 +215,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
   };
   const listeners = {}, windowEvents = {};
   const frames = [];
+  let frameRequests = 0;
   const handlers = {
     window_startup_status: () => ({ pinned: false, hotkey_errors: [] }),
     is_pinned: () => false,
@@ -239,7 +240,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
     innerWidth: 1440, innerHeight: 900,
     addEventListener(name, handler) { (windowEvents[name] ??= []).push(handler); },
     dispatchEvent(event) { for (const handler of windowEvents[event.type] || []) handler(event); },
-    requestAnimationFrame: callback => frames.push(callback),
+    requestAnimationFrame(callback) { frameRequests++; return frames.push(callback); },
     __GLANCE_LENS_SESSION__: 42,
     __TAURI__: {
       event: { listen: async (name, cb) => {
@@ -266,6 +267,8 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
           !event.altKey && active?.tagName === 'BUTTON' && ['Enter', ' '].includes(key)) active.click();
       return !!event.defaultPrevented;
     },
+    frameRequests: () => frameRequests,
+    pendingFrames: () => frames.length,
     renderFrame: () => frames.splice(0).forEach(callback => callback()),
     emit: (event, payload) => listeners[event]({ payload }),
     save: () => form.onsubmit({ preventDefault() {} }),

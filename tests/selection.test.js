@@ -222,21 +222,10 @@ function trackSize(node) {
   return () => writes;
 }
 
-function trackFrames(window) {
-  const request = window.requestAnimationFrame;
-  let count = 0;
-  window.requestAnimationFrame = cb => {
-    count++;
-    return request(cb);
-  };
-  return () => count;
-}
-
 test('a stationary or clipped pointer needs no more frames until either axis moves', async () => {
-  const { fire, id, window, renderFrame, sent } = await selector();
+  const { frameRequests: frames, fire, id, window, renderFrame, sent } = await selector();
   window.innerWidth = 960;
   window.innerHeight = 600;
-  const frames = trackFrames(window);
   fire('pointerdown', 500, 300);
   fire('pointermove', 500, 300);
   assert.equal(frames(), 0);
@@ -260,10 +249,9 @@ test('a stationary or clipped pointer needs no more frames until either axis mov
 });
 
 test('zoomed reverse jitter skips identical previews but release still checks each raw minimum', async () => {
-  const { fire, id, window, renderFrame, sent, emit } = await selector();
+  const { frameRequests: frames, fire, id, window, renderFrame, sent, emit } = await selector();
   window.innerWidth = 960;
   window.innerHeight = 600;
-  const frames = trackFrames(window);
   const end = (type, w, h) => fire(type, 500 - w / 1.5, 300 - h / 1.5);
   for (const [w, h] of [[23.999, 12], [24, 11.999], [24, 12]]) {
     fire('pointerdown', 500, 300);
@@ -284,8 +272,7 @@ test('zoomed reverse jitter skips identical previews but release still checks ea
 });
 
 test('sub-point reversals respect both edges, pending moves and invalid samples', async () => {
-  const { fire, id, window, renderFrame, sent } = await selector();
-  const frames = trackFrames(window);
+  const { frameRequests: frames, fire, id, window, renderFrame, sent } = await selector();
   fire('pointerdown', 100.5, 30.5);
   for (const x of [100.25, 100.75, 100, 101]) {
     fire('pointermove', x, 30.25);
@@ -316,8 +303,7 @@ test('sub-point reversals respect both edges, pending moves and invalid samples'
 });
 
 test('a move back to the painted corner overrides a pending move and never masks bad input', async () => {
-  const { fire, id, window, renderFrame, sent } = await selector();
-  const frames = trackFrames(window);
+  const { frameRequests: frames, fire, id, window, renderFrame, sent } = await selector();
   fire('pointerdown', 100, 100);
   fire('pointermove', -1, 999);
   renderFrame();
@@ -400,6 +386,48 @@ test('each drag reads the live box and label styles once, including a retry on a
   }
   fire('pointerup', 224, 72);
   assert.deepEqual(sent, [{ revision: 5, x: 200, y: 60, w: 24, h: 12 }]);
+});
+
+test('the overlay binds the frame scheduler once and isolates queued callbacks on retry', async () => {
+  const { window, fire, id, pendingFrames, renderFrame, sent } = await selector({}, {
+    'selector.js': `
+      const enqueue = window.requestAnimationFrame;
+      window.frameReads = 0;
+      Object.defineProperty(window, 'requestAnimationFrame', {
+        get() {
+          window.frameReads++;
+          return function (callback) {
+            'use strict';
+            if (this !== window) throw new Error('Missing Window receiver');
+            return enqueue(callback);
+          };
+        },
+      });
+      ${read('selector.js')}
+    `,
+  });
+  fire('pointerdown', 100, 100);
+  for (let i = 0; i < 16; i++) {
+    fire('pointermove', 140 + i, 140);
+    fire('pointermove', 160 + i, 140);
+    assert.equal(pendingFrames(), 1);
+    renderFrame();
+    assert.equal(id('size').textContent, `${60 + i} × 40 pt · ${120 + i * 2} × 80 px`);
+  }
+  assert.equal(window.frameReads, 1);
+  fire('pointermove', 200, 140);
+  fire('pointercancel');
+  fire('pointerdown', 200, 200);
+  fire('pointermove', 200, 140);
+  fire('pointermove', 240, 140);
+  assert.equal(window.frameReads, 1);
+  assert.equal(pendingFrames(), 2);
+  const writes = trackSize(id('size'));
+  renderFrame();
+  assert.equal(writes(), 1);
+  assert.equal(id('size').textContent, '40 × 60 pt · 80 × 120 px');
+  fire('pointerup', 240, 140);
+  assert.deepEqual(sent, [{ revision: 4, x: 200, y: 140, w: 40, h: 60 }]);
 });
 
 test('one preview per frame uses the last matching pointer, release is synchronous', async () => {
@@ -785,8 +813,7 @@ test('micro-moves can skip rounding without accepting a release below either min
     ${read('lib/selection.js')}
     Math.round = roundPoint;
   ` };
-  const { window, fire, renderFrame, sent } = await selector({}, scripts);
-  const frames = trackFrames(window);
+  const { frameRequests: frames, window, fire, renderFrame, sent } = await selector({}, scripts);
   for (const [x, y] of [[75.99, 87], [75, 87.99], [75, 87]]) {
     fire('pointerdown', 99, 99);
     fire('pointermove', 75, 87);

@@ -7,13 +7,16 @@ const [base, ...args] = process.argv.slice(2);
 const summary = base === '--summary';
 const swap = args[0] === '--reverse';
 if (swap) args.shift();
-const modeRounds = args[0] === '--ten' ? 10 : args[0] === '--nine' ? 9 : 0;
+const modeRounds = new Map([['--nine', 9], ['--ten', 10], ['--eleven', 11]]).get(args[0]);
 if (modeRounds) args.shift();
 const roundCount = modeRounds || (summary ? 9 : 1);
 const multi = roundCount > 1;
 const localOnly = summary || base === '--self';
+// Round eleven also isolates the baseline's global lookup on each new frame.
+const localBindings = 'Math, Number, Object, String, window' +
+  (roundCount === 11 ? ', requestAnimationFrame' : '');
 if (args.length || (localOnly ? swap : !/^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten) [--self | [--reverse] [COMMIT]]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten | --eleven) [--self | [--reverse] [COMMIT]]]');
   process.exit(2);
 }
 const working = { 'lib/selection.js': read('lib/selection.js'), 'selector.js': read('selector.js') };
@@ -47,11 +50,17 @@ const cases = [
 ];
 if (multi) cases.push({ name: 'Tab 1.5× · 24×12', moves: 8,
   screen: { width: 1920, height: 1080, scale: 1.5 }, zoom: 1.5, minimum: true });
-if (roundCount === 10) cases.push(
+if (roundCount >= 10) cases.push(
   { name: 'Tab 1.5× · ↖↘', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
     zoom: 1.5, corners: true, lang: 'zh-TW' },
   { name: 'Tab 1.5× · ↓', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
     zoom: 1.5, slide: true },
+);
+if (roundCount === 11) cases.push(
+  { name: 'Tab 1× · ↕', moves: 4, screen: { width: 1920, height: 1080, scale: 1 },
+    vertical: true, lang: 'zh-CN' },
+  { name: 'Tab 1.5× · ↔', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
+    zoom: 1.5, horizontal: true, lang: 'zh-TW' },
 );
 
 function pointer(type, clientX, clientY) {
@@ -73,7 +82,7 @@ async function fixture({ screen, zoom = 1, lang = 'en', minimum }, scripts, cont
   }, undefined, scripts);
   // vm contexts charge extra for global property lookups. Run a second pair
   // with identical lexical bindings on both sides to isolate that effect.
-  if (control) runInContext('const { Math, Number, Object, String, window } = globalThis;', ui.window);
+  if (control) runInContext(`const { ${localBindings} } = globalThis;`, ui.window);
   const fire = ui.window.dispatchEvent;
   if (screen !== primary) {
     fire({ type: 'keydown', key: 'Tab', preventDefault() {} });
@@ -104,7 +113,12 @@ async function fixture({ screen, zoom = 1, lang = 'en', minimum }, scripts, cont
       return this.snapshot();
     },
     countPreview() {
-      const counts = { writes: 0, requests: 0, viewport: 0, styles: 0 };
+      // Count at the queue, including functions bound before replay.
+      const start = ui.frameRequests();
+      const counts = {
+        writes: 0, viewport: 0, styles: 0,
+        get requests() { return ui.frameRequests() - start; },
+      };
       for (const node of [box, size]) {
         const style = node.style;
         Object.defineProperty(node, 'style', {
@@ -117,11 +131,6 @@ async function fixture({ screen, zoom = 1, lang = 'en', minimum }, scripts, cont
           get() { counts.viewport++; return value; },
         });
       }
-      const request = ui.window.requestAnimationFrame;
-      ui.window.requestAnimationFrame = cb => {
-        counts.requests++;
-        return request(cb);
-      };
       const { get, set } = Object.getOwnPropertyDescriptor(size, 'textContent');
       Object.defineProperty(size, 'textContent', {
         get, set(text) { counts.writes++; set.call(this, text); },
@@ -187,6 +196,7 @@ function trajectory(config) {
       // Only the clipped corner repeats. Every return lands farther inside.
       if (config.drift) return i % 2 === 0 ? pointer('pointermove', 1280 + t, 720 + t)
         : pointer('pointermove', 1279 - t, 719 - t / 2);
+      if (config.vertical) return pointer('pointermove', 440, 140 + t * 20);
       return clip ? pointer('pointermove', 1300 + t, 740 + t)
         : config.micro ? pointer('pointermove', 500 + t / 100, 300 + t / 100)
         : config.horizontal ? pointer('pointermove', 340 + t * 20, 240)
@@ -262,7 +272,7 @@ async function compare(config, events, control) {
 function header(label) {
   console.log(label, '|', process.version);
   console.log(`Warm-up / 预热 / 暖機  ${warmup} · 2 × ${samples} × ${frames} · p50/p95 µs/frame / 每帧 / 每幀`);
-  console.log('* Local selector functions / 选区函数使用局部作用域 / 選區函式使用區域作用域 · Math, Number, Object, String, window bound locally / 局部绑定 / 區域綁定');
+  console.log(`* Local selector functions / 选区函数使用局部作用域 / 選區函式使用區域作用域 · ${localBindings} bound locally / 局部绑定 / 區域綁定`);
   if (multi) console.log(`Medians and strict wins / 中位数与严格胜次 / 中位數與嚴格勝次 · ×${roundCount} · p50/p95`);
   console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | ' +
     (multi ? 'B<A | B*<A* | ' : '') +

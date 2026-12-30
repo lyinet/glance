@@ -4,6 +4,9 @@ const hintSub = document.getElementById('hint-sub'), hintTitle = document.getEle
 const { msg, followLanguage } = window.GlanceI18n;
 const { isFinite: finite } = Number;
 const { round } = Math;
+// The overlay keeps its Window across drags and monitor changes. Bind the
+// browser method once, but leave every preview callback scoped to its drag.
+const requestFrame = window.requestAnimationFrame.bind(window);
 let meta, drag, busy = false, closed = false;
 let hintLocale, multipleMonitors, formatSize;
 
@@ -70,7 +73,7 @@ async function loadScreen(next = false) {
     // A rejected capture can also move the overlay after a display change.
     if (next || (previous && (previous.width !== meta.width ||
       previous.height !== meta.height || previous.scale !== meta.scale))) {
-      await new Promise(resolve => requestAnimationFrame(resolve));
+      await new Promise(resolve => requestFrame(resolve));
     }
     busy = false;
   } catch {
@@ -120,7 +123,7 @@ window.addEventListener('pointermove', e => {
   active.latest.clientY = clientY;
   if (!pending) {
     active.pending = true;
-    requestAnimationFrame(active.preview);
+    requestFrame(active.preview);
   }
 });
 window.addEventListener('pointerup', async e => {
