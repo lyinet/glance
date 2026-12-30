@@ -957,6 +957,22 @@ We ran each order on Linux with Node.js v24.22.1 pinned to CPU 2. We ran `--heap
 
 System dark retained 72 fewer bytes per page (22.0%). For the same-color switch to fixed dark, first-choice p50 fell 4.3% and 6.3%, and repeat p50 fell 4.1% and 4.0%. First-choice p95 rose 20.6% in forward order. Repeated choices between fixed light and dark were 4.3–4.9% slower at p50. Duplicate notifications also slowed by 1.5–2.7% at p50. Startup and notification timings show no general speedup. These simulated pages exclude native rendering, disk I/O and total window memory.
 
+In round thirteen, choosing a fixed color updates the root attribute directly. Manual choices and system notifications share the cached root and displayed color. Choosing a matching fixed color still saves the preference and skips the attribute write. Rejoining the system always reads its current color.
+
+On Linux with Node.js v24.22.1 pinned to CPU 2, we ran `./scripts/bench-theme.sh --switch cd9ee7e0f8ee`, `--switch --reverse cd9ee7e0f8ee` and `--switch --self` five times each in sequence. We also replaced `--switch` with `--window` for three runs each. Each batch times 128 choices, with 80 warmup pairs and 101 measured pairs. The first six rows pool both page creation orders with one choice per page. The last row alternates colors on one page. Values are medians of batch-mean p50 / p95 in ns per choice. Both orders show baseline → working tree.
+
+| Scenario | Forward | Reverse | Same version |
+|---|---:|---:|---:|
+| Repeated light → dark | 41.70 / 44.37 → 36.85 / 39.27 | 41.39 / 45.38 → 37.16 / 39.27 | 37.63 / 41.63 → 37.24 / 38.97 |
+| Repeated dark → light | 40.84 / 43.50 → 36.38 / 38.10 | 40.84 / 42.48 → 37.09 / 38.73 | 37.40 / 39.75 → 37.09 / 39.44 |
+| First light → dark | 47.65 / 73.39 → 43.42 / 64.32 | 46.79 / 70.97 → 44.29 / 62.52 | 46.79 / 70.34 → 43.81 / 67.99 |
+| First dark → light | 45.38 / 59.70 → 40.77 / 59.70 | 44.91 / 62.83 → 42.65 / 57.12 | 40.53 / 55.63 → 42.25 / 63.14 |
+| First dark → system, same color | 87.40 / 94.91 → 92.32 / 105.09 | 92.01 / 108.76 → 95.06 / 112.67 | 92.72 / 115.56 → 95.23 / 136.06 |
+| First dark → system, color change | 137.00 / 183.24 → 149.91 / 197.41 | 139.66 / 183.80 → 151.79 / 186.53 | 153.66 / 216.18 → 151.72 / 211.17 |
+| Continuous switching on one page | 50.78 / 57.98 → 49.38 / 50.08 | 50.47 / 51.48 → 49.60 / 50.16 | 50.30 / 50.94 → 49.92 / 50.94 |
+
+Repeated light → dark p50 fell 11.6% / 10.2% in forward / reverse order, and dark → light fell 10.9% / 9.2%. Same-version differences were 1.0% and 0.8%. On the first switch from fixed dark back to system, p50 rose 5.6% / 3.3% for the same color and 9.4% / 8.7% for a color change. Fixed-dark startup p95 rose 13.5% / 5.8%. The simulation excludes disk I/O and native rendering.
+
 Run `./scripts/bench-theme.sh --window` to compare with local commit `a86c6c1e95d7`. The first table times the pre-CSS script in batches of 16 simulated pages, each with its own Node VM globals for `window` and `document`. The second times radio setup and repeated manual switches in batches of 128. VM creation and compilation happen before timing. Global access costs depend on the JavaScript engine, so these numbers describe the Node simulation only.
 
 Run `./scripts/bench-theme.sh --startup` to compare the working tree with local commit `22945c885a28`. The first table measures the script before CSS loads, using each version’s initial HTML attributes. It covers both system colors and both fixed modes, counting accesses to `dataset`, root attribute writes and system appearance reads. The second table measures radio setup and manual switching separately. Timings exclude HTML parsing, script compilation and full window startup.

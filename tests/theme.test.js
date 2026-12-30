@@ -155,6 +155,38 @@ test('media notifications use only the event color and ignore queued events afte
   }
 });
 
+test('fixed choices share the cached root and last color with system mode', () => {
+  const page = themeStartup({ stored: 'light', dark: true });
+  const { document, window, stats } = page;
+  const root = document.documentElement;
+  let rootReads = 0;
+  Object.defineProperty(document, 'documentElement', { get() { rootReads++; return root; } });
+  const group = {};
+  document.getElementById = id => ({ 'ui-theme': group, 'theme-light': { checked: true } })[id];
+  vm.runInNewContext(read('lib/theme.js'), { document, window });
+  page.ready();
+  assert.equal(rootReads, 0);
+  const select = value => group.onchange({ target: { value } });
+  for (const color of ['dark', 'light', 'dark']) {
+    select(color);
+    select(color);
+    assert.equal(page.theme(), color);
+    assert.equal(window.localStorage.value, color);
+  }
+  assert.deepEqual(stats, { reads: 1, writes: 3, queries: 0, snapshots: 0, datasets: 0, changes: 3 });
+  select('system'); // Already dark.
+  assert.equal(stats.changes, 3);
+  page.listener({ matches: false });
+  select('light'); // Already light, but still unsubscribe and save.
+  assert.equal(page.listener, undefined);
+  assert.equal(window.localStorage.value, 'light');
+  assert.equal(stats.changes, 4);
+  select('system'); // The fresh snapshot is dark again.
+  assert.equal(page.theme(), 'dark');
+  assert.equal(rootReads, 1);
+  assert.deepEqual(stats, { reads: 1, writes: 6, queries: 1, snapshots: 2, datasets: 0, changes: 5 });
+});
+
 test('fixed startup defers media queries and every rejoin takes exactly one fresh snapshot', async () => {
   for (const legacy of [false, true]) {
     const app = await openTheme({ stored: 'dark', legacy });

@@ -14,7 +14,7 @@
     storage = undefined; // Retry on the next explicit choice.
   }
 
-  // Startup and manual choices call apply(). Media notifications never resubscribe.
+  // Startup and rejoining the system call apply(). Notifications never resubscribe.
   function apply(event) {
     let theme = mode;
     if (event) {
@@ -55,8 +55,14 @@
         if (typeof addChange === 'function') system.removeEventListener?.('change', apply);
         else system?.removeListener?.(apply);
       }
-      // A fixed color may already be visible. System mode always needs a fresh snapshot.
-      if (next !== applied) apply();
+      // Only system mode needs a fresh snapshot. A fixed choice is already a color.
+      if (next === 'system') {
+        apply();
+      } else if (next !== applied) {
+        root ??= document.documentElement;
+        root.setAttribute('data-theme', next);
+        applied = next;
+      }
       let failed = false;
       try {
         storage ??= window.localStorage;
