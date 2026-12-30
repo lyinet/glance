@@ -15,7 +15,7 @@ if [[ ${1:-} == --pin ]]; then
   fi
   if (( $# > 1 )) || [[ $# == 1 && ( -z $1 || ( $1 == -* && $1 != --self ) ) ]]; then usage; fi
   export GIT_NO_LAZY_FETCH=1
-  base=${1-814dddbc3a33}
+  base=${1-093227beb4b4}
   if [[ $base != --self ]]; then
     base=$(git rev-parse --verify --end-of-options "$base^{commit}")
   fi

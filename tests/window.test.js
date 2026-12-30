@@ -353,6 +353,40 @@ test('pin presses and repeats read each modifier once and skip the body tag look
   assert.deepEqual(writes, [true, false, true, false]);
 });
 
+test('pin shortcuts check live editor tags directly and still accept mixed case', async () => {
+  const writes = [];
+  const page = await start('index', {}, { set_pinned: ({ pinned }) => writes.push(pinned) });
+  const doc = page.document;
+  const tags = page.window.GlanceHelpers.EDITABLE_TAGS;
+  const lookups = [];
+  tags.includes = function (tag) {
+    lookups.push(tag);
+    return Array.prototype.includes.call(this, tag);
+  };
+  let active, focusReads = 0, tagReads = 0;
+  Object.defineProperty(doc, 'activeElement', { get() { focusReads++; return active; } });
+  for (const command of [true, false]) {
+    for (const tag of ['BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'BUTTON']) {
+      active = { get tagName() { tagReads++; return tag; } };
+      const before = focusReads;
+      let handled = false;
+      doc.dispatchEvent({
+        type: 'keydown', key: command ? 'p' : 'P', metaKey: command, ctrlKey: !command,
+        repeat: tag === 'BUTTON',
+        preventDefault() { handled = true; },
+      });
+      assert.equal(handled, tag === 'BUTTON');
+      assert.equal(focusReads, before + 1);
+      assert.equal(tagReads, focusReads);
+    }
+  }
+  assert.deepEqual(lookups, []);
+  active = { tagName: 'TextArea' };
+  assert.equal(shortcut(page), false);
+  assert.deepEqual(lookups, ['TEXTAREA']);
+  assert.deepEqual(writes, []);
+});
+
 test('pin shortcuts follow focus between a toolbar button and editors during a pending change', async () => {
   const writes = [];
   let finish;

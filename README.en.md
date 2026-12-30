@@ -239,22 +239,23 @@ Press **⌘P** again to unpin. To keep the window open behind other apps, turn o
 
 Run `./scripts/bench-window.sh` offline with a local Cargo cache of `parking_lot 0.12.5` and its dependencies. It compares the blur decision in four states and reports p50 / p95 of batch averages in nanoseconds, excluding native window operations, IPC and drawing.
 
-Run `./scripts/bench-window.sh --pin` with Node.js to compare against local commit `814dddbc3a33`. Append `--reverse` to run the working tree first or `--self` to check same-version variation. Use `e0a508443f0d` to compare modifier reads or `e8bf28028d4b` to replay the older two-read startup. Normal startup takes one read.
+Run `./scripts/bench-window.sh --pin` with Node.js to compare against local commit `093227beb4b4`. Append `--reverse` to start with the working tree or `--self` to measure same-version variation. Pass `814dddbc3a33` to compare reads while waiting for confirmation, `e0a508443f0d` for modifier reads or `e8bf28028d4b` for the older two-read startup.
 
-Pressing **⌘P** or **Ctrl+P** again while the window is waiting for confirmation sends no extra request. Reads of the button’s `disabled` and the key event’s `repeat` each dropped from one to zero per extra press. The listener still checks focus on every press and leaves input controls alone.
+**⌘P** and **Ctrl+P** check focus on every press and leave text fields, text areas and select controls alone. With 16 repeats alternating between a button and an input, the listener still read the tag 16 times. Direct tag comparisons cut searches of the editable tag list from eight to zero. Repeated presses while waiting for confirmation send no extra request.
 
-On Linux with Node.js v24.22.1, we ran each order and the same-version comparison five times. The table shows the median of each run’s p50 and p95 in microseconds. The first four rows measure dispatch only, using averages over batches of 16 events. The last two measure individual actions including mock IPC.
+On Linux x86_64 with Node.js v24.22.1 on CPU 2, we ran each order and the same-version comparison five times. The table shows the median of each run’s p50 and p95 in microseconds. The first five rows use averages over batches of 16 events. The two alternating cases include assigning mock focus and exclude creating the controls. The last two rows measure individual actions with mock IPC.
 
 | Action and focus | Default order, baseline → working tree | Reverse order, baseline → working tree |
 |---|---:|---:|
-| Press **⌘P** while pending, page body | 0.134 / 0.148 → 0.122 / 0.149 | 0.134 / 0.156 → 0.121 / 0.140 |
-| Press **⌘P** while pending, another button | 0.151 / 0.165 → 0.141 / 0.163 | 0.150 / 0.169 → 0.137 / 0.150 |
-| Hold **⌘P**, page body | 0.121 / 0.135 → 0.122 / 0.140 | 0.120 / 0.150 → 0.120 / 0.141 |
-| Hold **⌘P**, another button | 0.140 / 0.157 → 0.142 / 0.163 | 0.137 / 0.163 → 0.140 / 0.162 |
-| Single **⌘P**, page body | 1.332 / 7.061 → 1.352 / 7.060 | 1.332 / 7.111 → 1.332 / 7.110 |
-| Click the pin | 1.252 / 7.121 → 1.262 / 7.121 | 1.272 / 6.991 → 1.262 / 6.991 |
+| **⌘P** in an input | 0.110 / 0.127 → 0.100 / 0.110 | 0.110 / 0.121 → 0.099 / 0.110 |
+| Hold **⌘P**, alternate between one button and one input | 0.118 / 0.138 → 0.107 / 0.132 | 0.117 / 0.135 → 0.107 / 0.130 |
+| Hold **⌘P**, alternate with new controls each time | 0.121 / 0.137 → 0.113 / 0.128 | 0.123 / 0.142 → 0.114 / 0.130 |
+| Press **⌘P** while pending, page body | 0.095 / 0.117 → 0.093 / 0.112 | 0.095 / 0.113 → 0.093 / 0.110 |
+| Press **⌘P** while pending, another button | 0.110 / 0.126 → 0.106 / 0.123 | 0.108 / 0.126 → 0.106 / 0.121 |
+| Single **⌘P**, page body | 1.071 / 4.036 → 1.061 / 3.996 | 1.081 / 3.936 → 1.071 / 3.946 |
+| Click the pin | 0.961 / 4.016 → 0.991 / 3.986 | 0.982 / 3.926 → 0.962 / 3.986 |
 
-For presses while awaiting confirmation, p50 fell by 9.0% and 9.7% across the two orders with the page body focused, and by 6.6% and 8.7% with another button focused. Same-version p50 differences were under 1% for both cases. The p95 results varied. Holding the key with another button focused was slightly slower. Single presses and clicks showed no consistent speedup. The simulation excludes real IPC, native window level changes and painting.
+For the first three cases, p50 fell in all ten cross-version comparisons. The reductions in default and reverse order were 9.1% and 10.0% in the input, 9.3% and 8.5% with the same two controls, and 6.6% and 7.3% with new controls. Same-version p50 differences were within 1.1% for those cases. Single presses and clicks showed no clear improvement. The simulation excludes real IPC, native window level changes and painting.
 
 When you return to the main window, Glance still checks screen recording access and refreshes the review count. It reuses highlights when the list of saved words is unchanged. Run `./scripts/bench-window.sh --focus` with local Git history, Node.js and cached Rust dependencies to compare focus refreshes on synthetic wordbooks. The benchmark reports p50 / p95 in microseconds separately for Rust queries with JSON encoding and for mock page handling. It excludes real permission checks, IPC and drawing.
 

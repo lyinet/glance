@@ -11,7 +11,8 @@ assert.ok(baseline && helpers && html, 'Missing baseline / 缺少基线 / 缺少
 const baselineScripts = { 'main.js': baseline, 'lib/helpers.js': helpers, 'index.html': html };
 const warmup = 32, pairs = 52, batch = 16;
 const renderBatch = 127; // Odd so every batch must end on the opposite action.
-const dispatchOnly = name => name === 'repeat' || name === 'busy' || name === 'input';
+const dispatchOnly = name => ['repeat', 'busy', 'input', 'switch', 'fresh'].includes(name);
+const focusPair = () => [{ tagName: 'BUTTON' }, { tagName: 'INPUT' }];
 
 async function runner(before) {
   let pinned = false, reads = 0, writes = 0;
@@ -33,6 +34,7 @@ async function runner(before) {
   const targets = {
     body: page.document.body, button: page.id('btn-close'), input: page.document.createElement('input'),
   };
+  const pair = focusPair();
   targets.body.tagName = 'BODY';
   assert.equal(targets.button.tagName, 'BUTTON');
   assert.equal(targets.input.tagName, 'INPUT');
@@ -116,6 +118,23 @@ async function runner(before) {
     }
     return elapsed / batch / 1000;
   }
+  // Same tag sequence and event shape, with either reused or unseen controls.
+  function sampleFocus(fresh) {
+    const nodes = [];
+    for (let i = 0; i < batch; i += 2) nodes.push(...(fresh ? focusPair() : pair));
+    const flags = { metaKey: true, repeat: true };
+    reads = writes = 0;
+    let handled = 0;
+    const t = process.hrtime.bigint();
+    for (const node of nodes) {
+      page.document.activeElement = node;
+      handled += page.keydown('p', flags);
+    }
+    const elapsed = Number(process.hrtime.bigint() - t);
+    assert.equal(handled, batch / 2);
+    assert.equal(reads + writes, 0);
+    return elapsed / batch / 1000;
+  }
   function resetStartup(isPinned) {
     reset();
     button.disabled = initiallyDisabled;
@@ -127,6 +146,7 @@ async function runner(before) {
   }
   async function sample(name, focus = 'body', operations) {
     if (name === 'render') return sampleRender();
+    if (name === 'switch' || name === 'fresh') return sampleFocus(name === 'fresh');
     page.document.activeElement = targets[focus];
     if (dispatchOnly(name)) return sampleBlocked(name);
     const init = name === 'startup' || name === 'reload';
@@ -210,6 +230,28 @@ async function runner(before) {
     assert.ok(reads === 2 || (before && reads === 3));
     return reads;
   }
+  // Instrument the tag list only after timing, using the same alternating pair.
+  function focusAccesses() {
+    const tags = page.window.GlanceHelpers.EDITABLE_TAGS;
+    let tagReads = 0, searches = 0;
+    const nodes = ['BUTTON', 'INPUT'].map(tag => ({ get tagName() { tagReads++; return tag; } }));
+    tags.includes = function (tag) {
+      searches++;
+      return Array.prototype.includes.call(this, tag);
+    };
+    reads = writes = 0;
+    try {
+      for (let i = 0; i < batch; i++) {
+        page.document.activeElement = nodes[i % 2];
+        assert.equal(page.keydown('p', { metaKey: true, repeat: true }), i % 2 === 0);
+      }
+    } finally {
+      delete tags.includes;
+    }
+    assert.equal(reads + writes, 0);
+    if (!before) assert.deepEqual([tagReads, searches], [batch, 0]);
+    return [tagReads, searches];
+  }
   // Count only modifier and body tag getters, after all timing. Dispatch
   // directly so the harness's own keyboard defaults cannot add reads.
   function chordReads() {
@@ -236,7 +278,7 @@ async function runner(before) {
     page.window.showView('settings');
     return { main, settings: [repeat(true), repeat(false)] };
   }
-  return { sample, expectedReads, buttonAccesses, readsAfterSave, chordReads, index: before ? 0 : 1 };
+  return { sample, expectedReads, buttonAccesses, readsAfterSave, focusAccesses, chordReads, index: before ? 0 : 1 };
 }
 
 function stats(samples) {
@@ -257,6 +299,8 @@ async function main() {
     ['repeat', '⌘P button repeat / 按钮长按 / 按鈕長按', 'button'],
     ['busy', '⌘P button pending / 按钮等待确认 / 按鈕等待確認', 'button'],
     ['input', '⌘P input / 输入框 / 輸入框', 'input'],
+    ['switch', '⌘P alternating focus / 焦点交替 / 焦點交替'],
+    ['fresh', '⌘P new controls / 新控件 / 新控制項'],
   ].map(([name, label, focus]) => ({
     name, label, focus, times: [[], []], operations: dispatchOnly(name) ? null : [[], []],
   }));
@@ -308,6 +352,8 @@ async function main() {
     console.log('Startup reads across save / 保存期间启动读取 / 儲存期間啟動讀取  %d → %d',
       await versions[0].readsAfterSave(), await versions[1].readsAfterSave());
   }
+  console.log('Alternating focus × %d (tag reads/list searches) / 焦点交替（标签读取/列表查找） / 焦點交替（標籤讀取/清單查找）  %s → %s',
+    batch, ...versions.map(version => version.focusAccesses().join('/')));
   const [a, b] = versions.map(version => version.chordReads());
   console.log('Modifier + body tag reads (⌘P/Ctrl+P) / 修饰键与主体标签读取 / 修飾鍵與主體標籤讀取');
   console.log('Main / 主界面 / 主畫面  %s → %s', a.main.join('/'), b.main.join('/'));

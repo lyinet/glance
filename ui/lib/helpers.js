@@ -767,9 +767,10 @@
   // 焦点落在输入控件里时快捷键全部让位（Esc 与 ⌘↩ 除外），
   // 不然在输入框里按 ⌘C/⌘B/⌘1 会抢走系统/编辑语义
   const EDITABLE_TAGS = ['INPUT', 'TEXTAREA', 'SELECT'];
-  // HTML controls already report uppercase tagName. Keep the case-insensitive
-  // fallback for callers that supply a tag rather than reading it from the DOM.
-  const isEditableTarget = (tagName) => EDITABLE_TAGS.includes(tagName) ||
+  // Match common HTML tags directly. Only other spellings need a normalized lookup.
+  const [INPUT, TEXTAREA, SELECT] = EDITABLE_TAGS;
+  const isEditableTarget = (tagName) =>
+    tagName === INPUT || tagName === TEXTAREA || tagName === SELECT ||
     EDITABLE_TAGS.includes(String(tagName || '').toUpperCase());
   function shouldSuppressShortcut(tagName, key, meta) {
     if (!isEditableTarget(tagName)) return false;

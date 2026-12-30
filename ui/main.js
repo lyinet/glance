@@ -9,7 +9,8 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
-  resolveEscAction, shouldSuppressShortcut, viewForShortcut, hotkeyGlyphs, inspectHotkeys, normalizeHotkey, recordedHotkey,
+  resolveEscAction, isEditableTarget, shouldSuppressShortcut, viewForShortcut,
+  hotkeyGlyphs, inspectHotkeys, normalizeHotkey, recordedHotkey,
   createHistorySearch, guessSpeechLang, screenPermissionStatus,
 } = window.GlanceHelpers;
 
@@ -1077,10 +1078,19 @@ shortcutDocument.addEventListener('keydown', (e) => {
   if (metaKey && ctrlKey) return;
   const meta = metaKey || ctrlKey;
   const key = e.key;
-  const pinShortcut = meta && (key === 'p' || key === 'P');
-  if (pinShortcut) {
+  if (meta && (key === 'p' || key === 'P')) {
     if (e.shiftKey) return;
-  } else if (curView === 'settings' && meta && (key === 'f' || key === 'F') && !e.shiftKey) {
+    // P has no editor exceptions. Check live focus even on repeats and busy presses.
+    const active = shortcutDocument.activeElement;
+    if (active && active !== shortcutBody) {
+      const tag = active.tagName;
+      if (tag !== 'BUTTON' && isEditableTarget(tag)) return;
+    }
+    e.preventDefault();
+    if (!pinBusy && !e.repeat) changePin();
+    return;
+  }
+  if (curView === 'settings' && meta && (key === 'f' || key === 'F') && !e.shiftKey) {
     e.preventDefault();
     if (!applyingSettings) {
       settingsSearch.focus();
@@ -1093,12 +1103,6 @@ shortcutDocument.addEventListener('keydown', (e) => {
   const activeTag = active === shortcutBody ? 'BODY' : active?.tagName;
   if (activeTag && activeTag !== 'BODY' && activeTag !== 'BUTTON' &&
       shouldSuppressShortcut(activeTag, key, meta)) return;
-  // Handle the pin before normalizing or routing unrelated shortcuts.
-  if (pinShortcut) {
-    e.preventDefault();
-    if (!pinBusy && !e.repeat) changePin();
-    return;
-  }
   handleViewKey(e, active, activeTag, meta);
 });
 
