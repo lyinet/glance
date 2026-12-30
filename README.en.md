@@ -1480,6 +1480,12 @@ For 1,000 words with dense escapes, the first batch measured 1,091.29/1,292.61 �
 
 For the first rating of 1,000 words, forward working-tree p50 was 1,024.83 µs for cache construction, 42,141.07 µs for the atomic write (including 41,140.72 µs for sync) and 43,416.48 µs overall. Subsequent ratings took longer at p50 in both orders. File sync varied widely, and the results do not establish a consistent improvement in total rating time.
 
+**Vocabulary review round 14 · Control character change reverted**
+
+We tried writing uncommon control characters directly into the review cache to avoid rewriting the entire field. Both variants used the same nine `--build` workloads against `404c81fb6898`, with five runs each in forward, reversed and same-version order. The p50 changes below cover cache builds for 1,000 words. Each pair gives the forward and reversed results, both measured from baseline to candidate.
+
+Handling long escapes in the loop cut time by 49.1% and 51.6% for control characters but increased it by 13.4% and 8.5% for dense escapes. Moving long escapes to a separate cold function cut time by 40.9% and 39.0% for control characters and increased it by 19.5% and 14.2% for dense escapes. Dense escapes slowed down in all 20 cross-version runs, so we kept the round 13 implementation. With the second variant, p95 for the standard 5,000-word book rose 290.0% in forward order and fell 4.0% in reversed order. This round did not time complete ratings.
+
 Run `./scripts/bench-lexicon.sh [REV]` with Bash, Git and `rustc` for a short offline wordbook and Echo benchmark. It compares `6bb20c368392` by default with the working tree on 1,000, 5,000 and 20,000 synthetic entries. It times the full list in most-recently-seen order and the earliest 30 reviews with either many or only 10 entries due. Each case warms up for 5 pairs, alternates order for 101 measured pairs, checks every field and result order, and reports p50 / p95 in µs. Timings cover Rust in-memory queries only and exclude disk I/O, IPC and rendering.
 
 History searches the source, translation and source app separately, ignoring case. As you type, Glance narrows the search within compatible results. When you backspace or switch filters, it can reuse matches from the last four scans of the current list. When you change the units or tens digit under the same filter, Glance can reuse a small set of records with a shared prefix. It checks each candidate against the full query. Clear the query to restore the list under the active filter. Searches stay on this Mac.
