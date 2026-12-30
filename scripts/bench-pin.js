@@ -33,13 +33,14 @@ async function runner(before) {
   const initiallyDisabled = /<button id="btn-pin"[^>]*\sdisabled(?=\s|>)/.test(before ? html : read('index.html'));
   const targets = {
     body: page.document.body, button: page.id('btn-close'), input: page.document.createElement('input'),
-    translation: page.id('translation'),
+    translation: page.id('translation'), source: page.id('source-view'),
   };
   const pair = focusPair();
   targets.body.tagName = 'BODY';
   assert.equal(targets.button.tagName, 'BUTTON');
   assert.equal(targets.input.tagName, 'INPUT');
   assert.equal(targets.translation.tagName, 'DIV');
+  assert.equal(targets.source.tagName, 'DIV');
   const legacy = before && !page.window.initWindowStatus;
   const expectedReads = legacy ? 2 : 1;
   assert.equal(reads, expectedReads);
@@ -297,12 +298,15 @@ async function main() {
     ['shortcut', '⌘P'],
     ['shortcut', '⌘P button focused / 按钮焦点 / 按鈕焦點', 'button'],
     ['shortcut', '⌘P translation focused / 译文区焦点 / 譯文區焦點', 'translation'],
+    ['shortcut', '⌘P source focused / 原文区焦点 / 原文區焦點', 'source'],
     ['repeat', '⌘P repeat / 长按 / 長按'],
     ['busy', '⌘P pending / 等待确认 / 等待確認'],
     ['repeat', '⌘P button repeat / 按钮长按 / 按鈕長按', 'button'],
     ['busy', '⌘P button pending / 按钮等待确认 / 按鈕等待確認', 'button'],
     ['repeat', '⌘P translation repeat / 译文区长按 / 譯文區長按', 'translation'],
     ['busy', '⌘P translation pending / 译文区等待确认 / 譯文區等待確認', 'translation'],
+    ['repeat', '⌘P source repeat / 原文区长按 / 原文區長按', 'source'],
+    ['busy', '⌘P source pending / 原文区等待确认 / 原文區等待確認', 'source'],
     ['input', '⌘P input / 输入框 / 輸入框', 'input'],
     ['switch', '⌘P alternating focus / 焦点交替 / 焦點交替'],
     ['fresh', '⌘P new controls / 新控件 / 新控制項'],

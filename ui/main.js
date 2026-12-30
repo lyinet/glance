@@ -1089,7 +1089,7 @@ shortcutDocument.addEventListener('keydown', (e) => {
     // The focusable translation region, like the body, cannot be an editor.
     if (active && active !== shortcutBody && active !== el.tr) {
       const tag = active.tagName;
-      if (tag !== 'BUTTON' && isEditableTarget(tag)) return;
+      if (tag !== 'BUTTON' && tag !== 'DIV' && isEditableTarget(tag)) return;
     }
     e.preventDefault();
     if (!pinBusy && !e.repeat) changePin();

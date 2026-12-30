@@ -409,6 +409,33 @@ test('pin shortcuts skip the translation region tag but still follow focus into 
   assert.equal(tagReads, 0);
 });
 
+test('pin shortcuts skip editor list searches on focused divs and defer to the next editor', async () => {
+  const writes = [];
+  const page = await start('index', {}, { set_pinned: ({ pinned }) => writes.push(pinned) });
+  page.emit('glance', { kind: 'source', mode: 'translate', id: 1, text: '文字' });
+  const source = page.id('source-view');
+  assert.equal(source.tabIndex, 0);
+  const tags = page.window.GlanceHelpers.EDITABLE_TAGS;
+  const lookups = [];
+  tags.includes = function (tag) {
+    lookups.push(tag);
+    return Array.prototype.includes.call(this, tag);
+  };
+  for (const flags of [{ metaKey: true }, { ctrlKey: true }]) {
+    source.focus();
+    assert.equal(page.keydown('p', { ...flags, repeat: true }), true);
+    assert.equal(page.keydown('p', flags), true);
+    page.id('rv-answer').focus();
+    assert.equal(page.keydown('P', flags), true);
+    page.id('source').focus();
+    assert.equal(page.keydown('p', flags), false);
+    await flush();
+    assert.equal(page.keydown('p', flags), false);
+  }
+  assert.deepEqual(writes, [true, false]);
+  assert.deepEqual(lookups, []);
+});
+
 test('pin shortcuts follow focus between a toolbar button and editors during a pending change', async () => {
   const writes = [];
   let finish;
