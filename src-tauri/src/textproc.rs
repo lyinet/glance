@@ -84,8 +84,14 @@ pub fn detect_dominant_script(mut text: &str) -> ScriptKind {
         }
         // 有效 UTF-8 中，E4 B8..BF 和 E5..E9 开头的字符恰好是 U+4E00..U+9FFF。
         if matches!(text.as_bytes(), [0xe5..=0xe9, ..] | [0xe4, 0xb8..=0xbf, ..]) {
-            han += 1;
-            text = &text[3..];
+            // 首字已确认。后两字若都以 E5..E9 开头，三字一起计入，否则只消费首字。
+            if let [_, _, _, 0xe5..=0xe9, _, _, 0xe5..=0xe9, _, _, ..] = text.as_bytes() {
+                han += 3;
+                text = &text[9..];
+            } else {
+                han += 1;
+                text = &text[3..];
+            }
             continue;
         }
         let mut chars = text.chars();
@@ -1832,6 +1838,25 @@ mod tests {
             assert_eq!(resolve_target_lang(text, "auto"), expected, "{text:?}");
             assert_eq!(resolve_target_lang(text, "ja"), "ja");
         }
+    }
+
+    #[test]
+    fn script_counts_han_runs_without_skipping_interruptions() {
+        use ScriptKind::*;
+        // 六个汉字加 ABC，只有插入的字符也算汉字才恰好达到 70%。
+        for pos in 0..=6 {
+            for (c, expected) in [
+                ('\u{4dff}', Mixed), ('\u{4e00}', Chinese), ('\u{4fff}', Chinese),
+                ('\u{5000}', Chinese), ('\u{9fff}', Chinese), ('\u{a000}', Mixed),
+                ('a', Mixed), ('é', Mixed), ('。', Mixed), ('🦀', Mixed),
+                ('한', Korean), ('あ', Japanese),
+            ] {
+                let mut text = String::from("汉汉汉汉汉汉ABC");
+                text.insert(pos * '汉'.len_utf8(), c);
+                assert_eq!(detect_dominant_script(&text), expected, "{text:?}");
+            }
+        }
+        assert_eq!(detect_dominant_script("한合成文本合成文本の"), Japanese);
     }
 
     #[test]

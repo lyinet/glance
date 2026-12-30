@@ -345,25 +345,29 @@ Switching target languages keeps your pinned translations intact. Saving a new t
 
 Outside dictionary-only mode, a cache miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
 
-**Clipboard translation from history**　Run `./scripts/bench-translation.sh --clipboard`, `./scripts/bench-translation.sh --clipboard --reverse` and `./scripts/bench-translation.sh --clipboard --self` to compare against `77eadf66ec56`, reverse the order and check same-build noise. Each batch uses 32 distinct synthetic inputs. Each input except the short sentence is 4 KiB after trimming. History batches start with an empty memory cache. Memory batches use primed entries. The target is Simplified Chinese unless marked automatic.
+**Clipboard translation from history**　Run `./scripts/bench-translation.sh --clipboard`, `./scripts/bench-translation.sh --clipboard --reverse` and `./scripts/bench-translation.sh --clipboard --self` to compare against `73fd72d27a72`, reverse the order and check same-build noise. Each batch uses 32 distinct synthetic inputs. Each input except the short sentence is 4 KiB after trimming. History batches start with an empty memory cache. Memory batches use primed entries. The target is Simplified Chinese unless marked automatic.
 
-Linux x86_64, rustc 1.99.1, CPU 2. Each of 11 serial rounds alternates which version runs first, with 2 warm-up pairs and 21 timed pairs. The table shows the median across rounds for each percentile (p50 / p95) of the batch means in ns per operation. Both orders show baseline → working tree.
+Linux x86_64, rustc 1.99.1, CPU 2. Each of 12 serial rounds alternates which version runs first, with 2 warm-up pairs and 21 timed pairs. The table shows the median across rounds for each percentile (p50 / p95) of the batch means in ns per operation. Both orders show baseline → working tree.
 
 | Case | Forward | Reverse | Same build A → B |
 |---|---:|---:|---:|
-| History, short sentence | 324.56/341.78 → 328.62/343.97 | 334.25/349.28 → 335.19/350.19 | 349.59/365.56 → 335.84/349.91 |
-| History, English | 2082.81/2524.09 → 2089.06/2792.31 | 2091.28/2468.72 → 2085.00/2406.72 | 2085.62/2519.09 → 2104.09/2555.72 |
-| History, padded English | 2289.69/2765.72 → 2295.94/2613.62 | 2322.88/2693.09 → 2295.62/2384.81 | 2299.38/2632.69 → 2300.62/2710.62 |
-| History, Han | 2078.09/2716.25 → 2077.19/2429.25 | 2092.53/2442.72 → 2085.00/2419.56 | 2076.88/2441.16 → 2086.25/2448.69 |
-| History, auto target, English | 2125.66/2474.66 → 2141.94/2533.81 | 2152.94/2562.56 → 2142.91/2497.78 | 2147.56/2485.91 → 2155.41/2499.69 |
-| History, auto target, padded Han | 7611.09/8253.00 → 4508.62/4907.38 | 6012.75/6400.53 → 4512.06/5175.25 | 4820.03/5553.34 → 4512.69/5313.25 |
-| History, auto target, 70% Han | 20898.50/24444.16 → 6197.41/7039.28 | 20716.34/21648.38 → 6129.50/6813.03 | 6109.47/6986.41 → 6131.38/6635.59 |
-| History, auto target, Japanese with kana | 7133.19/7808.28 → 2127.88/2571.34 | 6091.62/6573.28 → 2110.66/2571.03 | 2097.81/2451.78 → 2102.50/2442.72 |
-| Memory, English | 461.00/469.16 → 462.25/472.25 | 475.41/481.34 → 456.62/465.72 | 459.12/465.41 → 457.88/471.00 |
-| Memory, Han | 471.66/633.12 → 476.34/640.34 | 469.12/472.28 → 467.28/471.00 | 468.22/472.91 → 466.94/471.34 |
-| Memory, auto target, padded Han | 5632.50/6495.34 → 2845.19/3880.19 | 4301.44/4703.00 → 2817.03/3190.41 | 2839.59/3653.91 → 2837.38/3451.09 |
+| History, short sentence | 330.03/342.86 → 317.52/329.39 | 327.06/342.23 → 327.98/341.28 | 317.36/332.53 → 319.23/332.22 |
+| History, English | 2105.50/2512.67 → 2101.12/2703.28 | 2078.44/2465.88 → 2070.59/2420.81 | 2069.98/2463.08 → 2092.83/2486.72 |
+| History, padded English | 2301.42/2667.75 → 2305.17/2700.62 | 2327.23/2730.03 → 2328.97/2736.45 | 2311.12/2707.34 → 2325.83/2645.84 |
+| History, Han | 2091.12/2510.17 → 2086.56/2462.92 | 2083.12/2407.52 → 2077.66/2391.25 | 2093.75/2426.61 → 2095.19/2418.31 |
+| History, auto target, English | 2152.30/2489.83 → 2147.28/2457.73 | 2165.75/2498.75 → 2144.00/2486.08 | 2150.09/2471.36 → 2154.95/2456.97 |
+| History, auto target, padded Han | 4337.14/4888.91 → 3414.50/3824.34 | 4532.89/4914.08 → 3347.38/3827.62 | 3253.00/3670.50 → 3787.70/4157.33 |
+| History, auto target, 70% Han | 6164.09/6705.52 → 5902.91/6434.66 | 6137.03/6641.52 → 5920.75/6282.86 | 5860.83/6350.62 → 5825.92/6387.70 |
+| History, auto target, Japanese with kana | 2120.36/2716.41 → 2130.39/2716.89 | 2117.53/2463.88 → 2090.80/2430.38 | 2104.41/2436.62 → 2106.75/2447.11 |
+| Memory, English | 456.00/533.77 → 457.41/479.00 | 456.78/459.44 → 455.84/458.03 | 455.38/458.19 → 458.81/461.94 |
+| Memory, Han | 465.86/535.34 → 465.86/481.03 | 466.97/469.30 → 467.09/471.47 | 470.70/477.75 → 474.00/479.16 |
+| Memory, auto target, padded Han | 2488.27/3145.20 → 1753.25/2099.25 | 2828.16/3180.56 → 1659.20/2097.67 | 1516.97/1961.55 → 2105.36/2430.83 |
 
-With automatic target selection, history p50 fell by 40.8% / 25.0% for Han, 70.3% / 70.4% for mixed text with exactly 70% Han among letters and 70.2% / 65.4% for Japanese with kana near the start (forward / reverse). Han memory hits improved by 49.5% / 34.5%. Explicit targets and ASCII controls showed no consistent speedup. Same-build p50 differences reached 6.4%. Timing includes trimming, mode selection, length validation, character counting for logging, target resolution and both lookup tiers. It excludes OS clipboard access, events, vocabulary scans, disk, services and UI work.
+Automatic target selection counts up to three consecutive basic Han characters at a time. History hit p50 fell by 21.3% / 26.2% for Han (forward / reverse), with a 16.4% difference between sides of the same build. For mixed text with 70% Han, p50 fell by 4.2% / 3.5%. Han memory hit p50 fell by 29.5% / 41.3%, but the same-build difference reached 38.8%, leaving the size of that gain uncertain.
+
+For padded English history hits, p50 rose by 0.2% / 0.1% and p95 by 1.2% / 0.2%. For unpadded English history hits, p95 rose by 7.6% forward and fell by 1.8% in reverse. Timing includes trimming, mode selection, length validation, character counting for logging, target resolution and both lookup tiers. It excludes OS clipboard access, events, vocabulary scans, disk, services and UI work.
+
+Separate 4 KiB automatic-target history checks used the same timing method. Repeating a synthetic sentence reduced p50 by 12.6% / 11.3%. Punctuation after every two Han characters increased p50 by 11.2% / 11.9%, and punctuation after each character increased it by 5.6% / 4.5%. Repeating “一二三，” increased it by 0.8% / 5.9%. Alternating Han and English letters reduced p50 by 23.0% forward and increased it by 8.7% in reverse.
 
 Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both cache tiers offline. Pass a local Git revision, for example `./scripts/bench-translation.sh 7390d9efb2b6`, to alternate the reviewed round seven implementation and the working tree. The 1,000 synthetic records cover a 256-entry cycle, history hits promoted to memory and misses with all 512 slots occupied. The model switch tests alternate two existing configuration snapshots for the same short sentence and the same long text.
 

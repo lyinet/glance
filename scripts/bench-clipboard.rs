@@ -88,6 +88,9 @@ fn clipboard_promotes_only_the_resolved_target_for_the_same_source() {
         ("中英混排的示例（ABC）。", "en"),
         ("中英混排的示例（ABC）。é", "zh-CN"),
         ("中英混排的示例（ABC）。の", "zh-CN"),
+        ("合成文本合成文ABC", "en"),
+        ("合成文。合成文ABC", "zh-CN"),
+        ("合成文本合成文한", "zh-CN"),
     ] {
         let items = ["en", "zh-CN"]
             .into_iter()
