@@ -196,6 +196,8 @@ fn change_error(slot: u8, bind: bool) -> String {
 
 // Stop at the first error and undo only the completed prefix. Record
 // every failed undo so a later retry sees the actual registrations.
+// Inline both helpers so fixed plans keep their bounds through iteration.
+#[inline(always)]
 fn run_changes<'a, K: 'a, T, I>(
     len: usize,
     operations: impl Fn(usize) -> I,
@@ -218,6 +220,63 @@ where
         }
     }
     result
+}
+
+// Keep the same three phases and undo indices for both fixed and variable
+// layouts. With three entries on each side the loops have known bounds.
+#[inline(always)]
+fn run_plan<'a, K: PartialEq, T>(
+    live: &'a [Binding<K>],
+    requested: &'a [Binding<K>],
+    steps: &mut [Option<&'a Binding<K>>],
+    change: impl FnMut(&Binding<K>, bool) -> bool,
+    persist: impl FnOnce() -> Result<T, String>,
+    mark: impl FnMut(usize),
+) -> Result<T, String> {
+    let releasing = requested.len()..requested.len() + live.len();
+    let (claim, rest) = steps.split_at_mut(requested.len());
+    let (release, rebind) = rest.split_at_mut(live.len());
+    for (step, old) in release.iter_mut().zip(live.iter()) {
+        *step = Some(old);
+    }
+    // Match each requested key once. A retained key cancels its release.
+    // A moved one needs both a release and a later bind, even during a swap.
+    for (i, item) in requested.iter().enumerate() {
+        // Keep this short search explicit even in size-optimized builds.
+        // The index is the live order, which need not match slot order.
+        let found = match live {
+            [a, b, c] => {
+                if a.key == item.key {
+                    Some(0)
+                } else if b.key == item.key {
+                    Some(1)
+                } else if c.key == item.key {
+                    Some(2)
+                } else {
+                    None
+                }
+            }
+            _ => live.iter().position(|old| old.key == item.key),
+        };
+        match found {
+            None => claim[i] = Some(item),
+            Some(j) if live[j].slot == item.slot => release[j] = None,
+            Some(_) => rebind[i] = Some(item),
+        }
+    }
+
+    run_changes(
+        steps.len(),
+        |end| {
+            steps[..end]
+                .iter()
+                .enumerate()
+                .filter_map(|(i, step)| step.map(|item| (i, item, !releasing.contains(&i))))
+        },
+        change,
+        persist,
+        mark,
+    )
 }
 
 // Claim genuinely new combinations first. A conflict in another app should never
@@ -362,6 +421,10 @@ pub fn apply<K: PartialEq, T>(
             persist,
             mark,
         )
+    } else if live.len() == 3 && requested.len() == 3 {
+        // Count bindings, not distinct slots. Retries may have extra keys
+        // in one slot or a different live order after a failed undo.
+        run_plan(live, requested, &mut [None; 9], change, persist, mark)
     } else {
         let mut local = [None; LOCAL_STEPS];
         let mut overflow;
@@ -371,33 +434,7 @@ pub fn apply<K: PartialEq, T>(
             overflow = vec![None; len];
             &mut overflow[..]
         };
-        let (claim, rest) = steps.split_at_mut(requested.len());
-        let (release, rebind) = rest.split_at_mut(live.len());
-        for (step, old) in release.iter_mut().zip(live.iter()) {
-            *step = Some(old);
-        }
-        // Match each requested key once. A retained key cancels its release.
-        // A moved one needs both a release and a later bind, even during a swap.
-        for (i, item) in requested.iter().enumerate() {
-            match live.iter().position(|old| old.key == item.key) {
-                None => claim[i] = Some(item),
-                Some(j) if live[j].slot == item.slot => release[j] = None,
-                Some(_) => rebind[i] = Some(item),
-            }
-        }
-
-        run_changes(
-            len,
-            |end| {
-                steps[..end]
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, step)| step.map(|item| (i, item, !releasing.contains(&i))))
-            },
-            change,
-            persist,
-            mark,
-        )
+        run_plan(live, requested, steps, change, persist, mark)
     };
     if result.is_ok() {
         *active = next;
@@ -984,9 +1021,6 @@ mod tests {
 
     #[test]
     fn swap_failures_keep_the_live_spelling_and_retry_only_missing_moves() {
-        let old = keys(["Alt+A", "Alt+B", "Alt+C"]);
-        let draft = ["alt+c", "alt+b", "alt+a"];
-        let next = keys(draft);
         let restore = "hotkeyRestoreFailed";
         // One-based failed registry calls. The middle key never changes slot;
         // a stuck rebind retains its new spelling even if the write failed.
@@ -1003,6 +1037,27 @@ mod tests {
             (&[7, 8], "acCA|acCA", restore, "B", "CA"),
             (&[5, 6, 7, 8], "acCA|acCA", restore, "Bac", ""),
         ];
+        check_failed_permutation(["alt+c", "alt+b", "alt+a"], cases);
+    }
+
+    #[test]
+    fn cycle_undo_failures_preserve_actual_order_and_retry_only_missing_moves() {
+        let restore = "hotkeyRestoreFailed";
+        // Failed rebind, partial rollback, then all three rebinds stuck.
+        // The final retry needs only a save to restore the requested order.
+        check_failed_permutation(
+            ["alt+b", "alt+c", "alt+a"],
+            &[
+                (&[5, 6, 8], "abcBCbCBA", restore, "ACb", "acCA"),
+                (&[7, 12], "abcBCA|acbCBA", restore, "BCa", "bcBC"),
+                (&[7, 8, 9, 10, 11, 12], "abcBCA|acbCBA", restore, "acb", ""),
+            ],
+        );
+    }
+
+    fn check_failed_permutation(draft: [&str; 3], cases: &[(&[usize], &str, &str, &str, &str)]) {
+        let old = keys(["Alt+A", "Alt+B", "Alt+C"]);
+        let next = keys(draft);
         for &(fail, trace, error, live, retry_trace) in cases {
             let mut active = old.clone();
             let events = std::cell::RefCell::new(String::new());
@@ -1012,7 +1067,7 @@ mod tests {
                 next.clone(),
                 |item, bind| {
                     let slot = item.slot as usize;
-                    assert_ne!(slot, 1);
+                    assert_ne!(old[slot].key, next[slot].key);
                     assert!(item == &old[slot] || item == &next[slot]);
                     events.borrow_mut().push(operation(item, bind));
                     call += 1;
@@ -1137,6 +1192,42 @@ mod tests {
             assert_eq!(calls, trace);
             assert_eq!(active, keys(draft));
         }
+    }
+
+    #[test]
+    fn three_live_bindings_can_share_a_slot_during_retry() {
+        let mut active = keys(["Alt+A", "Alt+B", ""]);
+        active.extend(keys(["", "Alt+D", ""]));
+        let next = keys(["alt+d", "alt+b", "alt+a"]);
+        let mut calls = String::new();
+        let result = apply(
+            &mut active,
+            next.clone(),
+            |item, bind| {
+                calls.push(operation(item, bind));
+                // The new A stays in slot 2, blocking the old A in slot 0.
+                !matches!(calls.len(), 5 | 8)
+            },
+            || Err::<(), _>("disk".into()),
+        );
+        assert_eq!(result.unwrap_err(), "hotkeyRestoreFailed");
+        assert_eq!(calls, "adDAadDA");
+        let mut survivors = keys(["", "Alt+B", ""]);
+        survivors.extend(keys(["", "Alt+D", "alt+a"]));
+        assert_eq!(active, survivors);
+        calls.clear();
+        apply(
+            &mut active,
+            next.clone(),
+            |item, bind| {
+                calls.push(operation(item, bind));
+                true
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert_eq!(calls, "dD");
+        assert_eq!(active, next);
     }
 
     #[test]

@@ -273,6 +273,18 @@ fn main() {
         ("cycle / 三栏轮换 / 三欄輪換", "ABC", "bca", Pass, "abcBCA", None),
         ("clear-undo / 清空后恢复失败 / 清空後復原失敗", "ABC", "---", CallUndo(3, 4, "A-C"), "abcBA", restore),
         ("clear-tail-undo / 清后两栏恢复失败 / 清除後兩欄復原失敗", "ABC", "a--", Undo(&[3], "AB-"), "bcCB", restore),
+        ("cycle-reverse / 反向轮换 / 反向輪換", "ABC", "cab", Pass, "abcCAB", None),
+        ("cycle-release / 轮换释放失败 / 輪換釋放失敗", "ABC", "bca", Call(3), "abcBA", Some("shortcutReleaseFailed:2")),
+        ("cycle-rebind / 轮换重绑失败 / 輪換重新綁定失敗", "ABC", "bca", Call(5), "abcBCbCBA", Some("shortcutFailed:1")),
+        ("cycle-disk / 轮换写盘失败 / 輪換寫入失敗", "ABC", "bca", Disk, "abcBCAacbCBA", Some("disk")),
+        ("cycle-undo / 轮换残留三键 / 輪換殘留三鍵", "ABC", "bca", Undo(&[7, 8, 9, 10, 11, 12], "--a-c-b"), "abcBCAacbCBA", restore),
+        ("cycle-retry / 轮换残留后重试 / 輪換殘留後重試", "--a-c-b", "bca", Pass, "", None),
+        ("retry-swap-disk / 互换重试写盘失败 / 互換重試寫入失敗", "-BC-a", "bac", Disk, "bBbB", Some("disk")),
+        ("retry-swap-undo / 互换重试恢复失败 / 互換重試復原失敗", "-BC-a", "bac", Undo(&[3, 4], "--C-a-b"), "bBbB", restore),
+        ("shared-slot / 同栏两键换槽 / 同欄兩鍵換欄", "AB--D", "dba", Pass, "adDA", None),
+        ("chain / 新增并移动两键 / 新增並移動兩鍵", "ABC", "dab", Pass, "DabcAB", None),
+        ("chain-undo / 移动与新增均有残留 / 移動與新增皆有殘留", "ABC", "dab", Undo(&[7, 10, 12], "A-C--bd"), "DabcABbaCBAd", restore),
+        ("chain-busy / 移动前占用 / 移動前佔用", "ABC", "dab", Call(1), "D", Some("shortcutFailed:0")),
     ];
     for (name, live, draft, fail, trace, error) in cases {
         Case {
