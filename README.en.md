@@ -636,9 +636,9 @@ After an offline failure, resubmitting the same 4 KiB of plain text preserves th
 
 For 4 KiB multibyte history hits with outer whitespace, forward and reverse p50 ratios were 1.01× and 1.04× with OCR timing, and 0.97× and 1.02× on retry. With no outer whitespace and the same byte count, retry p95 rose in both orders. Both orders also showed higher p50 for a miss after editing and higher p95 for a disconnect mid-stream, a replacement invalid-dictionary error and an incomplete stream after a 4 KiB multibyte chunk. These results show no consistent history-hit speedup and cover only simulated window events.
 
-Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round nine (`08855e653756`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
+Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round ten (`6a219cb35242`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
 
-Rust replays 30 cases and times the interval from parsing synthetic SSE to the first callback with nonblank text. Cases include split packets, escapes, role and text together, and reordered or nested metadata. The frontend separately times mock DOM writes with and without leading whitespace. `deferred` counts samples that needed a manually advanced frame. Each case alternates which side runs first over 501 timed pairs and reports p50 and p95. Both measurements exclude network, inference, IPC, frame waits and painting.
+Rust replays 35 cases and times the interval from parsing synthetic SSE to the first callback with nonblank text. Cases include split packets, escapes, role and text together, and reordered or nested metadata. The frontend separately times mock DOM writes with and without leading whitespace. `deferred` counts samples that needed a manually advanced frame. Each case alternates which side runs first over 501 timed pairs and reports p50 and p95. Both measurements exclude network, inference, IPC, frame waits and painting.
 
 For round six on Linux x86_64 with rustc 1.99.1 and Node.js 24.22.1, we ran the benchmark 6 times in sequence. Median p50 fell from 370.5 to 140 ns (2.65×) for role and text together, from 2323.5 to 1106.5 ns (2.10×) for metadata on every frame and from 796.5 to 405 ns (1.97×) for a direct first frame with metadata. Median p95 fell from 450.5, 2559 and 911.5 to 145.5, 1192 and 446 ns respectively. Spaced JSON was roughly unchanged. Nested metadata rose from 947 to 1006.5 ns. Single-byte chunks were sensitive to code layout. The p50 ratio reached 1.25× even in the same-code comparison. Both mock DOM cases deferred 0/501 samples per side in every run and showed no timing improvement.
 
@@ -690,6 +690,30 @@ Round ten handles single-choice frames with just one `content` or `role` string.
 | `4 KiB / 4 B` | 14201.5/14632 → 13389.5/13630 | 14822/15458.5 → 14331.5/14902.5 | 14457/14707 → 13916/14236 |
 
 For the first five cases, p50 and p95 fell in every run in both orders. Spaced JSON p50 dropped 26.0% forward and 22.1% in reverse. With separate role, space and text frames, the drops were 33.7% and 27.1%. Compact short frames had unchanged p50, with p95 up 6.2% and 1.8%. Results for nested metadata and 4 KiB of metadata in 16-byte chunks varied with order. Both mock DOM cases deferred 0/501 times per side. The frontend scripts also differ between revisions, so changes in frontend timings cannot be attributed to the Rust parser.
+
+Round eleven speeds up single-choice JSON frames with one space after each colon and comma, including frames with scalar metadata or both role and text. The parser still validates the full line and preserves spaces and escapes inside strings. Each mode ran 11 times in sequence on CPU 2 with Linux x86_64, rustc 1.99.1 and Node.js 24.22.1. The table gives the median of each run’s p50 and p95 in ns. Both comparison columns show round ten → worktree.
+
+| Case | Forward p50/p95 | Reversed p50/p95 | Self p50/p95 |
+|---|---:|---:|---:|
+| `spaced both` | 581/651 → 190/211 | 560/631 → 180/191 | 180/191 → 180/181 |
+| `spaced meta` | 841/971 → 490/541 | 831/942 → 481/530 | 471/481 → 470/471 |
+| `meta escape` | 911/1041 → 581/641 | 901/1011 → 590/641 | 541/590 → 541/581 |
+| `meta / 32 B` | 1172/1292 → 741/811 | 1212/1352 → 741/801 | 651/701 → 671/701 |
+| `spaced all` | 2574/2874 → 1332/1402 | 2564/2784 → 1331/1412 | 1322/1352 → 1302/1342 |
+| `colon spaces` | 270/291 → 150/160 | 261/271 → 150/160 | 150/151 → 150/160 |
+| `spaced intro` | 682/741 → 350/390 | 681/681 → 341/361 | 351/391 → 351/381 |
+| `short` | 231/241 → 231/241 | 231/241 → 231/280 | 250/251 → 241/251 |
+| `direct` | 110/111 → 110/111 | 110/111 → 110/111 | 110/111 → 110/111 |
+| `role + text` | 120/131 → 120/131 | 120/131 → 130/131 | 130/140 → 130/131 |
+| `direct meta` | 361/381 → 361/371 | 361/371 → 361/371 | 371/391 → 371/391 |
+| `all metadata` | 982/1032 → 991/1031 | 1001/1041 → 972/1011 | 1022/1042 → 1041/1081 |
+| `nested meta` | 991/1102 → 1021/1142 | 1011/1131 → 1022/1142 | 1132/1272 → 1111/1242 |
+| `byte split` | 952/1002 → 852/872 | 841/861 → 942/981 | 851/892 → 982/1062 |
+| `4 KiB / 16 B` | 4877/4957 → 4777/4858 | 5038/5138 → 4877/4977 | 4647/4817 → 5088/5217 |
+
+The first 5 cases are new. Both p50 and p95 fell in every run in both orders for all five. With role and text together, p50 fell 67.3% forward and 67.9% in reverse. With metadata on each of the role, space and text frames, p50 fell 48.3% and 48.1%. Across all 35 cases, 13 had lower median p50 and p95 in both orders.
+
+Compact short frames held steady at p50, with reversed p95 rising from 241 to 280 ns. Nested metadata p50 rose 3.0% forward and 1.1% in reverse. Byte splits varied with order, with p50 changing from 851 to 982 ns even in the self comparison. Both mock DOM cases deferred 0/501 times per side in every run. The frontend revisions also differ. Parser timings alone cannot predict when the first text appears on screen.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
 

@@ -128,6 +128,24 @@ fn main() {
         "data: {\"choices\": [{\"delta\": {\"role\": \"assistant\"}}]}\r\n\r\n",
         "data: {\"choices\": [{\"delta\": {\"content\": \" \"}}]}\n\n",
     );
+    let spaced_combined = r#"{"choices": [{"delta": {"role": "assistant", "content": "译"}}]}"#;
+    let spaced_metadata = |delta: &str| {
+        [
+            r#"{"id": "sample", "object": "chat.completion.chunk", "created": 1700000000, "#,
+            r#""model": "demo", "choices": [{"index": 0, "delta": "#,
+            delta,
+            r#", "logprobs": null, "finish_reason": null}], "usage": null}"#,
+        ]
+        .concat()
+    };
+    let spaced_meta = spaced_metadata(r#"{"content": "译"}"#);
+    let spaced_both = spaced_metadata(r#"{"role": "assistant", "content": "译"}"#);
+    let spaced_escaped = spaced_metadata(r#"{"content": "\u8bd1"}"#);
+    let spaced_repeated = format!(
+        "data: {}\r\n\r\ndata: {}\r\n\r\n",
+        spaced_metadata(r#"{"role": "assistant"}"#),
+        spaced_metadata(r#"{"content": " "}"#)
+    );
     let padded = serde_json::json!({
         "choices": [{"delta": {"content": "译"}}], "meta": "x".repeat(4096)
     })
@@ -160,6 +178,11 @@ fn main() {
         fixture("spaced escape", 512, "", spaced_escape, 1),
         fixture("spaced / 16 B", 16, "", spaced, 1),
         fixture("spaced intro", 512, spaced_intro, colon_spaces, 1),
+        fixture("spaced both", 512, "", spaced_combined, 1),
+        fixture("spaced meta", 512, "", &spaced_meta, 1),
+        fixture("meta escape", 512, "", &spaced_escaped, 1),
+        fixture("meta / 32 B", 32, "", &spaced_both, 1),
+        fixture("spaced all", 1024, &spaced_repeated, &spaced_meta, 1),
         fixture("reordered meta", 512, "", reordered, 1),
         fixture("nested meta", 512, "", nested, 1),
         fixture("4 KiB / 2 B", 2, PRELUDE, &padded, 1),
