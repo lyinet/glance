@@ -21,6 +21,7 @@ async function openBook(data, ui_lang, handlers = {}) {
 
 const words = items => items.map(item => item.dataset.word);
 const names = entries => entries.map(e => e.word);
+const multiPageKeys = 'PageUp PageDown Meta+Home Control+Home Meta+End Control+End';
 
 test('wordbook pages show all matches in order and localize navigation', async () => {
   const data = entries(81);
@@ -111,10 +112,12 @@ test('Page keys cross wordbook edges without wrapping, preserve drafts and follo
     const list = id('lex-list'), range = id('lex-range');
     list.clientHeight = 160;
     const singlePageHint = messages.listKeys[i] + ' ' + messages.wordPageKeys[i];
-    const hint = singlePageHint + ' ' + messages.wordPageEdge[i];
+    const hint = [singlePageHint, messages.wordPageEdge[i],
+      messages.wordFirstKey[i].replace('{keys}', '⌘Home / Ctrl+Home'),
+      messages.wordLastKey[i].replace('{keys}', '⌘End / Ctrl+End')].join(' ');
     function check(index, first, last, total) {
       assert.equal(id('list-keys').textContent, hint);
-      assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown');
+      assert.equal(list['aria-keyshortcuts'], multiPageKeys);
       assert.equal(range.textContent, messages.wordRange[i].replace('{first}', first)
         .replace('{last}', last).replace('{total}', total));
       assert.equal(list.children.length, last - first + 1);
@@ -175,8 +178,71 @@ test('Page keys cross wordbook edges without wrapping, preserve drafts and follo
     assert.equal(list['aria-keyshortcuts'], undefined);
     await id('tab-words').click();
     assert.equal(id('list-keys').textContent, hint);
-    assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown');
+    assert.equal(list['aria-keyshortcuts'], multiPageKeys);
   }
+});
+
+test('modified Home/End skip intermediate pages and keep the current page, drafts and Tab order intact', async () => {
+  const { id, document, keydown } = await openBook(entries(121));
+  const list = id('lex-list'), range = id('lex-range');
+  const meta = { metaKey: true }, ctrl = { ctrlKey: true };
+  id('lex-next').click();
+  list.children[17].firstElementChild.focus();
+  const append = list.append;
+  let cards = 0;
+  list.append = function (...items) { cards += items.length; append.apply(this, items); };
+  function jump(key, flags, count, name, label) {
+    cards = 0;
+    assert.equal(keydown(key, flags), true);
+    assert.equal(cards, count);
+    assert.equal(range.textContent, label);
+    const item = document.activeElement.closest('.lex-item');
+    assert.equal(item.dataset.word, name);
+    assert.ok(document.activeElement === item.firstElementChild);
+    for (const row of list.children) {
+      for (const control of row.stops) assert.equal(control.tabIndex, row === item ? 0 : -1);
+    }
+  }
+  jump('End', meta, 1, 'word-120', '121–121 of 121');
+  keydown('Enter');
+  const note = list.firstElementChild.querySelector('.e-note');
+  note.value = 'draft';
+  note.oninput();
+  jump('End', { ...meta, repeat: true }, 0, 'word-120', '121–121 of 121');
+  assert.ok(list.firstElementChild.querySelector('.e-note') === note);
+  jump('Home', ctrl, 40, 'word-000', '1–40 of 121');
+  const first = list.firstElementChild;
+  keydown('End');
+  assert.ok(document.activeElement === list.lastElementChild.firstElementChild);
+  jump('Home', meta, 0, 'word-000', '1–40 of 121');
+  assert.ok(list.firstElementChild === first);
+  jump('End', ctrl, 1, 'word-120', '121–121 of 121');
+  keydown('Enter');
+  assert.equal(list.firstElementChild.querySelector('.e-note').value, 'draft');
+});
+
+test('modified Home/End follow sorted matches and yield once results fit on one page', async () => {
+  const { id, document, keydown } = await openBook(entries(160));
+  const list = id('lex-list'), ctrl = { ctrlKey: true };
+  id('lex-sort').value = 'frequent';
+  id('lex-sort').onchange();
+  id('lex-tag').value = 'tag-1';
+  id('lex-tag').onchange();
+  list.children[4].firstElementChild.focus();
+  assert.equal(keydown('End', ctrl), true);
+  assert.equal(document.activeElement.closest('.lex-item').dataset.word, 'word-001');
+  assert.equal(id('lex-range').textContent, '41–80 of 80');
+  assert.equal(keydown('Home', ctrl), true);
+  assert.equal(document.activeElement.closest('.lex-item').dataset.word, 'word-159');
+  const search = id('lex-search');
+  search.focus();
+  search.value = 'word-1';
+  search.oninput();
+  assert.equal(list.children.length, 30);
+  assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown');
+  assert.equal(id('list-keys').textContent, messages.listKeys[0] + ' ' + messages.wordPageKeys[0]);
+  list.firstElementChild.firstElementChild.focus();
+  assert.equal(keydown('End', ctrl), false);
 });
 
 test('editing reopens on the right page, deleting the final row clamps the page', async () => {

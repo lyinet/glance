@@ -283,7 +283,7 @@ Glance flags duplicate assignments and conflicts with its window shortcuts as yo
 | Search in Lexicon or Settings | <kbd>⌘F</kbd> |
 | Echo reveal / navigate / grade | <kbd>Space</kbd> / <kbd>←→</kbd> / <kbd>1–4</kbd> |
 | Look up a source word | <kbd>Tab</kbd> into the text, <kbd>← →</kbd> to choose a word, <kbd>Enter</kbd> or Space to look it up, <kbd>Esc</kbd> to return to that word |
-| Wordbook and history | Use <kbd>← →</kbd> to switch tabs, <kbd>↑ ↓</kbd> to move one entry and <kbd>Home</kbd> or <kbd>End</kbd> to reach the edges of the page. On a word or history entry, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> move one screen. At the first or last word on a page, press again to cross to the adjacent page without wrapping. Expanded entries taller than the screen keep native scrolling. |
+| Wordbook and history | Use <kbd>← →</kbd> to switch tabs, <kbd>↑ ↓</kbd> to move one entry and <kbd>Home</kbd> or <kbd>End</kbd> to reach the edges of the page. When the wordbook spans multiple pages, focus a word and hold <kbd>⌘</kbd> or <kbd>Ctrl</kbd> with <kbd>Home</kbd> or <kbd>End</kbd> to jump to the first or last match across all pages. Text selection and global shortcuts take priority. On a word or history entry, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> move one screen. At the first or last word on a page, press again to cross to the adjacent page without wrapping. Expanded entries taller than the screen keep native scrolling. |
 | Entry actions | <kbd>Enter</kbd> or Space to expand or collapse, <kbd>Tab</kbd> for tags, Delete, or Open translation |
 | Live Lens monitor switching | <kbd>Tab</kbd> on multi-monitor setups |
 | Layered escape | <kbd>Esc</kbd>: overlay → sentence → main view → hide |
@@ -797,6 +797,17 @@ Run `./scripts/bench-navigation.sh --word-page` against local commit `66e5b2e5f5
 | 40 up | 13.61/24.84 → 3.53/9.05 | 14.43/22.11 → 3.49/8.58 | 3.47/6.95 → 3.48/8.15 |
 | 400 down | 10.73/25.37 → 3.25/8.56 | 10.22/35.83 → 3.21/9.57 | 3.33/13.87 → 3.26/10.38 |
 | 400 up | 11.35/22.45 → 2.95/7.09 | 10.70/23.57 → 2.94/6.06 | 3.15/8.59 → 3.12/8.05 |
+
+Run `./scripts/bench-navigation.sh --word-edge` against local commit `f4a8d8d1cc33`. Append `--reverse` to swap the order or `--self` to compare two copies of the working tree. Both routes start at entry 20 on the middle page. The baseline repeats Home then ↑ or End then ↓, finishing with Home or End. A single chord now reaches the first or last match. At 120 words, key presses fell from 3 to 1. Both versions built 40 cards and timings showed no consistent improvement. At 360 words, key presses fell from 9 to 1 and cards built fell from 160 to 40. Median p50 fell by 73.3% to 77.7% across both orders.
+
+Each order ran three times with 5 warmup pairs and 21 alternating timed pairs per run. The table shows the median of each run’s p50 and p95 in microseconds. Same-version p95 varied widely. Timing includes key handling and simulated DOM card creation. Reset and explicit garbage collection occur before timing. Human input delays, native layout, painting and screen reader latency are excluded.
+
+| Words and target | Forward, base → working tree | Reverse, base → working tree | Same version A → B |
+|---|---:|---:|---:|
+| 120 first | 3159.03/6592.57 → 3102.24/4925.49 | 3126.37/4825.75 → 3057.39/6120.22 | 3172.32/6420.65 → 2989.72/6834.07 |
+| 120 last | 2963.64/5818.87 → 3003.70/5547.39 | 3032.74/10290.99 → 3022.78/9650.53 | 3050.96/5772.16 → 3025.24/6971.07 |
+| 360 first | 12535.23/19039.33 → 3343.25/4098.75 | 12486.95/38838.91 → 3235.13/4031.37 | 3178.81/15315.20 → 3388.86/3831.66 |
+| 360 last | 14400.70/41751.23 → 3204.46/3940.38 | 12883.54/28637.89 → 3123.83/3474.81 | 3142.14/5121.15 → 3215.60/4940.66 |
 
 Run `./scripts/bench-theme.sh` with Bash and Node.js for a short offline window theme benchmark. It measures manual switches, following the system, ignoring system changes in a fixed mode and changing preference without changing colors. It reports p50 / p95 of batch means in nanoseconds per event and counts writes to the root element and storage. It runs the real handlers with a mock DOM and in-memory storage. Disk I/O, layout and painting are excluded.
 

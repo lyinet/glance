@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+node_args=(--single-threaded)
 if (( $# == 0 )); then
   base=7386dd3f478f
 elif (( $# == 1 )) && [[ $1 == --compare ]]; then
@@ -11,13 +12,18 @@ elif (( $# == 1 )) && [[ $1 == --range ]]; then
   base=54c53cb0d63c
 elif (( $# == 1 )) && [[ $1 == --page ]]; then
   base=38e9689acc76
-elif (( $# == 1 || $# == 2 )) && [[ $1 == --word-page && ( $# == 1 || $2 == --reverse || $2 == --self ) ]]; then
-  if [[ ${2:-} == --self ]]; then
-    exec node --single-threaded scripts/bench-navigation.js "$@" < ui/main.js
+elif (( $# == 1 || $# == 2 )) && [[ ( $1 == --word-page || $1 == --word-edge ) && ( $# == 1 || $2 == --reverse || $2 == --self ) ]]; then
+  if [[ $1 == --word-edge ]]; then
+    base=f4a8d8d1cc33
+    node_args+=(--expose-gc)
+  else
+    base=66e5b2e5f5ae
   fi
-  base=66e5b2e5f5ae
+  if [[ ${2:-} == --self ]]; then
+    exec node "${node_args[@]}" scripts/bench-navigation.js "$@" < ui/main.js
+  fi
 else
-  echo 'Usage / 用法 / 用法  ./scripts/bench-navigation.sh [--compare | --select-all | --range | --page | --word-page [--reverse | --self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-navigation.sh [--compare | --select-all | --range | --page | --word-page [--reverse | --self] | --word-edge [--reverse | --self]]' >&2
   exit 2
 fi
-git show "$base:ui/main.js" | node --single-threaded scripts/bench-navigation.js "$@"
+git show "$base:ui/main.js" | node "${node_args[@]}" scripts/bench-navigation.js "$@"

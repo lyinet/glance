@@ -244,6 +244,68 @@ test('wordbook paging yields to native reading, text selection, modifiers and ac
   assert.equal(list.scrollTop, 0);
 });
 
+test('wordbook jumps yield to editing, selection, other chords and history', async () => {
+  const { id, document, emit, keydown, window } = await app('en', {
+    lexicon_list: () => Array.from({ length: 41 }, (_, i) => word('word-' + i, i)),
+  });
+  await emit('open-lexicon');
+  const list = id('lex-list'), item = list.firstElementChild, row = item.firstElementChild;
+  row.focus();
+  keydown('Enter');
+  const meta = { metaKey: true };
+  for (const control of [id('lex-search'), id('tab-words'), item.querySelector('.tagchip'),
+    item.querySelector('.del'), item.querySelector('.e-note')]) {
+    control.focus();
+    assert.equal(keydown('End', meta), false);
+    assert.ok(document.activeElement === control);
+  }
+  row.focus();
+  for (const flags of [{ shiftKey: true }, { ctrlKey: true }, { altKey: true },
+    { isComposing: true }, { keyCode: 229 }]) assert.equal(keydown('End', { ...meta, ...flags }), false);
+  window.getSelection = () => ({ isCollapsed: false });
+  assert.equal(keydown('End', meta), false);
+  assert.ok(document.activeElement === row);
+  window.getSelection = () => ({ isCollapsed: true });
+  await id('tab-history').click();
+  list.firstElementChild.firstElementChild.focus();
+  assert.equal(keydown('End', meta), false);
+  assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown');
+});
+
+test('wordbook jump hints track individual global bindings and late registration failures in every locale', async () => {
+  for (const [i, ui_lang] of locales.entries()) {
+    let finish;
+    const { id, document, emit, keydown } = await start('index', {
+      ui_lang, hotkey_capture: 'Cmd+Home', hotkey_clipboard: 'Ctrl+Home', hotkey_lens: 'Control+End',
+    }, {
+      lexicon_list: () => Array.from({ length: 41 }, (_, n) => word('word-' + n, n)),
+      window_startup_status: () => ({ pinned: false }),
+      hotkey_status: () => new Promise(resolve => { finish = resolve; }),
+    });
+    await emit('open-lexicon');
+    const list = id('lex-list'), hint = id('list-keys');
+    const prefix = [messages.listKeys[i], messages.wordPageKeys[i], messages.wordPageEdge[i]];
+    const last = messages.wordLastKey[i].replace('{keys}', '⌘End');
+    assert.equal(hint.textContent, [...prefix, last].join(' '));
+    assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown Meta+End');
+    list.firstElementChild.firstElementChild.focus();
+    assert.equal(keydown('End', { ctrlKey: true }), false);
+    assert.equal(keydown('End', { metaKey: true }), true);
+    const row = document.activeElement;
+    assert.equal(keydown('Home', { metaKey: true }), false);
+    assert.equal(keydown('Home', { ctrlKey: true }), false);
+    finish(['shortcutFailed:0']);
+    await flush();
+    assert.ok(document.activeElement === row);
+    assert.equal(hint.textContent, [...prefix, messages.wordFirstKey[i].replace('{keys}', '⌘Home'), last].join(' '));
+    assert.equal(list['aria-keyshortcuts'], 'PageUp PageDown Meta+Home Meta+End');
+    assert.equal(keydown('Home', { ctrlKey: true }), false);
+    assert.equal(keydown('Home', { metaKey: true }), true);
+    assert.ok(document.activeElement === list.firstElementChild.firstElementChild);
+    assert.equal(list.firstElementChild.dataset.word, 'word-0');
+  }
+});
+
 test('history follows pinned identities and focuses a neighbor or search after deletion', async () => {
   let data = records(3);
   const { id, document, emit, keydown } = await app('en', {

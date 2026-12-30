@@ -281,25 +281,30 @@ async function rangeFixture(count, baseline) {
   return { run, report: () => reportSelection(count, baseline, times, operations) };
 }
 
-// Both directions start and finish inside the same rendered page. Do not
-// include card creation, synthetic layout or the focus checks in the timer.
-async function wordPageFixture(count, baseline) {
+async function wordbook(count, baseline) {
   const entries = Array.from({ length: count }, (_, i) => ({
     word: 'word-' + i, gloss: 'meaning', last_seen: count - i, encounters: 1,
     tags: ['test'], stage: 0, sightings: [],
   }));
-  const { id, document, window, keydown, emit } = await start('index', {}, {
+  const page = await start('index', {}, {
     lexicon_list: () => entries,
   }, undefined, baseline ? before : undefined);
-  await emit('open-lexicon');
+  await page.emit('open-lexicon');
+  const selection = { isCollapsed: true };
+  page.window.getSelection = () => selection;
+  return page;
+}
+
+// Both directions start and finish inside the same rendered page. Do not
+// include card creation, synthetic layout or the focus checks in the timer.
+async function wordPageFixture(count, baseline) {
+  const { id, document, keydown } = await wordbook(count, baseline);
   if (count > 40) id('lex-next').click();
   const list = id('lex-list'), rows = layoutScreen(list);
   const items = [...list.children], first = 14, last = first + rows;
   const arrows = baseline && process.argv[3] !== '--self';
   const keys = arrows ? rows : 1;
   const times = { down: [], up: [] }, operations = {};
-  const selection = { isCollapsed: true };
-  window.getSelection = () => selection;
   assert.equal(items.length, 40);
   assert.equal(items[0].dataset.word, count > 40 ? 'word-40' : 'word-0');
   items[first].firstElementChild.focus();
@@ -338,10 +343,61 @@ async function wordPageFixture(count, baseline) {
   return { run, report: () => reportSelection(count, baseline, times, operations) };
 }
 
-async function compareSelection(makeFixture, warmup, samples, metric) {
+// Start halfway through an odd number of full pages. Wrapping around the
+// entire book cannot shorten either route. Include destination card creation.
+async function wordEdgeFixture(count, baseline) {
+  const { id, document, window, keydown } = await wordbook(count, baseline);
+  const list = id('lex-list'), middle = (count / 40 - 1) / 2;
+  const direct = !baseline || process.argv[3] === '--self';
+  const times = { first: [], last: [] }, operations = {};
+  function route(key, arrow) {
+    if (direct) return [[key, { metaKey: true }]];
+    const presses = [];
+    for (let i = 0; i < middle; i++) presses.push([key], [arrow]);
+    presses.push([key]);
+    return presses;
+  }
+  const first = route('Home', 'ArrowUp'), last = route('End', 'ArrowDown');
+  function move(name, presses, start, index, record) {
+    // Reset outside timing. Only instrument the untimed preflight.
+    window.renderLexPage(middle, null, 19);
+    assert.equal(document.activeElement.closest('.lex-item').dataset.word, 'word-' + (middle * 40 + 19));
+    const append = list.append;
+    let cards = 0;
+    if (!operations[name]) {
+      list.append = function (...items) { cards += items.length; append.apply(this, items); };
+    }
+    // Don't charge deferred collection of earlier synthetic pages to the next route.
+    global.gc();
+    const t = process.hrtime.bigint();
+    for (const [key, flags] of presses) keydown(key, flags);
+    const elapsed = Number(process.hrtime.bigint() - t);
+    if (record) times[name].push(elapsed / 1000);
+    if (!operations[name]) {
+      list.append = append;
+      assert.equal(cards, 40 * (direct ? 1 : middle));
+      operations[name] = [presses.length, cards].join('\t');
+    }
+    assert.equal(id('lex-range').textContent, (start + 1) + '–' + (start + 40) + ' of ' + count);
+    assert.equal(list.children.length, 40);
+    assert.ok(document.activeElement === list.children[index].firstElementChild);
+    list.children.forEach((item, i) => {
+      assert.equal(item.dataset.word, 'word-' + (start + i));
+      for (const control of item.stops) assert.equal(control.tabIndex, i === index ? 0 : -1);
+    });
+  }
+  function run(record) {
+    move('first', first, 0, 0, record);
+    move('last', last, count - 40, 39, record);
+  }
+  run(false);
+  return { run, report: () => reportSelection(count, baseline, times, operations) };
+}
+
+async function compareSelection(makeFixture, warmup, samples, metric, counts = [40, 400]) {
   console.log({ warmup, samples });
   console.log('rows\taction\tvariant\tp50_us\tp95_us\t' + metric);
-  for (const count of [40, 400]) {
+  for (const count of counts) {
     const reverse = process.argv[3] === '--reverse';
     const a = await makeFixture(count, !reverse);
     const b = await makeFixture(count, reverse);
@@ -361,6 +417,7 @@ async function run() {
   if (process.argv[2] === '--range') return compareSelection(rangeFixture, 32, 81, 'keys\tstatus_writes');
   if (process.argv[2] === '--page') return compareSelection(rangeFixture, 48, 101, 'keys\tstatus_writes');
   if (process.argv[2] === '--word-page') return compareSelection(wordPageFixture, 48, 101, 'keys\tfocus_calls');
+  if (process.argv[2] === '--word-edge') return compareSelection(wordEdgeFixture, 5, 21, 'keys\tcards', [120, 360]);
   console.log({ warmup, samples, batch });
   console.log('rows\tvariant\tp50_ns\tp95_ns\tlist_queries/key');
   for (const count of [40, 400]) {

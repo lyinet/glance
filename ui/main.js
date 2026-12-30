@@ -1190,6 +1190,14 @@ function handleViewKey(e, active, activeTag, meta) {
     return;
   }
   if (!meta) return;
+  if (curView === 'lexicon' && lexTab === 'words' && (e.key === 'Home' || e.key === 'End')) {
+    if (lexResults.length > LEX_PAGE_SIZE && currentEntry && active === currentEntry.firstElementChild &&
+        wordEdgeAvailable(e.metaKey, e.key) && window.getSelection?.()?.isCollapsed !== false) {
+      e.preventDefault();
+      jumpWordEdge(e.key === 'Home');
+    }
+    return;
+  }
   if (k === 'a' && curView === 'lexicon' && histPicking && !histBusy && !histPending &&
       (active === histAll || active?.closest?.('.hist-item')) &&
       histAllKeys.some(key => e[key.modifier]) && window.getSelection?.()?.isCollapsed !== false) {
@@ -1349,7 +1357,10 @@ function refreshHotkeyLabels(previousKeys, previousLens) {
   const relabel = hintLocale !== i18n.locale;
   if (!relabel && previousKeys === registeredHotkeys) return;
   const wasBound = previousKeys.has(speakHotkey);
-  if (curView === 'lexicon' && lexTab === 'history') syncHistoryKeys();
+  if (curView === 'lexicon') {
+    if (lexTab === 'history') syncHistoryKeys();
+    else syncWordKeys();
+  }
   // i18n.apply already translated the idle buttons. Reapply only the
   // overrides for playback or a shortcut claimed by a global binding.
   if (wasBound !== registeredHotkeys.has(speakHotkey) || (relabel && (wasBound || speech.channel))) {
@@ -1596,6 +1607,19 @@ function resetEntries(list, keyOf, move = null) {
   if (!old) return null;
   const index = list.findIndex(entry => keyOf(entry) === old.entryKey);
   return index < 0 ? Math.min(old.entryIndex, list.length - 1) : index;
+}
+
+function wordEdgeAvailable(meta, key) {
+  return !registeredHotkeys.has((meta ? 'CommandOrControl+' : 'Control+') + key);
+}
+
+// Plain Home/End stay on this page. A modified jump skips all intermediate
+// pages, and preserves expanded cards when the destination is already here.
+function jumpWordEdge(first) {
+  const page = first ? 0 : Math.floor((lexResults.length - 1) / LEX_PAGE_SIZE);
+  if (lexPage !== page) return renderLexPage(page, null, first ? 0 : -1);
+  const item = first ? el.lexList.firstElementChild : el.lexList.lastElementChild;
+  if (currentEntry !== item) item.firstElementChild.focus();
 }
 
 function navigateLibrary(e, active) {
@@ -2227,16 +2251,35 @@ function renderLexicon({ page = 0, reopen = null } = {}) {
     const index = lexResults.findIndex(e => e.word === reopen);
     if (index >= 0) page = Math.floor(index / LEX_PAGE_SIZE);
   }
-  let hint = msg('listKeys');
-  if (lexResults.length > 1) {
-    hint += ' ' + msg('wordPageKeys');
-    if (lexResults.length > LEX_PAGE_SIZE) hint += ' ' + msg('wordPageEdge');
-    el.lexList.setAttribute('aria-keyshortcuts', listPageKeys);
-  } else el.lexList.removeAttribute('aria-keyshortcuts');
-  if (listKeys.textContent !== hint) listKeys.textContent = hint;
+  syncWordKeys();
   renderWordStats();
   el.lexEmpty.hidden = lexEntries.length > 0;
   renderLexPage(page, reopen);
+}
+
+function syncWordKeys() {
+  let hint = msg('listKeys');
+  if (lexResults.length > 1) {
+    hint += ' ' + msg('wordPageKeys');
+    let shortcuts = listPageKeys;
+    if (lexResults.length > LEX_PAGE_SIZE) {
+      hint += ' ' + msg('wordPageEdge');
+      for (const key of ['Home', 'End']) {
+        const labels = [];
+        if (wordEdgeAvailable(true, key)) {
+          labels.push('⌘' + key);
+          shortcuts += ' Meta+' + key;
+        }
+        if (wordEdgeAvailable(false, key)) {
+          labels.push('Ctrl+' + key);
+          shortcuts += ' Control+' + key;
+        }
+        if (labels.length) hint += ' ' + msg(key === 'Home' ? 'wordFirstKey' : 'wordLastKey', { keys: labels.join(' / ') });
+      }
+    }
+    el.lexList.setAttribute('aria-keyshortcuts', shortcuts);
+  } else el.lexList.removeAttribute('aria-keyshortcuts');
+  if (listKeys.textContent !== hint) listKeys.textContent = hint;
 }
 
 function renderWordStats() {
