@@ -10,9 +10,18 @@ use std::sync::Arc;
 use std::time::Instant;
 use translation_request::{Mode, TranslationCache};
 
+#[cfg(clipboard)]
+#[macro_use]
+mod clipboard;
+
 mod config {
+    #[cfg(clipboard)]
+    include!("languages.rs");
+
     #[derive(Default, Clone)]
     pub struct Config {
+        #[cfg(clipboard)]
+        pub dictionary_mode: bool,
         pub active_profile_id: String,
         pub base_url: String,
         pub model: String,
@@ -44,6 +53,8 @@ struct AppState {
 }
 
 include!("lookup.rs");
+#[cfg(clipboard)]
+clipboard_input!();
 
 const COUNT: usize = 1000;
 const LONG_START: usize = COUNT - 8;
@@ -386,6 +397,8 @@ mod baseline {
     }
 
     include!("baseline/lookup.rs");
+    #[cfg(clipboard)]
+    clipboard_input!();
 
     impl AppState {
         pub(super) fn new(items: VecDeque<Record>) -> Self {
@@ -431,7 +444,7 @@ mod baseline {
 
 const ROUNDS: usize = if cfg!(round11) {
     11
-} else if cfg!(round10) {
+} else if cfg!(round10) || cfg!(clipboard) {
     10
 } else if cfg!(round9) {
     9
@@ -699,6 +712,14 @@ fn shuffled_passages_cover_the_requested_pool() {
 }
 
 fn main() {
+    #[cfg(clipboard)]
+    clipboard::run();
+    #[cfg(not(clipboard))]
+    run_lookup();
+}
+
+#[cfg_attr(clipboard, allow(dead_code))]
+fn run_lookup() {
     println!("{COUNT} rows / 条 / 筆 | {WARMUP} warmups / 预热 / 預熱 + {SAMPLES} × {COUNT} | p50/p95 ns/op (batch means / 批均值 / 批次平均)");
     println!("memory / 内存 / 記憶體 · history / 历史 / 歷史 · miss / 未命中 / 未命中");
     println!("# pair, 4, 8, 16, 17, 32, 33, 64 · cycle texts / 轮换原文 / 輪替原文 | switch · alternate models / 交替模型 / 交替模型");

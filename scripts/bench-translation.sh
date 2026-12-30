@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 usage() {
-  echo "Usage / 用法 / 用法  $0 [REV | --round11 [REV | --self | --reverse [REV]] | --round10 [REV | --self | --reverse [REV]] | --round9 [REV | --self | --reverse [REV]] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
+  echo "Usage / 用法 / 用法  $0 [REV | --clipboard [REV | --self | --reverse [REV]] | --round11 [REV | --self | --reverse [REV]] | --round10 [REV | --self | --reverse [REV]] | --round9 [REV | --self | --reverse [REV]] | --round8 [REV | --self] | --write [REV] | --stream [REV | --self | --reverse [REV]] | --offline [REV | --self | --reverse [REV]]]" >&2
   exit 2
 }
 
@@ -149,15 +149,17 @@ TOML
 fi
 flags=(--edition=2021 -D warnings -C codegen-units=1)
 reverse=false
-if [[ ( ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 ) && ${2:-} == --reverse ]]; then
+if [[ ( ${1:-} == --clipboard || ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 ) && ${2:-} == --reverse ]]; then
   [[ ${3:-} != --self ]] || usage
   reverse=true
   set -- "$1" "${@:3}"
 fi
-if [[ ${1:-} == --round8 || ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 ]]; then
+if [[ ${1:-} == --clipboard || ${1:-} == --round8 || ${1:-} == --round9 || ${1:-} == --round10 || ${1:-} == --round11 ]]; then
   [[ $# -le 2 && ( $# -eq 1 || $2 == --self || ( -n "$2" && "$2" != -* ) ) ]] || usage
   flags+=(--cfg "${1#--}")
-  if [[ $1 == --round11 ]]; then
+  if [[ $1 == --clipboard ]]; then
+    base=${2:-1b679d518e5e}
+  elif [[ $1 == --round11 ]]; then
     # Include the complete round-ten corpus and controls.
     flags+=(--cfg round10)
     base=${2:-9215730a0c62}
@@ -199,6 +201,11 @@ mkdir -p src-tauri/target
 tmp=$(mktemp -d ./src-tauri/target/translation.XXXXXXXX)
 trap 'rm -rf -- "${tmp:?}"' EXIT
 cp scripts/bench-translation.rs "$tmp/bench.rs"
+if [[ ${1:-} == --clipboard ]]; then
+  cp scripts/bench-clipboard.rs "$tmp/clipboard.rs"
+  sed -n '/^pub fn supported_target_languages(/,/^}/p; /^pub fn normalize_target_lang(/,/^}/p' \
+    src-tauri/src/config.rs > "$tmp/languages.rs"
+fi
 
 source_file() {
   if [[ -n "$1" ]]; then
@@ -238,6 +245,18 @@ stage_lookup() {
     echo '}'
     source_file "$rev" main | sed -n '/^const CACHE_CAP:/p'
   } > "$dir/lookup.rs"
+  if [[ -f "$tmp/clipboard.rs" ]]; then
+    source_file "$rev" textproc > "$dir/textproc.rs"
+    # Before the owned-input helper, start_clipboard checked trim() and copied it.
+    if ! grep -q '^pub fn trim_clipboard(' "$dir/textproc.rs"; then
+      cat >> "$dir/textproc.rs" <<'RS'
+pub fn trim_clipboard(text: String) -> String {
+    if text.trim().is_empty() { String::new() } else { text.trim().to_string() }
+}
+RS
+    fi
+    source_file "$rev" main | sed -n '/^fn auto_mode(/,/^}/p' >> "$dir/lookup.rs"
+  fi
 }
 stage_lookup "$tmp" "$current"
 if [[ $# -ne 0 ]]; then

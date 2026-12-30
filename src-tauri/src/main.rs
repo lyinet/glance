@@ -602,18 +602,18 @@ fn start_clipboard(app: &AppHandle) {
         let id = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
         show_on_main(&app);
         let text = match platform::clipboard_read_text() {
-            Ok(t) => t,
+            Ok(t) => textproc::trim_clipboard(t),
             Err(e) => {
                 log::warn!("读取剪贴板失败：{e}");
                 emit(&app, UiEvent::Error { id, message: format!("读取剪贴板失败：{e}") });
                 return;
             }
         };
-        if text.trim().is_empty() {
+        if text.is_empty() {
             emit(&app, UiEvent::Error { id, message: "剪贴板里没有文字".into() });
             return;
         }
-        ingest(&app, id, text.trim().to_string(), None, None);
+        ingest(&app, id, text, None, None);
     });
 }
 

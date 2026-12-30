@@ -332,6 +332,23 @@ Switching target languages keeps your pinned translations intact. Saving a new t
 
 Outside dictionary-only mode, a cache miss still calls the selected service. If the connection fails, the source stays visible so you can retry when connected. Blank, malformed or unconfirmed responses are excluded from both memory and history. Deleting, clearing or importing history resets the in-memory cache.
 
+**Clipboard translation from history**　Run `./scripts/bench-translation.sh --clipboard`, `./scripts/bench-translation.sh --clipboard --reverse` and `./scripts/bench-translation.sh --clipboard --self` to compare against `1b679d518e5e`, reverse the order and check same-build noise. Each batch uses 32 distinct synthetic inputs. Each input except the short sentence is 4 KiB after trimming. History batches start with an empty memory cache. Memory batches use primed entries. The target is Simplified Chinese unless marked automatic.
+
+Linux x86_64, rustc 1.99.1, CPU 2. Each of ten serial rounds alternates which version runs first, with 2 warm-up pairs and 21 timed pairs. The table shows the medians of the ten round p50 and p95 values for batch means in ns per operation. Both orders show baseline → working tree.
+
+| Case | Forward | Reverse | Same build A → B |
+|---|---:|---:|---:|
+| History, short sentence | 492.14/509.52 → 390.59/415.00 | 710.45/735.78 → 622.97/669.44 | 377.28/395.75 → 387.30/409.84 |
+| History, English | 14318.06/15107.70 → 2232.72/2707.19 | 12179.06/20373.09 → 2241.34/2849.28 | 2481.22/3064.14 → 2472.00/3042.70 |
+| History, padded English | 14700.53/15132.59 → 2653.05/3100.42 | 17504.58/21894.62 → 3148.78/4668.11 | 2647.89/3223.28 → 2639.12/3222.50 |
+| History, Han | 9517.59/9770.45 → 2228.66/2784.80 | 13701.06/17563.59 → 3109.38/4126.67 | 2472.94/3092.30 → 2489.84/3079.78 |
+| History, auto target, English | 34616.22/36081.55 → 2344.77/2897.78 | 35503.34/42622.80 → 2398.14/2891.06 | 2570.42/3181.52 → 2540.22/3207.64 |
+| History, auto target, padded Han | 14881.56/15612.52 → 7808.75/8385.09 | 14176.47/15229.44 → 7825.98/8148.81 | 8076.03/8394.50 → 8064.00/8550.97 |
+| Memory, English | 12587.36/13116.73 → 518.12/542.55 | 10330.53/10628.47 → 516.56/571.48 | 520.31/537.69 → 514.36/527.20 |
+| Memory, Han | 7599.70/8149.42 → 538.94/564.44 | 6866.55/8184.81 → 526.41/628.61 | 525.48/536.44 → 527.20/538.94 |
+
+History p50 fell by 84.4% / 81.6% for English, 76.6% / 77.3% for Han and 93.2% / 93.2% for English with automatic target selection (forward / reverse). Short inputs and same-build timings varied. Timing includes trimming, mode selection, length validation, character counting for logging, target resolution and both lookup tiers. It excludes OS clipboard access, events, vocabulary scans, disk, services and UI work.
+
 Run `./scripts/bench-translation.sh` with Bash and `rustc` to test both cache tiers offline. Pass a local Git revision, for example `./scripts/bench-translation.sh 7390d9efb2b6`, to alternate the reviewed round seven implementation and the working tree. The 1,000 synthetic records cover a 256-entry cycle, history hits promoted to memory and misses with all 512 slots occupied. The model switch tests alternate two existing configuration snapshots for the same short sentence and the same long text.
 
 Sources under 128 bytes use eight sets of up to two candidates each. For 8 to 127 bytes, the selector mixes eight-byte blocks so edits inside a sentence can change its set. A one-byte filter rejects unrelated candidates before checking the full tag and source.

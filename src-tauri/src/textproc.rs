@@ -105,6 +105,10 @@ pub fn resolve_target_lang(source_text: &str, configured_target: &str) -> &'stat
     if target != "auto" {
         return target;
     }
+    // ASCII 不含汉字，数字、标点和空串也走相同的自动目标。
+    if source_text.is_ascii() {
+        return "zh-CN";
+    }
     match detect_dominant_script(source_text) {
         ScriptKind::Chinese => "en",
         _ => "zh-CN",
@@ -153,6 +157,17 @@ fn trim_single(text: &mut String) {
     if start != 0 {
         text.replace_range(..start, "");
     }
+}
+
+/// 复用剪贴板已分配的字符串。大量空白包围短句时，避免整个缓冲区随请求驻留。
+pub fn trim_clipboard(mut text: String) -> String {
+    if !has_clean_edges(&text) {
+        trim_single(&mut text);
+    }
+    if text.capacity() > 4 * MAX_INPUT_CHARS && text.len() < text.capacity() / 2 {
+        text.shrink_to_fit();
+    }
+    text
 }
 
 #[inline(always)]
@@ -546,7 +561,8 @@ pub const MAX_INPUT_CHARS: usize = 50_000;
 
 /// 校验原文长度在送进翻译的边界内；超限返回面向用户的中文提示
 pub fn check_input_len(text: &str) -> Result<(), String> {
-    if text.chars().count() > MAX_INPUT_CHARS {
+    // UTF-8 字节数是字符数上界。只有上界超限才需要精确计数。
+    if text.len() > MAX_INPUT_CHARS && text.chars().count() > MAX_INPUT_CHARS {
         Err("文本超过 50,000 字上限，请分段翻译".into())
     } else {
         Ok(())
@@ -556,9 +572,8 @@ pub fn check_input_len(text: &str) -> Result<(), String> {
 /// 短词/短语 → 词典模式
 pub fn looks_like_term(text: &str) -> bool {
     let t = text.trim();
-    let words = t.split_whitespace().count();
-    (1..=3).contains(&words)
-        && t.len() <= 40
+    t.len() <= 40
+        && (1..=3).contains(&t.split_whitespace().count())
         && t.chars().all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '-' || c == '\'')
 }
 
@@ -671,6 +686,44 @@ fn similar<T: Eq>(a: &[T], b: &[T], limit: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_reuses_the_owned_text_and_trims_only_the_edges() {
+        for edge in ["", " ", "\r\n", "\u{a0}", "\u{2003}", "\u{3000}", "\u{feff}"] {
+            for body in ["", "a", "take  off", "汉字", "𠀀字", "e\u{301}\n\t🦀", "A\0B"] {
+                let raw = format!("{edge}{body}{edge}");
+                let expected = raw.trim().to_owned();
+                let ptr = raw.as_ptr();
+                let text = trim_clipboard(raw);
+                assert_eq!(text, expected);
+                assert_eq!(text.as_ptr(), ptr);
+            }
+        }
+        let padded = format!("{}word\n", " ".repeat(5 * MAX_INPUT_CHARS));
+        let small = trim_clipboard(padded);
+        assert_eq!(small, "word");
+        assert!(small.capacity() <= 4 * MAX_INPUT_CHARS);
+    }
+
+    #[test]
+    fn clipboard_preserves_term_and_language_boundaries() {
+        let long = "a".repeat(40);
+        assert!(looks_like_term(&format!("\u{3000}{long}\t")));
+        assert!(!looks_like_term(&format!("{long}a")));
+        assert!(looks_like_term(" one two three "));
+        assert!(!looks_like_term("one two three four"));
+        assert!(!looks_like_term("one\ttwo"));
+        for s in ["", "42!", &long, "hello 汉字", "甲乙丙丁戊己庚abc", "漢字かな", "한국어"] {
+            let expected = if detect_dominant_script(s) == ScriptKind::Chinese { "en" } else { "zh-CN" };
+            assert_eq!(resolve_target_lang(s, "auto"), expected);
+            assert_eq!(resolve_target_lang(s, "en"), "en");
+        }
+        let limit = "x".repeat(MAX_INPUT_CHARS);
+        assert!(check_input_len(&limit).is_ok());
+        assert!(check_input_len(&format!("{limit}x")).is_err());
+        assert!(check_input_len(&format!("{}🦀", &limit[1..])).is_ok());
+    }
+
     #[test]
     fn subtitle_dedupe() {
         let a = normalize("I can't believe you did that.");
