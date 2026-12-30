@@ -609,10 +609,52 @@ impl ReviewRows {
             let n = (*n).into();
             if n < 10 {
                 out.push(b'0' + n as u8);
-                Ok(())
+            } else if n < 100 {
+                let n = n as u8;
+                out.extend_from_slice(&[b'0' + n / 10, b'0' + n % 10]);
             } else {
-                json(out, &n)
+                return json(out, &n);
             }
+            Ok(())
+        }
+
+        // Default ease and whole-day intervals are common, especially on
+        // imported cards. Match bits so -0.0 keeps its sign via serde_json.
+        fn write_schedule(out: &mut Vec<u8>, value: &f32) -> serde_json::Result<()> {
+            if *value == 2.5 {
+                out.extend_from_slice(b"2.5");
+            } else {
+                let days = *value as u16;
+                if *value > INTERVAL_CAP || (days as f32).to_bits() != value.to_bits() {
+                    return json(out, value);
+                }
+                write_uint(out, &days)?;
+                out.extend_from_slice(b".0");
+            }
+            Ok(())
+        }
+
+        // Emit the field name and common scalar value with one append.
+        macro_rules! field {
+            ($out:ident, $prefix:expr, $value:ident, write_uint) => {
+                if *$value == 0 {
+                    $out.extend_from_slice(concat!($prefix, "0").as_bytes());
+                } else {
+                    $out.extend_from_slice($prefix.as_bytes());
+                    write_uint(&mut *$out, $value)?;
+                }
+            };
+            ($out:ident, $prefix:expr, $value:ident, write_bool) => {
+                $out.extend_from_slice(if *$value {
+                    concat!($prefix, "true").as_bytes()
+                } else {
+                    concat!($prefix, "false").as_bytes()
+                });
+            };
+            ($out:ident, $prefix:expr, $value:ident, $write:ident) => {
+                $out.extend_from_slice($prefix.as_bytes());
+                $write(&mut *$out, $value)?;
+            };
         }
 
         // Exhaustive for both records so new fields cannot silently disappear.
@@ -624,8 +666,7 @@ impl ReviewRows {
                 $out.extend_from_slice(concat!("{\"", stringify!($first), "\":").as_bytes());
                 $head(&mut *$out, $first)?;
                 $(
-                    $out.extend_from_slice(concat!(",\"", stringify!($field), "\":").as_bytes());
-                    $write(&mut *$out, $field)?;
+                    field!($out, concat!(",\"", stringify!($field), "\":"), $field, $write);
                 )+
                 $out.push(b'}');
             }};
@@ -683,10 +724,10 @@ impl ReviewRows {
                 echoes: write_uint,
                 note: write_text,
                 tags: write_tags,
-                starred: json,
-                archived: json,
-                ease: json,
-                interval_days: json,
+                starred: write_bool,
+                archived: write_bool,
+                ease: write_schedule,
+                interval_days: write_schedule,
                 lapses: write_uint,
             }
         );
@@ -2424,6 +2465,46 @@ mod tests {
             let start = bytes.len();
             ReviewRows::write_entry(&mut bytes, &entry).unwrap();
             assert!(bytes[start..] == serde_json::to_vec(&entry).unwrap());
+        }
+    }
+
+    #[test]
+    fn review_row_matches_serde_at_schedule_and_counter_boundaries() {
+        let mut entry = Entry::default();
+        let mut bytes = Vec::new();
+        let mut check = |count: u64, value: f32| {
+            entry.reviews = count as u32;
+            entry.due = count;
+            entry.starred = count & 1 != 0;
+            entry.archived = count & 2 != 0;
+            entry.ease = value;
+            entry.interval_days = value;
+            bytes.clear();
+            ReviewRows::write_entry(&mut bytes, &entry).unwrap();
+            assert_eq!(
+                bytes,
+                serde_json::to_vec(&entry).unwrap(),
+                "{count}, {value:?}"
+            );
+        };
+        for n in 0..=366 {
+            let value = n as f32;
+            for v in [value.next_down(), value, value.next_up()] {
+                check(n, v);
+            }
+        }
+        for v in [
+            2.5_f32.next_down(),
+            2.5,
+            2.5_f32.next_up(),
+            -0.0,
+            -1.0,
+            f32::MAX,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NAN,
+        ] {
+            check(u64::MAX, v);
         }
     }
 

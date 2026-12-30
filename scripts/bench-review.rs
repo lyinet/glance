@@ -94,9 +94,11 @@ struct Books {
 }
 
 fn books(dir: &Path, size: usize, due: usize, prior_days: u64) -> Books {
-    synthetic_books(dir, size, due, prior_days, |word| {
-        format!("{word}\n{}", "An example definition. ".repeat(5))
-    })
+    synthetic_books(dir, size, due, prior_days, standard_definition, |_, _| {})
+}
+
+fn standard_definition(word: &str) -> String {
+    format!("{word}\n{}", "An example definition. ".repeat(5))
 }
 
 fn synthetic_books(
@@ -105,20 +107,23 @@ fn synthetic_books(
     due: usize,
     prior_days: u64,
     definition: impl Fn(&str) -> String,
+    customize: impl Fn(usize, &mut Value),
 ) -> Books {
     // A permutation with unique due times removes any dependency on HashMap tie order.
     let entries = (0..size)
         .map(|i| {
             let rank = i * 137 % size;
             let word = format!("term{i:05}");
-            json!({
+            let mut entry = json!({
                 "word": word, "added": 1, "gloss": format!("meaning {i}"),
                 "definition": definition(&word),
                 "encounters": i % 30 + 1, "ease": 2.5, "reviews": i % 5,
                 "interval_days": i % 11 + 1, "due": if rank < due {rank as u64} else {u64::MAX},
                 "sightings": [{"sentence": format!("Some {word} here."), "app":"Reader", "ts":3}],
                 "note": "A short note.", "tags": ["study", "reader"]
-            })
+            });
+            customize(i, &mut entry);
+            entry
         })
         .collect::<Vec<_>>();
     let mut book = json!({"schema_version":1, "entries":entries});
@@ -493,7 +498,30 @@ fn main() {
             "🦀\n\r\\\"\u{0000}\u{1f}a\t".repeat(24),
         ),
     ] {
-        let book = synthetic_books(&dir, 1000, 900, 0, |_| text.clone());
+        let book = synthetic_books(&dir, 1000, 900, 0, |_| text.clone(), |_, _| {});
+        builds(&format!(" 1000 {label}"), book);
+    }
+    // Exercise epoch timestamps, larger counters and fractional schedules
+    // separately from the standard fixture. Only the cache build is timed.
+    for (label, fractional) in [
+        ("whole days / 整天 / 整天", false),
+        ("fractional / 非整天 / 非整天", true),
+    ] {
+        let book = synthetic_books(&dir, 1000, 900, 0, standard_definition, |i, entry| {
+            let seen = BENCH_TIME - 86_400 - i as u64;
+            entry["added"] = json!(seen - 30 * 86_400);
+            entry["last_seen"] = json!(seen);
+            entry["sightings"][0]["ts"] = json!(seen);
+            entry["due"] = json!(BENCH_TIME - 900 + (i * 137 % 1000) as u64);
+            entry["reviews"] = json!(i % 150);
+            entry["echoes"] = json!(i % 100);
+            if fractional {
+                entry["ease"] = json!([1.3, 2.15, 2.35, 2.65][i % 4]);
+                entry["interval_days"] = json!((i % 120) as f32 + 0.25);
+            } else {
+                entry["interval_days"] = json!(i % 121);
+            }
+        });
         builds(&format!(" 1000 {label}"), book);
     }
 }

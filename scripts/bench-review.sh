@@ -13,7 +13,7 @@ if (( $# )); then
     exit 2
   fi
   mode=${1#--}
-  base=88932f1c37bd
+  base=c9d308353998
   if [[ ${2-} != --reverse ]]; then
     base=${2-$base}
   fi
