@@ -302,6 +302,27 @@ test('neighbouring bindings keep independent keys across the first refresh and m
   assert.equal(queried.size, 1 + markers.length);
 });
 
+test('missing markers on a newly collected binding fall back without a cached row', (t) => {
+  t.after(() => i18n.apply('en'));
+  const node = {
+    dataset: {},
+    getAttribute() { return null; },
+    setAttribute(name, value) { this[name] = value; },
+  };
+  const doc = {
+    documentElement: {},
+    querySelectorAll(selector) { return selector === '[data-i18n]' ? [node] : []; },
+  };
+  i18n.apply('zh-TW', doc);
+  assert.equal(node.textContent, undefined);
+  node.dataset.i18n = 'show';
+  i18n.apply('zh-TW', doc);
+  assert.equal(node.textContent, messages.show[2]);
+  delete node.dataset.i18n;
+  i18n.apply('zh-TW', doc);
+  assert.equal(node.textContent, undefined);
+});
+
 function* argumentTokens(source, start) {
   const tokens = /\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[\w$]+|\?\?|\?\.|\|\||&&|./gy;
   tokens.lastIndex = start;

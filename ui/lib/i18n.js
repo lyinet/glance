@@ -61,7 +61,7 @@
   function collectBindings(doc, marker) {
     const nodes = doc.querySelectorAll('[' + marker + ']');
     const count = nodes.length;
-    const entries = new Array(count * bindingStride).fill(null);
+    const entries = new Array(count * bindingStride);
     for (let i = 0; i < count; i++) entries[i * bindingStride] = nodes[i];
     return entries;
   }
@@ -69,7 +69,7 @@
   // Read the marker on every pass. Only retain known catalog keys and rows,
   // never an unknown marker or the rendered value of a live control.
   function boundText(entries, i, key) {
-    if (key === entries[i + 1] && key !== null) {
+    if (key === entries[i + 1] && key != null) {
       const row = entries[i + 2];
       return row[column] ?? row[0] ?? key;
     }

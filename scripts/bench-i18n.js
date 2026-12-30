@@ -7,12 +7,12 @@ const { read, start } = require('../tests/ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 const locales = ['en', 'zh-CN', 'zh-TW'];
 const [, , revision, mode, option] = process.argv;
-const rounds = Number(/^--audit([6789])$/.exec(mode)?.[1] ?? 1);
+const rounds = Number(/^--audit((?:[6-9]|10))$/.exec(mode)?.[1] ?? 1);
 const self = revision === 'workspace' && rounds > 1 && option === '--self';
 const compare = (revision === undefined || /^[a-f0-9]{12}$/.test(revision)) && option === undefined &&
   (rounds > 1 || [undefined, '--compare', '--audit4', '--audit5'].includes(mode));
 if ((!self && !compare) || process.argv.length > 5) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]|--audit9 [--self]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-i18n.sh [--compare|--audit4|--audit5|--audit6 [--self]|--audit7 [--self]|--audit8 [--self]|--audit9 [--self]|--audit10 [--self]]');
   process.exit(2);
 }
 const warmup = rounds > 1 ? 48 : 20;
