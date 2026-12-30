@@ -7,7 +7,7 @@ const { performance } = require('node:perf_hooks');
 
 const BASE = process.argv[2];
 const mode = BASE === '--summary' ? process.argv[3] || '--nine' : process.argv[4];
-const rounds = mode === '--ten' ? 10 : mode === '--nine' ? 9 : 1;
+const rounds = mode === '--eleven' ? 11 : mode === '--ten' ? 10 : mode === '--nine' ? 9 : 1;
 const WARMUP = 20, SAMPLES = 101;
 const cases = {};
 
@@ -37,7 +37,7 @@ function summarize() {
   assert.equal(runs.length, rounds);
   const { labels, cases: first } = runs[0];
   const names = Object.keys(first);
-  assert.equal(names.length, rounds === 10 ? 43 : 39);
+  assert.equal(names.length, rounds === 11 ? 47 : rounds === 10 ? 43 : 39);
   for (const round of runs) {
     assert.deepEqual(round.labels, labels);
     assert.deepEqual(Object.keys(round.cases), names);
@@ -382,7 +382,7 @@ async function compare() {
       }), warmup, 31);
     }
   }
-  if (rounds === 10) {
+  if (rounds >= 10) {
     // Include the first search in a short burst of unrelated IDs.
     pairs('jump-sequence/1000', versions.map(create => i => {
       const steps = Array.from({ length: 6 }, (_, j) => fresh(entries, ((i + warmup + j) * 37) % 500));
@@ -401,6 +401,36 @@ async function compare() {
           const n = 100 + ((i + warmup) * 37) % 100;
           return scan(search, { options: { query: prefix + n }, expected: [rows[n]] });
         };
+      }), warmup, 31);
+    }
+  }
+  if (rounds === 11) {
+    // Measure the first jump separately and charge the first search to
+    // the pair as well. Both have the same hit/miss mix as jump-sequence.
+    for (const label of ['jump-edit', 'jump-pair']) {
+      pairs(label + '/1000', versions.map(create => i => {
+        const steps = [0, 1].map(j => fresh(entries, ((i + warmup + j) * 37) % 500));
+        if (label === 'jump-pair') return sequence(create, entries, steps);
+        const search = create(entries);
+        scan(search, steps[0]);
+        return scan(search, steps[1]);
+      }), warmup, 31);
+    }
+    // Vary the field carrying the ID. A date or a counter in another
+    // field supplies independent digits that cannot complete the match.
+    const fields = ['source', 'result', 'app'];
+    const varied = makeEntries(200).map((row, i) => ({
+      ...row, source: 'Notes from 2026-12-' + (1 + i % 31),
+      result: '筆記 ' + (i % 10), app: 'Reader 3',
+      [fields[i % 3]]: 'İD-' + (100 + i),
+    }));
+    const steps = varied.map((row, i) => ({
+      options: { query: 'İd-' + (100 + i) }, expected: [row],
+    }));
+    for (const length of [2, 6]) {
+      pairs('varied×' + length + '/200', versions.map(create => i => {
+        const burst = Array.from({ length }, (_, j) => steps[((i + warmup + j) * 37) % steps.length]);
+        return sequence(create, varied, burst);
       }), warmup, 31);
     }
   }

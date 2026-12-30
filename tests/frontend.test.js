@@ -1006,6 +1006,64 @@ test('number jumps reuse only digits absent from every field of this snapshot', 
   assert.equal(H.createHistorySearch([replacement])({ query: 'x-90' })[0], replacement);
 });
 
+test('later number jumps learn all missing digits up to 64 folded code units', () => {
+  for (const size of [64, 65]) {
+    // İ expands by one code unit when the first search fills the caches.
+    const row = Object.freeze({
+      source: '文'.repeat(size - 13) + 'İD-12', result: 'R-34', app: 'A56',
+    });
+    const { search, visits } = trackedHistory([row]);
+    search({ query: 'initial' });
+    for (const query of ['old-79', 'new-80']) {
+      visits.length = 0;
+      assert.deepEqual(search({ query }), []);
+      assert.deepEqual(visits, [0]);
+    }
+    // Neither jump ended in 7. Only the shorter row already ruled it out.
+    visits.length = 0;
+    assert.deepEqual(search({ query: 'next-27' }), []);
+    assert.deepEqual(visits, size === 64 ? [] : [0]);
+    for (const query of ['İD-12', 'R-34', 'A56']) {
+      assert.equal(search({ query })[0], row);
+    }
+  }
+});
+
+test('a partial field cache never supplies a complete digit mask', () => {
+  let reads = 0;
+  const row = {
+    source: 'Note-11',
+    get result() { reads++; return 'Info-33'; },
+    get app() { reads++; return 'App-77'; },
+  };
+  const search = H.createHistorySearch([row]);
+  assert.equal(search({ query: 'Note' })[0], row);
+  assert.equal(reads, 0);
+  for (const query of ['old-24', 'new-65']) assert.deepEqual(search({ query }), []);
+  assert.equal(reads, 4);
+  assert.equal(search({ query: 'app-77' })[0], row);
+  assert.equal(search({ query: 'info-33' })[0], row);
+});
+
+test('complete digit masks preserve repeats, field boundaries and folded cache hits', () => {
+  const rows = [
+    { source: 'İtem-00', result: 'item-11', app: 'ITEM-22' },
+    { source: 'ITEM-0', result: '0', app: 'item-００' },
+    { source: '0123456789', result: 'item-99', app: 'Item-00' },
+    { source: '００', result: null, app: 11 },
+  ].map(Object.freeze);
+  const search = H.createHistorySearch(rows);
+  for (const [query, ids] of [
+    ['initial', ''], ['no-57', ''], ['other-68', ''], ['item-00', '2'],
+    ['İTEM-00', '0'], ['item-11', '0'], ['item-22', '0'], ['item-99', '2'],
+    ['11', '03'], ['00', '02'], ['item-００', '1'], ['0123456789', '2'],
+  ]) {
+    const matches = search({ query });
+    assert.deepEqual(matches, Array.from(ids, id => rows[id]), query);
+    matches.forEach((value, index) => assert.equal(value, rows[ids[index]]));
+  }
+});
+
 test('jumping between numbered terms checks the full folded term in one field', () => {
   const rows = [
     { source: 'İD-42', mode: 'dict' },

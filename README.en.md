@@ -1383,6 +1383,32 @@ When a row's source, translation and app name all lack the last digit of an ID, 
 
 Jump p50 fell 83.8%–84.2% and long-source jump p50 fell 77.9%–78.0%. Both improved in all ten runs in each order. Starting with an empty cache, the six-jump total rose 3.3%–4.4% at p50. Dense p50 fell 0.7% forward and rose 45.5% in reverse, with a 15.1% gap between identical builds. First English search p95 rose 13.0%–174.1%. Of 43 cases, p50 fell in both orders for 8, rose for 7 and tied or changed direction for 28. These short synthetic and mock DOM measurements cannot predict whole-page speedups.
 
+For round eleven we pinned `./scripts/bench-history.sh --eleven`, `./scripts/bench-history.sh --eleven --reverse` and `./scripts/bench-history.sh --eleven --self` to CPU 2 on Linux x86_64 with Node.js 24.22.1. Each command runs 11 processes in sequence and takes the median of each percentile separately. Both columns show local baseline `941d3b04e775` → working tree in microseconds.
+
+The first jump checks only the final digit. On later jumps, if all three lowercase fields together fit in 64 UTF-16 code units, the search records every missing ASCII digit in the same two bytes per row. Each remaining row still needs a full match within one field. The new `jump-edit` case times only the first ID change. `jump-pair` includes the initial search. `varied×2` and `varied×6` sum two and six searches with IDs distributed across source, translation and app name.
+
+| Case | Forward p50/p95 | Reversed p50/p95 |
+|---|---|---|
+| `jump/1000` | 8.94/25.08 → 5.88/13.12 | 8.82/23.57 → 5.88/16.35 |
+| `jump-hit/1000` | 9.32/29.33 → 5.92/19.66 | 8.51/29.06 → 5.91/19.78 |
+| `jump-miss/1000` | 8.85/17.75 → 5.89/9.00 | 8.82/13.47 → 5.80/13.81 |
+| `jump-edit/1000` | 58.24/78.67 → 59.61/95.26 | 57.59/70.09 → 58.64/70.00 |
+| `jump-pair/1000` | 270.50/348.95 → 275.58/345.94 | 272.30/296.16 → 270.48/315.25 |
+| `jump-sequence/1000` | 459.38/723.45 → 436.32/644.40 | 445.12/528.86 → 422.00/521.58 |
+| `varied×2/200` | 155.53/202.32 → 169.34/232.91 | 167.59/190.26 → 162.52/181.91 |
+| `varied×6/200` | 215.19/2688.26 → 191.19/1996.90 | 223.95/2551.57 → 184.55/1963.21 |
+| `source-jump/200` | 12.05/62.31 → 12.40/90.63 | 12.20/75.41 → 11.00/50.12 |
+| `result-jump/200` | 20.93/38.52 → 21.00/35.95 | 20.17/31.19 → 20.40/32.85 |
+| `dense-digits/200` | 74.12/105.80 → 64.82/89.74 | 59.87/77.72 → 70.69/89.31 |
+| `first/1000` | 142.91/214.45 → 143.33/215.68 | 143.02/208.43 → 142.62/210.33 |
+| `first-en/200` | 1039.53/3492.56 → 1016.00/5164.78 | 989.05/5121.94 → 1000.09/2676.31 |
+| `first-cjk/200` | 18.37/297.66 → 18.14/302.05 | 18.05/309.21 → 18.18/299.19 |
+| `new-source/200` | 5.68/116.04 → 5.53/115.98 | 5.55/118.74 → 5.68/121.71 |
+| `overflow-tens-first/200` | 14.93/19.54 → 15.06/23.55 | 14.98/18.27 → 14.91/18.25 |
+| `input×5/200` | 1249.69/2702.30 → 1199.65/2516.63 | 1214.77/2469.04 → 1180.75/2547.79 |
+
+Repeated jumps reduced p50 by 33.3%–34.2%. Six searches starting with an empty cache took 5.0%–5.2% less time at p50, or 11.2%–17.6% less with IDs spread across fields. The first ID change cost 1.8%–2.4% more at p50. Two searches gave mixed results. Dense digits reduced p50 by 12.5% in forward order and raised it by 18.1% in reverse, with a 15.7% gap between copies of the same build. The first English search raised p95 by 47.9% in forward order and lowered it by 47.7% in reverse. Of 47 cases, 12 had lower p50 in both orders, 5 had higher p50 and 30 were mixed or tied. Synthetic rows and a mock DOM cannot predict whole-page speedups.
+
 Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deleting 8 of 200 synthetic entries individually and in one batch. The script needs local commit `40410fe28cd9` and cached Cargo dependencies. It alternates the two paths for 2 warm-up pairs and 21 measured pairs per action, reporting p50 / p95 in milliseconds per batch. Timings include atomic writes and exclude IPC and rendering. After each pair the script reloads both files and compares their bytes.
 
 Add `--compare` to compare batch operations against local commit `20baad62b1a5` by default and test pinning entries that are already pinned. You can pass the hash of another local commit that supports batch operations. To measure the effect of sharing records with snapshots, run `./scripts/bench-history-batch.sh --compare 7d47d71b039e` four times in sequence. Take the median of the four p50 values and the median of the four p95 values separately.

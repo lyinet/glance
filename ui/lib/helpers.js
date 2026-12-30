@@ -338,6 +338,16 @@
     return at !== -1 && text.includes(q, at - check.offset);
   }
 
+  // The unsigned range check also excludes code units below ASCII zero.
+  function historyDigitMask(text) {
+    let mask = 0;
+    for (let j = 0; j < text.length; j++) {
+      const n = (text.charCodeAt(j) - 48) >>> 0;
+      if (n < 10) mask |= 1 << n;
+    }
+    return mask;
+  }
+
   // Cache each field separately by position in this immutable snapshot.
   // Joining fields would let a query match across their boundaries.
   function createHistorySearch(entries) {
@@ -443,9 +453,12 @@
       return historyProbe(q, first);
     }
 
-    // A missing ASCII digit rules out every later suffix containing it.
-    // Learn only the last digit per pass, without indexing whole fields.
     function scanNumbered(q, check, rows) {
+      // Keep the first jump cheap. On later jumps, use one spare bit
+      // to mark rows for which all ten digits have been checked.
+      const learnAll = missingDigits !== undefined;
+      const complete = 1 << 10;
+      const allDigits = complete - 1;
       missingDigits ??= new Uint16Array(entries.length);
       const digit = check.probe;
       const bit = 1 << (digit.charCodeAt(0) - 48);
@@ -456,18 +469,30 @@
         required |= 1 << n;
       }
       const matches = [];
-      for (let i = 0; i < entries.length; i++) {
-        const h = entries[i];
+      const count = entries.length;
+      for (let i = 0; i < count; i++) {
         if (missingDigits[i] & required) continue;
-        // Folding cannot add or remove ASCII digits. Check all three
-        // fields before recording an absence, even on a partial cache.
-        if (!(source[i] ?? historyText(h.source)).includes(digit) &&
-            !(result[i] ?? historyText(h.result)).includes(digit) &&
-            !(app[i] ?? historyText(h.app)).includes(digit)) {
-          missingDigits[i] |= bit;
-          continue;
+        const h = entries[i];
+        if (!(missingDigits[i] & complete)) {
+          const original = source[i], translation = result[i], name = app[i];
+          // Only walk short, already folded strings. Never fill a missing
+          // cache slot or read a long field just to build a complete mask.
+          if (learnAll && original !== undefined && translation !== undefined && name !== undefined &&
+              original.length + translation.length + name.length <= 64) {
+            const present = historyDigitMask(original) | historyDigitMask(translation) | historyDigitMask(name);
+            missingDigits[i] = complete | (allDigits ^ present);
+            if (missingDigits[i] & required) continue;
+          } else if (!(original ?? historyText(h.source)).includes(digit) &&
+                     !(translation ?? historyText(h.result)).includes(digit) &&
+                     !(name ?? historyText(h.app)).includes(digit)) {
+            missingDigits[i] |= bit;
+            continue;
+          }
         }
-        if (!containsHistoryText(source[i] ??= lower(h.source, check), q, check) &&
+        // A mask can only rule a row out. Check each folded field separately.
+        if (missingDigits[i] & complete) {
+          if (!source[i].includes(q) && !result[i].includes(q) && !app[i].includes(q)) continue;
+        } else if (!containsHistoryText(source[i] ??= lower(h.source, check), q, check) &&
             !containsHistoryText(result[i] ??= lower(h.result, check), q, check) &&
             !containsHistoryText(app[i] ??= lower(h.app), q)) continue;
         matches.push(i);
