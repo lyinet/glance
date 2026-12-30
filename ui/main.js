@@ -1086,7 +1086,8 @@ shortcutDocument.addEventListener('keydown', (e) => {
     if (e.shiftKey) return;
     // P has no editor exceptions. Check live focus even on repeats and busy presses.
     const active = shortcutDocument.activeElement;
-    if (active && active !== shortcutBody) {
+    // The focusable translation region, like the body, cannot be an editor.
+    if (active && active !== shortcutBody && active !== el.tr) {
       const tag = active.tagName;
       if (tag !== 'BUTTON' && isEditableTarget(tag)) return;
     }

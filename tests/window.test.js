@@ -387,6 +387,28 @@ test('pin shortcuts check live editor tags directly and still accept mixed case'
   assert.deepEqual(writes, []);
 });
 
+test('pin shortcuts skip the translation region tag but still follow focus into the editor', async () => {
+  const writes = [];
+  const page = await start('index', {}, { set_pinned: ({ pinned }) => writes.push(pinned) });
+  const translation = page.id('translation');
+  const editor = page.id('source');
+  assert.equal(translation.tagName, 'DIV');
+  let tagReads = 0;
+  Object.defineProperty(translation, 'tagName', { get() { tagReads++; return 'DIV'; } });
+  for (const flags of [{ metaKey: true }, { ctrlKey: true }]) {
+    translation.focus();
+    assert.equal(page.keydown('p', { ...flags, repeat: true }), true);
+    assert.equal(page.keydown('p', flags), true);
+    assert.equal(page.keydown('p', flags), true); // Still waiting for confirmation.
+    editor.focus();
+    assert.equal(page.keydown('p', flags), false);
+    await flush();
+    assert.equal(page.keydown('p', flags), false);
+  }
+  assert.deepEqual(writes, [true, false]);
+  assert.equal(tagReads, 0);
+});
+
 test('pin shortcuts follow focus between a toolbar button and editors during a pending change', async () => {
   const writes = [];
   let finish;
