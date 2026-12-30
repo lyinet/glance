@@ -840,7 +840,21 @@ Run `./scripts/bench-tts.sh` offline with Bash and Node.js. Use `./scripts/bench
 
 Nine rotating queue cases cover a short sentence, two 64-segment multilingual passages with and without quotes, three 8,000-character passages (repeated Han, varying endings and mixed Han, Hangul and kana), sparsely punctuated clauses, English prose and long words with a space at UTF-16 unit 221. The queue rotates cases every two pairs. A separate table of contents test uses 16 lines with 96 dots between each title and page number. Two more multilingual cases use 64 lines each. One separates punctuated sentences with CRLF. The other uses LF between list items that start with an icon and omit final punctuation. Technical English and Chinese lists each contain 36 segments. Both cases require an earlier separator because UTF-16 units 213–220 contain none. Separate **Read translation** clicks cover a 64-segment result targeting Japanese and an 8,000-character Traditional Chinese result. Each case and version warms up for 10 pairs, then alternates cold reads and replays for 101 timed pairs. The script reports first submission and full-run p50 / p95 in µs. It checks text, language, order and callback cleanup after timing. The three 37-segment passages require 2, 37 and 37 cold language checks in the worktree. All queue replays require zero. Times exclude translation, rendering, audible startup and playback.
 
-We compared the worktree with `c0be41225a8e` on Linux x86_64 with Node.js v24.22.1, running five times in each order. The table shows the median of each full-run cold percentile (p50 / p95 in µs). Both percentiles fell in all ten comparisons for both cases.
+Round eleven adds two 64-segment cases. Spaced text cycles through tabs, no-break spaces, narrow no-break spaces and ideographic spaces after sentence punctuation. Fullwidth labels use Japanese and Chinese sentences starting with fullwidth digits or letters, with no spaces between sentences. Both cases reduced grapheme lookups from 63 to zero per cold read. Complex boundaries such as combining marks still use the segmenter.
+
+We compared against `99c4c9bdcc32` on one pinned CPU core under Linux x86_64 with Node.js v24.22.1. Each cell gives the median of three runs for the indicated full-run cold percentile in µs. Both orders show baseline → round eleven. The control shows round eleven A → B.
+
+| Case | Forward p50 | Forward p95 | Reversed p50 | Reversed p95 | Control p50 |
+|---|---:|---:|---:|---:|---:|
+| Spaced text | 66.23 → 31.92 | 85.32 → 44.24 | 66.10 → 31.73 | 80.73 → 49.34 | 34.57 → 31.29 |
+| Fullwidth labels | 66.88 → 28.95 | 82.95 → 40.77 | 66.32 → 30.90 | 83.96 → 33.48 | 31.79 → 26.60 |
+| CRLF sentences | 36.24 → 33.11 | 74.29 → 47.51 | 32.31 → 35.50 | 47.34 → 50.16 | 36.48 → 33.29 |
+| LF list | 34.76 → 32.72 | 47.07 → 48.81 | 31.83 → 34.62 | 41.48 → 49.08 | 36.83 → 33.99 |
+| Varied CJK | 35.73 → 35.90 | 64.18 → 64.90 | 35.49 → 36.37 | 71.95 → 64.63 | 35.71 → 35.22 |
+
+Cold p50 fell by 51.8% and 52.0% for spaced text and by 56.7% and 53.4% for fullwidth labels in forward and reversed order, respectively. Replay p50 changed by at most 0.04 µs in both cases. The fullwidth control showed a 16.3% difference in p50. Both line-break cases changed direction with run order, and varied CJK showed a small p50 increase in both orders. These measurements cover mock queue overhead. Audible startup still needs device testing.
+
+In round ten we compared the worktree with `c0be41225a8e` on Linux x86_64 with Node.js v24.22.1, running five times in each order. The table shows the median of each full-run cold percentile (p50 / p95 in µs). Both percentiles fell in all ten comparisons for both cases.
 
 | Case | Baseline | Worktree | p50 reduction | Reversed p50 reduction |
 |---|---:|---:|---:|---:|

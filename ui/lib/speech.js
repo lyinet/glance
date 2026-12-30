@@ -15,8 +15,10 @@
   // A full window has one lookahead unit. Require it after the separator.
   // Sticky matching gives the greedy scan a single starting point, even on a miss.
   const finalSoftBreak = new RegExp('.*' + softBreak.source + '(?=.)', 'sy');
-  // Adjacent ordinary letters, syllables and punctuation cannot share a grapheme.
-  const simplePair = /[\n -~，；：、。「」『』“”‘’（）ぁ-ゖァ-ヺ一-鿿가-힣！？]{2}/y;
+  // Include JS whitespace except CR (handled separately to protect CRLF).
+  // The punctuation ranges stop short of joiners, combining tone marks and
+  // halfwidth voicing marks. Both sides must match to skip grapheme lookup.
+  const simplePair = /[\t-\f -~\u00a0\u1680\u2000-\u200a\u2010-\u2029\u202f\u205f\u3000-\u301fぁ-ゖァ-ヺ一-鿿가-힣\ufeff\uff01-\uff5e]{2}/y;
   const tick = Promise.resolve();
   let segmenter;
 

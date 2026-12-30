@@ -475,6 +475,52 @@ test('fullwidth soft punctuation keeps graphemes on both sides of a noninitial c
   }
 });
 
+test('typographic spaces and fullwidth labels defer grapheme indexing until a complex cut', async (t) => {
+  const { read } = reader();
+  const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
+  const spaces = '\t\n\v\f\r \u00a0\u1680\u2000\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+  const text = Array.from(spaces, space => 'Ａ。' + space + '０。').join('');
+  const parts = await read(text);
+  assert.deepEqual(parts.map(u => u.text), Array.from(spaces, () => ['Ａ。', '０。']).flat());
+  assert.equal(segment.mock.callCount(), 0);
+  await read(text + 'e\u0301。' + '湖'.repeat(219) + 'Ａ\u0301');
+  assert.equal(segment.mock.callCount(), 1);
+
+  // Trimming hides a split inside CRLF, so check that the cut reached the segmenter.
+  const prefix = '湖'.repeat(219);
+  const lines = await read(prefix + '\r\nＢ。');
+  assert.deepEqual(lines.map(u => u.text), [prefix, 'Ｂ。']);
+  assert.equal(segment.mock.callCount(), 2);
+});
+
+test('spacing and fullwidth labels survive a cancelled read and a change of voice', async () => {
+  const { queue, read, sent, guesses } = reader();
+  const text = 'Ready.\u00a0２０２６年。\u3000Ａ棟です！\tＢ区。\u202f１２３';
+  const expected = ['Ready.', '２０２６年。', 'Ａ棟です！', 'Ｂ区。', '１２３'];
+  queue.start(text);
+  queue.stop();
+  assert.equal(sent[0].onend, null);
+  assert.deepEqual(guesses, expected.slice(0, 1));
+  const translated = await read(text, { channel: 'translation', targetLang: 'zh-TW' });
+  assert.deepEqual(translated.map(u => u.text), expected);
+  assert.deepEqual(translated.map(u => u.lang), ['en-US', 'zh-TW', 'ja-JP', 'zh-TW', 'zh-TW']);
+  const original = await read(text);
+  assert.deepEqual(original.map(u => u.text), expected);
+  assert.deepEqual(original.map(u => u.lang), ['en-US', 'zh-CN', 'ja-JP', 'zh-CN', 'en-US']);
+  assert.deepEqual(guesses, expected);
+});
+
+test('fullwidth cuts keep combining and halfwidth voicing marks and prepended characters together', async () => {
+  const { read } = reader();
+  const prefix = '湖'.repeat(219);
+  for (const cluster of ['Ａ\u0301', '～\u3099', '５\uff9e', 'Ｚ\uff9f', '—\u0301', '》\ufe00',
+    'Ａ\u200d', 'Ａ\u302a', '\u0600《', '\u0600Ａ', '\u0600\u3000']) {
+    const tail = cluster + '尾巴';
+    const parts = await read('始。' + prefix + tail);
+    assert.deepEqual(parts.map(u => u.text), ['始。', prefix, tail]);
+  }
+});
+
 test('long runs still respect combining kana, Hangul clusters and adjacent separators', async () => {
   const { read } = reader();
   const prefix = '湖'.repeat(219);

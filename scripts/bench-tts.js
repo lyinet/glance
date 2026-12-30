@@ -194,6 +194,17 @@ async function run() {
     ['Technical English / 英文长句 / 英文長句', technical.map(([s]) => s).join(' '), technical],
     ['Chinese lists / 中文列举 / 中文列舉', landmarks.map(([s]) => s).join(''), landmarks],
   ], runners);
+  // Isolate whitespace after punctuation from fullwidth labels without spaces.
+  const spaces = ['\t', '\u00a0', '\u202f', '\u3000'];
+  const spaced = lines.map(([s], i) => (i ? spaces[(i - 1) % spaces.length] : '') + s).join('');
+  const schedule = Array(16).fill([
+    ['０６時に出発します。', 'ja-JP'], ['０７時に到着します。', 'ja-JP'],
+    ['Ａ区开放。', 'zh-CN'], ['Ｂ区关闭。', 'zh-CN'],
+  ]).flat();
+  await runGroup([
+    ['Spaced text / 排版空白 / 排版空白', spaced, lines],
+    ['Fullwidth labels / 全角标号 / 全形標號', schedule.map(([s]) => s).join(''), schedule],
+  ], runners);
   // Each result card has its own VM and queue.
   for (const item of buttonCases) {
     const [, text, , { targetLang }] = item;
