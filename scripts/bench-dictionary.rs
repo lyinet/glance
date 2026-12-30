@@ -14,13 +14,13 @@ use std::time::Instant;
 const LOADS: usize = 21;
 const BATCH: usize = 128;
 const BATCHES: usize = 101;
-#[cfg(not(long_gloss))]
+#[cfg(not(any(long_gloss, ocr)))]
 const SIZES: &[usize] = &[1_000, 20_000, 100_000];
-// 100,000 of these rows would exceed the production 16 MiB limit.
-#[cfg(long_gloss)]
+// Keep OCR short. 100,000 long glosses would exceed the 16 MiB limit.
+#[cfg(any(long_gloss, ocr))]
 const SIZES: &[usize] = &[1_000, 20_000];
 // (target, term prefix, gloss). Keep the original short corpus reproducible.
-#[cfg(not(long_terms))]
+#[cfg(not(any(long_terms, ocr)))]
 const ROWS: &[(&str, &str, &str)] = &[
     ("en", "look ", "sample"),
     ("zh-CN", "look ", "示例"),
@@ -33,6 +33,14 @@ const ROWS: &[(&str, &str, &str)] = &[
     ("zh-TW", "don't lose sight of ", "範例"),
     ("ja", "offline dictionary lookup ", "例"),
     ("ko", "翻訳ツール offline ", "예시"),
+];
+#[cfg(ocr)]
+const ROWS: &[(&str, &str, &str)] = &[
+    ("en", "don't miss the last train ", "sample"),
+    ("zh-CN", "it's a small world ", "示例"),
+    ("zh-TW", "one's point of view ", "範例"),
+    ("ja", "ことばの 使い方 ガイド ", "例"),
+    ("ko", "オフライン 辞書 사용법 ", "예시"),
 ];
 
 fn target(n: usize) -> &'static str {
@@ -124,7 +132,7 @@ enum Case {
     Exact,
     Normalized,
     Miss,
-    #[cfg(not(long_terms))]
+    #[cfg(not(any(long_terms, ocr)))]
     AbsentTarget,
 }
 
@@ -171,6 +179,8 @@ impl Packs {
 }
 
 fn queries(packs: &Packs, size: usize, case: Case, pass: usize, samples: &mut Samples) {
+    // Simulate an OCR gap with an ideographic space, a tab and a no-break space.
+    let gap = if cfg!(ocr) { "\u{3000}\t\u{a0}" } else { "  " };
     for batch in 0..BATCHES + 5 {
         let inputs: Vec<_> = (0..BATCH)
             .map(|i| {
@@ -183,12 +193,12 @@ fn queries(packs: &Packs, size: usize, case: Case, pass: usize, samples: &mut Sa
                     Case::Normalized => (
                         target,
                         word.to_ascii_uppercase()
-                            .replace(' ', "  ")
+                            .replace(' ', gap)
                             .replace('\'', "’"),
                         Some(expected),
                     ),
                     Case::Miss => (target, term(size + n), None),
-                    #[cfg(not(long_terms))]
+                    #[cfg(not(any(long_terms, ocr)))]
                     Case::AbsentTarget => ("ja", word, None),
                 }
             })
@@ -216,16 +226,18 @@ fn main() {
     println!("Comment header / 注释头 / 註解標頭 (8 KiB)");
     #[cfg(long_gloss)]
     println!("Long definitions / 长释义 / 長釋義");
+    #[cfg(ocr)]
+    println!("OCR queries / OCR 查询 / OCR 查詢");
     println!("p50/p95 | warm load/热加载/熱載入 µs × {LOADS} | lookup/查询/查詢 ns × {VERSIONS} × {BATCHES} × {BATCH}");
     print!("entries/条目/條目 | load/加载/載入 | exact/精确/精確 | normalized/归一化/正規化 | miss/未命中");
-    #[cfg(not(long_terms))]
+    #[cfg(not(any(long_terms, ocr)))]
     print!(" | absent target/无该目标语言/無該目標語言");
     println!();
     let cases = [
         Case::Exact,
         Case::Normalized,
         Case::Miss,
-        #[cfg(not(long_terms))]
+        #[cfg(not(any(long_terms, ocr)))]
         Case::AbsentTarget,
     ];
     for &size in SIZES {

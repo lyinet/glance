@@ -853,7 +853,20 @@ Run `./scripts/bench-dictionary.sh` offline with Bash and `rustc`. The default s
 
 These three modes use 1,000, 20,000 and 100,000 synthetic entries. The `--gloss` mode adds 344 bytes of mixed Chinese and English text to each short term’s definition. It runs at 1,000 and 20,000 entries to stay within the 16 MiB limit. After one warm-up, 21 loads measure reading a cached file, validation and indexing in µs. Each lookup pass warms up for five batches and times 101 batches of 128 queries. Lookup percentiles use the mean ns per query in each batch. The script reports p50/p95, verifies results outside timing and excludes IPC, rendering and network requests.
 
-Run `./scripts/bench-dictionary.sh [--long | --skew | --gloss] [REV | --reverse REV | --self]`. For example, `./scripts/bench-dictionary.sh --gloss ee146135b3bc` compares the last dictionary change from round eight (A) with the working tree (B). Round nine kept the same code. Use `--gloss --reverse ee146135b3bc` to swap A and B. Choose a trusted, compatible local commit for REV. Use `--self` to measure variation with identical working tree sources. Both versions use identical files and queries in one process, alternating which runs first on every load and query batch. Two lookup passes load the packs in opposite orders and pool 202 timed batches per version. Omit the comparison argument to run one pass on the working tree without Git.
+Run `./scripts/bench-dictionary.sh [--long | --skew | --gloss | --ocr] [REV | --reverse REV | --self]`. For example, `./scripts/bench-dictionary.sh --ocr c0be41225a8e` compares round ten (A) with the working tree (B). Use `--ocr --reverse c0be41225a8e` to swap A and B. Choose a trusted, compatible local commit for REV. Use `--self` to measure variation with identical working tree sources. Both versions use identical files and queries in one process, alternating which runs first on every load and query batch. Two lookup passes load the packs in opposite orders and pool 202 timed batches per version. Omit the comparison argument to run one pass on the working tree without Git.
+
+Round eleven matches whitespace and curly apostrophes by their UTF-8 bytes. The `--ocr` fixture uses synthetic phrases across five target languages and includes Japanese kana. Normalized queries uppercase ASCII letters, replace straight apostrophes with curly ones and replace each space with an ideographic space, a tab and a no-break space. Exact queries keep the original spelling. This mode covers 1,000 and 20,000 entries and excludes OCR processing. Lookup times below are in ns on one pinned CPU core under Linux x86_64 (rustc 1.99.1). Each percentile is the median of three runs. Both orders show round ten → round eleven. The control shows round eleven A → B.
+
+| Pack and lookup | Forward p50 | Forward p95 | Reversed p50 | Reversed p95 | Control p50 |
+|---|---:|---:|---:|---:|---:|
+| OCR 1,000 normalized | 153.05 → 115.56 | 247.48 → 173.47 | 136.38 → 110.63 | 199.68 → 140.52 | 111.96 → 122.05 |
+| OCR 20,000 normalized | 243.09 → 211.73 | 487.69 → 417.81 | 278.30 → 248.11 | 390.82 → 338.71 | 232.54 → 246.30 |
+| Short 20,000 normalized | 113.61 → 123.15 | 140.45 → 143.97 | 125.27 → 127.61 | 355.84 → 369.23 | 179.10 → 181.68 |
+| Long 20,000 normalized | 148.98 → 151.01 | 228.23 → 226.20 | 147.96 → 143.73 | 189.04 → 205.62 | 150.85 → 144.36 |
+| OCR 20,000 exact | 254.76 → 215.64 | 340.44 → 326.27 | 210.55 → 216.50 | 282.77 → 327.05 | 214.94 → 211.96 |
+| Short 20,000 exact | 127.37 → 153.52 | 183.71 → 221.35 | 125.34 → 118.77 | 209.84 → 197.25 | 129.73 → 123.86 |
+
+Normalized OCR hits improved at both p50 and p95 in all 12 comparisons across the two sizes and orders. At 20,000 entries, p50 fell by 12.9% and 10.8%. In the control, B was 5.9% slower than A. For normalized short terms, p50 rose by 8.4% and 1.9%. Exact hits varied with run order, so the gains do not extend to every lookup.
 
 Round ten scans eight bytes at a time after a tab or a valid C2 prefix. Blocks that may contain a delimiter or control byte still get individual checks. The table shows warm load times in µs for 20,000 entries on one pinned CPU core under Linux x86_64 (rustc 1.99.1). Each percentile is the median of three runs per order, shown as round eight → round ten in both orders.
 

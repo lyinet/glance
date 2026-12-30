@@ -127,21 +127,38 @@ impl Hash for Entry {
 
 // Fold ASCII and copy unchanged UTF-8 bytes directly. Non-ASCII whitespace
 // and U+2019 can only start with C2 or E1..E3. Mark those leading bytes
-// with a value that cannot occur in UTF-8. Only decode those characters.
-const DECODE: u8 = 0xff;
+// with a value that cannot occur in UTF-8.
+const UNICODE_CANDIDATE: u8 = 0xff;
 const FOLD: [u8; 256] = {
     let mut table = [0; 256];
     let mut i = 0;
     while i < table.len() {
         table[i] = match i as u8 {
             b'\t'..=b'\r' => b' ',
-            0xc2 | 0xe1..=0xe3 => DECODE,
+            0xc2 | 0xe1..=0xe3 => UNICODE_CANDIDATE,
             b => b.to_ascii_lowercase(),
         };
         i += 1;
     }
     table
 };
+
+// The caller has already consumed the leading byte of a valid UTF-8
+// character. Consume the rest only for White_Space or U+2019. Otherwise
+// emit the lead unchanged and let the byte loop copy its continuation.
+#[inline]
+fn unicode_fold(lead: u8, rest: &[u8]) -> (u8, &[u8]) {
+    match (lead, rest) {
+        (0xc2, [0x85 | 0xa0, tail @ ..]) => (b' ', tail), // U+0085, U+00A0
+        (0xe2, [0x80, 0x99, tail @ ..]) => (b'\'', tail), // U+2019
+        // U+1680, U+2000..U+200A, U+2028, U+2029, U+202F, U+205F, U+3000.
+        (0xe1, [0x9a, 0x80, tail @ ..])
+        | (0xe2, [0x80, 0x80..=0x8a | 0xa8 | 0xa9 | 0xaf, tail @ ..])
+        | (0xe2, [0x81, 0x9f, tail @ ..])
+        | (0xe3, [0x80, 0x80, tail @ ..]) => (b' ', tail),
+        _ => (lead, rest),
+    }
+}
 
 // Callers trim and bound the input. The language byte and folded term
 // fit in the supplied buffer because none of the substitutions expand UTF-8.
@@ -153,7 +170,7 @@ fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8]) -> &'a [u8] {
     let mut last = target;
     for (byte, out) in term.bytes().zip(&mut scratch[1..=term.len()]) {
         let folded = FOLD[byte as usize];
-        if folded == DECODE || (folded == b' ' && last == b' ') {
+        if folded == UNICODE_CANDIDATE || (folded == b' ' && last == b' ') {
             break;
         }
         *out = folded;
@@ -163,26 +180,20 @@ fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8]) -> &'a [u8] {
 
     // Resume at the first exceptional byte, keeping the folded prefix.
     let mut len = i + 1;
-    while i < term.len() {
-        let b = term.as_bytes()[i];
-        let mut folded = FOLD[b as usize];
-        if folded == DECODE {
-            // Decode just this candidate. Unchanged UTF-8 (including its
-            // continuation bytes) still goes through the byte copy loop.
-            folded = b;
-            if let Some(ch) = term[i..].chars().next() {
-                if ch.is_whitespace() || ch == '’' {
-                    folded = if ch == '’' { b'\'' } else { b' ' };
-                    i += ch.len_utf8() - 1;
-                }
-            }
-        }
+    let mut remaining = &term.as_bytes()[i..];
+    while let Some((&lead, rest)) = remaining.split_first() {
+        let folded = FOLD[lead as usize];
+        let (folded, tail) = if folded == UNICODE_CANDIDATE {
+            unicode_fold(lead, rest)
+        } else {
+            (folded, rest)
+        };
+        remaining = tail;
         // The initial language ID (0..=4) cannot be a space.
         if folded != b' ' || scratch[len - 1] != b' ' {
             scratch[len] = folded;
             len += 1;
         }
-        i += 1;
     }
     &scratch[..len]
 }
@@ -708,6 +719,25 @@ mod tests {
                 "猫🦀a Ｂz"
             };
             assert_eq!(&key[1..], expected.as_bytes(), "{ch:?}");
+        }
+    }
+
+    #[test]
+    fn unicode_fold_matches_std_and_consumes_only_matching_bytes() {
+        let mut buf = [0; 5];
+        for ch in char::MIN..=char::MAX {
+            let len = ch.encode_utf8(&mut buf).len();
+            if FOLD[buf[0] as usize] != UNICODE_CANDIDATE {
+                continue;
+            }
+            buf[len] = b'Z';
+            let rest = &buf[1..=len];
+            let expected = match ch {
+                '’' => (b'\'', &buf[len..=len]),
+                c if c.is_whitespace() => (b' ', &buf[len..=len]),
+                _ => (buf[0], rest),
+            };
+            assert_eq!(unicode_fold(buf[0], rest), expected, "{ch:?}");
         }
     }
 

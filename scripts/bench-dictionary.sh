@@ -7,6 +7,7 @@ case ${1:-} in
   --long) flags+=(--cfg long_terms); shift ;;
   --skew) flags+=(--cfg skewed_header); shift ;;
   --gloss) flags+=(--cfg long_gloss); shift ;;
+  --ocr) flags+=(--cfg ocr); shift ;;
 esac
 reverse=false
 if [[ ${1:-} == --reverse ]]; then
@@ -16,7 +17,7 @@ fi
 rev=${1-}
 if (( $# > 1 )) || [[ $# == 1 && -z $rev ]] || [[ $rev == -* && $rev != --self ]] ||
     [[ $reverse == true && ( -z $rev || $rev == --self ) ]]; then
-  echo "Usage / 用法 / 用法  $0 [--long | --skew | --gloss] [REV | --reverse REV | --self]" >&2
+  echo "Usage / 用法 / 用法  $0 [--long | --skew | --gloss | --ocr] [REV | --reverse REV | --self]" >&2
   exit 2
 fi
 if [[ -n $rev && $rev != --self ]]; then
