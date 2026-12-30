@@ -66,6 +66,7 @@ const cases = [
   ['source-lookup-same', 'dictionaryMiss'],
   ['source-lookup-changed', 'dictionaryMiss'],
   ['source-lookup-moved', 'dictionaryMiss'],
+  ['source-lookup-moved-short', 'dictionaryMiss'],
 ];
 
 async function open(column, before) {
@@ -98,7 +99,7 @@ async function open(column, before) {
     const lookup = name.startsWith('source-lookup-');
     const mode = dict && !lookup ? 'dict' : 'translate';
     const plain = name.startsWith('source-') && name.includes('-plain');
-    const input = lookup ? (name === 'source-lookup-short' ? sentence : passage)
+    const input = lookup ? (name.endsWith('-short') ? sentence : passage)
       : plain ? unpadded : name === 'source-same-incomplete-utf8' ? 'One two three four. '.repeat(4)
       : dict ? 'Tokyo' : 'Original sentence.';
     const retrying = name.startsWith('retry-');
@@ -157,10 +158,12 @@ async function open(column, before) {
       if (lookup) {
         emit('glance', { kind: 'done', id, localText: 'Saved text.', cached: true, fromHistory: true });
         view.scrollTop = 37;
-        const moved = name === 'source-lookup-moved';
+        const moved = name.startsWith('source-lookup-moved');
         const word = moved ? view.lastElementChild : view.firstElementChild;
         expectedRetry = { text: moved ? 'four' : 'One', mode: 'dict', context: sentence };
         word.focus();
+        assert.equal(word.tabIndex, 0);
+        if (moved) assert.equal(view.firstElementChild.tabIndex, -1);
         word.click();
         expectedRetry = undefined;
         assert.equal(request, id + 1);

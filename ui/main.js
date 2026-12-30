@@ -292,7 +292,12 @@ function onSourceWord({ target }) {
 }
 
 function focusWord({ target }) {
-  if (sourceWords?.stop === target || target.wordStart == null || this !== el.srcView || this.hidden) return;
+  if (target.wordStart == null || this !== el.srcView || this.hidden) return;
+  setWordStop(target);
+}
+
+function setWordStop(target) {
+  if (sourceWords.stop === target) return;
   sourceWords.stop.tabIndex = -1;
   sourceWords.stop = target;
   target.tabIndex = 0;
@@ -388,6 +393,8 @@ function setSource(text, app, { capture = false, language = null, words = null, 
   el.srcView = backState?.words ? lookupView : sentenceView;
   if (words) {
     sourceWords = words;
+    // A new request starts at the first word. Back keeps the saved Tab stop.
+    if (reuse) setWordStop(words.groups[0].spans[0]);
     if (words.pending) refreshHighlights(words.pending);
   } else if (!reuse) renderSource(capture);
 
@@ -624,8 +631,10 @@ function canReuseFailedSource(text, capture, saved) {
   if (lastError === null || !text || text !== (saved ? saved.text : sourceText) ||
       pendingWords || sentenceView.contains(document.activeElement)) return false;
   const words = saved ? saved.words : sourceWords;
-  if (words && ((capture && text.length >= DEFER_WORDS_AT) ||
-      words.stop !== words.groups[0]?.spans[0])) return false;
+  if (words) {
+    const first = words.groups[0]?.spans[0];
+    if (!first || (capture && text.length >= DEFER_WORDS_AT) || (!saved && words.stop !== first)) return false;
+  }
   const selection = window.getSelection?.();
   return !selection || selection.isCollapsed;
 }

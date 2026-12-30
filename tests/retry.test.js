@@ -317,19 +317,81 @@ test('resending the saved sentence after a failed lookup reuses only its words i
   }
 });
 
-test('resending after a failed lookup still rebuilds changed, selected, moved or deferred sentences', async () => {
-  for (const reason of ['change', 'selection', 'moved', 'capture']) {
+test('resending a failed lookup reuses moved word buttons but resets the only Tab stop in every locale', async () => {
+  for (const lang of locales) {
+    const { id, event, source, fail, calls, keydown, document } = await setup(lang);
+    const sentence = id('source-view');
+    const text = 'Tokyo station, Tokyo.';
+    source(text);
+    event('done', 1, { cached: true, fromHistory: true, localText: 'Old result' });
+    const original = [...sentence.children];
+    const stops = () => sentence.children.map(word => word.tabIndex);
+    sentence.scrollTop = 37;
+    original[0].focus();
+    keydown('End');
+    assert.deepEqual(stops(), [-1, -1, 0]);
+    keydown('Enter');
+    event('retranslating', 2);
+    event('collected', 2, { word: 'tokyo', isNew: true });
+    fail('dictionaryMiss', 2);
+
+    source(text, 'translate', 3);
+    original.forEach((word, i) => assert.ok(sentence.children[i] === word, 'moved word ' + i));
+    assert.deepEqual(stops(), [0, -1, -1]);
+    assert.deepEqual(original.map(word => word.className), ['w known', 'w', 'w known']);
+    assert.equal(sentence.scrollTop, 0);
+    assert.equal(sentence.contains(document.activeElement), false);
+    assert.equal(id('btn-back').hidden, true);
+    assert.equal(id('lookup-view').textContent, '');
+    event('done', 2, { localText: 'Late result' });
+    assert.equal(id('translation').textContent, '');
+
+    // A subsequent lookup must remember its own stop and scroll position for Back.
+    event('done', 3, { localText: 'New result' });
+    sentence.scrollTop = 19;
+    original[1].focus();
+    assert.deepEqual(stops(), [-1, 0, -1]);
+    keydown('Enter');
+    assert.deepEqual(calls[1], { text: 'station', mode: 'dict', context: text });
+    event('retranslating', 4);
+    fail('dictionaryMiss', 4);
+    id('btn-back').click();
+    assert.equal(document.activeElement, original[1]);
+    assert.deepEqual(stops(), [-1, 0, -1]);
+    assert.equal(sentence.scrollTop, 19);
+    assert.equal(id('translation').textContent, 'New result');
+  }
+});
+
+test('Back keeps a moved Tab stop when the lookup did not take keyboard focus', async () => {
+  const { id, source, event, fail, document } = await setup('en');
+  source('First second third');
+  const sentence = id('source-view');
+  sentence.children[1].focus();
+  id('translation').focus();
+  // A pointer click on a span can leave focus outside the sentence.
+  sentence.lastElementChild.click();
+  event('retranslating', 2);
+  fail('dictionaryMiss', 2);
+  id('btn-back').click();
+  assert.ok(document.activeElement === id('translation'));
+  assert.deepEqual(sentence.children.map(word => word.tabIndex), [-1, 0, -1]);
+});
+
+test('a moved stop cannot bypass changed text, selection, focus or deferred capture guards', async () => {
+  for (const reason of ['change', 'selection', 'focus', 'capture']) {
     const { id, event, source, fail, renderFrame, window } = await setup('en');
     const sentence = id('source-view');
     const text = reason === 'capture' ? 'Example '.repeat(64) : 'First second';
     event('source', 1, { text, mode: 'translate' });
     const first = sentence.firstElementChild;
-    const target = reason === 'moved' ? sentence.lastElementChild : first;
+    const target = sentence.lastElementChild;
     target.focus();
     target.click();
     event('retranslating', 2);
     fail('dictionaryMiss', 2);
     if (reason === 'selection') window.getSelection = () => ({ isCollapsed: false, anchorNode: sentence });
+    if (reason === 'focus') target.focus();
     const next = reason === 'change' ? 'First Second' : text;
     source(next, 'translate', 3);
     assert.equal(sentence.textContent, next);

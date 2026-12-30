@@ -682,9 +682,23 @@ Each case uses two warm-up batches and 21 timed batches of 1,000 lookups. The re
 
 Run `./scripts/bench-translation.sh --write` for a short write benchmark with 200 and 1,000 synthetic records. It measures index rebuilds and one complete history write. The default baseline is `9930b74d8774`, just before round four. Pass a local revision after `--write` to change it. Each version uses its own history index and both use the working tree's atomic writer. The two paths alternate for 2 warm-up pairs and 21 measured pairs. Serialization, syncing and atomic replacement are included, then the file is reloaded and checked. This short benchmark does not represent whole-system performance.
 
-Run `./scripts/bench-translation.sh --offline` with Bash, Git and Node.js. The default baseline is local commit `3cc2c63e0f93` from the start of round eleven. Append a compatible revision, use `--reverse [REV]` to swap page creation, timing and output order, or use `--self` to compare independent working-tree pages. In a simulated main window, the first 32 cases time one completion or failure, counting only the second error in a pair. The last 12 time synchronous handling of new input after a failure. Setup, word clicks, retries, native lookups, IPC, network access and painting are outside the timer.
+Run `./scripts/bench-translation.sh --offline` with Bash, Git and Node.js. The default baseline is local commit `8a1667aa9a94` from the start of round twelve. Append a compatible revision, use `--reverse [REV]` to swap page creation, timing and output order, or use `--self` to compare independent working-tree pages. In a simulated main window, the first 32 cases time one completion or failure, counting only the second error in a pair. The last 13 time synchronous handling of new input after a failure. Setup, word clicks, retries, native lookups, IPC, network access and painting are outside the timer.
 
-Round eleven adds four cases. After a word lookup misses, resubmitting the original passage can reuse its word buttons. We ran 11 serial rounds on CPU 2 with Linux x86_64 and Node.js 24.22.1. Each case alternates order for 21 warm-up pairs and 101 timed pairs. Each sample averages English, Simplified Chinese and Traditional Chinese. The table shows the median of each percentile across rounds, with both directions ordered baseline → working tree.
+Round twelve changes how the main window handles the same passage after a failed word lookup. It reuses the hidden word buttons even when the Tab stop has moved. Resubmitting resets the stop to the first word and scrolls to the top. Going back still restores the previous position. We ran 12 serial rounds per order on CPU 2 with Linux x86_64 and Node.js 24.22.1. Each case alternates order for 21 warm-up pairs and 101 timed pairs. Samples average English, Simplified Chinese and Traditional Chinese. The table takes the median of each percentile across rounds and aligns both orders as baseline → working tree.
+
+| After a lookup miss | Forward p50/p95 (µs) | Reversed p50/p95 (µs) | p50 ratio (forward, reversed, self) |
+|---|---:|---:|---:|
+| Tab on last word, 16 words | 94.3600/236.8470 → 9.8345/20.1720 | 95.4850/262.4790 → 9.9450/22.6720 | 9.59× / 9.60× / 1.02× |
+| Tab on last word, 4 words | 31.1550/71.3740 → 8.2925/17.6045 | 31.3905/79.2340 → 8.4125/16.7820 | 3.76× / 3.73× / 1.02× |
+| Tab on first word, 16 words | 8.8435/18.6070 → 8.9650/18.8785 | 8.6815/20.7680 → 9.1190/20.3085 | 0.99× / 0.95× / 1.01× |
+| Tab on first word, 4 words | 8.2045/16.2830 → 8.2940/17.4945 | 8.0120/15.3010 → 8.4745/16.3415 | 0.99× / 0.95× / 1.03× |
+| Replace the last of 16 words | 98.4375/237.7800 → 99.0205/239.6900 | 96.6300/251.2740 → 97.8870/267.2200 | 0.99× / 0.99× / 1.01× |
+
+We kept the change. Both last-word cases reduced p50 and p95 in all 12 rounds in both orders. Of 45 cases, 4 had higher p50 and 12 had higher p95 in both orders. With the stop on the first word, p50 for 4 and 16 words rose 1.09% and 1.37% forward, and 5.77% and 5.04% reversed. The p95 for `unavailable` rose 12.13% and 14.75%, with a median absolute difference of 15.61% between same-version pages. The largest p95 increases were 36.16% for `history-utf8` forward and 27.84% for `retry-interrupted` reversed. These timings cover simulated events only.
+
+Round eleven used baseline `3cc2c63e0f93`.
+
+Round eleven added four cases. After a word lookup misses, resubmitting the original passage can reuse its word buttons. We ran 11 serial rounds on CPU 2 with Linux x86_64 and Node.js 24.22.1. Each case alternates order for 21 warm-up pairs and 101 timed pairs. Each sample averages English, Simplified Chinese and Traditional Chinese. The table shows the median of each percentile across rounds, with both directions ordered baseline → working tree.
 
 | After a lookup miss | Forward p50/p95 (µs) | Reversed p50/p95 (µs) | p50 ratio (forward, reversed, self) |
 |---|---:|---:|---:|
