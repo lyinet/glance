@@ -14,13 +14,13 @@ use std::time::Instant;
 const LOADS: usize = 21;
 const BATCH: usize = 128;
 const BATCHES: usize = 101;
-#[cfg(not(any(long_gloss, ocr)))]
+#[cfg(not(any(long_gloss, ocr, mixed)))]
 const SIZES: &[usize] = &[1_000, 20_000, 100_000];
-// Keep OCR short. 100,000 long glosses would exceed the 16 MiB limit.
-#[cfg(any(long_gloss, ocr))]
+// Keep the OCR and mixed-length runs short. 100,000 long glosses would exceed the 16 MiB limit.
+#[cfg(any(long_gloss, ocr, mixed))]
 const SIZES: &[usize] = &[1_000, 20_000];
 // (target, term prefix, gloss). Keep the original short corpus reproducible.
-#[cfg(not(any(long_terms, ocr)))]
+#[cfg(not(any(long_terms, ocr, mixed)))]
 const ROWS: &[(&str, &str, &str)] = &[
     ("en", "look ", "sample"),
     ("zh-CN", "look ", "示例"),
@@ -33,6 +33,16 @@ const ROWS: &[(&str, &str, &str)] = &[
     ("zh-TW", "don't lose sight of ", "範例"),
     ("ja", "offline dictionary lookup ", "例"),
     ("ko", "翻訳ツール offline ", "예시"),
+];
+// With the four-letter suffix, keys have 4, 7, 10, 20 and 24 term bytes.
+// Doubling the Korean spaces takes the input past the inline boundary.
+#[cfg(mixed)]
+const ROWS: &[(&str, &str, &str)] = &[
+    ("en", "", "sample"),
+    ("zh-CN", "go ", "示例"),
+    ("zh-TW", "don't ", "範例"),
+    ("ja", "語の使い方 ", "例"),
+    ("ko", "짧은 단어 찾기", "예시"),
 ];
 #[cfg(ocr)]
 const ROWS: &[(&str, &str, &str)] = &[
@@ -132,7 +142,7 @@ enum Case {
     Exact,
     Normalized,
     Miss,
-    #[cfg(not(any(long_terms, ocr)))]
+    #[cfg(not(any(long_terms, ocr, mixed)))]
     AbsentTarget,
 }
 
@@ -198,7 +208,7 @@ fn queries(packs: &Packs, size: usize, case: Case, pass: usize, samples: &mut Sa
                         Some(expected),
                     ),
                     Case::Miss => (target, term(size + n), None),
-                    #[cfg(not(any(long_terms, ocr)))]
+                    #[cfg(not(any(long_terms, ocr, mixed)))]
                     Case::AbsentTarget => ("ja", word, None),
                 }
             })
@@ -226,18 +236,20 @@ fn main() {
     println!("Comment header / 注释头 / 註解標頭 (8 KiB)");
     #[cfg(long_gloss)]
     println!("Long definitions / 长释义 / 長釋義");
+    #[cfg(mixed)]
+    println!("Mixed short terms / 混合短词 / 混合短詞");
     #[cfg(ocr)]
     println!("OCR queries / OCR 查询 / OCR 查詢");
     println!("p50/p95 | warm load/热加载/熱載入 µs × {LOADS} | lookup/查询/查詢 ns × {VERSIONS} × {BATCHES} × {BATCH}");
     print!("entries/条目/條目 | load/加载/載入 | exact/精确/精確 | normalized/归一化/正規化 | miss/未命中");
-    #[cfg(not(any(long_terms, ocr)))]
+    #[cfg(not(any(long_terms, ocr, mixed)))]
     print!(" | absent target/无该目标语言/無該目標語言");
     println!();
     let cases = [
         Case::Exact,
         Case::Normalized,
         Case::Miss,
-        #[cfg(not(any(long_terms, ocr)))]
+        #[cfg(not(any(long_terms, ocr, mixed)))]
         Case::AbsentTarget,
     ];
     for &size in SIZES {

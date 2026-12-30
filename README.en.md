@@ -1039,7 +1039,25 @@ Run `./scripts/bench-dictionary.sh` offline with Bash and `rustc`. The default s
 
 These three modes use 1,000, 20,000 and 100,000 synthetic entries. The `--gloss` mode adds 344 bytes of mixed Chinese and English text to each short term’s definition. It runs at 1,000 and 20,000 entries to stay within the 16 MiB limit. After one warm-up, 21 loads measure reading a cached file, validation and indexing in µs. Each lookup pass warms up for five batches and times 101 batches of 128 queries. Lookup percentiles use the mean ns per query in each batch. The script reports p50/p95, verifies results outside timing and excludes IPC, rendering and network requests.
 
-Run `./scripts/bench-dictionary.sh [--long | --skew | --gloss | --ocr] [REV | --reverse REV | --self]`. For example, `./scripts/bench-dictionary.sh --ocr c0be41225a8e` compares round ten (A) with the working tree (B). Use `--ocr --reverse c0be41225a8e` to swap A and B. Choose a trusted, compatible local commit for REV. Use `--self` to measure variation with identical working tree sources. Both versions use identical files and queries in one process, alternating which runs first on every load and query batch. Two lookup passes load the packs in opposite orders and pool 202 timed batches per version. Omit the comparison argument to run one pass on the working tree without Git.
+Run `./scripts/bench-dictionary.sh [--long | --skew | --gloss | --ocr | --mixed] [REV | --reverse REV | --self]`. For example, `./scripts/bench-dictionary.sh --mixed 99c4c9bdcc32` compares round eleven (A) with the working tree (B). Use `--mixed --reverse 99c4c9bdcc32` to swap A and B. Choose a trusted, compatible local commit for REV. Use `--self` to measure variation with identical working tree sources. Both versions use identical files and queries in one process, alternating which runs first on every load and query batch. Two lookup passes load the packs in opposite orders and pool 202 timed batches per version. Omit the comparison argument to run one pass on the working tree without Git.
+
+Round twelve inlines trimming and normalization. Lookup selects a stack buffer by input length and calls `entries.get` once after building the key. The `--mixed` fixture covers five target languages at 1,000 and 20,000 entries. Original terms occupy 4, 7, 10, 20 and 24 UTF-8 bytes. Normalized queries uppercase ASCII letters, replace straight apostrophes with curly ones and double spaces. The Korean sample grows from 24 to 26 bytes and still matches the original inline key after normalization.
+
+Lookup times are in ns on one pinned CPU core under Linux x86_64 (rustc 1.99.1). Each percentile is the median of three runs. Both orders show round eleven → round twelve. The control shows round twelve A → B.
+
+| Pack and lookup | Forward p50 | Forward p95 | Reversed p50 | Reversed p95 | Control p50 |
+|---|---:|---:|---:|---:|---:|
+| Short 1,000 normalized | 60.71 → 58.68 | 61.97 → 59.77 | 60.55 → 58.68 | 71.44 → 72.45 | 58.60 → 59.46 |
+| Mixed 1,000 normalized | 68.86 → 65.02 | 112.74 → 104.61 | 68.46 → 65.57 | 108.29 → 120.34 | 65.17 → 65.26 |
+| Short 20,000 normalized | 165.02 → 167.12 | 241.14 → 238.80 | 116.66 → 115.88 | 205.07 → 211.26 | 117.60 → 118.06 |
+| Mixed 20,000 normalized | 182.77 → 181.21 | 263.91 → 238.02 | 199.28 → 203.20 | 319.30 → 326.81 | 238.33 → 246.54 |
+| Short 100,000 normalized | 308.98 → 295.37 | 717.55 → 456.94 | 241.30 → 235.66 | 304.20 → 269.62 | 252.80 → 263.21 |
+| Mixed 20,000 exact | 162.20 → 183.33 | 231.60 → 293.49 | 163.14 → 206.48 | 353.18 → 370.79 | 230.81 → 255.62 |
+| Short 20,000 miss | 59.94 → 57.20 | 81.21 → 76.37 | 54.14 → 51.95 | 71.44 → 70.19 | 51.17 → 51.33 |
+| Mixed 20,000 miss | 60.64 → 57.66 | 75.97 → 68.93 | 58.76 → 56.88 | 68.08 → 64.39 | 60.48 → 61.65 |
+| OCR 20,000 normalized | 323.77 → 326.66 | 426.19 → 418.60 | 361.40 → 370.87 | 489.88 → 483.38 | 219.08 → 217.83 |
+
+At 1,000 entries, p50 for normalized short terms fell in all six comparisons, by 3.3% forward and 3.1% reversed. At 20,000 entries, misses were faster in all six comparisons for both short and mixed terms, but the direction of change for normalized hits depended on order. Exact mixed hits had a higher p50 in both orders, with a 10.7% gap even in the control. Normalized OCR hits showed no speedup. The p95 for normalized short terms did not consistently improve.
 
 Round eleven matches whitespace and curly apostrophes by their UTF-8 bytes. The `--ocr` fixture uses synthetic phrases across five target languages and includes Japanese kana. Normalized queries uppercase ASCII letters, replace straight apostrophes with curly ones and replace each space with an ideographic space, a tab and a no-break space. Exact queries keep the original spelling. This mode covers 1,000 and 20,000 entries and excludes OCR processing. Lookup times below are in ns on one pinned CPU core under Linux x86_64 (rustc 1.99.1). Each percentile is the median of three runs. Both orders show round ten → round eleven. The control shows round eleven A → B.
 

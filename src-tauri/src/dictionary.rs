@@ -162,6 +162,7 @@ fn unicode_fold(lead: u8, rest: &[u8]) -> (u8, &[u8]) {
 
 // Callers trim and bound the input. The language byte and folded term
 // fit in the supplied buffer because none of the substitutions expand UTF-8.
+#[inline(always)]
 fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8]) -> &'a [u8] {
     scratch[0] = target;
     // Until a Unicode candidate or repeated space, each input byte yields
@@ -199,6 +200,7 @@ fn normalize<'a>(target: u8, term: &str, scratch: &'a mut [u8]) -> &'a [u8] {
 }
 
 // Printable ASCII at both ends rules out even Unicode whitespace there.
+#[inline(always)]
 fn trimmed(s: &str) -> &str {
     let bytes = s.as_bytes();
     match (bytes.first(), bytes.last()) {
@@ -417,12 +419,15 @@ impl Pack {
         }
         // Size scratch by the input. A longer spelling can still normalize
         // to an inline key, and both variants borrow the same byte slice.
-        let entry = if term.len() < INLINE {
-            self.entries.get(normalize(target, term, &mut [0; INLINE]))
+        let (mut short, mut long);
+        let key = if term.len() < INLINE {
+            short = [0; INLINE];
+            normalize(target, term, &mut short)
         } else {
-            self.entries
-                .get(normalize(target, term, &mut [0; MAX_TERM + 1]))
-        }?;
+            long = [0; MAX_TERM + 1];
+            normalize(target, term, &mut long)
+        };
+        let entry = self.entries.get(key)?;
         entry.display(&self.definitions)
     }
 }
@@ -506,6 +511,42 @@ mod tests {
             let duplicate = format!("{text}\nzh-CN\t{query}\tx");
             assert_eq!(Pack::parse(&duplicate).unwrap_err(), LoadError::Invalid(3));
         }
+    }
+
+    #[test]
+    fn repeated_gaps_switch_scratch_sizes_without_changing_the_key() {
+        let term = format!("A {}", "b".repeat(INLINE - 3));
+        assert_eq!(term.len(), INLINE - 1);
+        let text = format!("en\t{term}\tone\nja\t{term}\ttwo");
+        let loaded = Pack::parse(&text);
+        let english = format!("{term}\none");
+        let japanese = format!("{term}\ntwo");
+        for size in (term.len()..=MAX_TERM).chain([term.len()]) {
+            let query = format!(
+                "a{}{}",
+                "\t".repeat(size - term.len() + 1),
+                "B".repeat(INLINE - 3)
+            );
+            assert_eq!(query.len(), size);
+            assert_eq!(
+                resolve(&loaded, "en", &query, true),
+                Ok(Some(english.as_str()))
+            );
+            assert_eq!(
+                resolve(&loaded, "ja", &query, false),
+                Ok(Some(japanese.as_str()))
+            );
+            let miss = query.replace('B', "C");
+            assert_eq!(resolve(&loaded, "en", &miss, false), Ok(None));
+            assert_eq!(resolve(&loaded, "en", &miss, true), Err("dictionaryMiss"));
+        }
+        let oversized = format!("A{}{}", " ".repeat(MAX_TERM - term.len() + 2), &term[2..]);
+        assert_eq!(oversized.len(), MAX_TERM + 1);
+        assert_eq!(resolve(&loaded, "en", &oversized, false), Ok(None));
+        assert_eq!(
+            resolve(&loaded, "en", &oversized, true),
+            Err("dictionaryMiss")
+        );
     }
 
     #[test]
