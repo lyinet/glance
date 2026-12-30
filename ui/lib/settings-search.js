@@ -35,17 +35,22 @@
 
   // Partial words and completed words can share a prefix. Keep their exact
   // masks separate and only retain short substrings of the static text.
-  function termMask(prefixes, words, texts, base, term) {
+  function termMask(prefixes, words, recent, texts, base, term) {
     const length = term.length;
     if (length <= 2) return prefixMask(prefixes, texts, base, term);
     const slot = (term.charCodeAt(0) * 33 + term.charCodeAt(length - 1) + length) & 255;
-    const offset = (base >>> 5) * 256 + slot;
+    const block = base >>> 5;
+    const offset = block * 256 + slot;
     const saved = words[offset];
     if (saved && saved.word === term) return saved.mask;
 
     let mask = 0;
     let word;
-    let bits = prefixMask(prefixes, texts, base, term);
+    // Only a complete single-term mask can narrow a longer word. Using a
+    // previous multi-word intersection here could permanently hide rows.
+    const last = recent[block];
+    let bits = last && term.startsWith(last.word)
+      ? last.mask : prefixMask(prefixes, texts, base, term);
     for (; bits; bits &= bits - 1) {
       const bit = bits & -bits;
       const text = texts[base + 31 - clz32(bit)];
@@ -54,16 +59,12 @@
       if (!mask && length <= 32) word = text.slice(at, at + length);
       mask |= bit;
     }
-    if (word) words[offset] = { word, mask };
-    return mask;
-  }
-
-  function matchesQuery(text, pending, terms) {
-    if (!terms) return text.includes(pending);
-    for (let i = 0; i < terms.length; i++) {
-      if (!text.includes(terms[i])) return false;
+    if (word) {
+      const entry = { word, mask };
+      words[offset] = entry;
+      recent[block] = entry;
     }
-    return true;
+    return mask;
   }
 
   function settingEntry(row, group, text) {
@@ -73,8 +74,9 @@
   // Build each result once. The view can supply its own row state without
   // changing the normalized strings used for substring checks.
   function indexSettings(rows, messages, makeEntry = settingEntry) {
-    const texts = [];
-    const index = [];
+    const raw = [];
+    const groups = [];
+    const nodes = [];
     const labels = [];
     for (const row of rows) {
       const keys = row.getAttribute('data-setting').split(/\s+/);
@@ -90,58 +92,42 @@
       }
       labels[count++] = aliases;
       if (labels.length > count) labels.length = count;
-      const text = labels.join(' ').normalize('NFKC').toLowerCase();
-      texts.push(text);
-      index.push(makeEntry(row, keys[0], text));
+      raw.push(labels.join(' '));
+      nodes.push(row);
+      groups.push(keys[0]);
     }
-    // Whole-query hits used for typing are independent of both term tables.
+
+    // Batch the Unicode conversion. NUL survives NFKC and separates casing
+    // contexts (e.g. final sigma). An extra field means a label contained
+    // a literal NUL, so convert each row separately to keep its boundaries.
+    let texts = raw.join('\0').normalize('NFKC').toLowerCase().split('\0');
+    if (texts.length !== raw.length) {
+      texts = raw.map(text => text.normalize('NFKC').toLowerCase());
+    }
+    const index = nodes.map((row, i) => makeEntry(row, groups[i], texts[i]));
     const prefixes = [];
     const words = [];
-    const verified = [];
-    let previous = '';
-    let lastTermStart = 0;
+    const recent = [];
     return query => {
-      // These single words need no folding, trimming or splitting.
       const simpleWord = /^[a-z0-9\u4e00-\u9fff]+$/.test(query);
       const normalized = simpleWord ? query : normalizeQuery(query).trim();
-      if (!normalized) {
-        previous = '';
-        return index.slice();
-      }
-      // Look up both units for the second keystroke. After that, narrow
-      // the previous matches only if the normalized prefix still holds.
-      const same = normalized === previous;
-      const reuse = same || (previous.length > 1 && normalized.startsWith(previous));
-      // A prefix extension cannot change the completed terms. Recheck the
-      // last term and anything appended to it, including new words.
-      if (!reuse) lastTermStart = 0;
-      const pending = lastTermStart ? normalized.slice(lastTermStart) : normalized;
-      const terms = !simpleWord && /\s/.test(pending) ? pending.split(/\s+/) : null;
-      if (terms) lastTermStart = normalized.length - terms[terms.length - 1].length;
-      const exact = same || !reuse;
+      if (!normalized) return index.slice();
+
+      // Cached terms are independent, including on backspace or reordering.
+      // No query string needs to survive this call.
+      const terms = !simpleWord && /\s/.test(normalized) ? normalized.split(/\s+/) : null;
       const next = [];
       for (let base = 0; base < index.length; base += 32) {
-        const block = base >>> 5;
-        let mask;
-        if (reuse) mask = verified[block];
-        else if (terms) {
-          mask = -1;
-          for (let j = 0; j < terms.length && mask; j++) {
-            mask &= termMask(prefixes, words, texts, base, terms[j]);
-          }
-        } else mask = termMask(prefixes, words, texts, base, normalized);
-        let hits = 0;
-        for (let bits = mask; bits; bits &= bits - 1) {
-          const bit = bits & -bits;
-          const i = base + 31 - clz32(bit);
-          if (exact || matchesQuery(texts[i], pending, terms)) {
-            hits |= bit;
-            next.push(index[i]);
+        let mask = termMask(prefixes, words, recent, texts, base, terms ? terms[0] : normalized);
+        if (terms) {
+          for (let j = 1; j < terms.length && mask; j++) {
+            mask &= termMask(prefixes, words, recent, texts, base, terms[j]);
           }
         }
-        verified[block] = hits;
+        for (; mask; mask &= mask - 1) {
+          next.push(index[base + 31 - clz32(mask & -mask)]);
+        }
       }
-      previous = normalized;
       return next;
     };
   }

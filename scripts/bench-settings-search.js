@@ -9,14 +9,17 @@ const messages = require('../ui/lib/messages.js');
 const { start } = require('../tests/ui-harness.js');
 
 const [, , mode, revision] = process.argv;
-const rounds = new Map([['--six', 6], ['--seven', 7], ['--eight', 8], ['--nine', 9], ['--ten', 10]]).get(mode) ?? 1;
+const rounds = new Map([
+  ['--six', 6], ['--seven', 7], ['--eight', 8], ['--nine', 9], ['--ten', 10], ['--eleven', 11],
+]).get(mode) ?? 1;
 const repeated = rounds > 1;
 const extended = repeated || mode === '--five';
 const self = rounds >= 7 && revision === '--self';
 const compare = self || ((extended || mode === '--compare') && /^[a-f0-9]{12}$/.test(revision));
-const reversed = rounds === 10 && !self && process.argv[4] === '--reverse';
+const withFresh = rounds >= 10;
+const reversed = withFresh && !self && process.argv[4] === '--reverse';
 if (process.argv.length !== (compare ? (reversed ? 5 : 4) : 2)) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]|--ten [--self|--reverse]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]|--ten [--self|--reverse]|--eleven [--self|--reverse]]');
   process.exit(2);
 }
 
@@ -58,7 +61,7 @@ async function prepare(scripts) {
   }
   const rows = document.querySelectorAll('[data-setting]');
   const headings = document.querySelectorAll('[data-setting-heading]');
-  if (rounds === 10) {
+  if (withFresh) {
     // A real selector engine need not scan the mock's entire flat node list.
     const all = document.querySelectorAll.bind(document);
     document.querySelectorAll = selector => selector === '[data-setting]' ? rows
@@ -74,7 +77,7 @@ async function prepare(scripts) {
   const reuse = index(rows, messages);
   const ui = query => { input.value = query; input.oninput(); };
   // Reset only the page's lazy filter. Restore visibility before discarding it.
-  const discard = rounds === 10 && vm.runInContext('() => { searchSettings = undefined; }', page.window);
+  const discard = withFresh && vm.runInContext('() => { searchSettings = undefined; }', page.window);
   function reset() {
     ui('');
     discard();
@@ -197,7 +200,7 @@ async function benchmark(baseline, flip) {
       ['Reuse corrections / 改写复用 / 改寫重用', 'reuse'],
       ['UI corrections / 改写界面 / 改寫介面', 'ui'],
     ], flip);
-    if (rounds === 10) {
+    if (withFresh) {
       measure(versions, expected(['t', '译', '譯']), [
         ['First input / 首次输入 / 首次輸入', 'ui'],
       ], flip, 'input');

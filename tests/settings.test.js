@@ -929,6 +929,46 @@ test('settings indexing preserves separators for missing labels, empty translati
   assert.deepEqual(find('甲 b 丙 test'), [hit]);
 });
 
+test('settings normalize each row independently across casing, combining marks and literal NULs', () => {
+  const labels = [['Ｆﬁ'], ['Α'], ['\u0301Ｂ'], ['İ']];
+  for (const embedded of [false, true]) {
+    const aliases = ['ΟΣ', 'e', embedded ? 'left\0right' : 'right', '尾'];
+    const messages = labels.map(values => values.slice());
+    if (embedded) messages[0].push('甲\0乙');
+    const rows = aliases.map((alias, i) => ({
+      getAttribute: name => name === 'data-setting' ? String(i) : alias,
+    }));
+    const texts = messages.map((values, i) =>
+      [...values, aliases[i]].join(' ').normalize('NFKC').toLowerCase());
+    const find = indexSettings(rows, messages);
+    assert.deepEqual(find('').map(hit => hit.text), texts);
+    assert.deepEqual(find('ος').map(hit => hit.row), [rows[0]]);
+    assert.deepEqual(find('é'), []);
+    assert.deepEqual(find('right').map(hit => hit.row), [rows[2]]);
+    assert.deepEqual(find('\0').map(hit => hit.row), embedded ? [rows[0], rows[2]] : []);
+    assert.deepEqual(find('尾').map(hit => hit.row), [rows[3]]);
+  }
+});
+
+test('settings word extensions can recover rows excluded by an earlier term or an empty result', () => {
+  const labels = Array(65).fill('other');
+  labels[0] = labels[32] = 'local copy';
+  labels[31] = labels[63] = 'remote copying';
+  labels[64] = 'local copyright';
+  const rows = labels.map((_, i) => ({
+    getAttribute: name => name === 'data-setting' ? String(i) : '',
+  }));
+  const find = indexSettings(rows, labels.map(text => [text]));
+  const indices = query => find(query).map(hit => rows.indexOf(hit.row));
+  assert.deepEqual(indices('local cop'), [0, 32, 64]);
+  assert.deepEqual(indices('ＣＯＰＹ'), [0, 31, 32, 63, 64]);
+  assert.deepEqual(indices('local copying'), []);
+  assert.deepEqual(indices('copying'), [31, 63]);
+  assert.deepEqual(indices('copyright'), [64]);
+  assert.deepEqual(indices('cop remote'), [31, 63]);
+  assert.deepEqual(indices('copy'), [0, 31, 32, 63, 64]);
+});
+
 test('settings edits match an independent full scan across whitespace and Unicode normalization', () => {
   const labels = ['ＣＡＦＥ', 'café', 'caffè', 'ﬃ', 'ＯＣＲ', '复制', '複製', '快捷鍵', '快捷键'];
   const rows = labels.map((_, i) => ({

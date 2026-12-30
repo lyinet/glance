@@ -975,6 +975,10 @@ Run `./scripts/bench-settings-search.sh --ten` for ten serial comparisons with l
 
 On Linux with Node.js 24.22.1 pinned to CPU 2, first-input p50 fell by 15.6%–17.1% across the two starting orders. The median time per edit over 24-edit batches fell by 4.9%–5.4%. Mixed rebuild p50 fell by 13.7%–17.9%. With a reused index, typing p95 rose by 11.7% and 46.7%. First-input p95 differed by 20.0% in the same-version control. These runs use warmed scripts and a mock DOM. They exclude app startup, layout and painting.
 
+Run `./scripts/bench-settings-search.sh --eleven` for 11 serial comparisons with local commit `ec162ddcce68`. Run `./scripts/bench-settings-search.sh --eleven --reverse` to time the working tree first in the first pair, or `./scripts/bench-settings-search.sh --eleven --self` to compare two copies of the working tree. Each round measures 51 batches. Sort the 11 p50 values and the 11 p95 values separately and take the sixth of each.
+
+On Linux with Node.js 24.22.1 pinned to CPU 2, batching static labels and reusing term matches reduced first-input p50 by 12.5% and 15.5% in the two starting orders. All 22 rounds improved. With an existing index, typing p50 fell by 12.0% and 17.0%. Including index construction, p50 of the average time per edit in a 24-edit sequence fell by 2.7% and 2.8%. Single-character UI p95 rose by 22.0% in the first order and fell by 4.1% in the reverse order. First-input p95 differed by 15.0% even between identical copies. These short runs use warmed scripts and a mock DOM. They cannot establish a consistent improvement in tail latency or real rendering time.
+
 The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
