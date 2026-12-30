@@ -212,6 +212,16 @@ Total p50 fell 13.6% for unquoted two-column CSV and 15.7% with CRLF line ending
 
 For reverse-order JSON with four tags per entry, total p50 fell 0.4% and p95 rose 6.0%. With atomic writes, total p50 fell 4.1% and p95 rose 4.7%. Disk timings varied widely. Checks for entries, tags, counts, indexes and file reloads ran outside the timer. Timings exclude file selection, IPC, lock contention, user wait time and UI updates.
 
+Run `./scripts/bench-wordbook.sh --eleven` to compare round 10 (`a0cff1ce5354`) with the new phrase merge. When fewer than eight slots are free, the merge can move a long run of phrases in one rotation. Each test starts with 10,000 phrases sharing a first word and imports 1,000 two-column CSV rows. Each side gets 3 warm-ups and 21 timed imports per round. The table shows the median of 11 rounds in ms per batch, with round 10 on the left. Each run also compares the current code with itself.
+
+| Input | Confirmation p50 / p95 | Total p50 / p95 | Faster confirmations p50 / p95 |
+|---|---:|---:|---:|
+| 3 phrases and 997 single words | 0.1910 / 0.2332 → 0.1677 / 0.2201 | 0.4188 / 0.4889 → 0.3929 / 0.4618 | 11 / 8 |
+| One insertion per 10 phrases | 0.2395 / 0.2848 → 0.2479 / 0.2786 | 0.5098 / 0.6056 → 0.5151 / 0.5571 | 2 / 7 |
+| Alternating in the last 1,000 | 0.2061 / 0.2502 → 0.2094 / 0.2877 | 0.4712 / 0.5483 → 0.4776 / 0.5546 | 3 / 3 |
+
+With three new phrases, confirmation p50 fell 12.2% and total p50 fell 6.2%. The same-code comparison showed a 2.5% rise in confirmation p50. For evenly spaced and dense insertions, confirmation p50 rose 3.5% and 1.6%, and total p50 rose 1.0% and 1.4%. Dense confirmation p95 rose 15.0%. These in-memory measurements exclude disk writes and the UI.
+
 ### Check for updates
 
 **Settings → Software updates** shows your installed version. Choose **Check for updates** to compare it with the latest public stable release on [GitHub](https://github.com/lyinet/glance/releases). Glance only checks on request. It sends no translation text, screenshots, or service settings. If your build is ahead, you can keep it. **View GitHub releases** opens your browser for manual download and installation.

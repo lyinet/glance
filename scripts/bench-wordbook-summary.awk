@@ -1,27 +1,30 @@
-# Summarize paired ten-round logs. Keep nanosecond precision until display.
+# Default to the original ten rounds. Use -v rounds=11 for the sparse merge run.
 function fail() {
     print "Invalid wordbook data / 生词基准数据无效 / 生詞基準資料無效", NR > "/dev/stderr"
     invalid = 1
     exit 1
 }
 function median(key, col,    i, j, x, sorted) {
-    for (i = 1; i <= 10; i++) {
+    for (i = 1; i <= rounds; i++) {
         x = sample[key, col, i]
         for (j = i; j > 1 && sorted[j - 1] > x; j--)
             sorted[j] = sorted[j - 1]
         sorted[j] = x
     }
-    return (sorted[5] + sorted[6]) / 2
+    return rounds == 11 ? sorted[6] : (sorted[5] + sorted[6]) / 2
 }
 BEGIN {
+    if (rounds == "") rounds = 10
+    if (rounds !~ /^(10|11)$/) fail()
     count = split("JSON|CSV-6|CSV-6 plain|CSV-6 quotes|CSV-6 long|CSV-2|CSV-2 CRLF|CSV-2 quoted|CSV-2 Unicode|CSV-2 mixed|CSV-2 spaces|CSV-2 case|JSON-90% local|JSON tags|JSON tags-90%|JSON reverse|CSV-2 + 10k|CSV-2 1×10k|CSV-2 alternate|CSV-2 overlap|CSV-2 stride|CSV-2 dense|CSV-2 desc|CSV-2 sparse|JSON + disk", names, /[|]/)
+    if (rounds == 11) count = split("CSV-2 stride|CSV-2 dense|CSV-2 sparse", names, /[|]/)
     split("preview confirm total", phases, " ")
     for (i = 1; i <= count; i++)
         for (j = 1; j <= 3; j++)
             expected[names[i], phases[j]] = 1
 }
 $1 == "round" {
-    if (NF != 3 || $2 !~ /^([1-9]|10)$/ || $3 !~ /^(compare|self)$/ || seen[$3, $2]++) fail()
+    if (NF != 3 || $2 !~ /^([1-9]|1[01])$/ || $2+0 > rounds || $3 !~ /^(compare|self)$/ || seen[$3, $2]++) fail()
     round = $2
     mode = $3
     next
@@ -44,8 +47,8 @@ $1 == "round" {
 }
 END {
     if (invalid) exit 1
-    if (rows != 20 * count * 3) fail()
-    print "10 × p50/p95 (ms) · ratio / 倍率 / 倍率 · faster rounds / 下降轮数 / 下降輪數"
+    if (rows != 2 * rounds * count * 3) fail()
+    print rounds " × p50/p95 (ms) · ratio / 倍率 / 倍率 · faster rounds / 下降轮数 / 下降輪數"
     for (i = 1; i <= count; i++) {
         for (j = 1; j <= 3; j++) {
             for (m = 1; m <= 2; m++) {

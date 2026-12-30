@@ -1110,8 +1110,15 @@ impl Lexicon {
                 ) {
                     std::mem::swap(src, dst);
                 } else {
-                    // Fewer than BLOCK empty slots, so the ranges overlap.
-                    bucket[left - BLOCK..out].rotate_right(out - left);
+                    // Fewer than BLOCK holes remain. The last block must move,
+                    // so search only before it and shift the entire run once.
+                    let pos = start
+                        + bucket[start..left - BLOCK]
+                            .partition_point(|s| Self::phrase_order(s, &word).is_lt());
+                    bucket[pos..out].rotate_right(out - left);
+                    out -= left - pos;
+                    left = pos;
+                    break;
                 }
                 left -= BLOCK;
                 out -= BLOCK;

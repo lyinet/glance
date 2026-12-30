@@ -1070,6 +1070,23 @@ mod tests {
     }
 
     #[test]
+    fn sparse_phrase_merge_moves_uneven_runs_across_the_last_eight_slots() {
+        let existing: Vec<_> = (0..10_000).map(|n| format!("行 {:05}", n * 2)).collect();
+        // Include adjacent insertions, gaps on both sides of the block size,
+        // and an untouched tail. A shorter phrase stays after the old bucket.
+        let keys = [1, 3, 17, 33, 51, 9_001, 18_001, 19_001, 19_981];
+        for count in 2..=keys.len() {
+            let mut bucket = existing.clone();
+            bucket.push("行 尾".to_owned());
+            bucket.extend(keys[..count].iter().rev().map(|n| format!("行 {n:05}")));
+            let mut expected = bucket.clone();
+            Lexicon::sort_phrases(&mut expected);
+            Lexicon::merge_import(&mut bucket, existing.len());
+            assert_eq!(bucket, expected, "count {count}");
+        }
+    }
+
+    #[test]
     fn large_buckets_merge_repeated_runs_across_words_and_other_phrases() {
         let mut book = Lexicon::default();
         let mut seed = String::from("word,meaning\n");

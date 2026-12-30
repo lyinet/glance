@@ -2,10 +2,15 @@
 # Standalone wordbook and storage tests, then a short offline benchmark.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# > 1 )) || { (( $# )) && [[ $1 != --compare && $1 != --self && $1 != --ten ]]; }; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare | --self | --ten]' >&2
+usage() {
+  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare [--eleven] | --self [--eleven] | --ten | --eleven]' >&2
   exit 2
-fi
+}
+case ${1-} in
+  --compare|--self) (( $# == 1 )) || [[ $# == 2 && $2 == --eleven ]] || usage ;;
+  --ten|--eleven) (( $# == 1 )) || usage ;;
+  *) (( $# == 0 )) || usage ;;
+esac
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/wordbook.XXXXXXXX")
 cleanup() {
@@ -19,23 +24,30 @@ cleanup() {
   rmdir "$tmp"
 }
 trap cleanup EXIT
-if [[ ${1-} == --ten ]]; then
+if [[ ${1-} == --ten || ${1-} == --eleven ]]; then
   # Compile each layout once. Keep the raw measurements for independent checks.
-  raw=$(mktemp "$PWD/src-tauri/target/wordbook-ten.XXXXXXXX")
+  raw=$(mktemp "$PWD/src-tauri/target/wordbook-${1#--}.XXXXXXXX")
+  # Only the focused run forwards its flag to the single-round commands.
+  if [[ $1 == --eleven ]]; then
+    rounds=11
+  else
+    rounds=10
+    shift
+  fi
   printf 'Raw data / 原始数据 / 原始資料  %s\n' "$raw"
-  for round in {1..10}; do
+  for ((round=1; round<=rounds; round++)); do
     for mode in compare self; do
       echo "round $round $mode"
       if (( round == 1 )); then
-        bash scripts/bench-wordbook.sh "--$mode"
+        bash scripts/bench-wordbook.sh "--$mode" "$@"
         cp src-tauri/target/bench-wordbook/release/glance-wordbook-bench "$tmp/$mode"
       else
-        "$tmp/$mode" "$tmp" "$round"
+        "$tmp/$mode" "$tmp" "$round" "$@"
         rm -f "$tmp/words.csv"
       fi
     done
   done > "$raw"
-  LC_ALL=C awk -f scripts/bench-wordbook-summary.awk "$raw"
+  LC_ALL=C awk -v rounds="$rounds" -f scripts/bench-wordbook-summary.awk "$raw"
   exit
 fi
 cp src-tauri/src/{wordbook,storage}.rs "$tmp/"
@@ -68,6 +80,7 @@ args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-wordb
 if (( $# )); then
   export GIT_NO_LAZY_FETCH=1
   base=f3dbc0f5c01b
+  if [[ ${2-} == --eleven ]]; then base=a0cff1ce5354; fi
   if [[ $1 == --self ]]; then base=working-tree; fi
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
   printf '%s\n' \
@@ -118,7 +131,7 @@ impl Lexicon {
 }
 RS
   cp scripts/bench-wordbook-compare.rs "$tmp/compare.rs"
-  cargo run "${args[@]}" --features compare -- "$tmp"
+  cargo run "${args[@]}" --features compare -- "$tmp" 1 "${@:2}"
   exit
 fi
 cargo test "${args[@]}" -- --test-threads=1
