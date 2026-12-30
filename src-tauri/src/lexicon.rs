@@ -554,6 +554,26 @@ impl ReviewRows {
     fn write_entry(out: &mut Vec<u8>, entry: &Entry) -> serde_json::Result<()> {
         use serde_json::to_writer as json;
 
+        // The scalar tail scan and escape runs use the same JSON byte classes.
+        // Zero copies verbatim, other codes follow a backslash or request serde.
+        const FALLBACK: u8 = 1;
+        const ESCAPE: [u8; 256] = {
+            let mut codes = [0; 256];
+            let mut i = 0;
+            while i < codes.len() {
+                codes[i] = match i as u8 {
+                    b'\n' => b'n',
+                    b'\r' => b'r',
+                    b'\t' => b't',
+                    b'"' | b'\\' => i as u8,
+                    0..=31 => FALLBACK,
+                    _ => 0,
+                };
+                i += 1;
+            }
+            codes
+        };
+
         // Little-endian puts the first byte in the lowest bits. A borrow can
         // mark a later byte only after an actual match, so use only the first
         // hit and restart after consuming the escape run.
@@ -570,7 +590,7 @@ impl ReviewRows {
                 }
             }
             tail.iter()
-                .position(|&b| b < 0x20 || matches!(b, b'"' | b'\\'))
+                .position(|&b| ESCAPE[b as usize] != 0)
                 .map(|i| chunks.len() * 8 + i)
         }
 
@@ -583,17 +603,14 @@ impl ReviewRows {
                 bytes = &bytes[i..];
                 // Consume adjacent escapes together, including CRLF.
                 while let Some((&byte, tail)) = bytes.split_first() {
-                    let escaped = match byte {
-                        b'\n' => b'n',
-                        b'\r' => b'r',
-                        b'\t' => b't',
-                        b'"' | b'\\' => byte,
-                        0..=31 => {
+                    let escaped = match ESCAPE[byte as usize] {
+                        0 => break,
+                        FALLBACK => {
                             // Retry just this field, keeping previous rows and list items.
                             out.truncate(start);
                             return json(out, text);
                         }
-                        _ => break,
+                        code => code,
                     };
                     out.push(b'\\');
                     out.push(escaped);
@@ -2611,6 +2628,8 @@ mod tests {
                 let entry = Entry {
                     word: format!("{text}詞彙🦀"),
                     note: text,
+                    // Classify the byte again immediately after a known escape.
+                    tags: vec![format!("\n{}詞", char::from(ascii))],
                     stage: ascii,
                     reviews: u32::from(ascii),
                     due: u64::from(ascii),
