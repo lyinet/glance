@@ -184,6 +184,11 @@ fn fixture(corpus: Corpus) -> (Arc<Config>, AppState, Vec<String>) {
     }
     // An absent source with the same length, middle and suffix as the inner set.
     texts[LONG_MISS] = format!("{}例文? 例文. ", "例文. ".repeat(510));
+    #[cfg(round12)]
+    if matches!(corpus, Corpus::Compact) {
+        // Same prefix and length as the hits, just outside the 000..511 pool.
+        texts[LONG_MISS] = format!("{}512", "v".repeat(125));
+    }
     texts[SECOND_LONG] = texts[COUNT - 1].clone();
     let items = texts[..COUNT]
         .iter()
@@ -442,7 +447,9 @@ mod baseline {
     }
 }
 
-const ROUNDS: usize = if cfg!(round11) {
+const ROUNDS: usize = if cfg!(round12) {
+    12
+} else if cfg!(round11) {
     11
 } else if cfg!(round10) || cfg!(clipboard) {
     10
@@ -662,6 +669,25 @@ fn repeated_passage(first: usize, width: usize, offset: usize) -> Vec<usize> {
         .collect()
 }
 
+#[cfg(round12)]
+#[test]
+fn compact_gaps_use_an_absent_equal_length_source_and_reach_the_threshold() {
+    let (cfg, state, texts) = fixture(Corpus::Compact);
+    assert_eq!(texts[LONG_MISS].len(), 128);
+    assert_eq!(state.lookup(&cfg, &texts[LONG_MISS]), None);
+    for width in [31, 32, 33, 128, 512] {
+        let trace = with_long_misses(&shuffled(0, width));
+        let mut seen = vec![false; width];
+        for i in trace.into_iter().filter(|&i| i != LONG_MISS) {
+            assert_eq!(texts[i].len(), 128);
+            seen[i] = true;
+        }
+        if width <= 128 {
+            assert!(seen.into_iter().all(|v| v));
+        }
+    }
+}
+
 #[cfg(round11)]
 #[test]
 fn repeat_traces_prime_the_pool_before_reusing_one_slot() {
@@ -747,6 +773,8 @@ fn run_lookup() {
     println!("# inner, tail, clash · shuffled body edits, suffix edits, similar passages / 正文改动、末尾改动、近似原文乱序 / 正文改動、末尾改動、近似原文亂序");
     #[cfg(round11)]
     println!("# hot, mid, end · repeat first, middle or last after a cycle / 轮换后重复首段、中间段或末段 / 輪替後重複首段、中間段或末段");
+    #[cfg(round12)]
+    println!("# 128B · 31/32/33 near index threshold, gap uses a 128-byte miss every 8 hits / 索引阈值附近 31/32/33 段，gap 每命中 8 次插入一次 128 字节未命中 / 索引門檻附近 31/32/33 段，gap 每命中 8 次插入一次 128 位元組未命中");
     #[cfg(compare)]
     println!("path                   A p50     A p95     B p50     B p95    p50    p95");
     let cycle = |first, width| {
@@ -985,6 +1013,30 @@ fn run_lookup() {
         Corpus::Compact,
         &[
             ("memory-128B", cycle(0, 128), Some(false)),
+            #[cfg(round12)]
+            ("memory-128B-rand31", shuffled(0, 31), Some(false)),
+            #[cfg(round12)]
+            ("memory-128B-rand32", shuffled(0, 32), Some(false)),
+            #[cfg(round12)]
+            ("memory-128B-rand33", shuffled(0, 33), Some(false)),
+            #[cfg(round12)]
+            (
+                "memory-128B-gap32",
+                with_long_misses(&shuffled(0, 32)),
+                Some(false),
+            ),
+            #[cfg(round12)]
+            (
+                "memory-128B-gap128",
+                with_long_misses(&shuffled(0, 128)),
+                Some(false),
+            ),
+            #[cfg(round12)]
+            (
+                "memory-128B-gap512",
+                with_long_misses(&shuffled(0, 512)),
+                Some(false),
+            ),
             ("memory-128B-rand512", random_indices(23), Some(false)),
             #[cfg(round11)]
             (

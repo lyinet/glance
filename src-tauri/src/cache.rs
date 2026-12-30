@@ -68,10 +68,12 @@ impl TagIndex {
     }
 }
 
+// Neither string grows in place. Keep only its pointer and length in
+// each slot, including when a translation is replaced without eviction.
 struct Slot {
     tag: u64,
-    source: String,
-    value: String,
+    source: Box<str>,
+    value: Box<str>,
     prev: usize,
     next: usize,
 }
@@ -108,7 +110,7 @@ impl HitSlot {
 impl Slot {
     #[inline]
     fn matches(&self, tag: u64, source: &str) -> bool {
-        self.tag == tag && self.source == source
+        self.tag == tag && self.source.as_ref() == source
     }
 }
 
@@ -167,10 +169,10 @@ impl Cache {
                 return None;
             }
         }
-        if slot.source != source {
+        if slot.source.as_ref() != source {
             return None;
         }
-        let value = slot.value.clone();
+        let value = slot.value.as_ref().to_owned();
         if self.newest != hit.index {
             self.touch(hit.index);
         }
@@ -180,22 +182,24 @@ impl Cache {
     pub fn get(&mut self, tag: u64, source: &str) -> Option<String> {
         let last = self.slots.get(self.newest)?;
         if last.matches(tag, source) {
-            return Some(last.value.clone());
+            return Some(last.value.as_ref().to_owned());
         }
         let i = self.find(tag, source)?;
         self.touch(i);
-        Some(self.slots[i].value.clone())
+        Some(self.slots[i].value.as_ref().to_owned())
     }
 
     pub fn put(&mut self, tag: u64, source: String, value: String) {
         if self.cap == 0 {
             return;
         }
+        let value = value.into_boxed_str();
         if let Some(i) = self.find(tag, &source) {
             self.slots[i].value = value;
             self.touch(i);
             return;
         }
+        let source = source.into_boxed_str();
         let i = self.slots.len();
         if i == self.cap {
             // 最新项的下一项就是最旧项，覆盖它再移动游标，环的顺序无需调整。
@@ -253,6 +257,42 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn slot_stores_no_spare_string_capacities() {
+        assert_eq!(std::mem::size_of::<Slot>(), 56);
+    }
+
+    #[test]
+    fn spare_capacity_and_slot_reuse_preserve_exact_source_checks() {
+        let mut cache = Cache::new(1);
+        for len in [0, 7, 8, 9, 127, 128, 129, 4096] {
+            let mut source = String::with_capacity(len + 256);
+            if len != 0 {
+                source.push_str("猫\0");
+                source.push_str(&"x".repeat(len - source.len()));
+            }
+            let expected = source.clone();
+            cache.put(7, source, len.to_string());
+            let (slot, _) = cache.get_with_slot(7, &expected).unwrap();
+            assert_eq!(cache.source_at(slot), Some(expected.as_str()));
+            for pos in [3, len / 2, len.saturating_sub(1)] {
+                if pos >= len {
+                    continue;
+                }
+                let mut edited = expected.clone();
+                edited.replace_range(pos..=pos, "y");
+                assert_eq!(cache.get_at(slot, &edited), None);
+            }
+            let mut replacement = String::with_capacity(256);
+            replacement.push_str("updated");
+            cache.put(7, expected.clone(), replacement);
+            let (updated, value) = cache.get_with_slot(7, &expected).unwrap();
+            assert_eq!(value, "updated");
+            assert_eq!(cache.get_at(updated, &expected).as_deref(), Some("updated"));
+        }
+    }
 
     #[test]
     fn compact_indices_never_alias_larger_slots() {
@@ -437,7 +477,10 @@ mod tests {
                     let mut i = cache.newest;
                     for (key, value) in model.iter().rev() {
                         let slot = &cache.slots[i];
-                        assert_eq!((&slot.source, &slot.value), (key, value));
+                        assert_eq!(
+                            (slot.source.as_ref(), slot.value.as_ref()),
+                            (key.as_str(), value.as_str())
+                        );
                         assert_eq!(slot.tag, tag(key));
                         assert_eq!(cache.find(slot.tag, key), Some(i));
                         assert_eq!(cache.slots[slot.prev].next, i);

@@ -361,6 +361,33 @@ On Linux x86_64, `TranslationCache` occupies 1,008 bytes. Each long passage uses
 
 The 4 KiB cases cover repeats, cycles of 2 to 64 passages, shuffles of 8, 16 and 32 passages, mixed lengths, and intermittent or consecutive misses. Each `inner` passage differs by one byte outside the fixed middle and suffix samples. The extended cases use a separate 1,000-row fixture to preserve the original history and miss workloads. After timing, the benchmark checks every translation, cache tier and miss.
 
+**Round twelve · Smaller translation cache slots**
+
+Run `./scripts/bench-translation.sh --round12`, `./scripts/bench-translation.sh --round12 --reverse` and `./scripts/bench-translation.sh --round12 --self`. The default baseline is the round-eleven follow-up `a01a798f14ab`. Six cases extend the original 68. With 128-byte sources, random draws from 31, 32 and 33 passages straddle the threshold for indexing mixed check bytes. Pools of 32, 128 and 512 passages also include one equal-length miss after every eight hits.
+
+On Linux x86_64 with rustc 1.99.1 pinned to CPU 2, each build ran two warm-up batches and 21 timed batches of 1,000 lookups per round. The builds took turns going first. Values are medians over 12 rounds of p50 / p95 batch means in ns/lookup. The reverse column lists the baseline first. The last column compares two builds of the working tree.
+
+| Case | Baseline | Working tree | Reverse order | Same build change |
+|---|---:|---:|---:|---:|
+| `memory` | 76.67 / 89.99 | 70.16 / 82.92 | 83.71 / 93.40 → 70.89 / 83.90 | +1.2% / +3.1% |
+| `memory-switch` | 81.52 / 90.03 | 76.50 / 86.84 | 84.14 / 93.01 → 73.77 / 82.61 | -3.9% / -4.2% |
+| `memory-128B-rand31` | 91.47 / 103.57 | 95.03 / 107.98 | 92.23 / 103.48 → 92.98 / 103.72 | -0.2% / -0.5% |
+| `memory-128B-rand32` | 89.34 / 100.30 | 89.87 / 100.49 | 90.32 / 105.14 → 88.85 / 102.44 | +0.2% / +0.0% |
+| `memory-128B-rand33` | 89.31 / 101.90 | 89.94 / 105.97 | 90.28 / 100.55 → 89.11 / 98.82 | -0.2% / -0.6% |
+| `memory-128B-gap32` | 96.36 / 106.36 | 99.12 / 109.02 | 95.31 / 104.55 → 94.62 / 104.68 | +1.0% / -1.1% |
+| `memory-128B-gap128` | 101.31 / 112.86 | 105.05 / 117.26 | 100.76 / 127.15 → 101.09 / 118.27 | +1.5% / +0.8% |
+| `memory-128B-gap512` | 116.36 / 129.65 | 119.14 / 130.91 | 117.62 / 146.49 → 115.91 / 132.13 | +1.2% / +5.0% |
+| `memory-128B-rand512` | 111.19 / 133.71 | 111.87 / 137.20 | 110.51 / 122.70 → 108.77 / 127.49 | -0.9% / +0.6% |
+| `memory-128B-512hot` | 90.95 / 105.03 | 87.11 / 99.72 | 92.47 / 102.86 → 87.12 / 98.62 | -3.4% / -2.8% |
+| `memory-4KiB-rand512` | 360.92 / 408.90 | 365.31 / 393.79 | 355.52 / 384.72 → 357.49 / 396.64 | -0.4% / -0.4% |
+| `memory-rand512-gap` | 555.65 / 644.15 | 561.86 / 623.78 | 578.38 / 713.10 → 572.51 / 686.54 | +0.6% / +2.1% |
+| `memory-inner-4r` | 163.94 / 197.09 | 168.25 / 190.22 | 160.87 / 178.13 → 165.05 / 181.72 | +0.7% / -0.3% |
+| `history` | 276.83 / 299.94 | 279.77 / 304.36 | 285.02 / 304.37 → 274.32 / 291.43 | +1.9% / +1.3% |
+
+Repeated single-sentence hits took 8.5–15.3% less time at p50 and switching models took 6.2–12.3% less. With intermittent misses on 4 KiB passages (`memory-rand512-gap`), p95 fell by 3.2–3.7% and p50 changed direction. Random hits from 512 passages of 4 KiB took 0.6–1.2% longer at p50. Across 74 cases, p50 fell in both orders for 32, rose in both for 22, and was mixed or tied for 20. These offline lookups exclude translation and UI time.
+
+Storing both strings as `Box<str>` reduced each slot from 72 to 56 bytes on this machine. The 512 slots took 28 KiB, down from 36 KiB, excluding text, indexes and allocator overhead. Shrinking strings with spare capacity may reallocate on insertion. A separate full-cache replacement test prepared two 128-byte strings per entry before timing. With no spare capacity, p50 fell from 57.25 to 54.00 ns per write. With 256 extra bytes per string, it rose from 58.29 to 136.35 ns.
+
 **Round eleven follow-up · Bounding reverse searches for long passages**
 
 Run `./scripts/bench-translation.sh --round11 c203ec5977a7`, `./scripts/bench-translation.sh --round11 --reverse c203ec5977a7` and `./scripts/bench-translation.sh --round11 --self`.
