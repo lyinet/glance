@@ -1264,6 +1264,27 @@ Run `./scripts/bench-recognition.sh` to compare OCR line merging and subtitle de
 
 Run `./scripts/bench-recognition.sh --selection [REV]` for three short rounds of region OCR post-processing (Bash, Git and Rust). Round nine defaults to the revised round eight (`60545cae1e4e`). To compare earlier versions, use `7390d9efb2b6` for the original round eight, `864736549a6c` for the revised round seven, `44ab34115b2e` for the original round seven, `2b9fa6aa0f71` for round six, `e77c42612c6e` for round five or `eeb794571caa` for round four.
 
+**Region OCR round twelve review**
+
+Run `./scripts/bench-recognition.sh --selection --round12 2eadb3e9e381` against the original round twelve build. Use `./scripts/bench-recognition.sh --selection --round12 --reverse 2eadb3e9e381` to swap builds or `./scripts/bench-recognition.sh --selection --round12 --self` to measure same-build variation. For each 16-byte block, subtitle processing uses one XOR to check for a full block of line feeds (LF) and locate the first differing byte. The limit on repeated in-place moves remains 512 bytes.
+
+Linux x86_64, rustc 1.99.1, pinned to CPU 2. The benchmark checks both capture and subtitle outputs for 2,048 inputs before timing the same 84 cases. Each round alternates which build goes first across 2 warm-up pairs and 21 timed pairs. The table gives the median of 12 rounds of batch-mean p50 and p95 times (ns/op). Reversed columns show original → revised. Timing covers synthetic text merging and release, excluding capture, Vision and display.
+
+| Case | Original p50 / p95 | Revised p50 / p95 | Reversed p50 | Reversed p95 |
+|---|---:|---:|---:|---:|
+| `lens/run18` | 66.5 / 105.5 | 62.9 / 63.3 | 66.8 → 63.2 | 67.4 → 64.2 |
+| `lens/run19` | 67.3 / 69.9 | 63.4 / 64.1 | 67.7 → 63.6 | 68.2 → 64.3 |
+| `lens/run34` | 69.5 / 70.3 | 63.8 / 64.5 | 69.8 → 64.2 | 70.5 → 64.8 |
+| `lens/run35` | 70.5 / 71.2 | 64.5 / 65.0 | 70.9 → 64.8 | 71.7 → 65.2 |
+| `lens/odd255` | 143.6 / 181.8 | 90.5 / 109.8 | 142.3 → 91.0 | 183.6 → 96.9 |
+| `lens/long-run` | 143.2 / 179.8 | 90.3 / 101.5 | 142.5 → 91.2 | 193.4 → 97.2 |
+| `lens/more-runs` | 418.9 / 466.8 | 305.6 / 346.0 | 425.5 → 308.7 | 483.1 → 359.7 |
+| `lens/dense32` | 554.3 / 681.7 | 559.4 / 627.7 | 552.9 → 561.0 | 643.0 → 670.1 |
+| `lens/wide512` | 904.5 / 1041.8 | 923.7 / 1080.5 | 905.7 → 928.6 | 1026.0 → 1177.9 |
+| `capture/pair` | 82.2 / 83.5 | 81.7 / 119.1 | 81.7 → 82.3 | 85.2 → 102.8 |
+
+For runs of 255 and 256 LFs, p50 fell 36.0%–37.0% across both orders. Same-build p50 varied by less than 0.7%. The p95 for `run35` fell 8.7%–9.1%. Of 84 cases, 31 had lower p50 in both orders and 15 had higher p50 in both. The rest were mixed or tied. The p50 rose 0.9%–1.5% for `dense32` and 2.1%–2.5% for `wide512`. The p95 for `capture/pair` rose 20.7%–42.6%, with increases ranging from 1.5% to 58.0% across two repeats of a 20-case subset. These short runs cannot predict end-to-end OCR time.
+
 **Region OCR round twelve**
 
 Run `./scripts/bench-recognition.sh --selection --round12` against the revised round eleven build `8ed7cbc27f86` or append a local revision. Use `./scripts/bench-recognition.sh --selection --round12 --reverse` to swap builds or `./scripts/bench-recognition.sh --selection --round12 --self` to measure same-build variation. Subtitle processing skips consecutive line feeds (LF) in 16-byte blocks. A partial final block can overlap confirmed LFs to locate the first different byte. The limit on repeated in-place moves remains 512 bytes.

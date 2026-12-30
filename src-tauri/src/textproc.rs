@@ -323,16 +323,19 @@ fn break_run_removal(bytes: &[u8], first: usize) -> (usize, usize) {
     let mut after = first + 2;
     if bytes.get(after) == Some(&b'\n') {
         after += 1;
-        while bytes[after..].starts_with(&[b'\n'; 16]) {
-            after += 16;
-        }
-        if after < bytes.len() && bytes.len() - first >= 16 {
-            // 从首对起至少有 16 字节。尾部不足 16 字节时向前借用已确认的 LF，
-            // 以同一次异或定位首个非 LF。全为 LF 时 trailing_zeros 返回 128。
-            let start = after.min(bytes.len() - 16);
-            let word = u128::from_le_bytes(bytes[start..start + 16].try_into().unwrap());
-            let diff = word ^ u128::from_le_bytes([b'\n'; 16]);
-            after = start + diff.trailing_zeros() as usize / 8;
+        if bytes.len() - first >= 16 {
+            // 尾块向前重叠的部分都是已确认的 LF，起点不会早于 first。
+            // 每块只做一次异或，遇到不同字节时直接用同一结果定位段尾。
+            while after < bytes.len() {
+                let start = after.min(bytes.len() - 16);
+                let word = u128::from_le_bytes(bytes[start..start + 16].try_into().unwrap());
+                let diff = word ^ u128::from_le_bytes([b'\n'; 16]);
+                if diff != 0 {
+                    after = start + diff.trailing_zeros() as usize / 8;
+                    break;
+                }
+                after = start + 16;
+            }
         } else {
             while bytes.get(after) == Some(&b'\n') {
                 after += 1;
@@ -1512,15 +1515,23 @@ mod tests {
 
     #[test]
     fn subtitle_run_end_matches_every_partial_block() {
-        for n in 2..=98 {
-            let end = 3 + n;
-            let mut bytes = vec![b'\n'; end + 17];
-            // 只差一位或只差高位也必须停止，后续 LF 属于另一段。
-            for byte in [0, 0x0b, 0x8a, 0xf0] {
-                bytes[end] = byte;
-                for tail in 0..=17 {
-                    let slice = &bytes[..end + tail];
-                    assert_eq!(break_run_removal(slice, 3), (end - n / 2, end));
+        for first in 0..16 {
+            for n in 2..=98 {
+                let end = first + n;
+                let mut bytes = vec![b'\n'; end + 17];
+                // 重叠的尾块不能读到段前的正文。
+                bytes[..first].fill(b'x');
+                for byte in [0, 0x0b, 0x8a, 0xf0] {
+                    bytes[end] = byte;
+                    // 尾长为零时整个切片在 LF 处结束，否则首个不同字节即段尾。
+                    for tail in 0..=17 {
+                        let slice = &bytes[..end + tail];
+                        assert_eq!(
+                            break_run_removal(slice, first),
+                            (end - n / 2, end),
+                            "{first}, {n}, {byte}, {tail}"
+                        );
+                    }
                 }
             }
         }
