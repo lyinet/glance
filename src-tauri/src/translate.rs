@@ -906,8 +906,6 @@ impl SseParser {
         raw: &[u8],
         on_delta: &mut impl FnMut(&str) -> bool,
     ) -> anyhow::Result<Flow> {
-        use serde_json::Value;
-
         let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
         if raw.is_empty() || (raw[0] == b':' && raw[1..].is_ascii()) {
             return Ok(Flow::Next);
@@ -938,9 +936,7 @@ impl SseParser {
         }
         match compact_delta(data) {
             Some(CompactDelta::Role) => return Ok(Flow::Next),
-            Some(CompactDelta::Content(text)) => {
-                return Ok(self.emit(&Value::Null, Some(&text.0), on_delta));
-            }
+            Some(CompactDelta::Content(text)) => return Ok(self.emit_content(&text.0, on_delta)),
             None => {}
         }
         if let Ok(frame) = serde_json::from_str::<SseFrame>(data) {
@@ -1007,6 +1003,15 @@ impl SseParser {
                 self.damaged = true;
                 return Flow::Stop;
             }
+        }
+        Flow::Next
+    }
+
+    #[inline]
+    fn emit_content(&mut self, text: &str, on_delta: &mut impl FnMut(&str) -> bool) -> Flow {
+        if !text.is_empty() && !on_delta(text) {
+            self.damaged = true;
+            return Flow::Stop;
         }
         Flow::Next
     }

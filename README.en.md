@@ -712,7 +712,7 @@ After an offline failure, resubmitting the same 4 KiB of plain text preserves th
 
 For 4 KiB multibyte history hits with outer whitespace, forward and reverse p50 ratios were 1.01× and 1.04× with OCR timing, and 0.97× and 1.02× on retry. With no outer whitespace and the same byte count, retry p95 rose in both orders. Both orders also showed higher p50 for a miss after editing and higher p95 for a disconnect mid-stream, a replacement invalid-dictionary error and an incomplete stream after a 4 KiB multibyte chunk. These results show no consistent history-hit speedup and cover only simulated window events.
 
-Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round ten (`6a219cb35242`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
+Run `./scripts/bench-translation.sh --stream` for a short offline benchmark of the first visible translation text. The default baseline is round eleven (`3914a42c8cf9`). Append a local revision to change the baseline. Use `--reverse [REV]` to swap the Rust modules and frontend scripts or `--self` to measure variation between two copies of the working tree. Requires Git, Bash, Node.js, Cargo and cached copies of `serde` (derive), `serde_json` (raw_value), `memchr` and their dependencies.
 
 Rust replays 35 cases and times the interval from parsing synthetic SSE to the first callback with nonblank text. Cases include split packets, escapes, role and text together, and reordered or nested metadata. The frontend separately times mock DOM writes with and without leading whitespace. `deferred` counts samples that needed a manually advanced frame. Each case alternates which side runs first over 501 timed pairs and reports p50 and p95. Both measurements exclude network, inference, IPC, frame waits and painting.
 
@@ -790,6 +790,19 @@ Round eleven speeds up single-choice JSON frames with one space after each colon
 The first 5 cases are new. Both p50 and p95 fell in every run in both orders for all five. With role and text together, p50 fell 67.3% forward and 67.9% in reverse. With metadata on each of the role, space and text frames, p50 fell 48.3% and 48.1%. Across all 35 cases, 13 had lower median p50 and p95 in both orders.
 
 Compact short frames held steady at p50, with reversed p95 rising from 241 to 280 ns. Nested metadata p50 rose 3.0% forward and 1.1% in reverse. Byte splits varied with order, with p50 changing from 851 to 982 ns even in the self comparison. Both mock DOM cases deferred 0/501 times per side in every run. The frontend revisions also differ. Parser timings alone cannot predict when the first text appears on screen.
+
+Round twelve gives an already-recognized compact frame with one `content` field a specialized callback path. It skips the always-null finish-reason check while retaining full string validation, cancellation handling and the damaged-state transition. Against round eleven (`3914a42c8cf9`) on Linux x86_64 with rustc 1.99.1 and Node.js 24.22.1, forward, reversed and self comparisons ran serially for 12 rounds on CPU 2 with 501 pairs per case. Values are medians of each percentile across rounds in ns, shown baseline → worktree.
+
+| Case | Forward p50/p95 | Reversed p50/p95 | Self p50/p95 |
+|---|---:|---:|---:|
+| `short` | 241/296 → 240/270 | 241/251 → 240.5/251 | 250/265 → 241/275 |
+| `metadata` | 510.5/561 → 505.5/546 | 521/556 → 531/551 | 520/556 → 530.5/581 |
+| `byte split` | 956.5/1027 → 876/911 | 871.5/922 → 906.5/962 | 981/1007 → 887/946.5 |
+| `4 KiB / 2 B` | 24251/33054 → 22148/30395.5 | 21597.5/27596.5 → 23284.5/31376.5 | 24382/33079 → 22829.5/30295.5 |
+| `4 KiB / 16 B` | 4887/5038 → 4376.5/4527 | 4396.5/4541.5 → 4677/4822 | 4747/4822.5 → 4782.5/4907 |
+| `4 KiB / 32 B` | 3851/3976 → 3571/3720.5 | 3560/3685.5 → 3765.5/3896 | 3770/4016 → 3731/3911 |
+
+Across 35 cases, forward p50 fell in 21 cases and p95 in 24. In the reversed order, p50 and p95 fell in 6 cases each, showing sensitivity to code layout and execution order. The largest forward p95 improvement was 27.5% for `4 KiB / 3 B`, while its reversed p50 rose 13.8%. Forward `4 KiB / 4 B` p95 rose 20.5%. The self `byte split` p50 shifted by 9.6%, so nanosecond-scale differences include measurement variation. Both mock DOM cases still deferred 0/501 writes per side. These figures cover the SSE parser path only and do not establish an end-to-end gain for networking, inference, IPC or painting.
 
 New results start at the top. Returning from a word lookup or explanation restores the scroll positions of both the result and the source. Refocusing the window or saving a word updates only the highlights that changed, preserving the source selection.
 

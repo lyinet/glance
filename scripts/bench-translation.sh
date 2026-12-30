@@ -44,7 +44,7 @@ if [[ ${1:-} == --stream ]]; then
     if [[ $# -gt 1 || ( $# -eq 1 && ( -z "$1" || "$1" == -* ) ) ]]; then
       usage
     fi
-    base=$(git rev-parse --verify --end-of-options "${1:-6a219cb35242}^{commit}")
+    base=$(git rev-parse --verify --end-of-options "${1:-3914a42c8cf9}^{commit}")
   fi
   stream_source() {
     if [[ $base == self ]]; then
