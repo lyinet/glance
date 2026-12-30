@@ -83,7 +83,6 @@ let manualCheck = null;
 const i18n = window.GlanceI18n;
 const { msg, errorInfo, errorText } = i18n;
 const modeLabel = (id) => msg(id === 'subtitle' ? 'lens' : id === 'dict' || id === 'explain' ? id : 'translate');
-const busyLabel = (id) => msg(id === 'dict' ? 'lookingUp' : id === 'explain' ? 'explaining' : 'translating');
 // The busy and completed states share the same localized capture time.
 function updateOcrLabel(ms = ocrMs) {
   ocrMs = ms;
@@ -95,6 +94,7 @@ const readLocalLabels = () => ({
   dictionary: msg('offlineDictionary'), history: msg('fromHistory'), memory: msg('cached'),
   // The mode chip and action alternate on every lookup and return.
   translate: null, dict: null, toSentence: null, toDictionary: null,
+  translating: null, lookingUp: null, explaining: null,
   // Resolve each pin action on first use, never on an unpinned startup.
   pinTip: null, unpinTip: null,
 });
@@ -103,7 +103,11 @@ const dictionaryStatus = () => withOcr(localLabels.dictionary);
 const historyStatus = () => withOcr(localLabels.history);
 const cachedStatus = () => withOcr(localLabels.memory);
 const timedStatus = ms => () => withOcr(modeLabel(mode) + ' ' + ms + ' ms');
-const requestStatus = () => busyLabel(mode);
+const requestStatus = () => {
+  if (mode === 'dict') return withOcr(localLabels.lookingUp ??= msg('lookingUp'));
+  if (mode === 'explain') return withOcr(localLabels.explaining ??= msg('explaining'));
+  return withOcr(localLabels.translating ??= msg('translating'));
+};
 
 // A language change can happen while the result is still on screen.
 let statusLabel = null;
@@ -363,7 +367,7 @@ function renderSourceLanguage() {
   label.hidden = !name;
 }
 
-function setSource(text, app, { capture = false, language = null, words = null } = {}) {
+function setSource(text, app, { capture = false, language = null, words = null, reuse = false } = {}) {
   speech.stop();
   pendingWords = null;
   sourceText = text;
@@ -384,7 +388,7 @@ function setSource(text, app, { capture = false, language = null, words = null }
   if (words) {
     sourceWords = words;
     if (words.pending) refreshHighlights(words.pending);
-  } else renderSource(capture);
+  } else if (!reuse) renderSource(capture);
 
   // 先准备内容再显示，避免新输入归顶时对旧长句触发布局。
   if (previous !== el.srcView) {
@@ -579,10 +583,11 @@ const showError = error => {
 
 // Clipboard and capture can fail before a source event. Never offer an
 // earlier sentence (or an open editor) as the input for that failure.
-function beginInput(id) {
+function beginInput(id, keepMode = false) {
   current = id;
   backState = null;
-  el.back.hidden = el.chip.hidden = true;
+  el.back.hidden = true;
+  if (!keepMode) el.chip.hidden = true;
   setEditing(false);
   resetResult();
 }
@@ -611,15 +616,15 @@ function renderHits(hits) {
   el.hits.hidden = false;
 }
 
-// A second invocation after an offline failure can send the same sentence
-// under a new request ID. Reuse only the untouched, already decorated card.
-function failedSourceWords(text, capture) {
-  if (lastError === null || text !== sourceText || el.srcView !== sentenceView ||
-      !sourceWords || (capture && text.length >= DEFER_WORDS_AT)) return null;
-  const first = sourceWords.groups[0]?.spans[0];
-  if (!first || sourceWords.stop !== first || sentenceView.contains(document.activeElement)) return null;
+// A plain sentence needs no word buttons. A deferred capture still does,
+// even though both currently contain only a text node.
+function canReuseFailedSource(text, capture) {
+  if (lastError === null || !text || text !== sourceText || el.srcView !== sentenceView ||
+      pendingWords || sentenceView.contains(document.activeElement)) return false;
+  if (sourceWords && ((capture && text.length >= DEFER_WORDS_AT) ||
+      sourceWords.stop !== sourceWords.groups[0]?.spans[0])) return false;
   const selection = window.getSelection?.();
-  return selection && !selection.isCollapsed ? null : sourceWords;
+  return !selection || selection.isCollapsed;
 }
 
 const finishTranslation = e => {
@@ -674,13 +679,14 @@ listen('glance', ({ payload: e }) => {
     case 'source': {
       showView('main');
       const capture = e.ocrMs != null;
-      const words = failedSourceWords(e.text, capture);
-      beginInput(e.id);
+      const reuse = canReuseFailedSource(e.text, capture);
+      const keepMode = lastError !== null && mode === e.mode && !el.chip.hidden;
+      beginInput(e.id, keepMode);
       updateOcrLabel(e.ocrMs ?? 0);
       setSource(e.text, e.app, {
-        capture, language: capture ? e.detectedLanguage : null, words,
+        capture, language: capture ? e.detectedLanguage : null, reuse,
       });
-      setMode(e.mode);
+      if (!keepMode) setMode(e.mode);
       if (e.captureBench) {
         el.tr.setAttribute('aria-busy', 'false');
         setWaiting(false);
@@ -694,7 +700,7 @@ listen('glance', ({ payload: e }) => {
         break;
       }
       activeRequest = { id: e.id, text: e.text, mode, context: null };
-      setStatus(() => withOcr(busyLabel(mode)));
+      setStatus(requestStatus);
       break;
     }
     case 'hits':

@@ -159,6 +159,104 @@ test('resubmitting a failed sentence retains its words but starts a fresh reques
   }
 });
 
+test('resubmitting plain text after failure keeps the card and updates OCR and request state', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, source, fail, event, renderFrame } = await setup(lang);
+    const text = '漢'.repeat(1364) + '🌐';
+    const view = id('source-view');
+    source(text);
+    fail('translationUnavailable');
+    view.scrollTop = 80;
+    const content = Object.getOwnPropertyDescriptor(view, 'textContent');
+    Object.defineProperty(view, 'textContent', { set() { assert.fail('rewrote plain text'); } });
+    event('source', 2, { mode: 'translate', text, app: 'Reader 2', ocrMs: 23, detectedLanguage: 'ja-JP' });
+    Object.defineProperty(view, 'textContent', content);
+    renderFrame();
+    assert.equal(view.textContent, text);
+    assert.equal(view.tabIndex, 0);
+    assert.equal(view.scrollTop, 0);
+    assert.equal(id('src-app').textContent, 'Reader 2');
+    const time = messages.ocrTime[column].replace('{time}', '23 ms') + ' · ';
+    assert.equal(id('status').textContent, time + messages.translating[column]);
+    event('done', 1, { localText: 'late' });
+    assert.equal(id('translation').textContent, '');
+    event('done', 2, { cached: true, fromHistory: true, localText: ' 譯文 ' });
+    assert.equal(id('status').textContent, time + messages.fromHistory[column]);
+    assert.equal(id('translation').textContent, ' 譯文 ');
+  }
+});
+
+test('resubmitting plain text still replaces focused, selected or changed content', async () => {
+  for (const reason of ['selection', 'focus', 'change']) {
+    const { id, source, fail, document, window } = await setup('en');
+    const view = id('source-view');
+    source('東京');
+    fail('translationUnavailable');
+    if (reason === 'selection') window.getSelection = () => ({ isCollapsed: false, anchorNode: view });
+    if (reason === 'focus') document.activeElement = view;
+    const writes = [];
+    const { set } = Object.getOwnPropertyDescriptor(view, 'textContent');
+    Object.defineProperty(view, 'textContent', { set(text) { writes.push(text); set.call(view, text); } });
+    const next = reason === 'change' ? '京都' : '東京';
+    source(next, 'translate', 2);
+    assert.deepEqual(writes, [next], reason);
+    assert.equal(view.textContent, next);
+  }
+});
+
+test('another input in the failed mode leaves its visible chip and action untouched', async () => {
+  for (const [column, lang] of locales.entries()) {
+    const { id, source, fail, event } = await setup(lang);
+    source('Tokyo', 'dict');
+    fail('dictionaryMiss');
+    for (const [name, key] of [['chip', 'hidden'], ['chip', 'textContent'], ['btn-mode', 'textContent']]) {
+      const value = id(name)[key];
+      Object.defineProperty(id(name), key, { get: () => value, set() { assert.fail(name + '.' + key); } });
+    }
+    event('source', 2, { mode: 'dict', text: 'Kyoto' });
+    assert.equal(id('source-view').textContent, 'Kyoto');
+    assert.equal(id('chip').hidden, false);
+    assert.equal(id('chip').textContent, messages.dict[column]);
+    assert.equal(id('btn-mode').textContent, messages.toSentence[column]);
+    assert.equal(id('status').textContent, messages.lookingUp[column]);
+  }
+});
+
+test('a failed capture without a source reveals the mode again in the new language', async () => {
+  const { id, source, fail, event, emit, save } = await setup('en');
+  source('Tokyo', 'dict');
+  event('recognizing', 2);
+  fail('translationUnavailable', 2);
+  assert.equal(id('chip').hidden, true);
+  await emit('open-settings');
+  id('ui-lang').value = 'zh-TW';
+  await save();
+  event('source', 3, { mode: 'dict', text: 'Kyoto' });
+  assert.equal(id('chip').hidden, false);
+  assert.equal(id('chip').textContent, messages.dict[2]);
+  assert.equal(id('btn-mode').textContent, messages.toSentence[2]);
+  assert.equal(id('status').textContent, messages.lookingUp[2]);
+  fail('dictionaryMiss', 3);
+  event('source', 4, { mode: 'translate', text: 'Kyoto' });
+  assert.equal(id('chip').textContent, messages.translate[2]);
+  assert.equal(id('btn-mode').textContent, messages.toDictionary[2]);
+  assert.equal(id('status').textContent, messages.translating[2]);
+});
+
+test('a failed capture with pending word buttons schedules them again for the new request', async () => {
+  const { id, source, fail, renderFrame } = await setup('en');
+  const view = id('source-view');
+  const text = 'Example '.repeat(64);
+  source(text);
+  renderFrame();
+  fail('translationUnavailable');
+  source(text, 'translate', 2);
+  renderFrame();
+  assert.equal(view.children.length, 0);
+  renderFrame();
+  assert.equal(view.children.length, 64);
+});
+
 test('selection, focus, a moved tab stop or changed text still rebuild a failed source', async () => {
   for (const reason of ['selection', 'focus', 'moved', 'change']) {
     const { id, source, fail, document, window } = await setup('en');

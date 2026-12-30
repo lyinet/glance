@@ -16,7 +16,9 @@ if (baseline !== '--self') {
 }
 const clock = process.hrtime.bigint;
 const unicode = ' \n' + '漢'.repeat(1364) + '\r\n';
+const unpadded = '漢'.repeat(1364) + '🌐';
 assert.equal(Buffer.byteLength(unicode), 4096);
+assert.equal(Buffer.byteLength(unpadded), 4096);
 const cases = [
   ['memory', 'cached', '  Translated text.\n'],
   ['history', 'fromHistory', 'word'.repeat(1024)],
@@ -47,10 +49,17 @@ const cases = [
   ['incomplete-utf8', 'translationIncomplete'],
   ['retry-incomplete-utf8', 'translationIncomplete'],
   ['ocr-history-utf8', 'fromHistory', unicode, 17],
+  ['history-unpadded', 'fromHistory', unpadded],
+  ['ocr-history-unpadded', 'fromHistory', unpadded, 17],
+  ['retry-history-unpadded', 'fromHistory', unpadded],
   ['source-after-miss', 'dictionaryMiss'],
   ['source-after-incomplete', 'translationIncomplete'],
   ['source-same-miss', 'dictionaryMiss'],
   ['source-same-incomplete-utf8', 'translationIncomplete'],
+  ['source-same-plain', 'translationUnavailable'],
+  ['source-same-plain-ocr', 'translationUnavailable'],
+  ['source-after-plain', 'translationUnavailable'],
+  ['source-same-mode-change', 'dictionaryMiss'],
 ];
 
 async function open(column, before) {
@@ -74,12 +83,14 @@ async function open(column, before) {
   const error = id('error'), retry = id('btn-err-retry'), skeleton = id('skeleton');
   const edit = id('btn-err-edit'), settings = id('btn-err-settings'), explain = id('btn-explain');
   const editor = id('btn-edit');
+  const view = id('source-view'), chip = id('chip'), switchMode = id('btn-mode');
   const actions = id('error-actions'), capture = id('btn-err-capture'), permissions = id('error-perm-actions');
   return async ([name, label, text, ocrMs = null]) => {
     let id = ++request;
     const dict = label === 'offlineDictionary' || label.startsWith('dictionary');
     const mode = dict ? 'dict' : 'translate';
-    const input = name === 'source-same-incomplete-utf8' ? 'One two three four. '.repeat(4)
+    const plain = name.startsWith('source-') && name.includes('-plain');
+    const input = plain ? unpadded : name === 'source-same-incomplete-utf8' ? 'One two three four. '.repeat(4)
       : dict ? 'Tokyo' : 'Original sentence.';
     const retrying = name.startsWith('retry-');
     emit('glance', { kind: 'source', id, mode, text: input, ocrMs: retrying ? 17 : ocrMs });
@@ -138,12 +149,19 @@ async function open(column, before) {
       assert.equal(error.textContent, messages[label][column]);
       assert.equal(error.hidden, false);
       assert.equal(tr.textContent, '');
-      const next = { kind: 'source', id: ++request, mode, text: name.startsWith('source-same-') ? input : 'Kyoto' };
+      const next = { kind: 'source', id: ++request,
+        mode: name === 'source-same-mode-change' ? 'translate' : mode,
+        text: name.startsWith('source-same-') ? input : plain ? '另一句。' : 'Kyoto' };
+      if (name === 'source-same-plain-ocr') next.ocrMs = 23;
       const begin = clock();
       emit('glance', next);
       const ns = Number(clock() - begin);
       renderFrame();
       assert.equal(source.value, next.text);
+      assert.equal(view.textContent, next.text);
+      assert.equal(chip.hidden, false);
+      assert.equal(chip.textContent, messages[next.mode][column]);
+      assert.equal(switchMode.textContent, messages[next.mode === 'dict' ? 'toSentence' : 'toDictionary'][column]);
       assert.equal(sourceBox.hidden, false);
       assert.equal(tr.textContent, '');
       assert.equal(tr['aria-busy'], 'true');
@@ -155,7 +173,8 @@ async function open(column, before) {
       assert.equal(copy.disabled, true);
       assert.equal(speech.disabled, true);
       assert.equal(explain.disabled, true);
-      assert.equal(status.textContent, messages[dict ? 'lookingUp' : 'translating'][column]);
+      const time = next.ocrMs ? messages.ocrTime[column].replace('{time}', next.ocrMs + ' ms') + ' · ' : '';
+      assert.equal(status.textContent, time + messages[next.mode === 'dict' ? 'lookingUp' : 'translating'][column]);
       return ns;
     }
     const failed = text === undefined;
