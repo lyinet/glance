@@ -1301,6 +1301,12 @@ These three modes use 1,000, 20,000 and 100,000 synthetic entries. The `--gloss`
 
 Run `./scripts/bench-dictionary.sh [--long | --skew | --gloss | --ocr | --mixed] [REV | --reverse REV | --self]`. For example, `./scripts/bench-dictionary.sh --mixed 99c4c9bdcc32` compares round eleven (A) with the working tree (B). Use `--mixed --reverse 99c4c9bdcc32` to swap A and B. Choose a trusted, compatible local commit for REV. Use `--self` to measure variation with identical working tree sources. Both versions use identical files and queries in one process, alternating which runs first on every load and query batch. Two lookup passes load the packs in opposite orders and pool 202 timed batches per version. Omit the comparison argument to run one pass on the working tree without Git.
 
+**Offline dictionary round 14 · Reverted the change to space collapsing**
+
+After a repeated space or a UTF-8 lead byte that needed further checks, `normalize` reused the previous folded byte and kept the write position unchanged for repeated spaces. Using `715b5538ebb3` as the baseline, we ran 5 trials per comparison on identical inputs. We tested both orders and compared the candidate with itself. Figures are medians of paired time changes. Negative values mean faster queries.
+
+With 1,000 entries, p50 for normalized `--ocr` queries changed by −0.13% in the original order and −4.10% in reverse. The median absolute change between copies of the candidate was 1.07%. Neither order met the preset requirement of a reduction greater than 5%. At the same size, p50 for normalized `--mixed` queries rose by 4.83% and 5.32%, with all 10 comparisons slower. At 20,000 entries, the p50 changes for normalized `--ocr` queries switched direction with the run order (+6.70% and −0.38%).
+
 Round twelve inlines trimming and normalization. Lookup selects a stack buffer by input length and calls `entries.get` once after building the key. The `--mixed` fixture covers five target languages at 1,000 and 20,000 entries. Original terms occupy 4, 7, 10, 20 and 24 UTF-8 bytes. Normalized queries uppercase ASCII letters, replace straight apostrophes with curly ones and double spaces. The Korean sample grows from 24 to 26 bytes and still matches the original inline key after normalization.
 
 Lookup times are in ns on one pinned CPU core under Linux x86_64 (rustc 1.99.1). Each percentile is the median of three runs. Both orders show round eleven → round twelve. The control shows round twelve A → B.
