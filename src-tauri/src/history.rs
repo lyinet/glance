@@ -210,20 +210,32 @@ impl History {
     // Subtract the threshold in all eight bytes. A high bit newly set by
     // subtraction signals a smaller byte. Borrow can flag a neighbour only
     // after a match. XOR turns equality into a zero-byte test.
+    #[inline]
     fn batch_needs_escape(bytes: &[u8]) -> bool {
         const HIGH_BITS: u64 = u64::from_ne_bytes([0x80; 8]);
         let below = |word: u64, limit| word.wrapping_sub(u64::from_ne_bytes([limit; 8])) & !word;
-        let (chunks, tail) = bytes.as_chunks::<8>();
-        chunks.iter().any(|chunk| {
+        let check = |chunk: &[u8; 8]| {
             let word = u64::from_ne_bytes(*chunk);
             let control = below(word, b' ');
             let quote = below(word ^ u64::from_ne_bytes([b'"'; 8]), 1);
             let slash = below(word ^ u64::from_ne_bytes([b'\\'; 8]), 1);
             (control | quote | slash) & HIGH_BITS != 0
-        }) || tail.iter().any(|&b| b < b' ' || matches!(b, b'"' | b'\\'))
+        };
+        // Overlap the last word for a partial tail. Exclude the final byte
+        // from the prefix so an aligned last word is checked only once.
+        let Some(last) = bytes.last_chunk::<8>() else {
+            return bytes.iter().any(|&b| b < b' ' || matches!(b, b'"' | b'\\'));
+        };
+        bytes[..bytes.len() - 1]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .any(check)
+            || check(last)
     }
 
     // Copy short, escape-free UTF-8 verbatim. Leave escaping and long scans to Serde.
+    #[inline(always)]
     fn write_batch_text(json: &mut Vec<u8>, text: &str) -> serde_json::Result<()> {
         if text.len() > 64 || Self::batch_needs_escape(text.as_bytes()) {
             return serde_json::to_writer(json, text);
@@ -236,7 +248,7 @@ impl History {
 
     // Keep offsets, not pointers, since growing the JSON buffer can move it.
     // Each slot belongs to one field for the duration of this write.
-    #[inline]
+    #[inline(always)]
     fn write_repeated_field<'a>(
         json: &mut Vec<u8>,
         last: &mut Option<(&'a str, std::ops::Range<usize>)>,
@@ -260,7 +272,8 @@ impl History {
     // change also requires reviewing this projection.
     fn write_batch(&self, pins: &[Option<bool>], removed: usize) -> std::io::Result<()> {
         use serde_json::to_writer;
-        let mut json = Vec::with_capacity(128 * (pins.len() - removed));
+        // Allow room for a full-width tag alongside the v1 keys and short text.
+        let mut json = Vec::with_capacity(160 * (pins.len() - removed));
         // Pass literal arrays by value so their lengths stay known with opt-level = "s".
         json.extend(*br#"{"schema_version":"#);
         to_writer(&mut json, &crate::storage::CURRENT_SCHEMA_VERSION)?;
@@ -428,19 +441,28 @@ impl History {
         if selection.revision != self.revision || selection.ids.len() > self.items.len() {
             return Err("historyStale");
         }
-        // Skip most hash lookups for sparse selections. A shared bit only means
-        // "possible match": always verify the full ID and rank, even after the last hit.
-        let bit = |id: u64| 1u64 << (id % 64);
-        let mut candidates = 0u64;
-        let mut ids = HashMap::with_capacity(selection.ids.len());
+        // Keep the first selection for each low-six-bit bucket inline. Only
+        // collisions need a map. Zero is never a valid selection ID.
+        let bucket = |id: u64| id as usize & 63;
+        let mut direct = [(0u64, 0usize); 64];
+        let mut overflow = HashMap::new();
         for (rank, raw) in selection.ids.iter().enumerate() {
             // parse::<u64> accepts a plus and leading zeros. Snapshot IDs never do.
             if !matches!(raw.as_bytes().first(), Some(b'1'..=b'9')) {
                 return Err("historyStale");
             }
             let id = raw.parse::<u64>().map_err(|_| "historyStale")?;
-            candidates |= bit(id);
-            if ids.insert(id, rank).is_some() {
+            let slot = &mut direct[bucket(id)];
+            if slot.0 == 0 {
+                *slot = (id, rank);
+                continue;
+            }
+            // Strided IDs can all hit one slot, even with fewer than 64 selections.
+            // Reserve once on the first collision. Sparse, distinct IDs allocate no map.
+            if overflow.is_empty() {
+                overflow.reserve(selection.ids.len() - 1);
+            }
+            if slot.0 == id || overflow.insert(id, rank).is_some() {
                 return Err("historyStale");
             }
         }
@@ -449,10 +471,16 @@ impl History {
         let mut matched = 0;
         let mut pinned = 0;
         for (pos, row) in self.ordered_with_positions() {
-            if candidates & bit(row.id) == 0 {
+            let (id, rank) = direct[bucket(row.id)];
+            if id == 0 {
                 continue;
             }
-            if let Some(&rank) = ids.get(&row.id) {
+            let rank = if row.id == id {
+                Some(rank)
+            } else {
+                overflow.get(&row.id).copied()
+            };
+            if let Some(rank) = rank {
                 if rank != matched {
                     return Err("historyStale");
                 }
@@ -461,7 +489,7 @@ impl History {
                 pinned += usize::from(row.pinned);
             }
         }
-        if matched != ids.len() {
+        if matched != selection.ids.len() {
             return Err("historyStale");
         }
         Ok((selected, pinned))
@@ -976,7 +1004,7 @@ mod tests {
 
     #[test]
     fn batch_escape_check_matches_scalar_for_every_byte_and_position() {
-        for len in [7, 8, 9, 15, 16, 17, 63, 64] {
+        for len in 0..=64 {
             // Include high bytes and values just above a match to exercise borrows.
             let mut bytes = [0x80, 0xff, b' ', b'#', b']', 0x7f, b'!', b'~'].repeat(8);
             bytes.truncate(len);
@@ -1112,6 +1140,53 @@ mod tests {
         }
         h.items.push_back(Arc::clone(&h.items[1]));
         assert_eq!(h.selected(&h.selection(&[65])), Err("historyStale"));
+        assert!(!h.path.exists());
+    }
+
+    #[test]
+    fn dense_selection_checks_every_bucket_and_colliding_rank() {
+        let mut h = mem_history();
+        for id in 1..=192 {
+            h.items.push_back(Arc::new(Record {
+                id,
+                pinned: id % 3 == 0,
+                ..Default::default()
+            }));
+        }
+        let all: Vec<_> = (1..=192)
+            .filter(|id| id % 3 == 0)
+            .chain((1..=192).filter(|id| id % 3 != 0))
+            .collect();
+        assert_eq!(
+            h.selected(&h.selection(&all)).unwrap(),
+            (vec![true; 192], 64)
+        );
+
+        // All three IDs address bucket zero. ID 192 is pinned and displayed first.
+        let csv = tmp();
+        for ids in [[192, 64, 64], [192, 128, 64], [192, 64, 256]] {
+            let selection = h.selection(&ids);
+            assert_eq!(h.export_csv(&csv, &selection).err(), Some("historyStale"));
+            assert_eq!(
+                h.batch(&selection, Action::Delete).err(),
+                Some("historyStale")
+            );
+        }
+        assert!(!csv.exists() && !h.path.exists());
+        let selection = h.selection(&[192, 64, 128]);
+        h.export_csv(&csv, &selection).unwrap();
+        let text = std::fs::read_to_string(&csv).unwrap();
+        let ids: Vec<_> = text
+            .lines()
+            .skip(1)
+            .map(|r| r.split_once(',').unwrap().0)
+            .collect();
+        assert_eq!(ids, ["192", "64", "128"]);
+        let _ = std::fs::remove_file(csv);
+
+        // A second occurrence in the queue must fail even after all ranks matched.
+        h.items.push_back(Arc::clone(&h.items[127]));
+        assert_eq!(h.selected(&selection), Err("historyStale"));
         assert!(!h.path.exists());
     }
 

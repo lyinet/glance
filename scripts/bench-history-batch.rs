@@ -211,6 +211,13 @@ fn ten_rounds_average_fifth_and_sixth_and_count_paired_wins() {
     assert_eq!(summarize([old, new]), ([[5.5, 55.0], [6.5, 40.0]], [4, 6]));
 }
 
+#[test]
+fn eleven_rounds_take_sixth_values_and_exclude_paired_ties() {
+    let old = samples([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map(|m| (m, 120 - 10 * m)));
+    let new = samples([7, 8, 9, 10, 11, 1, 2, 3, 4, 5, 11].map(|m| (m, 40)));
+    assert_eq!(summarize([old, new]), ([[6.0, 60.0], [7.0, 40.0]], [5, 7]));
+}
+
 fn print_times(label: &str, before: &str, times: [Vec<f64>; 2]) {
     let rounds = times[0].len() / SAMPLES;
     let ([[p50, p95], [new50, new95]], [wins50, wins95]) = summarize(times);
@@ -232,6 +239,7 @@ fn round_count(mode: &str) -> usize {
         "--eight" => 8,
         "--nine" => 9,
         "--ten" => 10,
+        "--eleven" => 11,
         _ => panic!("Unknown mode / 未知模式 / 未知模式"),
     }
 }
@@ -246,10 +254,11 @@ fn benchmark_modes_select_the_requested_round_count() {
             "--seven",
             "--eight",
             "--nine",
-            "--ten"
+            "--ten",
+            "--eleven"
         ]
         .map(round_count),
-        [1, 1, 6, 7, 8, 9, 10]
+        [1, 1, 6, 7, 8, 9, 10, 11]
     );
 }
 
@@ -287,11 +296,7 @@ fn main() {
                 app: "Example".into(),
                 mode: "dict".into(),
                 // Real tags depend on source text. Preserve the old fixtures for earlier rounds.
-                cache_tag: Some(if matches!(mode.as_str(), "--nine" | "--ten") {
-                    u64::MAX - id
-                } else {
-                    42
-                }),
+                cache_tag: Some(if rounds >= 9 { u64::MAX - id } else { 42 }),
                 pinned: (action == Action::Unpin || unchanged) && id <= BATCH,
             })
             .collect();
