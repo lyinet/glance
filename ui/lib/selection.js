@@ -100,11 +100,18 @@
     // A preview has no validity indicator. Leave the exact endpoint alone
     // so select() still checks the unrounded distance on release.
     select.samePreview = (x, y) => {
-      if (!last.result) return false;
-      const cx = clip(x, cssWidth), r = last.result.region;
-      if (cx !== last.x && !sameSpan(cx * xRatio, dx, r.x, r.w, left, anchorRight)) return false;
+      const { result } = last;
+      if (!result) return false;
+      // Holding a clipped corner needs no reads of the painted region.
+      const cx = clip(x, cssWidth);
+      if (cx !== last.x) {
+        const r = result.region;
+        if (!sameSpan(cx * xRatio, dx, r.x, r.w, left, anchorRight)) return false;
+      }
       const cy = clip(y, cssHeight);
-      return cy === last.y || sameSpan(cy * yRatio, dy, r.y, r.h, top, anchorBottom);
+      if (cy === last.y) return true;
+      const r = result.region;
+      return sameSpan(cy * yRatio, dy, r.y, r.h, top, anchorBottom);
     };
     return select;
   }

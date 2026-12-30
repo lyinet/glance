@@ -95,6 +95,41 @@ test('each language can resize for a full batch without formatting another catal
   }
 });
 
+test('returning to a corner reuses the size label only for both dimensions and the current language', async () => {
+  const { window, id, fire, renderFrame, emit, sent } = await selector({}, {
+    'selector.js': `
+      window.pixelRounds = 0;
+      const roundPixels = Math.round;
+      Math.round = n => { window.pixelRounds++; return roundPixels(n); };
+      ${read('selector.js')}
+      Math.round = roundPixels;
+    `,
+  });
+  const move = (x, y, expected) => {
+    fire('pointermove', x, y);
+    renderFrame();
+    assert.equal(id('size').textContent, expected);
+  };
+  fire('pointerdown', 100, 100);
+  move(-1, -1, '100 × 100 pt · 200 × 200 px');
+  move(152, 126, '52 × 26 pt · 104 × 52 px');
+  const rounds = window.pixelRounds;
+  assert.ok(rounds > 0);
+  move(-2, -3, '100 × 100 pt · 200 × 200 px');
+  // Same dimensions from the opposite direction, with a new endpoint.
+  move(48, 74, '52 × 26 pt · 104 × 52 px');
+  assert.equal(window.pixelRounds, rounds);
+  move(0, 1, '100 × 99 pt · 200 × 198 px');
+  move(153, 126, '53 × 26 pt · 106 × 52 px');
+  emit('ui-language', 'zh-CN');
+  assert.equal(id('size').textContent, '53 × 26 点 · 106 × 52 像素');
+  move(0, 1, '100 × 99 点 · 200 × 198 像素');
+  emit('ui-language', 'zh-TW');
+  move(153, 126, '53 × 26 點 · 106 × 52 像素');
+  fire('pointerup', 153, 126);
+  assert.deepEqual(sent, [{ revision: 4, x: 100, y: 100, w: 53, h: 26 }]);
+});
+
 test('size labels preserve translated prefixes and reordered fields across language changes', async () => {
   const { window, fire, id, renderFrame, emit } = await selector();
   // Change only this window's synthetic catalog before either translation is read.
@@ -655,6 +690,26 @@ test('a return across the minimum checks both raw axes even with a pending frame
     if (x !== 484 || y !== 292) assert.deepEqual(sent, []);
   }
   assert.deepEqual(sent, [{ revision: 4, x: 726, y: 438, w: 24, h: 12 }]);
+});
+
+test('holding any clipped corner skips bounds reads without hiding a change on either axis', () => {
+  const view = { width: 960, height: 600 };
+  for (const x of [0, 960]) for (const y of [0, 600]) {
+    const select = selection.begin(point(480, 300), view, display, { reuseSlots: true });
+    assert.equal(select.samePreview(x, y), false);
+    const result = select(point(x, y));
+    const region = result.region;
+    let reads = 0;
+    Object.defineProperty(result, 'region', { get() { reads++; return region; } });
+    const dx = x ? 1 : -1, dy = y ? 1 : -1;
+    assert.equal(select.samePreview(x + dx, y + dy), true);
+    assert.equal(select.samePreview(x, y), true);
+    assert.equal(reads, 0);
+    assert.equal(select.samePreview(x - dx, y + dy), false);
+    assert.equal(select.samePreview(x + dx, y - dy), false);
+    assert.equal(select.sameEndpoint(x, y), true);
+    assert.equal(select(point(x + dx, y + dy)), result);
+  }
 });
 
 test('checking a clipped endpoint never advances the last mapping or rounds away sub-point moves', () => {

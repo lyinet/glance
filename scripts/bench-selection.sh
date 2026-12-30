@@ -6,7 +6,7 @@ export GIT_NO_LAZY_FETCH=1
 if (( $# )); then
   bench=(node --single-threaded scripts/bench-selection.js)
   usage() {
-    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | --nine [--self | [--reverse] [COMMIT]]]' >&2
+    echo 'Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten) [--self | [--reverse] [COMMIT]]]' >&2
     exit 2
   }
   mode=$1
@@ -14,10 +14,11 @@ if (( $# )); then
   case $mode in
     --self) (( $# == 0 )) || usage; exec "${bench[@]}" --self ;;
     --compare) default=eb94b030d9b6 ;;
-    --nine) default=ad86c3912e2d ;;
+    --nine) default=ad86c3912e2d; count=9 ;;
+    --ten) default=2f99bdf0bedf; count=10 ;;
     *) usage ;;
   esac
-  if [[ $mode == --nine && $# == 1 && $1 == --self ]]; then
+  if [[ $mode != --compare && $# == 1 && $1 == --self ]]; then
     base=--self
     args=(--self)
   else
@@ -46,13 +47,13 @@ if (( $# )); then
     measure
   else
     # A fresh VM process per round. Aggregate only complete, successful runs.
-    args+=(--nine)
+    args+=("$mode")
     rounds=()
-    for ((i=0; i<9; i++)); do
+    for ((i=0; i<count; i++)); do
       sample=$(measure)
       rounds+=("$sample")
     done
-    printf '%s\n' "${rounds[@]}" | "${bench[@]}" --summary
+    printf '%s\n' "${rounds[@]}" | "${bench[@]}" --summary "$mode"
   fi
   exit
 fi

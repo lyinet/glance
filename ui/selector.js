@@ -14,7 +14,7 @@ function sizeFormatter() {
   const parts = template.match(/^([^{}]*)\{w\}([^{}]*)\{h\}([^{}]*)\{pw\}([^{}]*)\{ph\}([^{}]*)$/);
   if (!parts) return (w, h, pw, ph) => msg('selectionSize', { w, h, pw, ph });
   const [, prefix, points, unit, pixels, suffix] = parts;
-  return (w, h, pw, ph) => prefix + w + points + h + unit + pw + pixels + ph + suffix;
+  return (w, h, pw, ph) => `${prefix}${w}${points}${h}${unit}${pw}${pixels}${ph}${suffix}`;
 }
 
 function renderHint() {
@@ -39,7 +39,7 @@ function renderHint() {
   if (multi) keys.push(key('Tab'), ' ' + msg('switchMonitor') + ' ');
   keys.push(key('Esc'), ' ' + msg('cancel'));
   hintSub.replaceChildren(...keys);
-  if (drag?.region) renderSize(drag.region);
+  if (drag?.region) drag.renderSize(drag.region);
 }
 
 function reset() {
@@ -94,6 +94,7 @@ window.addEventListener('pointerdown', e => {
     pointerId: e.pointerId, view, select, latest, pending: false,
     // Both CSSStyleDeclarations stay live for the whole drag.
     boxStyle: box.style, sizeStyle: size.style,
+    renderSize: sizeRenderer(meta.scale),
     preview() {
       if (drag !== active) return;
       active.pending = false;
@@ -168,7 +169,7 @@ const draw = (active, e) => {
   if (previous?.y !== y) boxStyle.top = top + 'px';
   if (resizeW) boxStyle.width = width + 'px';
   if (resizeH) boxStyle.height = height + 'px';
-  if (resizeW || resizeH) renderSize(selected.region);
+  if (resizeW || resizeH) active.renderSize(selected.region, previous);
   // Avoid forcing layout on every pointer event just to read the label width.
   const inside = top < 24, alignLeft = left + width < 220;
   if (active.inside !== inside) {
@@ -183,8 +184,23 @@ const draw = (active, e) => {
   return selected;
 };
 
-const renderSize = ({ w, h }) => {
-  const scale = meta.scale;
-  size.textContent = formatSize(w, h, round(w * scale), round(h * scale));
-};
+// Scale is fixed for one drag. Keep the preceding size by value because
+// the mapper reuses its regions. A language refresh passes no previous
+// region, so it both reformats the current size and drops the old label.
+function sizeRenderer(scale) {
+  let priorW, priorH, priorText, currentText;
+  return ({ w, h }, previous) => {
+    const hit = previous && priorW === w && priorH === h;
+    const text = hit ? priorText : formatSize(w, h, round(w * scale), round(h * scale));
+    if (previous) {
+      priorW = previous.w;
+      priorH = previous.h;
+      priorText = currentText;
+    } else {
+      priorW = priorH = priorText = undefined;
+    }
+    currentText = text;
+    size.textContent = text;
+  };
+}
 window.focus();

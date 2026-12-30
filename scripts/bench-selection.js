@@ -7,11 +7,13 @@ const [base, ...args] = process.argv.slice(2);
 const summary = base === '--summary';
 const swap = args[0] === '--reverse';
 if (swap) args.shift();
-const nine = summary || args[0] === '--nine';
-if (!summary && nine) args.shift();
+const modeRounds = args[0] === '--ten' ? 10 : args[0] === '--nine' ? 9 : 0;
+if (modeRounds) args.shift();
+const roundCount = modeRounds || (summary ? 9 : 1);
+const multi = roundCount > 1;
 const localOnly = summary || base === '--self';
 if (args.length || (localOnly ? swap : !/^[0-9a-f]{7,40}$/i.test(base))) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | --nine [--self | [--reverse] [COMMIT]]]');
+  console.error('Usage / 用法 / 用法  ./scripts/bench-selection.sh [--compare [--reverse] [COMMIT] | --self | (--nine | --ten) [--self | [--reverse] [COMMIT]]]');
   process.exit(2);
 }
 const working = { 'lib/selection.js': read('lib/selection.js'), 'selector.js': read('selector.js') };
@@ -43,8 +45,14 @@ const cases = [
   { name: 'Tab 1.5× · ↘↖+', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
     zoom: 1.5, drift: true, lang: 'zh-CN' },
 ];
-if (nine) cases.push({ name: 'Tab 1.5× · 24×12', moves: 8,
+if (multi) cases.push({ name: 'Tab 1.5× · 24×12', moves: 8,
   screen: { width: 1920, height: 1080, scale: 1.5 }, zoom: 1.5, minimum: true });
+if (roundCount === 10) cases.push(
+  { name: 'Tab 1.5× · ↖↘', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
+    zoom: 1.5, corners: true, lang: 'zh-TW' },
+  { name: 'Tab 1.5× · ↓', moves: 4, screen: { width: 1920, height: 1080, scale: 1.5 },
+    zoom: 1.5, slide: true },
+);
 
 function pointer(type, clientX, clientY) {
   return { type, clientX, clientY, button: 0, pointerId: 1 };
@@ -159,6 +167,11 @@ function trajectory(config) {
   return Array.from({ length: frames }, (_, i) =>
     Array.from({ length: moves }, (_, j) => {
       const t = i + (j + 1) / moves;
+      // Alternating clipped corners repeat two sizes. Sliding along one
+      // edge repeats only the width and must still update the height.
+      if (config.corners) return i % 2 ? pointer('pointermove', 1280 + t, 720 + t)
+        : pointer('pointermove', -t, -t);
+      if (config.slide) return pointer('pointermove', 1280 + t, 360 + 10 * t);
       // Both axes cross the raw minima inside a single rounded rectangle.
       if (config.minimum) return pointer('pointermove', 484 + ((j + 1) % 4) / 8,
         292 + ((i + 1) * (j + 1) % 8) / 16);
@@ -250,20 +263,20 @@ function header(label) {
   console.log(label, '|', process.version);
   console.log(`Warm-up / 预热 / 暖機  ${warmup} · 2 × ${samples} × ${frames} · p50/p95 µs/frame / 每帧 / 每幀`);
   console.log('* Local selector functions / 选区函数使用局部作用域 / 選區函式使用區域作用域 · Math, Number, Object, String, window bound locally / 局部绑定 / 區域綁定');
-  if (nine) console.log('Medians and strict wins / 中位数与严格胜次 / 中位數與嚴格勝次 · ×9 · p50/p95');
+  if (multi) console.log(`Medians and strict wins / 中位数与严格胜次 / 中位數與嚴格勝次 · ×${roundCount} · p50/p95`);
   console.log('Display / 屏幕 / 螢幕 | Moves/frame / 每帧移动 / 每幀移動 | A | B | A* | B* | ' +
-    (nine ? 'B<A | B*<A* | ' : '') +
+    (multi ? 'B<A | B*<A* | ' : '') +
     'Label writes / 标签写入 / 標籤寫入 | XY reads / 坐标读取 / 座標讀取 | Frame requests / 帧请求 / 影格請求 | Viewport reads / 视口读取 / 視窗讀取 | Style reads / 样式读取 / 樣式讀取');
 }
 
 function printRow({ name, moves, times, counts }, wins = []) {
-  const format = pair => pair.map(value => value.toFixed(nine ? 3 : 2)).join('/');
+  const format = pair => pair.map(value => value.toFixed(multi ? 3 : 2)).join('/');
   console.log([name, moves, ...times.map(format), ...wins, ...counts].join(' | '));
 }
 
 function summarize() {
   const rounds = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(rounds.length, 9);
+  assert.equal(rounds.length, roundCount);
   const { label, rows } = rounds[0];
   assert.ok(typeof label === 'string' && label.length);
   for (const round of rounds) {
@@ -285,8 +298,11 @@ function summarize() {
   header(label);
   for (const [i, row] of rows.entries()) {
     const samples = rounds.map(round => round.rows[i].times);
-    const times = row.times.map((pair, c) => pair.map((_, p) =>
-      samples.map(s => s[c][p]).sort((a, b) => a - b)[4]));
+    const times = row.times.map((pair, c) => pair.map((_, p) => {
+      const sorted = samples.map(s => s[c][p]).sort((a, b) => a - b);
+      const mid = Math.floor(sorted.length / 2);
+      return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }));
     // Use unrounded values in the printed column order, including --reverse.
     const wins = [0, 2].map(c => [0, 1].map(p =>
       samples.filter(s => s[c + 1][p] < s[c][p]).length).join('/'));
@@ -298,7 +314,7 @@ async function main() {
   const tree = 'working tree / 工作区 / 工作區';
   const label = swap ? tree + ' → ' + base : (base === '--self' ? 'A/A' : base) + ' → ' + tree;
   const rows = [];
-  if (!nine) header(label);
+  if (!multi) header(label);
   for (const config of cases) {
     const events = trajectory(config);
     const raw = await compare(config, events, false);
@@ -310,10 +326,10 @@ async function main() {
     assert.equal(raw.styles, control.styles);
     const row = { name: config.name, moves: config.moves, times: [...raw.times, ...control.times],
       counts: [raw.writes, raw.reads, raw.requests, raw.viewport, raw.styles] };
-    if (nine) rows.push(row);
+    if (multi) rows.push(row);
     else printRow(row);
   }
-  if (nine) console.log(JSON.stringify({ label, rows }));
+  if (multi) console.log(JSON.stringify({ label, rows }));
 }
 if (summary) summarize();
 else main().catch(error => { console.error(error); process.exitCode = 1; });

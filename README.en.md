@@ -1219,28 +1219,30 @@ This lower-level benchmark precomputes tags by hashing 48-byte synthetic sources
 
 On pointer down, the selector records the viewport, scale ratios and anchor bounds and keeps references to the box and label styles. It reads each coordinate once per move and skips a new frame if all four edges stay the same after clipping and rounding outward. A pending frame still uses the latest position. Switching displays, resizing the window or canceling discards pending previews. On release, the selector rechecks the viewport and tests the unrounded distances at the release position against the 24 × 12 pt minimum.
 
-During a drag, the overlay alternates between two sets of objects for the two most recent distinct clipped endpoints. It reuses a complete result only when both coordinates match exactly. Small moves are checked directly against the painted bounds. Two positions can show the same preview even if only one meets the minimum size on release.
+The overlay keeps the last two distinct clipped endpoints of a drag. When the pointer stays at the same corner, it skips reading the box bounds. If the size changes from A to B and back to A, the overlay reuses A’s label only when both dimensions match. Changing the language redraws the label and clears the old text. Switching displays starts a fresh selection.
 
-Run `./scripts/bench-selection.sh --nine` offline to compare round eight (`ad86c3912e2d`) with the working tree. Use `./scripts/bench-selection.sh --nine --reverse` to swap sides and `./scripts/bench-selection.sh --nine --self` to measure variation with identical code. The first two commands accept a local hexadecimal commit ID at the end. The single-round commands `./scripts/bench-selection.sh --compare` and `./scripts/bench-selection.sh --compare --reverse` still default to round seven (`eb94b030d9b6`). Use `./scripts/bench-selection.sh --self` for a single round with identical code.
+Run `./scripts/bench-selection.sh --ten` offline to compare round nine (`2f99bdf0bedf`) with the working tree. Use `./scripts/bench-selection.sh --ten --reverse` to swap the order and `./scripts/bench-selection.sh --ten --self` to measure variation with identical code. The forward and reversed commands accept a local hexadecimal commit ID at the end. Earlier modes remain available via `./scripts/bench-selection.sh --nine`, `./scripts/bench-selection.sh --nine --reverse`, `./scripts/bench-selection.sh --nine --self` (round eight, `ad86c3912e2d`) and single runs via `./scripts/bench-selection.sh --compare`, `./scripts/bench-selection.sh --compare --reverse`, `./scripts/bench-selection.sh --self` (round seven, `eb94b030d9b6`).
 
-The nine-round mode adds a tenth trajectory with tiny moves on both axes. The box stays at 24 × 12 pt. Releasing just below the minimum height must cancel submission. Outside the timed loop, the replay compares every preview and checks labels in all three languages, submissions, frame requests, reads and writes. After warm-up, new mapping results per 16 frames fell from 16 to 0 on the primary display, Tab 1×, zoom and horizontal reversal, and from 8 to 0 on varying re-entry. This count covers distinct result objects only.
+The ten-round mode adds two paths to the previous ten, alternating between opposite corners and sliding along the right edge. Untimed replays check each preview, labels in all three languages, reads, writes, frame requests and submissions. Releasing below the minimum height still cancels a 24 × 12 pt preview. A separate count of label recalculations per 16 warm frames fell from 16 to 0 at opposite corners and from 16 to 8 on varying re-entry. Sliding along the edge still required 16. Label writes stayed the same.
 
-Linux x86_64, Node.js v24.22.1, pinned to CPU 2. Nine processes ran sequentially. Each round used both window creation orders, each with 96 warm-up pairs and 50 timed pairs alternating which side ran first. Each batch covered 16 frames with 1, 4 or 8 moves per frame. We pooled the 100 pairs of batch averages and report the nine-round medians of p50/p95 JS time per frame (µs). A/B use the original scripts. The table shows `A*/B*` with local bindings for selector functions and common globals to reduce VM lookup costs. The reverse column is shown as baseline → working tree. The script counts strict `B < A` and `B* < A*` wins before rounding, in printed order.
+Linux x86_64, Node.js v24.22.1, pinned to CPU 2. Ten processes ran sequentially. Each round used both window creation orders, each with 96 warm-up pairs and 50 timed pairs in alternating order. Each batch covered 16 frames with 1, 4 or 8 moves per frame. We computed p50/p95 JS time (µs/frame) from 100 paired batch means, then averaged the fifth and sixth sorted values for each percentile across ten rounds. A/B use the original scripts. The table shows `A*/B*` with local bindings for selector functions and common globals. The reversed column restores baseline → working tree order. The script counts strict `B < A` and `B* < A*` wins before rounding in printed order.
 
 | Trajectory | Forward | Reversed | Identical code A → B |
 |---|---:|---:|---:|
-| Primary 2× | 1.055/1.771 → 1.036/1.732 | 1.065/1.259 → 1.027/1.291 | 1.067/1.126 → 1.036/1.116 |
-| Tab 1× | 1.907/6.925 → 1.701/5.708 | 1.899/6.072 → 1.732/6.105 | 1.437/6.522 → 1.438/5.814 |
-| Zoom 1.5× | 2.705/8.108 → 2.327/8.253 | 2.698/8.129 → 2.314/6.905 | 2.297/6.662 → 2.308/6.884 |
-| Clipped 2× | 0.475/0.502 → 0.476/0.544 | 0.472/0.531 → 0.483/0.526 | 0.482/0.794 → 0.479/0.817 |
-| Small moves 1.5× | 0.516/0.536 → 0.504/0.622 | 0.516/0.556 → 0.505/0.518 | 0.503/0.523 → 0.504/0.586 |
-| Horizontal reversal 1× | 1.227/1.465 → 1.201/1.374 | 1.218/1.368 → 1.194/1.278 | 1.194/1.532 → 1.206/1.669 |
-| Fixed re-entry 1.5× | 0.818/2.182 → 0.811/2.135 | 0.829/1.703 → 0.804/2.179 | 0.699/2.113 → 0.702/1.024 |
-| Reverse jitter 1.5× | 0.610/0.812 → 0.606/0.795 | 0.614/0.765 → 0.614/0.784 | 0.466/0.492 → 0.465/0.496 |
-| Varying re-entry 1.5× | 1.831/2.437 → 1.774/2.695 | 1.825/2.371 → 1.751/2.397 | 1.423/1.969 → 1.397/1.977 |
-| Both axes at minimum 1.5× | 0.606/1.422 → 0.543/1.204 | 0.582/1.058 → 0.544/0.860 | 0.547/0.640 → 0.544/0.634 |
+| Primary 2× | 1.063/1.199 → 1.018/1.094 | 1.041/1.098 → 1.046/1.110 | 1.025/1.119 → 1.047/1.514 |
+| Tab 1× | 1.906/6.630 → 1.876/6.922 | 1.906/6.863 → 1.949/6.893 | 1.472/6.367 → 1.436/7.047 |
+| Zoom 1.5× | 2.112/5.588 → 2.142/5.433 | 2.154/5.524 → 2.133/6.062 | 2.295/6.598 → 2.313/6.970 |
+| Clipped 2× | 0.477/0.578 → 0.474/0.523 | 0.475/0.592 → 0.474/0.560 | 0.478/0.904 → 0.477/0.818 |
+| Small moves 1.5× | 0.503/0.525 → 0.508/0.540 | 0.503/0.579 → 0.506/0.574 | 0.507/0.526 → 0.507/0.599 |
+| Horizontal reversal 1× | 1.180/1.366 → 1.198/1.567 | 1.168/1.318 → 1.177/1.356 | 1.213/1.485 → 1.209/1.354 |
+| Fixed re-entry 1.5× | 0.807/2.095 → 0.691/1.296 | 0.751/1.695 → 0.691/1.791 | 0.655/1.851 → 0.654/1.418 |
+| Reverse jitter 1.5× | 0.456/0.525 → 0.390/0.413 | 0.461/0.491 → 0.392/0.416 | 0.401/0.425 → 0.402/0.423 |
+| Varying re-entry 1.5× | 1.387/1.922 → 1.330/1.644 | 1.384/1.953 → 1.347/1.825 | 1.344/1.963 → 1.357/1.822 |
+| Both axes at minimum 1.5× | 0.544/0.642 → 0.548/0.612 | 0.542/0.609 → 0.547/0.582 | 0.548/0.671 → 0.548/0.672 |
+| Opposite corners 1.5× | 1.305/1.975 → 1.186/1.839 | 1.280/1.448 → 1.189/1.539 | 1.336/1.993 → 1.324/1.982 |
+| Right edge slide 1.5× | 1.150/1.315 → 1.131/1.264 | 1.160/1.622 → 1.133/1.538 | 1.155/1.458 → 1.154/1.447 |
 
-Across both orders, control p50 fell 14.0%–14.2% for zoom, 2.1%–2.3% for small moves and 6.5%–10.4% near both minima. Tab 1× p50 fell 8.8%–10.8% in the control. With the original scripts it fell 1.2% forward and rose 0.3% in reverse. Clipped p50 rose 0.2%–2.3%. Varying re-entry p95 rose 1.1%–10.6%. For small moves, p95 rose 16.0% forward and fell 6.8% in reverse, with a 12.0% difference on identical code.
+Across both orders, p50 fell by 14.5%–15.0% for reverse jitter, 7.1%–9.1% at opposite corners and 0.2%–0.6% at the clipped edge. On varying re-entry, p95 fell by 6.6%–14.5% in the control and 1.2%–4.9% in the original scripts. Horizontal reversal p95 rose by 2.9%–14.7%, and p50 near both minima rose by 0.7%–0.9%. Fixed re-entry p95 fell by 38.1% in the forward run and rose by 5.7% in reverse. Identical code differed by 23.4% on that measure.
 
 The simulated DOM times only pointer moves and frame callbacks. It excludes pointer down, release, display switching, frame waits, layout, painting and IPC. Real multi-display latency still needs measurement on macOS.
 
