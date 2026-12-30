@@ -981,6 +981,54 @@ function trackedHistory(entries) {
   return { search, visits };
 }
 
+test('number jumps reuse only digits absent from every field of this snapshot', () => {
+  let reads = 0;
+  const row = Object.freeze({
+    get source() { reads++; return '文'.repeat(300) + 'ref-123'; },
+    get result() { reads++; return 'A'.repeat(300) + 'note-08'; },
+    get app() { reads++; return 'Book-51 7'; },
+  });
+  const search = H.createHistorySearch([row]);
+  search({ query: 'never', filter: 'pinned' });
+  // The 7 is present in the app. Only the trailing 9 can be ruled out.
+  assert.deepEqual(search({ query: 'item-79' }), []);
+  assert.equal(reads, 3);
+  reads = 0;
+  for (const query of ['x-90', 'y-192', 'z-9123456780', 'a99', 'b-0090']) {
+    assert.deepEqual(search({ query }), []);
+  }
+  assert.equal(reads, 0);
+  // Skipping a row for 9 says nothing about the other digits.
+  for (const query of [' REF-123 ', 'note-08', 'Book-51']) {
+    assert.equal(search({ query })[0], row);
+  }
+  const replacement = { source: 'x-90' };
+  assert.equal(H.createHistorySearch([replacement])({ query: 'x-90' })[0], replacement);
+});
+
+test('jumping between numbered terms checks the full folded term in one field', () => {
+  const rows = [
+    { source: 'İD-42', mode: 'dict' },
+    { source: 'İD-4', result: '2', app: '42' },
+    { source: '42', result: '文'.repeat(256) + 'İD-42', mode: 'subtitle' },
+    { result: 'ＩＤ-４２', app: 'İD-42', pinned: true },
+    { source: 'İD-４２', result: 42, app: null },
+    { source: '42', result: 'İD-24', app: 'İD-43' },
+  ].map(Object.freeze);
+  const search = H.createHistorySearch(rows);
+  for (const [query, ids, filter] of [
+    ['42', '12345', 'translate'], ['missing-12', ''], ['other-84', ''],
+    [' i\u0307D-42 ', '023'], ['id-42', ''], ['İD-42', '3', 'pinned'],
+    ['İD-24', '5'], ['İD-43', '5'], ['İD-４２', '4'], ['42', '012345'],
+    ['İD-42', '23', 'translate'], ['İD-42', '0', 'dict'],
+  ]) {
+    const matches = search({ query, filter });
+    assert.equal(matches.length, ids.length, query);
+    matches.forEach((row, i) => assert.equal(row, rows[ids[i]]));
+    matches.length = 0;
+  }
+});
+
 test('history reuses a selective prefix after a final edit, including an empty candidate set', () => {
   const entries = Array.from({ length: 32 }, () => ({ source: 'routeX' }));
   entries[0] = { source: 'Route A' };

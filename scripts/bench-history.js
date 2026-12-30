@@ -6,7 +6,8 @@ const { compileFunction } = require('node:vm');
 const { performance } = require('node:perf_hooks');
 
 const BASE = process.argv[2];
-const nine = process.argv[4] === '--nine';
+const mode = BASE === '--summary' ? process.argv[3] || '--nine' : process.argv[4];
+const rounds = mode === '--ten' ? 10 : mode === '--nine' ? 9 : 1;
 const WARMUP = 20, SAMPLES = 101;
 const cases = {};
 
@@ -22,24 +23,30 @@ function format(pair) {
 function report(label, values) {
   assert.ok(!Object.hasOwn(cases, label));
   cases[label] = values;
-  if (!nine) console.log([label, ...values.map(format)].join('\t'));
+  if (rounds === 1) console.log([label, ...values.map(format)].join('\t'));
+}
+
+function median(values) {
+  values.sort((a, b) => a - b);
+  const mid = Math.floor(values.length / 2);
+  return values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2;
 }
 
 function summarize() {
-  const rounds = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(rounds.length, 9);
-  const { labels, cases: first } = rounds[0];
+  const runs = readFileSync(0, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(runs.length, rounds);
+  const { labels, cases: first } = runs[0];
   const names = Object.keys(first);
-  assert.equal(names.length, 39);
-  for (const round of rounds) {
+  assert.equal(names.length, rounds === 10 ? 43 : 39);
+  for (const round of runs) {
     assert.deepEqual(round.labels, labels);
     assert.deepEqual(Object.keys(round.cases), names);
   }
-  console.log(['µs p50/p95', ...labels, 'B<A ×9'].join('\t'));
+  console.log(['µs p50/p95', ...labels, 'B<A ×' + rounds].join('\t'));
   for (const name of names) {
-    const values = rounds.map(round => round.cases[name]);
+    const values = runs.map(round => round.cases[name]);
     // Compare unrounded percentiles. A and B follow the printed column order.
-    const medians = [0, 1].map(v => [0, 1].map(p => stats(values.map(pair => pair[v][p]))[0]));
+    const medians = [0, 1].map(v => [0, 1].map(p => median(values.map(pair => pair[v][p]))));
     const wins = [0, 1].map(p => values.filter(([a, b]) => b[p] < a[p]).length);
     console.log([name, ...medians.map(format), wins.join('/')].join('\t'));
   }
@@ -194,7 +201,7 @@ async function compare() {
   }
   const builds = inputs.map(load);
   const versions = builds.map(build => build.create);
-  if (!nine) console.log(['µs p50/p95', ...labels].join('\t'));
+  if (rounds === 1) console.log(['µs p50/p95', ...labels].join('\t'));
   for (const size of [1000, 5000, 20000]) {
     const entries = makeEntries(size);
     pairs('mixed/' + size, versions.map(create => {
@@ -353,7 +360,7 @@ async function compare() {
     for (let i = shelves.length - extra; i < shelves.length; i++) shelves[i].source = 'Shelf 99';
     const label = count === 6 ? 'sparse' : 'overflow';
     const stages = [['first', 2], ['next', 4]];
-    if (nine) stages.push(['edit', 1]);
+    if (rounds > 1) stages.push(['edit', 1]);
     for (const [stage, end] of stages) {
       pairs(label + '-tens-' + stage + '/200', versions.map(create => () => {
         const search = create(shelves);
@@ -361,10 +368,10 @@ async function compare() {
         return scan(search, steps[end]);
       }), warmup, 31);
     }
-    if (nine) pairs(label + '-tens-sequence/200', versions.map(create =>
+    if (rounds > 1) pairs(label + '-tens-sequence/200', versions.map(create =>
       () => sequence(create, shelves, steps)), warmup, 31);
   }
-  if (nine) {
+  if (rounds > 1) {
     for (const [field, prefix] of [['source', 'end-'], ['result', '譯文-']]) {
       pairs(field + '-sequence/200', versions.map(create => i => {
         const first = 108 + ((i + warmup) % 9) * 10;
@@ -374,8 +381,30 @@ async function compare() {
         return sequence(create, long, steps);
       }), warmup, 31);
     }
-    console.log(JSON.stringify({ labels, cases }));
   }
+  if (rounds === 10) {
+    // Include the first search in a short burst of unrelated IDs.
+    pairs('jump-sequence/1000', versions.map(create => i => {
+      const steps = Array.from({ length: 6 }, (_, j) => fresh(entries, ((i + warmup + j) * 37) % 500));
+      return sequence(create, entries, steps);
+    }), warmup, 31);
+    // The same jumps in either language. Also force many false positives
+    // for a digit probe by putting every two-digit ending in every source.
+    const digits = Array.from({ length: 100 }, (_, n) => String(n).padStart(2, '0')).join(' ');
+    const dense = long.map((row, i) => ({ ...row, source: digits.repeat(10) + ' END-' + i }));
+    for (const [label, rows, prefix] of [
+      ['source-jump', long, 'end-'], ['result-jump', long, '譯文-'], ['dense-digits', dense, 'end-'],
+    ]) {
+      pairs(label + '/200', versions.map(create => {
+        const search = create(rows);
+        return i => {
+          const n = 100 + ((i + warmup) * 37) % 100;
+          return scan(search, { options: { query: prefix + n }, expected: [rows[n]] });
+        };
+      }), warmup, 31);
+    }
+  }
+  if (rounds > 1) console.log(JSON.stringify({ labels, cases }));
 }
 
 if (BASE === '--summary') summarize();

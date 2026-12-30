@@ -1134,6 +1134,32 @@ When `Shelf 00` changes to `Shelf 01`, a small previous result can prompt a sear
 
 For the sparse prefix, p50 fell by 85.6%–85.8% on the first change of tens digit. Across the four six-query sequences, p50 fell by 14.1%–25.2%. Two copies of the same version differed by at most 1.3% on those sequences. For hits on consecutive numbers, p95 fell by 67.5%–70.0% while the p50 difference changed sign with load order. Both the first digit edit in the overflow case and jumps between numbers took longer at p50. Changing numbers in long sources raised p50 by 10.0%–32.4% and p95 by 7.7%–10.3%. The first Chinese or Japanese search also took longer at p95. Of the 39 cases, 18 had a lower p50 in both orders, six had a higher p50 in both, and 15 tied or changed direction. These short runs cover synthetic data and a simulated DOM.
 
+For round ten we pinned `./scripts/bench-history.sh --ten`, `./scripts/bench-history.sh --ten --reverse` and `./scripts/bench-history.sh --ten --self` to CPU 2 in sequence on Linux x86_64 with Node.js 24.22.1. The default baseline is local revision `158e609ac02f`. Each command runs ten processes in sequence. For each case we average the middle two p50 values and the middle two p95 values separately. Both columns show baseline → working tree in microseconds.
+
+When a row's source, translation and app name all lack the last digit of an ID, the search remembers that absence. Later queries can skip the text checks if that digit occurs anywhere in the trailing run of digits. The snapshot allocates two bytes per row on demand. The original 39 cases are joined by a six-jump total starting with an empty cache, jumps in long sources and translations, and a dense case with every two-digit pair in every source.
+
+| Case | Forward p50/p95 | Reversed p50/p95 |
+|---|---|---|
+| `jump/1000` | 55.85/69.81 → 9.04/24.74 | 55.93/69.87 → 8.86/22.59 |
+| `jump-hit/1000` | 57.08/72.63 → 9.38/30.56 | 57.46/71.68 → 9.15/28.15 |
+| `jump-miss/1000` | 29.05/41.87 → 8.98/16.60 | 29.05/45.58 → 8.81/21.48 |
+| `jump-sequence/1000` | 434.33/626.64 → 453.35/831.95 | 435.34/504.89 → 449.91/524.44 |
+| `source-jump/200` | 58.03/87.68 → 12.84/62.27 | 57.51/92.02 → 12.66/53.47 |
+| `result-jump/200` | 20.41/35.22 → 20.65/34.53 | 19.97/24.08 → 19.90/33.28 |
+| `dense-digits/200` | 62.51/86.71 → 62.05/86.53 | 47.90/68.43 → 69.68/101.90 |
+| `new-hit/1000` | 5.17/17.20 → 5.24/14.24 | 5.14/26.17 → 5.04/15.63 |
+| `new-source/200` | 5.82/118.60 → 5.30/122.76 | 5.31/116.11 → 5.74/115.37 |
+| `first-source/200` | 92.43/152.80 → 91.60/119.01 | 90.27/133.24 → 90.26/117.01 |
+| `source-sequence/200` | 240.65/303.06 → 240.81/298.13 | 232.98/292.31 → 233.80/292.92 |
+| `result-sequence/200` | 75.07/109.07 → 75.66/107.81 | 72.38/90.60 → 72.50/109.10 |
+| `sparse-tens-sequence/200` | 69.34/103.26 → 69.71/82.96 | 69.72/85.97 → 69.24/81.95 |
+| `overflow-tens-first/200` | 14.90/18.55 → 14.95/23.58 | 15.00/19.19 → 14.91/21.85 |
+| `overflow-tens-sequence/200` | 93.45/123.10 → 93.52/114.36 | 93.86/112.93 → 93.36/108.21 |
+| `first-cjk/200` | 18.29/310.90 → 18.35/310.13 | 18.20/306.65 → 18.26/309.26 |
+| `first-en/200` | 1186.80/3514.57 → 1159.71/9632.04 | 1163.19/3249.07 → 1140.52/3670.17 |
+
+Jump p50 fell 83.8%–84.2% and long-source jump p50 fell 77.9%–78.0%. Both improved in all ten runs in each order. Starting with an empty cache, the six-jump total rose 3.3%–4.4% at p50. Dense p50 fell 0.7% forward and rose 45.5% in reverse, with a 15.1% gap between identical builds. First English search p95 rose 13.0%–174.1%. Of 43 cases, p50 fell in both orders for 8, rose for 7 and tied or changed direction for 28. These short synthetic and mock DOM measurements cannot predict whole-page speedups.
+
 Run `./scripts/bench-history-batch.sh` to compare pinning, unpinning and deleting 8 of 200 synthetic entries individually and in one batch. The script needs local commit `40410fe28cd9` and cached Cargo dependencies. It alternates the two paths for 2 warm-up pairs and 21 measured pairs per action, reporting p50 / p95 in milliseconds per batch. Timings include atomic writes and exclude IPC and rendering. After each pair the script reloads both files and compares their bytes.
 
 Add `--compare` to compare batch operations against local commit `20baad62b1a5` by default and test pinning entries that are already pinned. You can pass the hash of another local commit that supports batch operations. To measure the effect of sharing records with snapshots, run `./scripts/bench-history-batch.sh --compare 7d47d71b039e` four times in sequence. Take the median of the four p50 values and the median of the four p95 values separately.

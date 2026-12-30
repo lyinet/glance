@@ -5,12 +5,13 @@ if (( $# == 0 )); then
   exec node --single-threaded scripts/bench-history.js
 fi
 usage() {
-  echo 'Usage / 用法 / 用法  ./scripts/bench-history.sh [--compare|--nine [COMMIT | --reverse [COMMIT] | --self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-history.sh [--compare|--nine|--ten [COMMIT | --reverse [COMMIT] | --self]]' >&2
   exit 2
 }
 case $1 in
   --compare) default=f8efd8d57512 ;;
-  --nine) default=8ed7cbc27f86 ;;
+  --nine) default=8ed7cbc27f86; rounds=9 ;;
+  --ten) default=158e609ac02f; rounds=10 ;;
   *) usage ;;
 esac
 mode=$1
@@ -44,9 +45,9 @@ if [[ $mode == --compare ]]; then
 else
   # Use a fresh Node process per round, just like separate --compare runs.
   samples=()
-  for ((round=0; round<9; round++)); do
+  for ((round=0; round<rounds; round++)); do
     sample=$(measure)
     samples+=("$sample")
   done
-  printf '%s\n' "${samples[@]}" | "${bench[@]}" --summary
+  printf '%s\n' "${samples[@]}" | "${bench[@]}" --summary "$mode"
 fi

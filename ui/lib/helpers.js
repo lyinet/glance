@@ -341,7 +341,7 @@
   // Cache each field separately by position in this immutable snapshot.
   // Joining fields would let a query match across their boundaries.
   function createHistorySearch(entries) {
-    let source, result, app;
+    let source, result, app, missingDigits;
     const candidateLimit = Math.floor(entries.length / 8);
     // Keep a short edit history, never a caller's mutable result array.
     const recent = [];
@@ -367,7 +367,13 @@
         const start = partial[partial.length - 1] + 1;
         if (start < entries.length) next.matches = next.matches.concat(scan(q, f, null, rows, start));
       } else {
-        next.matches = scan(q, f, from || next.candidates || next.parent, rows);
+        const subset = from || next.candidates || next.parent;
+        // Leave first searches, filtered scans and bounded edits on the
+        // regular path. Only unrelated number changes need another full pass.
+        next.matches = !subset && f === 'all' && recent.length &&
+          q.charCodeAt(0) <= 0xff && numberedHistoryEnd.test(q)
+          ? scanNumbered(q, prepare(q), rows)
+          : scan(q, f, subset, rows);
       }
       if (recent.length === 4) recent.pop();
       recent.unshift(next);
@@ -435,6 +441,39 @@
         app = new Array(entries.length);
       }
       return historyProbe(q, first);
+    }
+
+    // A missing ASCII digit rules out every later suffix containing it.
+    // Learn only the last digit per pass, without indexing whole fields.
+    function scanNumbered(q, check, rows) {
+      missingDigits ??= new Uint16Array(entries.length);
+      const digit = check.probe;
+      const bit = 1 << (digit.charCodeAt(0) - 48);
+      let required = 0;
+      for (let j = q.length - 1; j >= 0; j--) {
+        const n = q.charCodeAt(j) - 48;
+        if (n < 0 || n > 9) break;
+        required |= 1 << n;
+      }
+      const matches = [];
+      for (let i = 0; i < entries.length; i++) {
+        const h = entries[i];
+        if (missingDigits[i] & required) continue;
+        // Folding cannot add or remove ASCII digits. Check all three
+        // fields before recording an absence, even on a partial cache.
+        if (!(source[i] ?? historyText(h.source)).includes(digit) &&
+            !(result[i] ?? historyText(h.result)).includes(digit) &&
+            !(app[i] ?? historyText(h.app)).includes(digit)) {
+          missingDigits[i] |= bit;
+          continue;
+        }
+        if (!containsHistoryText(source[i] ??= lower(h.source, check), q, check) &&
+            !containsHistoryText(result[i] ??= lower(h.result, check), q, check) &&
+            !containsHistoryText(app[i] ??= lower(h.app), q)) continue;
+        matches.push(i);
+        rows.push(h);
+      }
+      return matches;
     }
 
     function scan(q, f, from, rows, start = 0) {
