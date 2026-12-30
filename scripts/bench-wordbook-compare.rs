@@ -138,6 +138,11 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         ));
     }
     let simple = two_columns(|n| format!("Word {n}"));
+    let crlf = simple.replace('\n', "\r\n");
+    let mut quoted = String::from(HEADER);
+    for n in 0..WORDS {
+        quoted.push_str(&format!("Word {n},\"词{n}\"\n"));
+    }
     let unicode = two_columns(|n| format!("日本語 {n}"));
     let mixed_case = two_columns(|n| format!("日本語 ABC{n}"));
     let spaces = two_columns(|n| format!("  日本語\u{3000}  ABC{n}\u{a0}"));
@@ -165,6 +170,7 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
     // without changing the length-first sort order or creating duplicates.
     let stride = two_columns(|n| format!("word local{:05}", 20 * n + 1));
     let dense_tail = two_columns(|n| format!("word local{:05}", 2 * (LARGE - WORDS + n) + 1));
+    let descending = two_columns(|n| format!("word local{:05}", 2 * (LARGE - n) - 1));
     let sparse = two_columns(|n| match n {
         0..=2 => format!("word local{:05}", 9_000 * n + 1),
         _ => format!("term{n}"),
@@ -191,6 +197,10 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         dense.push_str(&format!("word local{n},local\n"));
         even.push_str(&format!("word local{:05},local\n", 2 * n));
     }
+    // With 21 timed pairs, alternate which side goes first on successive rounds.
+    let round = std::env::args()
+        .nth(2)
+        .map_or(1, |v| v.parse::<usize>().unwrap());
     println!("p50 / p95 · baseline → current · p50 ratio / 中位数比值 / 中位數比值");
     for (label, input, seed, overlap, has_tags, path) in [
         ("JSON", json, "", 0, false, None),
@@ -199,6 +209,8 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         ("CSV-6 quotes", &quotes, "", 0, false, None),
         ("CSV-6 long", &long, "", 0, false, None),
         ("CSV-2", &simple, "", 0, false, None),
+        ("CSV-2 CRLF", &crlf, "", 0, false, None),
+        ("CSV-2 quoted", &quoted, "", 0, false, None),
         ("CSV-2 Unicode", &unicode, "", 0, false, None),
         ("CSV-2 mixed", &mixed_case, "", 0, false, None),
         ("CSV-2 spaces", &spaces, "", 0, false, None),
@@ -220,15 +232,24 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         ("CSV-2 overlap", &interleaved, &dense, 0, false, None),
         ("CSV-2 stride", &stride, &even, 0, false, None),
         ("CSV-2 dense", &dense_tail, &even, 0, false, None),
+        ("CSV-2 desc", &descending, &even, 0, false, None),
         ("CSV-2 sparse", &sparse, &even, 0, false, None),
         ("JSON + disk", json, "", 0, false, Some(disk)),
     ] {
-        let expected: Vec<_> = if let Some(rows) = input.strip_prefix(HEADER) {
-            // These synthetic two-column inputs never use quoting.
+        let pairs = input
+            .strip_prefix(HEADER)
+            .or_else(|| input.strip_prefix("word,meaning\r\n"));
+        let expected: Vec<_> = if let Some(rows) = pairs {
+            // Only the quoted variant wraps its gloss in one pair of quotes.
             rows.lines()
                 .enumerate()
                 .map(|(n, row)| {
                     let (key, gloss) = row.split_once(',').unwrap();
+                    let gloss = if label == "CSV-2 quoted" {
+                        gloss.strip_prefix('"').unwrap().strip_suffix('"').unwrap()
+                    } else {
+                        gloss
+                    };
                     assert_eq!(gloss, format!("词{n}"));
                     Expected {
                         word: crate::lexicon::key(key),
@@ -267,7 +288,7 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
         let mut current = Vec::with_capacity(SAMPLES);
         for i in 0..WARM + SAMPLES {
             let measure = |old| sample(input, old, seed, overlap, &expected, has_tags, path);
-            let (old, new) = if i % 2 == 0 {
+            let (old, new) = if i % 2 != round % 2 {
                 (measure(true), measure(false))
             } else {
                 let new = measure(false);
@@ -282,7 +303,7 @@ pub fn run(json: &str, csv: &str, disk: &Path) {
             let (a, b) = percentiles(&baseline, phase);
             let (c, d) = percentiles(&current, phase);
             println!(
-                "{label:<15} {name:<8} {a:.3} / {b:.3} → {c:.3} / {d:.3}   {:.2}×",
+                "{label:<15} {name:<8} {a:.6} / {b:.6} → {c:.6} / {d:.6}   {:.2}×",
                 a / c
             );
         }

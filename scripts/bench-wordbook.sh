@@ -2,8 +2,8 @@
 # Standalone wordbook and storage tests, then a short offline benchmark.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-if (( $# > 1 )) || { (( $# )) && [[ $1 != --compare && $1 != --self ]]; }; then
-  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare | --self]' >&2
+if (( $# > 1 )) || { (( $# )) && [[ $1 != --compare && $1 != --self && $1 != --ten ]]; }; then
+  echo 'Usage / 用法 / 用法  ./scripts/bench-wordbook.sh [--compare | --self | --ten]' >&2
   exit 2
 fi
 mkdir -p src-tauri/target
@@ -15,9 +15,29 @@ cleanup() {
     if [[ -d "$dir" ]]; then rmdir "$dir"; fi
   done
   rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,lexicon.rs,wordbook.rs,prior.rs,compare.rs,storage.rs,history.rs,textproc.rs,words.json,words.csv}
+  rm -f "$tmp/compare" "$tmp/self"
   rmdir "$tmp"
 }
 trap cleanup EXIT
+if [[ ${1-} == --ten ]]; then
+  # Compile each layout once. Keep the raw measurements for independent checks.
+  raw=$(mktemp "$PWD/src-tauri/target/wordbook-ten.XXXXXXXX")
+  printf 'Raw data / 原始数据 / 原始資料  %s\n' "$raw"
+  for round in {1..10}; do
+    for mode in compare self; do
+      echo "round $round $mode"
+      if (( round == 1 )); then
+        bash scripts/bench-wordbook.sh "--$mode"
+        cp src-tauri/target/bench-wordbook/release/glance-wordbook-bench "$tmp/$mode"
+      else
+        "$tmp/$mode" "$tmp" "$round"
+        rm -f "$tmp/words.csv"
+      fi
+    done
+  done > "$raw"
+  LC_ALL=C awk -f scripts/bench-wordbook-summary.awk "$raw"
+  exit
+fi
 cp src-tauri/src/{wordbook,storage}.rs "$tmp/"
 cp scripts/bench-wordbook.rs "$tmp/main.rs"
 # Expose the real path-taking loader only in this disposable benchmark crate.
@@ -47,7 +67,7 @@ export TMPDIR="$tmp"
 args=(--offline --quiet --release -j 1 --target-dir src-tauri/target/bench-wordbook --manifest-path "$tmp/Cargo.toml")
 if (( $# )); then
   export GIT_NO_LAZY_FETCH=1
-  base=0123ba636cfd
+  base=f3dbc0f5c01b
   if [[ $1 == --self ]]; then base=working-tree; fi
   printf '%s → working tree / 工作区 / 工作區 | %s | %s\n' "$base" "$(rustc --version)" "$(uname -sm)"
   printf '%s\n' \
@@ -57,6 +77,9 @@ if (( $# )); then
     'CSV-2 mixed  · Japanese and ASCII capitals / 日文与大写英文字母 / 日文與大寫英文字母' \
     'CSV-2 spaces · mixed whitespace / 混合空白 / 混合空白' \
     'CSV-2 case   · Unicode lowercase mappings / Unicode 小写映射 / Unicode 小寫映射' \
+    'CSV-2 CRLF   · Windows line endings / Windows 换行 / Windows 換行' \
+    'CSV-2 quoted · quoted meanings / 带引号的释义 / 含引號的釋義' \
+    'CSV-2 desc   · dense in reverse order / 密集逆序 / 密集逆序' \
     'CSV-2 stride · one insertion per ten phrases / 每十条短语插入一条 / 每十筆片語插入一筆' \
     'CSV-2 dense  · alternate in the last thousand / 末千条逐条交错 / 末千筆逐筆交錯' \
     'CSV-2 sparse · three phrases and 997 single words / 三条短语和 997 个单词 / 三筆片語和 997 個單字'

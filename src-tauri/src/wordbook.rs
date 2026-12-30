@@ -160,17 +160,12 @@ impl Batch {
             if input.format != FORMAT || input.version != VERSION {
                 return Err(Error::Invalid);
             }
-            input.entries
-        } else {
-            parse_csv(text)?
-        };
-        let total = entries.len();
-        if total > MAX_IMPORT_ENTRIES {
-            return Err(Error::Limit);
-        }
-        for e in &mut entries {
-            validate(e)?.normalize(&mut e.word)?;
-            if json {
+            let mut entries = input.entries;
+            if entries.len() > MAX_IMPORT_ENTRIES {
+                return Err(Error::Limit);
+            }
+            for e in &mut entries {
+                validate(e)?.normalize(&mut e.word)?;
                 // Validation already bounded the count and scalar lengths.
                 // Keep the owned tag strings from native exports when possible.
                 if !e.tags.is_empty() && !tags_are_normalized(&e.tags) {
@@ -178,9 +173,16 @@ impl Batch {
                 }
                 e.migrate_schedule();
             }
-        }
-        // Native exports are sorted. Only *normalized* keys prove uniqueness.
-        if !entries.is_sorted_by(|a, b| a.word < b.word) {
+            entries
+        } else {
+            parse_csv(text)?
+        };
+        let total = entries.len();
+        // Strict order in either direction proves uniqueness only after
+        // normalization. Keep the input order, including descending exports.
+        if !entries.is_sorted_by(|a, b| a.word < b.word)
+            && !entries.is_sorted_by(|a, b| a.word > b.word)
+        {
             deduplicate(&mut entries);
         }
         Ok(Self {
@@ -365,6 +367,20 @@ fn fits_length(s: &str, max: usize) -> bool {
     s.len() <= max || (s.len() <= 4 * max && s.chars().count() <= max)
 }
 
+fn fits(s: &str, max: usize) -> bool {
+    fits_length(s, max) && !s.contains('\0')
+}
+
+// The two-column reader supplies all other fields from known defaults
+// and copies the gloss into the definition. Check that text only once.
+fn validate_pair(word: &str, gloss: &str) -> Result<WordShape, Error> {
+    let shape = word_shape(word)?;
+    if !fits_length(word, IMPORT_WORD_MAX) || !fits(gloss, IMPORT_GLOSS_MAX.min(IMPORT_DEF_MAX)) {
+        return Err(Error::Limit);
+    }
+    Ok(shape)
+}
+
 // Reject invalid fields as a unit. Never truncate a word into another word's key.
 fn validate(e: &Entry) -> Result<WordShape, Error> {
     const LAST_SECOND: u64 = 253_402_300_799; // end of year 9999
@@ -381,9 +397,6 @@ fn validate(e: &Entry) -> Result<WordShape, Error> {
         || e.sightings.iter().any(|s| s.ts > LAST_SECOND)
     {
         return Err(Error::Invalid);
-    }
-    fn fits(s: &str, max: usize) -> bool {
-        fits_length(s, max) && !s.contains('\0')
     }
     // word_shape already rejected every control character, including NUL.
     if !fits_length(&e.word, IMPORT_WORD_MAX)
@@ -450,6 +463,53 @@ fn row(input: &mut &str, cells: &mut [String; 6]) -> Result<usize, Error> {
     Err(Error::Invalid)
 }
 
+fn csv_entry(word: String, gloss: String) -> Entry {
+    Entry {
+        word,
+        gloss,
+        encounters: 1,
+        ease: DEFAULT_EASE,
+        ..Entry::default()
+    }
+}
+
+// Finish parsing first: malformed records and the row cap take
+// precedence over field errors, even when an earlier row is invalid.
+fn normalize_csv(entries: &mut [Entry], full: bool) -> Result<(), Error> {
+    for e in entries {
+        let shape = if full {
+            validate(e)?
+        } else {
+            let shape = validate_pair(&e.word, &e.gloss)?;
+            e.definition = e.gloss.clone();
+            shape
+        };
+        shape.normalize(&mut e.word)?;
+    }
+    Ok(())
+}
+
+// Without quotes, a record can't span lines. Splitting CRLF twice only
+// produces a blank row, which is ignored by both CSV readers.
+fn parse_plain_pairs(input: &str) -> Result<Vec<Entry>, Error> {
+    let mut entries = Vec::new();
+    for line in input.split(['\r', '\n']) {
+        if line.is_empty() {
+            continue;
+        }
+        let (word, gloss) = line.split_once(',').ok_or(Error::Invalid)?;
+        if gloss.contains(',') {
+            return Err(Error::Invalid);
+        }
+        if entries.len() == MAX_IMPORT_ENTRIES {
+            return Err(Error::Limit);
+        }
+        entries.push(csv_entry(word.to_owned(), gloss.to_owned()));
+    }
+    normalize_csv(&mut entries, false)?;
+    Ok(entries)
+}
+
 fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
     // Reuse the row and numeric field buffers. Move owned text into each entry.
     let mut fields = [const { String::new() }; 6];
@@ -466,6 +526,9 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
         ];
     if !full && header != ["word", "meaning"] {
         return Err(Error::Invalid);
+    }
+    if !full && !input.contains('"') {
+        return parse_plain_pairs(input);
     }
     let mut entries = Vec::new();
     while !input.is_empty() {
@@ -486,13 +549,10 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
                 }
             }
         }
-        let mut e = Entry {
-            word: std::mem::take(&mut fields[0]),
-            gloss: std::mem::take(&mut fields[1]),
-            encounters: 1,
-            ease: DEFAULT_EASE,
-            ..Entry::default()
-        };
+        let mut e = csv_entry(
+            std::mem::take(&mut fields[0]),
+            std::mem::take(&mut fields[1]),
+        );
         if full {
             e.encounters = fields[2].parse().map_err(|_| Error::Invalid)?;
             if !fields[3].is_empty() {
@@ -503,11 +563,10 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
                 }];
             }
             e.definition = std::mem::take(&mut fields[5]);
-        } else {
-            e.definition = e.gloss.clone();
         }
         entries.push(e);
     }
+    normalize_csv(&mut entries, full)?;
     Ok(entries)
 }
 
@@ -666,6 +725,22 @@ mod tests {
         }
         let invalid = package(r#"{"word":"a"},{"word":"b"},{"word":"b","tags":["\u0000"]}"#);
         assert!(matches!(Batch::decode(&invalid), Err(Error::Limit)));
+    }
+
+    #[test]
+    fn descending_keys_keep_input_order_and_first_normalized_occurrence() {
+        let rows = "word,meaning\nZ,first\nY,second\nA,third";
+        let descending = Batch::decode(rows).unwrap();
+        let keys = |b: Batch| b.entries.into_iter().map(|e| e.word).collect::<Vec<_>>();
+        assert_eq!(keys(descending), ["z", "y", "a"]);
+        for tail in ["\na,ignored", "\n Y ,ignored", "\nz,ignored"] {
+            let batch = Batch::decode(&format!("{rows}{tail}")).unwrap();
+            assert_eq!(batch.total, 4);
+            assert_eq!(batch.entries[0].gloss, "first");
+            assert_eq!(batch.entries[1].gloss, "second");
+            assert_eq!(batch.entries[2].gloss, "third");
+            assert_eq!(keys(batch), ["z", "y", "a"]);
+        }
     }
 
     #[test]
@@ -1044,6 +1119,56 @@ mod tests {
         assert!(matches!(book.review_cache, ReviewCache::Ready(_)));
         assert!(book.due_cache.is_some());
         assert!(book.focus_snapshot(Some(after.revision)).words.is_none());
+    }
+
+    #[test]
+    fn plain_pairs_match_quoted_pairs_for_record_and_unicode_boundaries() {
+        for end in ["", "\n", "\r", "\r\n"] {
+            let prefix = "\u{feff}word,meaning\r\n\r\n";
+            let plain = format!("{prefix} Z  字 ,終\rİ,\n\nA,=literal\r\nz 字,last{end}");
+            let quoted = format!("{prefix}\" Z  字 \",終\rİ,\n\nA,=literal\r\nz 字,last{end}");
+            let first = Batch::decode(&plain).unwrap();
+            let second = Batch::decode(&quoted).unwrap();
+            assert_eq!(first.total, 4);
+            assert_eq!(first.entries.len(), 3);
+            assert_eq!(first.entries[0].definition, "終");
+            assert_eq!(first.entries[1].word, "i\u{307}");
+            assert_eq!(first.entries[2].definition, "=literal");
+            assert_eq!(
+                serde_json::to_vec(&first.entries).unwrap(),
+                serde_json::to_vec(&second.entries).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn pair_field_limits_and_csv_errors_keep_their_precedence() {
+        let max = "字".repeat(IMPORT_GLOSS_MAX);
+        for first in ["same", "\"same\""] {
+            let valid = format!("word,meaning\n{first},{max}\n");
+            assert!(Batch::decode(&valid).is_ok());
+            for bad in [format!("{max}字"), "bad\0text".to_owned()] {
+                let duplicate = format!("{valid}SAME,{bad}\n");
+                assert!(matches!(Batch::decode(&duplicate), Err(Error::Limit)));
+                for malformed in ["one", "a,b,c", "a,b\""] {
+                    let input = format!("{duplicate}{malformed}");
+                    assert!(matches!(Batch::decode(&input), Err(Error::Invalid)));
+                }
+            }
+            let rows = format!(
+                "word,meaning\n{first},a\n{}",
+                "a,b\n".repeat(MAX_IMPORT_ENTRIES - 1)
+            );
+            assert!(Batch::decode(&rows).is_ok());
+            assert!(matches!(
+                Batch::decode(&(rows.clone() + "x,y")),
+                Err(Error::Limit)
+            ));
+            assert!(matches!(
+                Batch::decode(&(rows + "x,y,z")),
+                Err(Error::Invalid)
+            ));
+        }
     }
 
     #[test]
