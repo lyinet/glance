@@ -326,8 +326,17 @@ fn break_run_removal(bytes: &[u8], first: usize) -> (usize, usize) {
         while bytes[after..].starts_with(&[b'\n'; 16]) {
             after += 16;
         }
-        while bytes.get(after) == Some(&b'\n') {
-            after += 1;
+        if after < bytes.len() && bytes.len() - first >= 16 {
+            // 从首对起至少有 16 字节。尾部不足 16 字节时向前借用已确认的 LF，
+            // 以同一次异或定位首个非 LF。全为 LF 时 trailing_zeros 返回 128。
+            let start = after.min(bytes.len() - 16);
+            let word = u128::from_le_bytes(bytes[start..start + 16].try_into().unwrap());
+            let diff = word ^ u128::from_le_bytes([b'\n'; 16]);
+            after = start + diff.trailing_zeros() as usize / 8;
+        } else {
+            while bytes.get(after) == Some(&b'\n') {
+                after += 1;
+            }
         }
     }
     (after - (after - first) / 2, after)
@@ -1197,7 +1206,7 @@ mod tests {
     #[test]
     fn subtitle_pair_filter_keeps_every_start_and_short_tail() {
         // 首个精确窗口、各个 32 字节块和不足一块的尾部都保留跨界起点。
-        for len in 63..=162 {
+        for len in 1..=162 {
             let mut bytes = vec![0x0b; len];
             assert_eq!(find_break_pair(&bytes), None);
             for i in 0..len - 1 {
@@ -1497,6 +1506,35 @@ mod tests {
                 );
                 let expected = raw.replace("\n\n", "\n");
                 assert_eq!(collapse_subtitle_breaks(raw), expected, "{prefix}, {n}");
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_run_end_matches_every_partial_block() {
+        for n in 2..=98 {
+            let end = 3 + n;
+            let mut bytes = vec![b'\n'; end + 17];
+            // 只差一位或只差高位也必须停止，后续 LF 属于另一段。
+            for byte in [0, 0x0b, 0x8a, 0xf0] {
+                bytes[end] = byte;
+                for tail in 0..=17 {
+                    let slice = &bytes[..end + tail];
+                    assert_eq!(break_run_removal(slice, 3), (end - n / 2, end));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subtitle_copy_keeps_pairs_across_the_exact_window() {
+        // 第五对进入复制路径。窗口末端可位于 UTF-8 字符内，也可恰好隔开两个 LF。
+        for len in 29..=67 {
+            let gap = "🙂".repeat(len / 4) + &"x".repeat(len % 4);
+            for rest in ["\n尾", "\n\n尾", "\r\n\n文", "\n\n\n字\n\n末"] {
+                let raw = format!("{}{gap}{rest}", "甲\n\n".repeat(5));
+                let expected = raw.replace("\n\n", "\n");
+                assert_eq!(collapse_subtitle_breaks(raw), expected, "{len}, {rest:?}");
             }
         }
     }

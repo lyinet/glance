@@ -9,7 +9,9 @@ mod current;
 use std::hint::black_box;
 use std::time::Instant;
 
-const ROUNDS: usize = if cfg!(round11) {
+const ROUNDS: usize = if cfg!(round12) {
+    12
+} else if cfg!(round11) {
     11
 } else if cfg!(round10) {
     10
@@ -18,7 +20,7 @@ const ROUNDS: usize = if cfg!(round11) {
 } else {
     3
 };
-const SUMMARY: bool = cfg!(any(round9, round10, round11));
+const SUMMARY: bool = cfg!(any(round9, round10, round11, round12));
 const SAMPLES: usize = 21;
 const WARMUP: usize = 2;
 
@@ -172,7 +174,7 @@ fn summarize(rounds: &[[f64; 4]; ROUNDS]) -> ([f64; 4], [usize; 2]) {
     let medians = std::array::from_fn(|i| {
         let mut values = rounds.map(|row| row[i]);
         values.sort_by(f64::total_cmp);
-        // For ten rounds, average the fifth and sixth values before rounding.
+        // For even counts, average the two middle values before rounding.
         (values[(ROUNDS - 1) / 2] + values[ROUNDS / 2]) / 2.0
     });
     let lower = std::array::from_fn(|i| rounds.iter().filter(|row| row[i + 2] < row[i]).count());
@@ -306,7 +308,7 @@ fn main() {
         ),
         ("lens/over", "A\n\nB\n\n".to_owned() + &"x".repeat(513)),
     ];
-    if cfg!(any(round10, round11)) {
+    if cfg!(any(round10, round11, round12)) {
         subtitles.extend([
             // The suffix includes the text after the final LF.
             ("lens/short47", "x\n\n".repeat(5) + &"y".repeat(35)),
@@ -328,7 +330,7 @@ fn main() {
             ("lens/near-run", format!("字{}\r\n末", "\n".repeat(255))),
         ]);
     }
-    if cfg!(round11) {
+    if cfg!(any(round11, round12)) {
         // Vary the gap before the second pair independently of the move budget.
         let wide = format!("A\n\n{}", "字".repeat(1365) + "x");
         subtitles.extend([
@@ -358,6 +360,59 @@ fn main() {
             (
                 "lens/gap-four",
                 format!("A\n\nB\n\n{}\n\nz\n\nY", "x".repeat(501)),
+            ),
+        ]);
+    }
+    if cfg!(round12) {
+        // Cross the 8- and 16-byte search boundaries with both ASCII and UTF-8 gaps.
+        subtitles.extend([
+            ("lens/dense7", "中ab\n\n".repeat(128) + "末"),
+            ("lens/dense8", "繁體\n\n".repeat(128) + "末"),
+            ("lens/dense9", "🙂abc\n\n".repeat(128) + "末"),
+            ("lens/dense15", "a short line.\n\n".repeat(64) + "B"),
+            ("lens/dense17", "Another example\n\n".repeat(64) + "B"),
+            (
+                "lens/mixed-gap",
+                "甲\n\n🙂\r\n字\n\nshort text\n\n\n".repeat(40) + "末",
+            ),
+            // Longer gaps probe the second half of the 32-position window.
+            ("lens/dense18", "Four small words\n\n".repeat(64) + "B"),
+            ("lens/dense32", ("繁體".repeat(5) + "\n\n").repeat(32) + "B"),
+            // A fifth pair starts the copying path. Keep long gaps on that path visible.
+            (
+                "lens/five-crlf",
+                "A\n\n".repeat(5) + &"字\r\n".repeat(256) + "B",
+            ),
+            (
+                "lens/five-far",
+                "A\n\n".repeat(5) + &"字".repeat(1365) + "\n\nB",
+            ),
+            // A full 16-byte block follows three known LFs. Vary the final partial block.
+            ("lens/run18", format!("簡{}繁", "\n".repeat(18))),
+            ("lens/run19", format!("簡{}繁", "\n".repeat(19))),
+            ("lens/run34", format!("簡{}繁", "\n".repeat(34))),
+            ("lens/run35", format!("簡{}繁", "\n".repeat(35))),
+            (
+                "lens/run-mixed",
+                format!(
+                    "a{}🙂{}中{}\r\n尾",
+                    "\n".repeat(33),
+                    "\n".repeat(65),
+                    "\n".repeat(62)
+                ),
+            ),
+            // The three suffixes total 511, 512 and 513 bytes, including the UTF-8 tail.
+            (
+                "lens/utf511",
+                format!("首\n\n甲\n\né\n\nz\n\n{}末", "🙂".repeat(41)),
+            ),
+            (
+                "lens/utf512",
+                format!("首\n\n甲\n\n字\n\nz\n\n{}末", "🙂".repeat(41)),
+            ),
+            (
+                "lens/utf513",
+                format!("首\n\n甲\n\n🙂\n\nz\n\n{}末", "🙂".repeat(41)),
             ),
         ]);
     }
