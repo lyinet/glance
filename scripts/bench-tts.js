@@ -223,6 +223,14 @@ async function run() {
     ['｢特急｣は通過します。', 'ja-JP'], ['ﾛｯｶｰは改札の外です。', 'ja-JP'],
   ]).flat();
   await runGroup([['Halfwidth kana / 半角片假名 / 半形片假名', notices.map(([s]) => s).join(''), notices]], runners);
+  // Each full stop is immediately followed by the next circled step number.
+  const walk = [
+    '①从南门入园。', '②沿湖向东走。', '③在石桥前左转。', '④穿过竹林。', '⑤沿台阶上山。',
+    '⑥在亭子休息。', '⑦往北看瀑布。', '⑧沿原路下山。', '⑨过桥后右转。', '⑩沿溪流前行。',
+    '⑪走到小码头。', '⑫乘船去湖心岛。', '⑬下船后向西走。', '⑭参观花园。', '⑮从北门出来。',
+    '⑯沿长廊向东走。', '⑰在塔下集合。', '⑱回到码头。', '⑲乘船返回。', '⑳从南门离园。',
+  ].map(s => [s, 'zh-CN']);
+  await runGroup([['Circled steps / 带圈序号 / 帶圈序號', walk.map(([s]) => s).join(''), walk]], runners);
   // Each result card has its own VM and queue.
   for (const item of buttonCases) {
     const [, text, , { targetLang }] = item;

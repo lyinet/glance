@@ -545,6 +545,33 @@ test('halfwidth kana stay with voicing marks and prepended characters at the lim
   }
 });
 
+test('circled steps skip grapheme indexing and keep their text on translated replay', async (t) => {
+  const { read, guesses } = reader();
+  const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
+  const steps = Array.from('①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳', n => n + '向前走。');
+  const text = steps.join('');
+  const source = await read(text);
+  const replay = await read(text, { channel: 'translation', targetLang: 'zh-TW' });
+  assert.deepEqual(source.map(u => [u.text, u.lang]), steps.map(s => [s, 'zh-CN']));
+  assert.deepEqual(replay.map(u => [u.text, u.lang]), steps.map(s => [s, 'zh-TW']));
+  assert.deepEqual(guesses, steps);
+  const prefix = '湖'.repeat(219);
+  for (const [left, right] of [['湖', '⑳终点'], ['，', '①起点']]) {
+    assert.deepEqual((await read(prefix + left + right)).map(u => u.text), [prefix + left, right]);
+  }
+  assert.equal(segment.mock.callCount(), 0);
+});
+
+test('circled numbers stay with combining marks and prepended characters at the limit', async () => {
+  const { read } = reader();
+  const prefix = '湖'.repeat(219);
+  for (const cluster of ['①\u0301', '⑩\u20dd', '⑳\ufe0f', '⑳\u200d', '\u0600①']) {
+    const tail = cluster + '终点。';
+    const parts = await read('起点。' + prefix + tail);
+    assert.deepEqual(parts.map(u => u.text), ['起点。', prefix, tail]);
+  }
+});
+
 test('icons and flags after simple cuts keep their full text without indexing graphemes', async (t) => {
   const { read } = reader();
   const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
