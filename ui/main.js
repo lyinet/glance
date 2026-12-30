@@ -3409,10 +3409,12 @@ function createSettingsFilter() {
   }
   const groups = [...headings.values()];
   let generation = 0;
-  const search = window.indexSettings(rows, window.GlanceMessages, (row, group) => ({
-    row, heading: headings.get(group), seen: row.hidden ? -1 : generation,
-  }));
-  let shown = search('').filter(entry => entry.seen === generation);
+  let shown = [];
+  const search = window.indexSettings(rows, window.GlanceMessages, (row, group) => {
+    const entry = { row, heading: headings.get(group), seen: row.hidden ? -1 : generation };
+    if (entry.seen === generation) shown.push(entry);
+    return entry;
+  });
   const sync = $('#settings-sync');
   const clear = $('#settings-clear');
   const results = $('#settings-results');

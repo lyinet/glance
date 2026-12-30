@@ -8,29 +8,53 @@
     return text.toLowerCase();
   }
 
-  // Adjacent UTF-16 units work for all three languages. Both hash collisions
-  // and rows sharing a bit (every 32 rows) only add candidates to verify.
-  const pairSlots = 2048;
-  const asciiSlots = 128;
-  const nonAsciiSlots = 1024;
-  const singleSlots = asciiSlots + nonAsciiSlots;
   const { clz32 } = Math;
 
-  function singleKey(code) {
-    // ASCII keeps its own slots. All other units share slots by their low ten bits.
-    const offset = (code >= asciiSlots) * asciiSlots;
-    return pairSlots + offset + (code & (nonAsciiSlots - 1));
-  }
+  // Index prefixes on demand in blocks of 32 rows. A block has 256
+  // single-unit slots and 256 pair slots. Compare the entire numeric key
+  // before reusing a mask, including for non-ASCII and surrogate pairs.
+  function prefixMask(prefixes, texts, base, term) {
+    const first = term.charCodeAt(0);
+    const single = term.length === 1;
+    const second = single ? 0 : term.charCodeAt(1);
+    const key = single ? first : (first << 16) | second;
+    const slot = single ? first & 255 : 256 + ((first * 33 + second) & 255);
+    const offset = (base >>> 5) * 512 + slot;
+    const saved = prefixes[offset];
+    if (saved && saved.key === key) return saved.mask;
 
-  function pairKey(first, second) {
-    return (first * 131 + second) & (pairSlots - 1);
-  }
-
-  function candidatesFor(buckets, term, mask) {
-    if (term.length === 1) return mask & buckets[singleKey(term.charCodeAt(0))];
-    for (let i = 1; i < term.length && mask; i++) {
-      mask &= buckets[pairKey(term.charCodeAt(i - 1), term.charCodeAt(i))];
+    const prefix = term.length > 2 ? term.slice(0, 2) : term;
+    let mask = 0;
+    for (let i = base; i < base + 32 && i < texts.length; i++) {
+      if (texts[i].includes(prefix)) mask |= 1 << (i - base);
     }
+    // ASCII slots can also remember absence without storing input text.
+    if (mask || (single && first < 128)) prefixes[offset] = { key, mask };
+    return mask;
+  }
+
+  // Partial words and completed words can share a prefix. Keep their exact
+  // masks separate and only retain short substrings of the static text.
+  function termMask(prefixes, words, texts, base, term) {
+    const length = term.length;
+    if (length <= 2) return prefixMask(prefixes, texts, base, term);
+    const slot = (term.charCodeAt(0) * 33 + term.charCodeAt(length - 1) + length) & 255;
+    const offset = (base >>> 5) * 256 + slot;
+    const saved = words[offset];
+    if (saved && saved.word === term) return saved.mask;
+
+    let mask = 0;
+    let word;
+    let bits = prefixMask(prefixes, texts, base, term);
+    for (; bits; bits &= bits - 1) {
+      const bit = bits & -bits;
+      const text = texts[base + 31 - clz32(bit)];
+      const at = text.indexOf(term);
+      if (at < 0) continue;
+      if (!mask && length <= 32) word = text.slice(at, at + length);
+      mask |= bit;
+    }
+    if (word) words[offset] = { word, mask };
     return mask;
   }
 
@@ -51,7 +75,6 @@
   function indexSettings(rows, messages, makeEntry = settingEntry) {
     const texts = [];
     const index = [];
-    const buckets = new Int32Array(pairSlots + singleSlots);
     const labels = [];
     for (const row of rows) {
       const keys = row.getAttribute('data-setting').split(/\s+/);
@@ -68,22 +91,12 @@
       labels[count++] = aliases;
       if (labels.length > count) labels.length = count;
       const text = labels.join(' ').normalize('NFKC').toLowerCase();
-      const bit = 1 << index.length;
-      // The separator before the aliases guarantees at least one code unit.
-      let previousCode = text.charCodeAt(0);
-      buckets[singleKey(previousCode)] |= bit;
-      for (let i = 1; i < text.length; i++) {
-        const code = text.charCodeAt(i);
-        buckets[singleKey(code)] |= bit;
-        buckets[pairKey(previousCode, code)] |= bit;
-        previousCode = code;
-      }
       texts.push(text);
       index.push(makeEntry(row, keys[0], text));
     }
-    // Candidate bits can collide across blocks. Keep verified hits separate
-    // per block. Queries return independent arrays of stable entries so the
-    // settings view can track visibility on each entry across input events.
+    // Whole-query hits used for typing are independent of both term tables.
+    const prefixes = [];
+    const words = [];
     const verified = [];
     let previous = '';
     let lastTermStart = 0;
@@ -95,7 +108,7 @@
         previous = '';
         return index.slice();
       }
-      // Use the pair index for the second code unit. After that, narrow
+      // Look up both units for the second keystroke. After that, narrow
       // the previous matches only if the normalized prefix still holds.
       const same = normalized === previous;
       const reuse = same || (previous.length > 1 && normalized.startsWith(previous));
@@ -105,27 +118,22 @@
       const pending = lastTermStart ? normalized.slice(lastTermStart) : normalized;
       const terms = !simpleWord && /\s/.test(pending) ? pending.split(/\s+/) : null;
       if (terms) lastTermStart = normalized.length - terms[terms.length - 1].length;
-      let mask = -1;
-      if (!reuse) {
-        if (terms) {
-          for (const term of terms) {
-            mask = candidatesFor(buckets, term, mask);
-            if (!mask) break;
-          }
-        } else mask = candidatesFor(buckets, normalized, mask);
-      }
-      // Only a previous verified result or a single ASCII character on
-      // unshared row bits can skip the substring check.
-      const exact = same || (index.length <= 32 && normalized.length === 1
-        && normalized.charCodeAt(0) < asciiSlots);
+      const exact = same || !reuse;
       const next = [];
       for (let base = 0; base < index.length; base += 32) {
         const block = base >>> 5;
+        let mask;
+        if (reuse) mask = verified[block];
+        else if (terms) {
+          mask = -1;
+          for (let j = 0; j < terms.length && mask; j++) {
+            mask &= termMask(prefixes, words, texts, base, terms[j]);
+          }
+        } else mask = termMask(prefixes, words, texts, base, normalized);
         let hits = 0;
-        for (let bits = reuse ? verified[block] : mask; bits; bits &= bits - 1) {
+        for (let bits = mask; bits; bits &= bits - 1) {
           const bit = bits & -bits;
           const i = base + 31 - clz32(bit);
-          if (i >= index.length) break;
           if (exact || matchesQuery(texts[i], pending, terms)) {
             hits |= bit;
             next.push(index[i]);

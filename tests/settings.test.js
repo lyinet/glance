@@ -817,6 +817,36 @@ test('settings character and pair collisions never add hits or drop rows past bi
   assert.equal(positions('').length, rows.length);
 });
 
+test('settings prefix and word slot collisions preserve each block and the full prefix mask', () => {
+  const labels = Array(97).fill('');
+  // 一 and 伀 collide as singles and after "a". The two six-letter
+  // words share the same first and last characters, hence the same slot.
+  labels[0] = 'A一 abacus copy';
+  labels[31] = 'A伀 acdcus coping';
+  labels[32] = 'A伀 abacus coping';
+  labels[63] = 'A一 acdcus copy';
+  labels[64] = 'abacus cop';
+  labels[95] = 'A伀 acdcus co';
+  labels[96] = '\0a 🔎 ' + 'x'.repeat(33);
+  const rows = labels.map((_, i) => ({
+    i, getAttribute: name => name === 'data-setting' ? String(i) : '',
+  }));
+  const find = indexSettings(rows, labels.map(label => [label]));
+  const texts = labels.map(label => label.toLowerCase());
+  const queries = [
+    '一', '伀', '一', 'a一', 'a伀', 'a一', 'abacus', 'acdcus', 'ＡＢＡＣＵＳ',
+    'a伀 abacus', 'a一 acdcus', 'acdcus a伀', 'a一', 'a伀',
+    'co', 'cop', 'copy', 'cop', 'coping', 'co', 'co abacus', 'copy', 'co',
+    'missing', 'miss', 'co', 'z', '🔎', '\0a', 'a', '\0a', '🔎',
+    'x'.repeat(32), 'x'.repeat(33), 'x'.repeat(34), 'x'.repeat(33), '',
+  ];
+  for (const query of queries) {
+    const terms = query.normalize('NFKC').toLowerCase().split(/\s+/);
+    const expected = rows.filter(({ i }) => terms.every(term => texts[i].includes(term)));
+    assert.deepEqual(find(query).map(hit => hit.row.i), expected.map(row => row.i), query);
+  }
+});
+
 test('settings single ASCII lookups stay exact across dense masks, bit 31 and shared bits', () => {
   // U+5061 shares the low ten bits of "a". U+4FFF uses the last non-ASCII slot.
   const labels = Array(67).fill('乡');
@@ -937,6 +967,27 @@ test('settings search returns stable entries in independent arrays across edits 
   }
   assert.equal(entries.length, 2);
   assert.equal(all[1].seen, 7);
+});
+
+test('the first settings input builds one filter and issues only the requested query', async () => {
+  const main = await open(prefs());
+  const build = main.window.indexSettings;
+  const calls = [];
+  let builds = 0;
+  main.window.indexSettings = (...args) => {
+    builds++;
+    const find = build(...args);
+    return query => {
+      calls.push(query);
+      return find(query);
+    };
+  };
+  const rows = main.document.querySelectorAll('[data-setting]');
+  rows[0].hidden = true;
+  assert.equal(search(main, '  ＯＣＲ  ').length, 1);
+  assert.deepEqual(search(main, ''), rows);
+  assert.deepEqual(calls, ['ＯＣＲ', '']);
+  assert.equal(builds, 1);
 });
 
 test('settings search restores initially hidden hits and drops stale heading matches', async () => {

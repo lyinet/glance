@@ -2,19 +2,21 @@
 // Offline, synthetic. The optional comparison runs both revisions in one process.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const vm = require('node:vm');
 const { performance } = require('node:perf_hooks');
 const indexSettings = require('../ui/lib/settings-search.js');
 const messages = require('../ui/lib/messages.js');
 const { start } = require('../tests/ui-harness.js');
 
 const [, , mode, revision] = process.argv;
-const rounds = new Map([['--six', 6], ['--seven', 7], ['--eight', 8], ['--nine', 9]]).get(mode) ?? 1;
+const rounds = new Map([['--six', 6], ['--seven', 7], ['--eight', 8], ['--nine', 9], ['--ten', 10]]).get(mode) ?? 1;
 const repeated = rounds > 1;
 const extended = repeated || mode === '--five';
 const self = rounds >= 7 && revision === '--self';
 const compare = self || ((extended || mode === '--compare') && /^[a-f0-9]{12}$/.test(revision));
-if (process.argv.length !== (compare ? 4 : 2)) {
-  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]]');
+const reversed = rounds === 10 && !self && process.argv[4] === '--reverse';
+if (process.argv.length !== (compare ? (reversed ? 5 : 4) : 2)) {
+  console.error('Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]|--ten [--self|--reverse]]');
   process.exit(2);
 }
 
@@ -56,6 +58,12 @@ async function prepare(scripts) {
   }
   const rows = document.querySelectorAll('[data-setting]');
   const headings = document.querySelectorAll('[data-setting-heading]');
+  if (rounds === 10) {
+    // A real selector engine need not scan the mock's entire flat node list.
+    const all = document.querySelectorAll.bind(document);
+    document.querySelectorAll = selector => selector === '[data-setting]' ? rows
+      : selector === '[data-setting-heading]' ? headings : all(selector);
+  }
   const input = id('settings-search');
   const results = id('settings-results');
   const clear = id('settings-clear');
@@ -65,6 +73,12 @@ async function prepare(scripts) {
   const rebuild = query => index(rows, messages)(query);
   const reuse = index(rows, messages);
   const ui = query => { input.value = query; input.oninput(); };
+  // Reset only the page's lazy filter. Restore visibility before discarding it.
+  const discard = rounds === 10 && vm.runInContext('() => { searchSettings = undefined; }', page.window);
+  function reset() {
+    ui('');
+    discard();
+  }
   function check(query, result, expected) {
     const actual = result ? result.map(hit => hit.row) : rows.filter(row => !row.hidden);
     assert.equal(actual.length, expected.length, query);
@@ -80,14 +94,15 @@ async function prepare(scripts) {
     assert.equal(results.textContent, !query.trim() ? '' : actual.length
       ? messages.settingsMatches[0].replace('{count}', actual.length) : messages.settingsNoResults[0]);
   }
-  return { rows, rebuild, reuse, ui, view, check };
+  return { rows, rebuild, reuse, ui, view, check, reset };
 }
 
 const reports = new Map();
-function measure(versions, queries, jobs, flip) {
+function measure(versions, queries, jobs, flip, fresh) {
   const pairs = jobs.map(([name, method]) => ({
     name, runs: versions.map(version => ({
-      run: version[method], check: version.check, view: method === 'ui' && version.view, samples: [],
+      run: version[method], reset: version.reset, check: version.check,
+      view: method === 'ui' && version.view, samples: [],
     })),
   }));
   const order = pairs.flatMap(pair => pair.runs);
@@ -95,15 +110,17 @@ function measure(versions, queries, jobs, flip) {
   const reverse = order.slice().reverse();
   // Warm short sequences by query count to reduce JIT effects during timing.
   const rebuild = jobs.some(([, method]) => method === 'rebuild');
-  const warmups = repeated && !rebuild ? Math.ceil(4096 / queries.length) : 10;
+  const warmups = repeated && !rebuild && !fresh ? Math.ceil(4096 / queries.length) : 10;
   for (let round = -warmups; round < 51; round++) {
     for (const job of round % 2 ? reverse : order) {
       if (round < -10) {
         for (const [query] of queries) job.run(query);
         continue;
       }
+      if (fresh === 'sequence') job.reset();
       let elapsed = 0;
       for (const [query, expected] of queries) {
+        if (fresh === 'input') job.reset();
         if (job.view) job.view.scrollTop = 100;
         const start = performance.now();
         const result = job.run(query);
@@ -167,7 +184,8 @@ async function benchmark(baseline, flip) {
   if (compare) {
     // Use a fresh baseline index per edit as an oracle independent of prefix reuse.
     const expected = queries => queries.map(query => [query, rebuild(query).map(hit => rows.indexOf(hit.row))]);
-    measure(versions, expected(edits), [
+    const typing = expected(edits);
+    measure(versions, typing, [
       ['Reuse edits / 连续输入复用 / 連續輸入重用', 'reuse'],
       ['UI edits / 连续输入界面 / 連續輸入介面', 'ui'],
     ], flip);
@@ -179,14 +197,23 @@ async function benchmark(baseline, flip) {
       ['Reuse corrections / 改写复用 / 改寫重用', 'reuse'],
       ['UI corrections / 改写界面 / 改寫介面', 'ui'],
     ], flip);
+    if (rounds === 10) {
+      measure(versions, expected(['t', '译', '譯']), [
+        ['First input / 首次输入 / 首次輸入', 'ui'],
+      ], flip, 'input');
+      measure(versions, typing, [
+        ['Fresh edits / 从首次输入起 / 從首次輸入起', 'ui'],
+      ], flip, 'sequence');
+    }
   }
 }
 
 async function run() {
   const baseline = compare && !self ? previousScripts() : undefined;
   if (compare) console.log(self ? 'Worktree / 工作区 / 工作區' : revision, '→ Worktree / 工作区 / 工作區');
+  if (reversed) console.log('Worktree first / 工作区先测 / 工作區先測');
   // Alternate setup and first timed version, keeping baseline on the left.
-  for (let i = 0; i < rounds; i++) await benchmark(baseline, i % 2 === 1);
+  for (let i = 0; i < rounds; i++) await benchmark(baseline, (i % 2 === 1) !== reversed);
   if (repeated) summarize();
 }
 

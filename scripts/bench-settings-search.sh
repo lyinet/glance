@@ -15,10 +15,12 @@ elif [[ $# == 1 && $1 == --eight ]]; then
   baseline=54ef3b3e45b2
 elif [[ $# == 1 && $1 == --nine ]]; then
   baseline=9cdb91634a3f
-elif [[ $# == 2 && ( $1 == --seven || $1 == --eight || $1 == --nine ) && $2 == --self ]]; then
+elif [[ $# == 1 && $1 == --ten ]] || [[ $# == 2 && $1 == --ten && $2 == --reverse ]]; then
+  baseline=2be5e746c472
+elif [[ $# == 2 && ( $1 == --seven || $1 == --eight || $1 == --nine || $1 == --ten ) && $2 == --self ]]; then
   exec node --single-threaded scripts/bench-settings-search.js "$1" --self
 else
-  echo 'Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-settings-search.sh [--compare|--five|--six|--seven [--self]|--eight [--self]|--nine [--self]|--ten [--self|--reverse]]' >&2
   exit 2
 fi
 
@@ -27,4 +29,4 @@ export GIT_NO_LAZY_FETCH=1
   git show "$baseline:ui/main.js"
   printf '\0'
   git show "$baseline:ui/lib/settings-search.js"
-} | node --single-threaded scripts/bench-settings-search.js "$1" "$baseline"
+} | node --single-threaded scripts/bench-settings-search.js "$1" "$baseline" "${@:2}"

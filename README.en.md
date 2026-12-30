@@ -845,6 +845,10 @@ Run `./scripts/bench-settings-search.sh --nine` for nine serial comparisons with
 
 In two nine-round runs on Linux with Node.js 24.22.1 pinned to CPU 2, simulated UI p50 fell by 12.1%–14.2% for mixed queries, 9.6%–11.2% for typing, 11.0%–12.6% for single characters and clearing, and 10.8%–12.6% for corrections. The bitset table grew from 5 KiB to 12.5 KiB. Index rebuild p50 rose by 2.2% and 6.8%. In the same-version control, simulated UI p95 changes ranged from −13.6% to +23.7%. Timings exclude layout and painting.
 
+Run `./scripts/bench-settings-search.sh --ten` for ten serial comparisons with local commit `2be5e746c472`. Run `./scripts/bench-settings-search.sh --ten --reverse` to time the working tree first in the opening pair, or `./scripts/bench-settings-search.sh --ten --self` to compare two copies of the working tree. Each round times 51 batches. For p50 and p95 separately, the summary averages the fifth and sixth sorted values across ten rounds. Two new mock UI cases include index construction. One starts with a fresh filter for each initial character. The other starts with a fresh filter once per 24 edits.
+
+On Linux with Node.js 24.22.1 pinned to CPU 2, first-input p50 fell by 15.6%–17.1% across the two starting orders. The median time per edit over 24-edit batches fell by 4.9%–5.4%. Mixed rebuild p50 fell by 13.7%–17.9%. With a reused index, typing p95 rose by 11.7% and 46.7%. First-input p95 differed by 20.0% in the same-version control. These runs use warmed scripts and a mock DOM. They exclude app startup, layout and painting.
+
 The Rust benchmark below times reset previews and confirmed disk writes separately, with a synthetic import before each reset.
 
 Run `./scripts/bench-settings.sh` with Bash, Rust and cached Serde dependencies. It runs offline tests and reports p50 / p95 in µs over 101 measurements after 10 warmups per case. Encoding, preview and unchanged settings are in memory. Export, applying changes and Lens edits include synced writes to isolated temporary files. Verification, IPC, Finder and rendering are outside the timings.
