@@ -8,8 +8,9 @@ const [base, output, oldRoot, order] = process.argv.slice(2);
 const controls = output === '--controls';
 const windowBench = output === '--window';
 const switches = output === '--switch';
+const media = output === '--media';
 const startup = output === '--startup' || windowBench;
-const warmup = controls || startup || switches ? 80 : 20, samples = 101, batch = 128;
+const warmup = controls || startup || switches || media ? 80 : 20, samples = 101, batch = 128;
 // Four colors across two versions. Keep at most 128 page contexts for --window.
 const startupBatch = windowBench ? 16 : batch;
 const before = base && readFileSync(0, 'utf8');
@@ -30,9 +31,9 @@ function timer(steps, size = batch, times = []) {
   };
 }
 
-async function prepare(scenario, stored, actions, changes, writes, baseline) {
+async function prepare(scenario, stored, actions, changes, writes, baseline, legacy = false) {
   const scripts = baseline ? { 'lib/theme.js': before } : undefined;
-  const app = await openTheme({ stored, scripts });
+  const app = await openTheme({ stored, scripts, legacy });
   const change = app.id('ui-theme').onchange;
   const steps = actions.map(action => {
     if (typeof action === 'boolean') return () => app.system(action);
@@ -40,10 +41,12 @@ async function prepare(scenario, stored, actions, changes, writes, baseline) {
     return () => change(event);
   });
   const clock = timer(steps);
-  const listens = baseline || stored === 'system';
+  // Only the original --compare baseline rereads the DOM and media query.
+  const original = baseline && !media;
+  const listens = original || stored === 'system';
   const systemEvent = typeof actions[0] === 'boolean';
   const initialSnapshot = Number(stored === 'system');
-  const snapshotsPerEvent = scenario === 'same_color' ? .5 : Number(scenario === 'follow' && baseline);
+  const snapshotsPerEvent = scenario === 'same_color' ? .5 : Number(scenario === 'follow' && original);
   return {
     measure: clock.measure,
     check(batches) {
@@ -55,7 +58,7 @@ async function prepare(scenario, stored, actions, changes, writes, baseline) {
         queries: +listens,
         snapshots: initialSnapshot + snapshotsPerEvent * events,
         notifications: systemEvent && listens ? events : 0,
-        rootReads: baseline && scenario !== 'fixed' ? events : 0,
+        rootReads: original && scenario !== 'fixed' ? events : 0,
       });
     },
     report() {
@@ -406,7 +409,7 @@ async function run() {
     }
     return;
   }
-  if (output) {
+  if (output && !media) {
     const styles = [before, readFileSync('ui/style.css', 'utf8')];
     const input = JSON.stringify([styles, base]).replaceAll('<', '\\u003c');
     const page = '<!doctype html><meta charset="utf-8"><title>Glance</title><pre></pre><script>(' +
@@ -417,6 +420,20 @@ async function run() {
   console.log({ warmup, samples, batch });
   const header = 'scenario\tp50_ns\tp95_ns\troot_writes/event\tstorage_writes/event';
   console.log(base ? 'version\t' + header + '\troot_reads/event\tmedia_reads/event\tcallbacks/event\tactive_listeners' : header);
+  if (media) {
+    for (const legacy of [false, true]) {
+      for (const duplicate of [false, true]) {
+        const scenario = (legacy ? 'legacy_' : 'modern_') + (duplicate ? 'duplicate' : 'alternate');
+        const actions = duplicate ? [true, true, false, false] : [true, false];
+        const runs = [];
+        for (const side of sides) {
+          runs.push(await prepare(scenario, 'system', actions, duplicate ? .5 : 1, 0, side, legacy));
+        }
+        compare(runs);
+      }
+    }
+    return;
+  }
   await measure('manual', 'light', ['dark', 'light'], 1, 1);
   await measure('follow', 'system', [true, false], 1, 0);
   await measure('fixed', 'light', [true, false], 0, 0);

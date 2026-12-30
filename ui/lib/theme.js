@@ -14,18 +14,20 @@
     storage = undefined; // Retry on the next explicit choice.
   }
 
-  function systemChanged(event) {
-    if (mode === 'system') apply(event.matches ? 'dark' : 'light');
-  }
-  function apply(theme) {
-    if (theme === 'system') {
+  // Startup and manual choices call apply(). Media notifications never resubscribe.
+  function apply(event) {
+    let theme = mode;
+    if (event) {
+      if (theme !== 'system') return;
+      theme = event.matches ? 'dark' : 'light';
+    } else if (theme === 'system') {
       if (!system) {
         system = window.matchMedia?.('(prefers-color-scheme: dark)');
         addChange = system?.addEventListener;
       }
       // Rejoin only on a mode change. A missing query falls back to light for this attempt.
-      if (typeof addChange === 'function') addChange.call(system, 'change', systemChanged);
-      else system?.addListener?.(systemChanged);
+      if (typeof addChange === 'function') addChange.call(system, 'change', apply);
+      else system?.addListener?.(apply);
       theme = system?.matches ? 'dark' : 'light';
     }
     // Only this script owns data-theme. Avoid reading it back through the DOM.
@@ -34,7 +36,7 @@
     root.setAttribute('data-theme', theme);
     applied = theme;
   }
-  apply(mode);
+  apply();
 
   // Share the script's scope with the change handler. Look up the hints only on failure.
   let hint, warning, showingWarning = false;
@@ -50,10 +52,11 @@
       const previous = mode;
       mode = next;
       if (previous === 'system') {
-        if (typeof addChange === 'function') system.removeEventListener?.('change', systemChanged);
-        else system?.removeListener?.(systemChanged);
+        if (typeof addChange === 'function') system.removeEventListener?.('change', apply);
+        else system?.removeListener?.(apply);
       }
-      apply(next);
+      // A fixed color may already be visible. System mode always needs a fresh snapshot.
+      if (next !== applied) apply();
       let failed = false;
       try {
         storage ??= window.localStorage;

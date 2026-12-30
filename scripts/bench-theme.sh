@@ -2,14 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 usage() {
-  echo 'Usage / 用法 / 用法  ./scripts/bench-theme.sh [(--switch | --window | --heap) [REV | --self | --reverse [REV]] | --startup | --controls | --compare [--html FILE]]' >&2
+  echo 'Usage / 用法 / 用法  ./scripts/bench-theme.sh [(--switch | --window | --heap | --media) [REV | --self | --reverse [REV]] | --startup | --controls | --compare [--html FILE]]' >&2
   exit 2
 }
 if (( $# == 0 )); then
   exec node --single-threaded scripts/bench-theme.js
 fi
 export GIT_NO_LAZY_FETCH=1
-if [[ $1 == --switch || $1 == --window || $1 == --heap || ( $1 == --startup && $# == 1 ) ]]; then
+if [[ $1 == --switch || $1 == --window || $1 == --heap || $1 == --media || ( $1 == --startup && $# == 1 ) ]]; then
   mode=$1
   shift
   node_args=(--single-threaded)
@@ -17,6 +17,7 @@ if [[ $1 == --switch || $1 == --window || $1 == --heap || ( $1 == --startup && $
     --switch) rev=19dcd1ca59a0 ;;
     --window) rev=a86c6c1e95d7 ;;
     --heap) rev=0c77b37fc6e3; node_args+=(--expose-gc) ;;
+    --media) rev=a425d9372e31 ;;
     --startup) rev=22945c885a28 ;;
   esac
   if [[ $# == 1 && $1 == --self ]]; then

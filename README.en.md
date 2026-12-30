@@ -834,6 +834,26 @@ On Linux with Node.js v24.22.1 pinned to CPU 2, we ran `./scripts/bench-theme.sh
 
 System dark startup p50 fell in all 22 comparisons. The forward and reverse medians fell by 2.3% and 3.3%. Fixed dark changes were smaller than the same-build variation. Continuous switching p50 rose by 1.2% and 1.8%, and p95 varied. These mock measurements cover script execution and the JS heap. They exclude real storage, total WebView memory, layout and paint.
 
+Round twelve uses `apply` as the media listener, saving one function per page. Choosing a fixed color already on screen still detaches the listener and saves the preference. Run `./scripts/bench-theme.sh --media` to compare with `a425d9372e31`. Use `--media --reverse` to reverse the order or `--media --self` to compare two copies of the working tree. Both listener APIs receive alternating colors or each color twice. Each batch of 128 notifications checks root writes (1 or 0.5 per event), one active listener, no preference writes and no extra media or root reads.
+
+We ran each order on Linux with Node.js v24.22.1 pinned to CPU 2. We ran `--heap a425d9372e31` once, `--media` and `--window a425d9372e31` five times each, and `--switch a425d9372e31` three times. Heap values are median retained bytes per page after GC. Times are medians of batch p50 / p95 in ns per operation, with 80 warm-up and 101 timed pairs per order. Both comparisons show baseline → working tree.
+
+| Scenario | Forward | Reverse | Same build |
+|---|---:|---:|---:|
+| System dark heap | 327.99 → 255.99 | 327.99 → 255.99 | 255.99 → 255.99 |
+| Fixed dark heap | 327.99 → 254.62 | 326.62 → 255.99 | 255.99 → 254.62 |
+| System dark startup | 734.88 / 1601.19 → 739.25 / 1489.75 | 731.13 / 1291.31 → 702.31 / 1266.25 | 708.56 / 1256.25 → 700.44 / 1422.13 |
+| Fixed dark startup | 624.06 / 1262.50 → 634.06 / 1001.50 | 635.31 / 1224.31 → 604.00 / 1045.94 | 597.13 / 957.06 → 602.75 / 1094.75 |
+| Continuous manual switching | 50.47 / 51.41 → 50.62 / 52.27 | 50.30 / 51.25 → 50.23 / 51.80 | 50.47 / 56.33 → 50.62 / 52.19 |
+| Modern, alternating | 154.29 / 280.03 → 147.17 / 184.26 | 156.56 / 273.07 → 154.68 / 248.65 | 158.05 / 205.54 → 150.15 / 270.33 |
+| Modern, repeated | 109.30 / 172.76 → 111.34 / 149.91 | 110.40 / 189.58 → 112.04 / 136.53 | 113.52 / 140.29 → 112.59 / 163.84 |
+| Legacy, alternating | 188.88 / 278.63 → 194.35 / 266.27 | 190.52 / 289.02 → 192.48 / 227.69 | 192.24 / 284.73 → 192.63 / 291.53 |
+| Legacy, repeated | 105.86 / 110.80 → 108.76 / 112.20 | 109.62 / 111.73 → 112.35 / 145.69 | 176.28 / 277.68 → 176.04 / 210.71 |
+| System dark → fixed dark, first | 50.70 / 81.61 → 48.51 / 98.42 | 52.34 / 103.20 → 49.05 / 102.50 | 55.16 / 100.70 → 56.73 / 134.66 |
+| System dark → fixed dark, repeat | 47.65 / 73.55 → 45.70 / 51.87 | 49.06 / 68.62 → 47.10 / 67.52 | 46.24 / 51.17 → 46.24 / 51.25 |
+
+System dark retained 72 fewer bytes per page (22.0%). For the same-color switch to fixed dark, first-choice p50 fell 4.3% and 6.3%, and repeat p50 fell 4.1% and 4.0%. First-choice p95 rose 20.6% in forward order. Repeated choices between fixed light and dark were 4.3–4.9% slower at p50. Duplicate notifications also slowed by 1.5–2.7% at p50. Startup and notification timings show no general speedup. These simulated pages exclude native rendering, disk I/O and total window memory.
+
 Run `./scripts/bench-theme.sh --window` to compare with local commit `a86c6c1e95d7`. The first table times the pre-CSS script in batches of 16 simulated pages, each with its own Node VM globals for `window` and `document`. The second times radio setup and repeated manual switches in batches of 128. VM creation and compilation happen before timing. Global access costs depend on the JavaScript engine, so these numbers describe the Node simulation only.
 
 Run `./scripts/bench-theme.sh --startup` to compare the working tree with local commit `22945c885a28`. The first table measures the script before CSS loads, using each version’s initial HTML attributes. It covers both system colors and both fixed modes, counting accesses to `dataset`, root attribute writes and system appearance reads. The second table measures radio setup and manual switching separately. Timings exclude HTML parsing, script compilation and full window startup.

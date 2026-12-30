@@ -113,6 +113,48 @@ test('system follows live changes; explicit modes ignore them and restart indepe
   }
 });
 
+test('media notifications use only the event color and ignore queued events after leaving system mode', () => {
+  const script = new vm.Script(read('lib/theme.js'));
+  for (const legacy of [false, true]) {
+    const page = themeStartup({ stored: 'system', dark: false });
+    const { window, document, stats } = page;
+    if (legacy) {
+      const query = window.matchMedia;
+      window.matchMedia = name => {
+        const display = query(name);
+        return {
+          get matches() { return display.matches; },
+          addListener(fn) { display.addEventListener('change', fn); },
+          removeListener(fn) { display.removeEventListener('change', fn); },
+        };
+      };
+    }
+    const group = {};
+    document.getElementById = id => ({ 'ui-theme': group, 'theme-system': { checked: true } })[id];
+    script.runInNewContext({ window, document });
+    page.ready();
+    const notify = page.listener;
+    let reads = 0;
+    const event = { get matches() { reads++; return true; } };
+    for (const fixed of ['dark', 'light']) {
+      // The query stays light even while the event reports dark.
+      notify(event);
+      notify(event);
+      assert.equal(page.theme(), 'dark');
+      assert.equal(page.listener, notify);
+      group.onchange({ target: { value: fixed } });
+      assert.equal(page.listener, undefined);
+      notify({ get matches() { assert.fail('read a late notification'); } });
+      assert.equal(page.theme(), fixed);
+      group.onchange({ target: { value: 'system' } });
+      assert.equal(page.listener, notify);
+      assert.equal(page.theme(), 'light');
+    }
+    assert.equal(reads, 4);
+    assert.deepEqual(stats, { reads: 1, writes: 4, queries: 1, snapshots: 3, datasets: 0, changes: 4 });
+  }
+});
+
 test('fixed startup defers media queries and every rejoin takes exactly one fresh snapshot', async () => {
   for (const legacy of [false, true]) {
     const app = await openTheme({ stored: 'dark', legacy });
