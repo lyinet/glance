@@ -42,6 +42,18 @@ mod storage {
     thread_local! {
         pub static BUILD: Cell<Option<std::time::Duration>> = const { Cell::new(None) };
         pub static WRITE: Cell<Option<(Instant, Instant)>> = const { Cell::new(None) };
+        pub static SYNC: Cell<Option<std::time::Duration>> = const { Cell::new(None) };
+    }
+
+    pub fn sync_all(file: &std::fs::File) -> std::io::Result<()> {
+        if cfg!(test) {
+            return file.sync_all();
+        }
+        let start = Instant::now();
+        let result = file.sync_all();
+        let previous = SYNC.replace(Some(start.elapsed()));
+        assert!(previous.is_none(), "more than one sync");
+        result
     }
 
     pub struct BuildTimer(pub Instant);
@@ -370,7 +382,7 @@ fn grades(dir: &Path, size: usize, cold: bool, prior_days: u64) {
     let (warm, samples) = if cold { (1, 21) } else { (3, 21) };
     let cards = a.due(warm + samples);
     let mut builds = [(); 2].map(|_| Vec::with_capacity(samples));
-    let mut phases = [(); 4].map(|_| [(); 2].map(|_| Vec::with_capacity(samples)));
+    let mut phases = [(); 5].map(|_| [(); 2].map(|_| Vec::with_capacity(samples)));
     let mut batch_ms = [0.0; 2];
     let kind = match (cold, prior_days) {
         (true, _) => "first",
@@ -387,6 +399,7 @@ fn grades(dir: &Path, size: usize, cold: bool, prior_days: u64) {
         let [x, y] = [i % 2, 1 - i % 2].map(|side| {
             storage::BUILD.set(None);
             storage::WRITE.set(None);
+            storage::SYNC.set(None);
             let start = Instant::now();
             let result = if side == 0 {
                 encode(
@@ -403,6 +416,8 @@ fn grades(dir: &Path, size: usize, cold: bool, prior_days: u64) {
             // Also account for the first cache build in a complete sequence of ratings.
             batch_ms[side] += (end - start).as_secs_f64() * 1e3;
             let (write, done) = storage::WRITE.take().expect("missing atomic save");
+            let sync = storage::SYNC.take().expect("missing file sync");
+            assert!(sync <= done - write);
             let build = storage::BUILD.take();
             if side == 1 {
                 assert_eq!(build.is_some(), cold || i == 0, "unexpected cache state");
@@ -411,7 +426,7 @@ fn grades(dir: &Path, size: usize, cold: bool, prior_days: u64) {
                 if let Some(duration) = build {
                     builds[side].push(duration.as_secs_f64() * 1e6);
                 }
-                for (p, d) in [write - start, done - write, end - done, end - start]
+                for (p, d) in [write - start, done - write, sync, end - done, end - start]
                     .into_iter()
                     .enumerate()
                 {
@@ -433,7 +448,7 @@ fn grades(dir: &Path, size: usize, cold: bool, prior_days: u64) {
         assert!(builds.iter().all(|b| b.len() == samples));
         report(&format!("{size:5} first build"), builds);
     }
-    for (phase, times) in ["prepare", "atomic", "after", "total"]
+    for (phase, times) in ["prepare", "atomic", "sync", "after", "total"]
         .into_iter()
         .zip(phases)
     {
@@ -483,6 +498,21 @@ fn main() {
             books(&dir, size, size * 9 / 10, 0),
         );
     }
+    builds(
+        " 1000 sparse / 精简 / 精簡",
+        synthetic_books(
+            &dir,
+            1000,
+            900,
+            0,
+            |_| String::new(),
+            |_, entry| {
+                entry["sightings"] = json!([]);
+                entry["tags"] = json!([]);
+                entry["note"] = json!("");
+            },
+        ),
+    );
     for (label, text) in [
         (
             "plain / 单行 / 單行",
@@ -531,6 +561,7 @@ fn main() {
     let dir = PathBuf::from(std::env::args_os().nth(1).unwrap());
     println!("First / 首次 1+21 · Next / 连续 / 連續 3+21 · A/B ↔ B/A");
     println!("Build ⊂ Prepare / 写前含建缓存 / 寫入前含建立快取");
+    println!("Sync ⊂ Atomic / 原子写入含文件同步 / 原子寫入含檔案同步");
     println!("Prepare / 写前 / 寫前 · Atomic / 原子写入 / 原子寫入 · After / 写后 / 寫後 · Total / 总计 / 總計");
     for size in [1000, 5000] {
         grades(&dir, size, true, 0);

@@ -13,7 +13,7 @@ if (( $# )); then
     exit 2
   fi
   mode=${1#--}
-  base=c9d308353998
+  base=536ced5b3c80
   if [[ ${2-} != --reverse ]]; then
     base=${2-$base}
   fi
@@ -31,7 +31,17 @@ fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/review.XXXXXXXX")
 trap 'rm -rf -- "${tmp:?}"' EXIT
-cp src-tauri/src/{wordbook,storage}.rs "$tmp/"
+cp src-tauri/src/wordbook.rs "$tmp/"
+# Split the actual sync out of the atomic write without changing production or tests.
+if [[ $mode == grade ]]; then
+  sed 's/^        file\.sync_all()$/        crate::storage::sync_all(\&file)/' src-tauri/src/storage.rs > "$tmp/storage.rs"
+  if ! grep -qF 'crate::storage::sync_all(&file)' "$tmp/storage.rs"; then
+    echo 'Missing file sync / 未找到文件同步调用 / 找不到檔案同步呼叫' >&2
+    exit 2
+  fi
+else
+  cp src-tauri/src/storage.rs "$tmp/"
+fi
 cp scripts/bench-review.rs "$tmp/main.rs"
 # Time only the actual cache constructor in grade runs. Tests keep the real clock.
 prepare() {

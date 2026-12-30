@@ -1077,7 +1077,7 @@ Exact hits on short terms varied with test order. With 20,000 entries, identical
 
 Run `./scripts/bench-review.sh` to compare local commit `78c3b07c20fe` with your working tree. It requires Bash, Git, Cargo and cached dependencies for serde, serde_json and log. The benchmark times Rust queries and JSON encoding for opening a round and for opening plus revealing every card in synthetic books of 1,000 and 20,000 words. It also times a single rating with an atomic save at 1,000 words. It alternates the two versions serially and reports p50 and p95 in microseconds, excluding actual IPC, rendering and user input time.
 
-Run `./scripts/bench-review.sh --grade [REV | --self | --reverse]` to compare rating saves with local round-ten commit `c9d308353998` by default. Pass `--self` to measure timing variation between two copies of the working tree. For 1,000 and 5,000 synthetic words, the benchmark times 21 pairs of first ratings after reopening and 21 pairs of subsequent ratings. It reports p50 / p95 in microseconds for preparation, synchronous atomic write, post-write statistics and response encoding, and total time. If both versions build a cache, the report breaks out the build time included in preparation. The 24-rating batch total in milliseconds includes the first build. Each pair’s returned stats and complete saved documents are checked outside the timer.
+Run `./scripts/bench-review.sh --grade [REV | --self | --reverse]` to compare rating saves with local round-eleven commit `536ced5b3c80` by default. For synthetic books of 1,000 and 5,000 words, the benchmark warms up one pair of first ratings after reopening and three pairs of subsequent ratings, then times 21 pairs per case. It reports p50 / p95 in microseconds for preparation, atomic write, post-write statistics and response encoding, and total time. When both versions build a cache, the benchmark breaks out the build time included in preparation. It also reports the file synchronization time (`sync_all`) included in the atomic write. The 24-rating batch total in milliseconds includes the first build. Each pair’s returned stats and complete saved documents are checked outside the timer.
 
 In round eight, subsequent ratings on the same UTC day increment today’s count and reuse the streak. The app checks the date again after saving and recalculates progress if the clock crossed into another day in either direction. The new `history` case starts with 119 consecutive days of reviews, filling the 120-day window with today’s first rating. The table shows the median of each percentile across three short Linux x86_64 runs for subsequent ratings (round seven → round eight, microseconds).
 
@@ -1100,7 +1100,7 @@ At 5,000 words, total p50 fell and p95 rose. Atomic write p95 increased from 50.
 
 Round ten copies the text between JSON escapes and handles adjacent escapes together. Tags use the same encoder as definitions and examples. Uncommon control characters send just that string back to serde_json.
 
-Run `./scripts/bench-review.sh --build [REV | --self | --reverse]` to time cache construction on loaded books. It checks all encoded rows against serde_json before 5 warm-up pairs and 21 measured pairs. Each mode defaults to round ten (`c9d308353998`). Use `--reverse` to swap the two versions or `--self` to compare two copies of the working tree. The standard fixture uses the same definitions as `--grade`. Four variants change only the definition.
+Run `./scripts/bench-review.sh --build [REV | --self | --reverse]` to time cache construction on loaded books. It checks all encoded rows against serde_json before 5 warm-up pairs and 21 measured pairs. Each mode defaults to round eleven (`536ced5b3c80`). Use `--reverse` to swap the two versions or `--self` to compare two copies of the working tree. The standard fixture uses the same definitions as `--grade`. Four variants change only the definition.
 
 The table shows the median of each percentile from three short runs per order on one Linux x86_64 core, in µs. Both orders read round nine (`88932f1c37bd`) → round ten. The first six rows exclude disk I/O. The final four come from `--grade`, where the first rating after reopening includes the cache build and a synchronous atomic save. Loading, IPC and rendering are outside the timer.
 
@@ -1142,6 +1142,37 @@ On one Linux x86_64 core, we ran both `--build` and `--grade` three times each i
 | Subsequent rating (119 prior days) / 1,000 | 15,295.93/24,968.19 → 14,998.23/23,853.51 | 38,688.58/47,326.51 → 40,483.06/49,484.65 | 47,661.39/53,616.49 → 43,017.86/69,323.11 |
 
 For 1,000 standard entries, cache build p50 fell in all six comparisons, by 10.2% forward and 13.8% reversed at the median. Whole days fell 7.9% and 12.1%. Fractional days rose 2.1% forward and fell 4.1% reversed. At 5,000 standard entries, same-code p50 differed by 11.1%. During the first rating at 1,000 words, forward build p95 rose from 1.95 to 20.42 ms. Total p50 rose 6.9% forward and fell 1.6% reversed. These short runs show no consistent reduction in total rating time.
+
+Round twelve appends fixed-size byte arrays for field names, zeros, booleans and common numeric fragments. It writes the two bytes of each common escape directly. For other control characters, serde_json still rewrites the current string. The new `sparse` case keeps short glosses and clears full definitions, sightings, tags and notes to highlight the cost of encoding fixed fields.
+
+The table shows the first series on one Linux x86_64 core. Each mode ran three times per order. Each cell shows the median p50 and median p95 across those runs in microseconds. Both comparison columns read round eleven → round twelve. Both sides of the same-code comparison use round twelve. The first nine rows time cache construction alone. First ratings show cache construction, atomic write, the file sync within that write and total time. Subsequent ratings show the total per rating. Timings exclude loading, IPC and rendering.
+
+| Case / words | Forward p50/p95 | Reversed p50/p95 | Same code p50/p95 |
+|---|---:|---:|---:|
+| Standard / 1,000 | 574.58/618.96 → 489.41/532.25 | 594.71/667.96 → 488.15/541.62 | 466.43/525.57 → 483.94/622.18 |
+| Standard / 5,000 | 4,351.01/5,730.37 → 4,256.09/4,994.42 | 3,994.78/5,463.52 → 3,068.60/4,662.69 | 2,990.94/4,007.16 → 3,412.79/4,042.91 |
+| Sparse / 1,000 | 380.02/452.98 → 266.65/307.02 | 377.63/403.88 → 274.78/297.21 | 267.09/278.11 → 261.57/289.20 |
+| Single line / 1,000 | 568.37/588.79 → 486.03/517.46 | 602.27/645.46 → 474.01/516.92 | 457.23/472.77 → 472.16/524.76 |
+| Multiline / 1,000 | 864.55/929.48 → 722.91/778.26 | 925.94/987.65 → 721.69/762.02 | 698.18/780.04 → 723.39/801.03 |
+| Dense escapes / 1,000 | 2,902.36/2,991.99 → 1,072.72/1,242.96 | 3,128.35/3,241.44 → 1,014.53/1,078.75 | 1,061.66/1,132.39 → 1,081.31/1,131.27 |
+| Control characters / 1,000 | 2,626.92/2,850.81 → 2,418.60/2,581.59 | 2,718.48/2,896.62 → 2,530.48/2,659.28 | 2,457.92/2,722.65 → 2,441.38/2,512.46 |
+| Whole days / 1,000 | 670.73/681.02 → 558.24/594.31 | 683.27/728.52 → 544.92/614.49 | 530.82/550.47 → 524.81/555.68 |
+| Fractional days / 1,000 | 718.07/764.30 → 620.10/669.85 | 718.77/781.56 → 617.46/675.01 | 602.58/662.59 → 608.54/647.43 |
+| First rating, cache build / 1,000 | 907.07/1,795.68 → 836.32/1,312.14 | 900.00/1,567.80 → 825.99/1,463.50 | 798.27/1,373.13 → 753.83/1,438.13 |
+| First rating, atomic write / 1,000 | 15,225.49/41,931.02 → 15,119.44/39,694.53 | 39,585.14/48,284.24 → 38,428.82/47,917.36 | 14,892.62/31,969.92 → 14,955.59/21,767.37 |
+| File sync within write / 1,000 | 14,382.50/40,066.38 → 14,289.65/38,825.51 | 38,639.26/47,462.35 → 37,608.25/47,081.95 | 13,953.53/18,352.12 → 14,016.98/20,889.32 |
+| First rating, total / 1,000 | 16,088.33/43,378.16 → 15,888.28/40,380.02 | 42,549.94/49,781.44 → 39,934.39/48,649.52 | 15,826.15/33,261.57 → 15,831.38/23,752.84 |
+| Subsequent rating, total / 1,000 | 13,920.82/16,733.95 → 13,915.32/15,357.13 | 39,063.83/43,463.69 → 40,455.20/48,810.80 | 36,554.63/41,526.06 → 36,946.40/44,076.38 |
+| First rating, cache build / 5,000 | 8,059.25/9,703.03 → 7,379.22/8,893.39 | 9,277.24/12,155.40 → 7,933.15/10,128.29 | 7,623.06/11,169.12 → 7,516.29/18,112.23 |
+| First rating, atomic write / 5,000 | 18,491.87/49,722.34 → 18,509.50/39,570.70 | 45,558.91/60,912.59 → 44,593.39/58,956.42 | 45,464.87/70,590.14 → 46,481.30/55,037.97 |
+| File sync within write / 5,000 | 15,830.19/47,129.93 → 15,794.55/36,967.96 | 41,965.60/57,267.41 → 41,775.67/52,100.02 | 42,865.81/67,578.05 → 43,323.22/52,414.15 |
+| First rating, total / 5,000 | 27,246.28/58,840.38 → 27,484.10/47,059.07 | 54,813.72/72,397.36 → 52,310.62/67,522.75 | 53,305.46/92,738.37 → 55,380.64/78,664.36 |
+| Subsequent rating, total / 5,000 | 38,885.98/54,392.68 → 39,920.82/56,108.68 | 41,376.89/49,523.56 → 43,245.64/50,691.53 | 21,769.31/43,006.38 → 25,138.45/44,741.41 |
+| Subsequent rating (119 prior days) / 1,000 | 37,613.91/46,130.93 → 36,719.17/45,585.05 | 38,355.94/43,700.69 → 35,247.28/41,917.95 | 14,550.51/21,123.93 → 15,908.20/27,016.67 |
+
+Across nine isolated cache cases and six cross-version runs per case, p50 and p95 each fell in 53/54 comparisons. For 1,000 words, standard p50 fell 14.8% forward and 17.9% reversed. For dense escapes, p50 fell 63.0% and 67.6%. At 5,000 words, total p50 per subsequent rating rose 2.7% and 4.5%. The same-code gap was 15.5%.
+
+A separate repeat with the same protocol recorded 54/54 decreases in isolated cache p50 and 50/54 in p95. Standard p50 at 1,000 words fell 14.3% and 18.3%. At 5,000 words, total p50 per subsequent rating fell 3.5% forward and rose 1.7% reversed. File sync accounted for most of the rating time. Neither series showed a consistent speedup for the full rating.
 
 Run `./scripts/bench-lexicon.sh [REV]` with Bash, Git and `rustc` for a short offline wordbook and Echo benchmark. It compares `6bb20c368392` by default with the working tree on 1,000, 5,000 and 20,000 synthetic entries. It times the full list in most-recently-seen order and the earliest 30 reviews with either many or only 10 entries due. Each case warms up for 5 pairs, alternates order for 101 measured pairs, checks every field and result order, and reports p50 / p95 in µs. Timings cover Rust in-memory queries only and exclude disk I/O, IPC and rendering.
 

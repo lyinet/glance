@@ -583,12 +583,11 @@ impl ReviewRows {
                 bytes = &bytes[i..];
                 // Consume adjacent escapes together, including CRLF.
                 while let Some((&byte, tail)) = bytes.split_first() {
-                    let pair = match byte {
-                        b'\n' => b"\\n",
-                        b'\r' => b"\\r",
-                        b'\t' => b"\\t",
-                        b'"' => b"\\\"",
-                        b'\\' => b"\\\\",
+                    let escaped = match byte {
+                        b'\n' => b'n',
+                        b'\r' => b'r',
+                        b'\t' => b't',
+                        b'"' | b'\\' => byte,
                         0..=31 => {
                             // Retry just this field, keeping previous rows and list items.
                             out.truncate(start);
@@ -596,7 +595,8 @@ impl ReviewRows {
                         }
                         _ => break,
                     };
-                    out.extend_from_slice(pair);
+                    out.push(b'\\');
+                    out.push(escaped);
                     bytes = tail;
                 }
             }
@@ -611,7 +611,7 @@ impl ReviewRows {
                 out.push(b'0' + n as u8);
             } else if n < 100 {
                 let n = n as u8;
-                out.extend_from_slice(&[b'0' + n / 10, b'0' + n % 10]);
+                out.extend([b'0' + n / 10, b'0' + n % 10]);
             } else {
                 return json(out, &n);
             }
@@ -622,37 +622,48 @@ impl ReviewRows {
         // imported cards. Match bits so -0.0 keeps its sign via serde_json.
         fn write_schedule(out: &mut Vec<u8>, value: &f32) -> serde_json::Result<()> {
             if *value == 2.5 {
-                out.extend_from_slice(b"2.5");
+                out.extend(*b"2.5");
             } else {
                 let days = *value as u16;
                 if *value > INTERVAL_CAP || (days as f32).to_bits() != value.to_bits() {
                     return json(out, value);
                 }
                 write_uint(out, &days)?;
-                out.extend_from_slice(b".0");
+                out.extend(*b".0");
             }
             Ok(())
         }
 
-        // Emit the field name and common scalar value with one append.
+        // Keep literal lengths visible to Vec::extend even with opt-level = "s".
+        // The conversion from concat! strings to byte arrays happens at compile time.
+        macro_rules! literal {
+            ($text:expr) => {
+                const {
+                    let mut bytes = [0; $text.len()];
+                    bytes.copy_from_slice($text.as_bytes());
+                    bytes
+                }
+            };
+        }
+
         macro_rules! field {
             ($out:ident, $prefix:expr, $value:ident, write_uint) => {
                 if *$value == 0 {
-                    $out.extend_from_slice(concat!($prefix, "0").as_bytes());
+                    $out.extend(literal!(concat!($prefix, "0")));
                 } else {
-                    $out.extend_from_slice($prefix.as_bytes());
+                    $out.extend(literal!($prefix));
                     write_uint(&mut *$out, $value)?;
                 }
             };
             ($out:ident, $prefix:expr, $value:ident, write_bool) => {
-                $out.extend_from_slice(if *$value {
-                    concat!($prefix, "true").as_bytes()
+                if *$value {
+                    $out.extend(literal!(concat!($prefix, "true")));
                 } else {
-                    concat!($prefix, "false").as_bytes()
-                });
+                    $out.extend(literal!(concat!($prefix, "false")));
+                }
             };
             ($out:ident, $prefix:expr, $value:ident, $write:ident) => {
-                $out.extend_from_slice($prefix.as_bytes());
+                $out.extend(literal!($prefix));
                 $write(&mut *$out, $value)?;
             };
         }
@@ -663,7 +674,7 @@ impl ReviewRows {
                 $first:ident: $head:ident, $($field:ident: $write:ident),+ $(,)?
             }) => {{
                 let $ty { $first, $($field),+ } = $value;
-                $out.extend_from_slice(concat!("{\"", stringify!($first), "\":").as_bytes());
+                $out.extend(literal!(concat!("{\"", stringify!($first), "\":")));
                 $head(&mut *$out, $first)?;
                 $(
                     field!($out, concat!(",\"", stringify!($field), "\":"), $field, $write);
@@ -2505,6 +2516,40 @@ mod tests {
             f32::NAN,
         ] {
             check(u64::MAX, v);
+        }
+    }
+
+    #[test]
+    fn review_row_matches_serde_at_every_buffer_boundary() {
+        let prefix = b"[{},";
+        let entry = Entry {
+            word: "詞條".into(),
+            definition: "\"\\\n\r\t".repeat(16),
+            encounters: 42,
+            sightings: vec![Sighting {
+                sentence: "one\n\r\ttwo".into(),
+                app: "retry\n\u{1f}".into(),
+                ts: 1_800_000_000,
+            }],
+            starred: true,
+            tags: vec!["a".into(), "b".into()],
+            ease: 2.5,
+            interval_days: 12.0,
+            ..Entry::default()
+        };
+        let mut expected = prefix.to_vec();
+        for row in [&entry, &Entry::default()] {
+            let start = expected.len();
+            serde_json::to_writer(&mut expected, row).unwrap();
+            // Exhaust the allocation at each byte, including inside an escape
+            // and immediately before a field that falls back to serde_json.
+            for capacity in start..=expected.len() {
+                let mut out = Vec::with_capacity(capacity);
+                out.extend_from_slice(&expected[..start]);
+                ReviewRows::write_entry(&mut out, row).unwrap();
+                assert_eq!(out, expected, "capacity {capacity}");
+            }
+            expected.push(b',');
         }
     }
 
