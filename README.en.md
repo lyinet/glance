@@ -1007,9 +1007,22 @@ Run `./scripts/bench-hotkeys.sh --plan [REV]` with Bash, Git and Rust to compare
 
 Across four Linux runs, median p50 fell from 25.705 to 14.160 ns for unchanged shortcuts (1.82×), from 305.105 to 130.705 ns for one edit (2.33×) and from 375.835 to 83.645 ns for a duplicate in the second slot (4.49×, skipping parsing of the third slot). With identical code on both sides, p50 ratios ranged from 0.90× to 1.01×. Small changes need retesting. Timing excludes the actual plugin parser, OS registration, disk writes and IPC.
 
-Run `./scripts/bench-hotkeys.sh --apply` to compare with round eleven (`263a726aacd3`) or append a trusted local revision. Use `--apply --reverse [REV]` to swap the compiled modules and output columns, or `--apply --self` for two copies of the working tree. Each of 64 cases alternates which side runs first for 10 warm-up pairs and 101 timed pairs of 128 calls per side. After each batch, the harness checks the call sequence, errors, save attempts, binding text and registered slots. Timing covers Rust `apply` and a mock registry only. It excludes parsing, OS registration, disk I/O and IPC.
+Run `./scripts/bench-hotkeys.sh --apply` to compare with round twelve (`e0d0ae13bbb1`) or append a trusted local revision. Use `--apply --reverse [REV]` to swap the compiled modules and output columns, or `--apply --self` for two copies of the working tree. Each of 64 cases alternates which side runs first for 10 warm-up pairs and 101 timed pairs of 128 calls per side. After each batch, the harness checks the call sequence, errors, save attempts, binding text and registered slots. Timing covers Rust `apply` and a mock registry only. It excludes parsing, OS registration, disk I/O and IPC.
 
-**Shortcut round twelve** changes how Rust builds registration and release errors. Each slot number fits in one digit, so Rust reserves space for the whole message and appends the digit directly. For each of five serial runs on Linux CPU 2, we calculated p50 and p95 from batch averages. The table reports the median across runs for each percentile. Both columns show round eleven → round twelve in ns per call.
+**Shortcut round thirteen** defers building a registration or release error message. If undo also fails, returning `hotkeyRestoreFailed` directly saves one string allocation. We ran five serial trials on Linux CPU 2 and took the median of each percentile of batch averages across trials. Both columns show round twelve → round thirteen in ns per call.
+
+| Case | Forward p50/p95 | Reverse, columns restored p50/p95 |
+|---|---:|---:|
+| `edit-stuck` | 104.84/107.12 → 89.59/90.99 | 104.45/106.65 → 90.05/91.86 |
+| `swap-release-undo` | 107.27/109.62 → 91.78/93.19 | 106.57/110.88 → 91.00/92.33 |
+| `swap-rebind-undo` | 136.62/161.88 → 121.04/124.33 | 135.28/160.79 → 120.18/122.37 |
+| `clear-undo` | 75.34/76.59 → 60.56/83.17 | 75.73/77.23 → 59.94/61.18 |
+
+Across these four cases, p50 fell in all 40 comparisons. The median reductions were 14.49% and 14.20%, with a median absolute change of 1.18% between identical builds. For `clear-undo`, p95 rose 8.59% forward and fell 20.78% in reverse. Median p50 changes across 25 successful saves were +0.19% and −0.87%. Across all 64 cases, p50 rose in both directions for 17 cases and p95 for 13. The p95 increases for `cycle-disk` were 40.32% and 38.45%.
+
+Three separate trials with release compiler settings yielded median p50 reductions of 16.32% and 17.73% for the four cases. Across all 64, p50 rose in both directions for six cases and p95 for ten. For `edit-disk`, p50 rose 9.43% and 9.84%. For `retry-busy`, p95 rose 91.33% in reverse.
+
+**Shortcut round twelve** (round eleven baseline `263a726aacd3`) changes how Rust builds registration and release errors. Each slot number fits in one digit, so Rust reserves space for the whole message and appends the digit directly. For each of five serial runs on Linux CPU 2, we calculated p50 and p95 from batch averages. The table reports the median across runs for each percentile. Both columns show round eleven → round twelve in ns per call.
 
 | Case | Forward p50/p95 | Reverse p50/p95, columns restored |
 |---|---:|---:|

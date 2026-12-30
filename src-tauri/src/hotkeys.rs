@@ -203,6 +203,22 @@ fn change_error(slot: u8, bind: bool) -> String {
     error
 }
 
+// A failed undo overrides the original error. Only allocate the change
+// message once we know it will be returned.
+enum ApplyError {
+    Change { slot: u8, bind: bool },
+    Persist(String),
+}
+
+impl ApplyError {
+    fn into_message(self) -> String {
+        match self {
+            Self::Change { slot, bind } => change_error(slot, bind),
+            Self::Persist(message) => message,
+        }
+    }
+}
+
 // Stop at the first error and undo only the completed prefix. Record
 // every failed undo so a later retry sees the actual registrations.
 // Inline both helpers so fixed plans keep their bounds through iteration.
@@ -213,13 +229,19 @@ fn run_changes<'a, K: 'a, T, I>(
     mut change: impl FnMut(&Binding<K>, bool) -> bool,
     persist: impl FnOnce() -> Result<T, String>,
     mut missed: impl FnMut(usize),
-) -> Result<T, String>
+) -> Result<T, ApplyError>
 where
     I: DoubleEndedIterator<Item = (usize, &'a Binding<K>, bool)>,
 {
     let (result, end) = match operations(len).find(|&(_, item, bind)| !change(item, bind)) {
-        None => (persist(), len),
-        Some((i, item, bind)) => (Err(change_error(item.slot, bind)), i),
+        None => (persist().map_err(ApplyError::Persist), len),
+        Some((i, item, bind)) => (
+            Err(ApplyError::Change {
+                slot: item.slot,
+                bind,
+            }),
+            i,
+        ),
     };
     if result.is_err() {
         for (i, item, bind) in operations(end).rev() {
@@ -241,7 +263,7 @@ fn run_plan<'a, K: PartialEq, T>(
     change: impl FnMut(&Binding<K>, bool) -> bool,
     persist: impl FnOnce() -> Result<T, String>,
     mark: impl FnMut(usize),
-) -> Result<T, String> {
+) -> Result<T, ApplyError> {
     let releasing = requested.len()..requested.len() + live.len();
     let (claim, rest) = steps.split_at_mut(requested.len());
     let (release, rebind) = rest.split_at_mut(live.len());
@@ -326,15 +348,20 @@ pub fn apply<K: PartialEq, T>(
                 return Err(change_error(new.slot, true));
             }
             let released = change(old, false);
-            let result = if released {
-                persist()
+            let error = if released {
+                match persist() {
+                    Ok(value) => {
+                        *active = next;
+                        return Ok(value);
+                    }
+                    Err(message) => ApplyError::Persist(message),
+                }
             } else {
-                Err(change_error(old.slot, false))
+                ApplyError::Change {
+                    slot: old.slot,
+                    bind: false,
+                }
             };
-            if result.is_ok() {
-                *active = next;
-                return result;
-            }
             // Try both undos in reverse order. As in repair, keep surviving
             // old spellings in order and append any unreleased claim.
             let lost = released && !change(old, true);
@@ -348,7 +375,7 @@ pub fn apply<K: PartialEq, T>(
             if lost || stuck {
                 return Err("hotkeyRestoreFailed".into());
             }
-            return result;
+            return Err(error.into_message());
         }
         _ => None,
     };
@@ -458,7 +485,7 @@ pub fn apply<K: PartialEq, T>(
         repair(active, next, prefix, claim, release, rebind);
         return Err("hotkeyRestoreFailed".into());
     }
-    result
+    result.map_err(ApplyError::into_message)
 }
 
 // Undo has finished, so we can move the original bindings. Preserve the
@@ -809,6 +836,36 @@ mod tests {
         assert_eq!(error.unwrap_err(), "shortcutFailed:1");
         assert_eq!(calls, [(0, true), (1, true), (0, false)]);
         assert_eq!(active, old);
+    }
+
+    #[test]
+    fn failed_claim_reports_restore_error_only_if_undo_fails() {
+        let old = keys(["Alt+A", "Alt+B", "Alt+C"]);
+        let draft = keys(["alt+d", "alt+e", "alt+f"]);
+        for (undo_ok, message) in [(true, "shortcutFailed:2"), (false, "hotkeyRestoreFailed")] {
+            let mut active = old.clone();
+            let mut calls = String::new();
+            let result = apply(
+                &mut active,
+                draft.clone(),
+                |item, bind| {
+                    calls.push(operation(item, bind));
+                    if bind {
+                        item.slot != 2
+                    } else {
+                        undo_ok
+                    }
+                },
+                || -> Result<(), String> { panic!("failed claim must not persist") },
+            );
+            assert_eq!(calls, "DEFed");
+            assert_eq!(result.unwrap_err(), message);
+            let mut expected = old.clone();
+            if !undo_ok {
+                expected.extend([draft[1].clone(), draft[0].clone()]);
+            }
+            assert_eq!(active, expected);
+        }
     }
 
     #[test]
