@@ -21,6 +21,17 @@ const deferred = () => {
   return { resolve, promise };
 };
 
+test('Echo hides the standalone answer in the prompt and reveals its original case', async () => {
+  const batch = round('cat');
+  batch.cards[0].sightings = [{ sentence: 'A caterpillar met a CAT.', app: 'Reader', ts: 1 }];
+  const { id, keydown } = await app({ echo_round: () => batch });
+  await id('lex-review').click();
+  const blank = () => id('rv-prompt').querySelector('.blank');
+  assert.equal(blank().textContent, '…');
+  keydown(' ');
+  assert.equal(blank().textContent, 'CAT');
+});
+
 const noon = Date.UTC(2026, 11, 30, 12) / 1000;
 function plan(ready, later = [], done = 0) {
   const batch = round(...ready.slice(0, 30));

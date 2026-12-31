@@ -18,7 +18,7 @@ async function open(handlers = {}, ui_lang = 'en') {
     import_wordbook: args => { calls.push(['apply', { ...args }]); return report; },
     discard_wordbook: args => calls.push(['discard', { ...args }]),
     import_backup: () => calls.push(['backup']), ...handlers,
-  }, undefined, undefined, { TextDecoder });
+  }, undefined, undefined, { TextDecoder, TextEncoder });
   await app.emit('open-lexicon');
   const input = app.id('word-file');
   return {
@@ -271,4 +271,323 @@ test('all word exports use fixed commands, display the returned filename and loc
     await id('lex-export-tsv').click();
     assert.equal(status(), messages.wordExportError[i]);
   }
+});
+
+const pasted = 'sample\t例子\tA sample.\nSAMPLE,duplicate\nbad,\n';
+const pastePreview = {
+  id: 73, added: 1, skipped: 1,
+  samples: [{ word: 'sample', meaning: '<b>例子</b>', sentence: 'A sample.' }],
+  errors: [{ line: 3, reason: 'meaning' }],
+};
+function editPaste(id, content = pasted) {
+  id('paste-text').value = content;
+  id('paste-text').oninput();
+}
+
+test('pasted entries preview as literal text in all locales and require a separate one-time confirmation', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const inputs = [];
+    let reads = 0;
+    const { id, calls, document } = await open({
+      preview_pasted_words: args => { inputs.push(args.content); return pastePreview; },
+      lexicon_list: () => ++reads === 1 ? [] : words,
+    }, locale);
+    assert.equal(id('lex-paste').textContent, messages.pasteWords[i]);
+    await id('lex-paste').click();
+    assert.equal(document.activeElement, id('paste-text'));
+    assert.equal(id('lex-paste')['aria-expanded'], 'true');
+    editPaste(id);
+    await id('paste-check').click();
+    assert.deepEqual(inputs, [pasted]);
+    assert.deepEqual(calls, []);
+    assert.equal(id('paste-summary').textContent, messages.pasteSummary[i]
+      .replace('{added}', 1).replace('{skipped}', 1).replace('{errors}', 1));
+    assert.equal(id('paste-errors').textContent, messages.pasteMeaning[i].replace('{line}', 3));
+    assert.match(id('paste-samples').textContent, /sample · <b>例子<\/b> · A sample\./);
+    assert.equal(id('paste-samples').children.length, 0);
+    assert.equal(document.activeElement, id('word-apply'));
+    assert.equal(id('word-apply')['aria-describedby'], 'paste-summary');
+    const saving = id('word-apply').click();
+    await id('word-apply').click();
+    await id('lex-paste').click();
+    await saving;
+    assert.deepEqual(calls, [['apply', { id: 73 }]]);
+    assert.equal(id('paste-text').value, '');
+    assert.equal(id('paste-samples').textContent, '');
+    assert.equal(id('paste-panel').hidden, true);
+    assert.equal(id('lex-list').firstElementChild.dataset.word, 'sample');
+    assert.equal(document.activeElement, id('lex-paste'));
+  }
+});
+
+test('editing, closing or leaving discards pasted previews including out-of-order replies', async () => {
+  let resolveSlow;
+  const { id, calls, keydown, document, choose } = await open({
+    preview_pasted_words: ({ content }) => content === 'slow,one'
+      ? new Promise(resolve => { resolveSlow = resolve; }) : pastePreview,
+  });
+  await id('lex-paste').click();
+  editPaste(id, 'slow,one');
+  const slow = id('paste-check').click();
+  editPaste(id);
+  await id('paste-check').click();
+  resolveSlow({ ...pastePreview, id: 72 });
+  await slow;
+  assert.equal(id('word-preview').hidden, false);
+  editPaste(id, 'changed,new');
+  assert.equal(id('word-preview').hidden, true);
+  assert.equal(id('paste-results').hidden, true);
+  await id('word-apply').click();
+  assert.ok(keydown('Escape'));
+  assert.equal(document.activeElement, id('lex-paste'));
+  assert.equal(id('paste-text').value, '');
+  await id('lex-paste').click();
+  editPaste(id);
+  await id('paste-check').click();
+  assert.ok(keydown('Escape'));
+  await id('lex-paste').click();
+  editPaste(id);
+  await id('paste-check').click();
+  await id('tab-history').click();
+  await id('word-apply').click();
+  assert.equal(id('paste-panel').hidden, true);
+  assert.equal(id('paste-text').value, '');
+  assert.deepEqual(calls, [72, 73, 73, 73].map(id => ['discard', { id }]));
+  await id('tab-words').click();
+  await choose();
+  assert.equal(id('word-apply')['aria-describedby'], 'word-summary');
+  assert.equal(id('word-summary').hidden, false);
+});
+
+test('empty, malformed, duplicate-only and rejected text cannot apply and show localized feedback', async () => {
+  const reasons = ['columns', 'quotes', 'word', 'meaning', 'length'];
+  let reply = { id: null, added: 0, skipped: 0, samples: [], errors: [] };
+  const { id, calls, status } = await open({
+    preview_pasted_words() { if (typeof reply === 'string') throw reply; return reply; },
+  });
+  await id('lex-paste').click();
+  for (const content of ['   ', 'word,meaning']) {
+    editPaste(id, content);
+    await id('paste-check').click();
+    assert.equal(status(), messages.pasteEmpty[0]);
+  }
+  reply.errors = reasons.map((reason, i) => ({ line: i + 1, reason }));
+  editPaste(id, 'bad rows');
+  await id('paste-check').click();
+  const keys = ['pasteColumns', 'pasteQuotes', 'pasteWord', 'pasteMeaning', 'pasteLength'];
+  assert.equal(id('paste-errors').textContent, keys.map((k, i) => messages[k][0].replace('{line}', i + 1)).join('\n'));
+  assert.equal(id('word-preview').hidden, true);
+  await id('word-apply').click();
+  reply = { ...reply, skipped: 4, errors: [] };
+  editPaste(id);
+  await id('paste-check').click();
+  assert.match(id('paste-summary').textContent, /Duplicates 4/);
+  assert.equal(id('paste-errors').hidden, true);
+  await id('word-apply').click();
+  for (const [reason, message] of [['limit', 'pasteLimit'], ['expired', 'wordExpired'], ['raw error', 'pasteFailed']]) {
+    reply = reason;
+    await id('paste-check').click();
+    assert.equal(status(), messages[message][0]);
+    assert.equal(id('word-preview').hidden, true);
+  }
+  await id('paste-close').click();
+  assert.equal(id('paste-text').value, '');
+  assert.deepEqual(calls, []);
+});
+
+test('a failed save recovers the draft but requires a fresh pasted preview', async () => {
+  let attempts = 0;
+  const { id, status } = await open({
+    preview_pasted_words: () => pastePreview,
+    import_wordbook() { attempts++; throw 'save'; },
+  });
+  await id('lex-paste').click();
+  editPaste(id);
+  await id('paste-check').click();
+  await id('word-apply').click();
+  assert.equal(status(), messages.wordSaveError[0]);
+  assert.equal(id('paste-panel').hidden, false);
+  assert.equal(id('paste-text').value, pasted);
+  assert.equal(id('word-preview').hidden, true);
+  await id('word-apply').click();
+  assert.equal(attempts, 1);
+});
+
+const newWords = Array.from({ length: 12 }, (_, i) => ({
+  word: 'demo-' + (i + 1), meaning: 'meaning ' + (i + 1), sentence: i === 11 ? '<em>last</em>' : '',
+}));
+const draft = newWords.map(row => [row.word, row.meaning, row.sentence].join('\t'))
+  .concat('DEMO-1,duplicate', 'missing,').join('\n');
+const firstPage = {
+  id: 84, added: newWords.length, skipped: 1, samples: newWords.slice(0, 5),
+  errors: [{ line: 14, reason: 'meaning' }],
+};
+
+test('all locales can inspect every accepted word without confirming or losing the error list', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const reads = [];
+    const { id, calls, keydown, document } = await open({
+      preview_pasted_words: ({ content }) => {
+        assert.equal(content, draft);
+        return firstPage;
+      },
+      pasted_words_page: args => {
+        reads.push({ ...args });
+        return newWords.slice(args.offset, args.offset + 5);
+      },
+    }, locale);
+    await id('lex-paste').click();
+    editPaste(id, draft);
+    id('paste-check').focus();
+    keydown('Enter');
+    await flush();
+    assert.equal(document.activeElement, id('word-apply'));
+    assert.ok(keydown('Enter', { repeat: true }));
+    assert.deepEqual(calls, []);
+    assert.equal(id('paste-pages').hidden, false);
+    assert.equal(id('paste-prev')['aria-disabled'], 'true');
+    assert.equal(id('paste-prev').textContent, messages.prevPage[i]);
+    assert.equal(id('paste-next').textContent, messages.nextPage[i]);
+    assert.equal(id('paste-samples')['aria-label'], messages.pasteSamples[i]);
+    assert.equal(id('paste-errors')['aria-label'], messages.pasteErrors[i]);
+    const range = (a, b) => messages.wordRange[i].replace('{first}', a).replace('{last}', b).replace('{total}', 12);
+    assert.equal(id('paste-range').textContent, range(1, 5));
+    await id('paste-prev').click();
+    id('paste-samples').scrollTop = 75;
+    await id('paste-next').click();
+    assert.equal(id('paste-samples').scrollTop, 0);
+    assert.equal(id('paste-range').textContent, range(6, 10));
+    assert.match(id('paste-samples').textContent, /demo-6 · meaning 6/);
+    await id('paste-next').click();
+    await id('paste-next').click();
+    assert.equal(id('paste-range').textContent, range(11, 12));
+    assert.equal(id('paste-next')['aria-disabled'], 'true');
+    assert.match(id('paste-samples').textContent, /demo-12 · meaning 12 · <em>last<\/em>/);
+    assert.equal(id('paste-samples').children.length, 0);
+    assert.equal(id('paste-errors').textContent, messages.pasteMeaning[i].replace('{line}', 14));
+    await id('paste-prev').click();
+    assert.equal(id('paste-range').textContent, range(6, 10));
+    assert.deepEqual(reads, [5, 10, 5].map(offset => ({ id: firstPage.id, offset })));
+    assert.deepEqual(calls, []);
+    await id('word-apply').click();
+    assert.deepEqual(calls, [['apply', { id: firstPage.id }]]);
+    assert.equal(id('paste-range').textContent, '');
+    assert.equal(id('paste-pages').hidden, true);
+  }
+});
+
+test('late page replies after an edit, file selection or page hide cannot reinstate a paste', async () => {
+  let resolvePage, rejectPage, requests = 0;
+  const { id, calls, choose, window, status } = await open({
+    preview_pasted_words: ({ content }) => content === draft ? firstPage : pastePreview,
+    pasted_words_page: () => new Promise((resolve, reject) => {
+      requests++;
+      resolvePage = resolve;
+      rejectPage = reject;
+    }),
+  });
+  await id('lex-paste').click();
+  editPaste(id, draft);
+  await id('paste-check').click();
+  const first = id('paste-next').click();
+  await id('paste-next').click();
+  assert.equal(requests, 1);
+  editPaste(id);
+  await id('paste-check').click();
+  resolvePage(newWords.slice(5, 10));
+  await first;
+  assert.match(id('paste-samples').textContent, /sample ·/);
+  assert.equal(id('paste-pages').hidden, true);
+  editPaste(id, draft);
+  await id('paste-check').click();
+  const second = id('paste-next').click();
+  await choose();
+  rejectPage('expired');
+  await second;
+  assert.equal(id('word-message').hidden, true);
+  assert.equal(status(), '');
+  assert.equal(id('word-apply')['aria-describedby'], 'word-summary');
+  await id('lex-paste').click();
+  editPaste(id, draft);
+  await id('paste-check').click();
+  const third = id('paste-next').click();
+  window.dispatchEvent({ type: 'pagehide' });
+  resolvePage(newWords.slice(5, 10));
+  await third;
+  await id('word-apply').click();
+  assert.equal(id('paste-samples').textContent, '');
+  assert.equal(id('paste-text').value, '');
+  assert.deepEqual(calls, [
+    ['discard', { id: 84 }], ['discard', { id: 73 }], ['discard', { id: 84 }],
+    ['preview', csv], ['discard', { id: 42 }], ['discard', { id: 84 }],
+  ]);
+});
+
+test('expired pages keep the draft and require a fresh preview before confirmation', async () => {
+  const { id, calls, document, status } = await open({
+    preview_pasted_words: () => firstPage,
+    pasted_words_page: () => { throw 'expired'; },
+  });
+  await id('lex-paste').click();
+  editPaste(id, draft);
+  await id('paste-check').click();
+  await id('paste-next').click();
+  await id('word-apply').click();
+  assert.equal(status(), messages.wordExpired[0]);
+  assert.equal(document.activeElement, id('paste-check'));
+  assert.equal(id('paste-text').value, draft);
+  assert.equal(id('paste-results').hidden, true);
+  assert.equal(id('word-preview').hidden, true);
+  assert.deepEqual(calls, [['discard', { id: 84 }]]);
+});
+
+test('multibyte paste limits count UTF-8 bytes before IPC, and tab-only rows get a line error', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const inputs = [];
+    const { id, status, calls } = await open({
+      preview_pasted_words: ({ content }) => {
+        inputs.push(content);
+        return { id: null, added: 0, skipped: 0, errors: [{ line: 1, reason: 'word' }], samples: [] };
+      },
+    }, locale);
+    await id('lex-paste').click();
+    editPaste(id, '字'.repeat(Math.floor(20 * 1024 * 1024 / 3) + 1));
+    await id('paste-check').click();
+    assert.equal(status(), messages.pasteLimit[i]);
+    assert.deepEqual(inputs, []);
+    editPaste(id, '\t');
+    await id('paste-check').click();
+    assert.deepEqual(inputs, ['\t']);
+    assert.equal(id('paste-errors').textContent, messages.pasteWord[i].replace('{line}', '1'));
+    await id('word-apply').click();
+    assert.deepEqual(calls, []);
+  }
+});
+
+test('unusable IDs and incomplete previews never offer blind confirmation', async () => {
+  let reply;
+  const { id, status, calls } = await open({
+    preview_pasted_words: () => reply,
+    pasted_words_page: () => [],
+  });
+  await id('lex-paste').click();
+  editPaste(id, draft);
+  for (const invalid of [null, -1, 0, '84', 2 ** 53]) {
+    reply = { ...firstPage, id: invalid };
+    await id('paste-check').click();
+    assert.equal(status(), messages.wordExpired[0]);
+    await id('word-apply').click();
+  }
+  reply = { ...firstPage, id: 83, samples: [] };
+  await id('paste-check').click();
+  assert.equal(status(), messages.pasteFailed[0]);
+  assert.equal(id('word-preview').hidden, true);
+  reply = firstPage;
+  await id('paste-check').click();
+  await id('paste-next').click();
+  assert.equal(status(), messages.pasteFailed[0]);
+  assert.equal(id('word-preview').hidden, true);
+  assert.equal(id('paste-text').value, draft);
+  await id('word-apply').click();
+  assert.deepEqual(calls, [['discard', { id: 83 }], ['discard', { id: 84 }]]);
 });

@@ -272,6 +272,25 @@ pub struct EchoStats {
     pub total_active: usize,
 }
 
+/// 词本快照。已到期的词单列，不与学习中重复计数。
+#[derive(Debug, Default, Serialize)]
+pub struct VocabularyStats {
+    pub total: usize,
+    pub archived: usize,
+    pub mastered: usize,
+    pub learning: usize,
+    pub due: usize,
+    pub today: ActivityCounts,
+    pub last_7: ActivityCounts,
+    pub last_30: ActivityCounts,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ActivityCounts {
+    pub added: usize,
+    pub reviewed: u64,
+}
+
 /// 周报里的来源应用计数
 #[derive(Debug, Clone, Serialize)]
 pub struct ReportApp {
@@ -1867,6 +1886,44 @@ impl Lexicon {
         }
     }
 
+    pub fn vocabulary_stats(&self) -> VocabularyStats {
+        self.vocabulary_stats_at(now())
+    }
+
+    fn vocabulary_stats_at(&self, t: u64) -> VocabularyStats {
+        let today = t / DAY;
+        let mut stats = VocabularyStats { total: self.entries.len(), ..Default::default() };
+        let mut counts = ReviewCounts::empty(t);
+        for e in self.entries.values() {
+            counts.tally(e, |n| *n += 1);
+            stats.archived += usize::from(e.archived);
+            // 新增按当前词本的首次收录时间统计，含归档，跳过未知及未来时间。
+            if e.added > 0 && e.added <= t {
+                let age = today - e.added / DAY;
+                stats.today.added += usize::from(age == 0);
+                stats.last_7.added += usize::from(age < 7);
+                stats.last_30.added += usize::from(age < 30);
+            }
+        }
+        stats.mastered = counts.mastered;
+        stats.due = counts.due.count;
+        stats.learning = counts.new + counts.learning - stats.due;
+
+        // 只读取窗口内的 UTC 日键。多次评分和已删除词的历史仍计入完成量。
+        for age in 0..=today.min(29) {
+            let key = day_key((today - age) * DAY);
+            let reviews = u64::from(self.daily_counts.get(&key).copied().unwrap_or_default());
+            if age == 0 {
+                stats.today.reviewed = reviews;
+            }
+            if age < 7 {
+                stats.last_7.reviewed += reviews;
+            }
+            stats.last_30.reviewed += reviews;
+        }
+        stats
+    }
+
     /// 遇见周报数据：本周遇见/重逢、连续天数、掌握分布、来源应用与高频词
     pub fn weekly_stats(&self) -> WeeklyReport {
         let t = now();
@@ -2179,16 +2236,60 @@ fn merge_entry(local: &mut Entry, inc: Entry) {
     }
 }
 
-/// 把句子里第一次出现的词挖空成 ______（ASCII 不区分大小写，找不到就原样返回）
+// Keep the broader lookup heuristic out of short CVC + er matches.
+// As in helpers.js, big → bigger, but cater is not a form of cat.
+fn cloze_forms(t: &str) -> Vec<String> {
+    if let [first, vowel, last, b'e', b'r'] = t.as_bytes() {
+        if first.is_ascii_lowercase() && !b"aeiou".contains(first)
+            && b"aeiou".contains(vowel) && b"bcdfgklmnprstvz".contains(last)
+        {
+            return vec![t.to_string()];
+        }
+    }
+    if let Some(stem) = t.strip_suffix("'s") {
+        return vec![t.to_string(), stem.to_string()];
+    }
+    candidates(t)
+}
+
+/// Anki 正面与回响一样，优先完整原词，单词的屈折形式仅作兜底。
 fn cloze_blank(sentence: &str, word: &str) -> String {
-    for i in 0..=sentence.len() {
-        if let Some(seg) = sentence.get(i..i + word.len()) {
-            if seg.eq_ignore_ascii_case(word) {
-                return format!("{}______{}", &sentence[..i], &sentence[i + word.len()..]);
+    let normalize = |s: &str| key(s).replace('’', "'");
+    let target = normalize(word);
+    let size = target.split_whitespace().count();
+    if size == 0 {
+        return sentence.to_string();
+    }
+    let is_letter = |c: char| c.is_alphanumeric() || c == '_';
+    let mut spans = Vec::new();
+    let mut start = None;
+    let mut chars = sentence.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if is_letter(c) {
+            start.get_or_insert(i);
+        } else if !(matches!(c, '\'' | '’' | '-' | '‑') && chars.peek().is_some_and(|&(_, c)| is_letter(c))) {
+            if let Some(begin) = start.take() {
+                spans.push((begin, i));
             }
         }
     }
-    sentence.to_string()
+    if let Some(begin) = start {
+        spans.push((begin, sentence.len()));
+    }
+    let blank = |a, b| format!("{}______{}", &sentence[..a], &sentence[b..]);
+    let roots = cloze_forms(&target);
+    let mut fallback = None;
+    for window in spans.windows(size) {
+        let (a, b) = (window[0].0, window[size - 1].1);
+        let surface = normalize(&sentence[a..b]);
+        if surface == target {
+            return blank(a, b);
+        }
+        if size == 1 && fallback.is_none() && cloze_forms(&surface).iter().any(|form| roots.contains(form)) {
+            fallback = Some((a, b));
+        }
+    }
+    fallback.map_or_else(|| sentence.to_string(), |(a, b)| blank(a, b))
 }
 
 /// Only the line breaks we insert are HTML. A leading '#' would start an Anki
@@ -2473,6 +2574,58 @@ mod tests {
         (Lexicon { path: p.clone(), persist: true, ..Default::default() }, p)
     }
     #[test]
+    fn vocabulary_stats_partition_the_full_book_and_count_utc_calendar_days() {
+        let mut book = lex();
+        let midnight = 100 * DAY;
+        let t = midnight + 60;
+        for (word, added, due) in [
+            ("mastered", t, 0),
+            ("archived", midnight, 0),
+            ("ready", midnight - 6 * DAY, t),
+            ("later", midnight - 6 * DAY - 1, t + 1),
+            ("reviewed", midnight - 29 * DAY, t - 1),
+            ("new", midnight - 29 * DAY - 1, t + DAY),
+            ("future", t + 1, t + DAY),
+        ] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(),
+                added,
+                due,
+                stage: if word == "mastered" { 8 } else { 0 },
+                archived: word == "archived",
+                reviews: if word == "reviewed" { 12 } else { 0 },
+                last_seen: t,
+                ..Default::default()
+            });
+        }
+        for (age, n) in [(0, 3), (6, 5), (7, 7), (29, 11), (30, 13)] {
+            book.daily_counts.insert(day_key(midnight - age * DAY), n);
+        }
+        book.daily_counts.insert(day_key(midnight + DAY), 17);
+        book.daily_counts.insert("invalid".into(), 19);
+        let s = book.vocabulary_stats_at(t);
+        assert_eq!((s.total, s.mastered, s.learning, s.due, s.archived), (7, 1, 3, 2, 1));
+        assert_eq!(s.due, book.today_queue_at(t).ready_count);
+        assert_eq!((s.today.added, s.last_7.added, s.last_30.added), (2, 3, 5));
+        assert_eq!((s.today.reviewed, s.last_7.reviewed, s.last_30.reviewed), (3, 8, 26));
+        let later = book.vocabulary_stats_at(t + 1);
+        assert_eq!((later.learning, later.due, later.today.added), (2, 3, 3));
+    }
+
+    #[test]
+    fn vocabulary_stats_keep_review_history_with_an_empty_book() {
+        let mut book = lex();
+        let empty = book.vocabulary_stats_at(0);
+        assert_eq!((empty.total, empty.last_30.added, empty.last_30.reviewed), (0, 0, 0));
+        book.daily_counts.insert(day_key(0), u32::MAX);
+        book.daily_counts.insert(day_key(DAY), 2);
+        let stats = book.vocabulary_stats_at(DAY);
+        assert_eq!(stats.today.reviewed, 2);
+        assert_eq!(stats.last_7.reviewed, u64::from(u32::MAX) + 2);
+        assert_eq!(stats.last_7.reviewed, stats.last_30.reviewed);
+    }
+
+    #[test]
     fn today_queue_ranks_relative_overdue_then_due_then_word_and_respects_utc() {
         let mut book = lex();
         let t = 100 * DAY + DAY / 2;
@@ -2583,6 +2736,11 @@ mod tests {
             let rated_at = entry.due - (days * DAY as f32) as u64;
             assert!((plan.as_of..=now()).contains(&rated_at));
             let after = loaded.today_queue_at(rated_at);
+            let snapshot = loaded.vocabulary_stats_at(rated_at);
+            assert_eq!((snapshot.total, snapshot.learning, snapshot.due), (1, 1, 0));
+            assert_eq!(snapshot.today.reviewed, 1);
+            assert_eq!(snapshot.last_7.reviewed, 1);
+            assert_eq!(snapshot.last_30.reviewed, 1);
             assert!(after.items.is_empty());
             assert_eq!(after.next_due, Some(entry.due));
             assert_eq!(after.round.progress.today_reviewed, 1);
@@ -3702,7 +3860,25 @@ mod tests {
     }
 
     #[test]
+    fn cloze_rejects_false_comparatives_and_keeps_inflections() {
+        assert_eq!(cloze_blank("We cater for cats.", "cat"), "We cater for ______.");
+        assert_eq!(cloze_blank("We cater.", "cat"), "We cater.");
+        assert_eq!(cloze_blank("Only cats.", "cater"), "Only cats.");
+        assert_eq!(cloze_blank("We cater.", "cats"), "We cater.");
+        assert_eq!(cloze_blank("Cater for cats, CAT!", "cat"), "Cater for cats, ______!");
+        for (word, form) in [("cat", "cats"), ("cat", "Cat’s"), ("study", "studied"),
+            ("run", "running"), ("hope", "hoped"), ("fast", "faster"), ("big", "bigger")] {
+            assert_eq!(cloze_blank(&format!("{form}."), word), "______.");
+        }
+    }
+
+    #[test]
     fn cloze_blank_matches_ascii_case_insensitively() {
+        assert_eq!(cloze_blank("A caterpillar met a CAT.", "cat"), "A caterpillar met a ______.");
+        assert_eq!(cloze_blank("Cats scatter. ‘Cat’!", "cat"), "Cats scatter. ‘______’!");
+        assert_eq!(cloze_blank("cat-like scatter cat2", "cat"), "cat-like scatter cat2");
+        assert_eq!(cloze_blank("He was running.", "run"), "He was ______.");
+        assert_eq!(cloze_blank("Take office. Take  off!", "take off"), "Take office. ______!");
         assert_eq!(cloze_blank("I saw Alpha here.", "alpha"), "I saw ______ here.");
         assert_eq!(cloze_blank("no match", "zebra"), "no match");
         // 中文句子里的英文词也能挖

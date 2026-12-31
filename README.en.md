@@ -165,9 +165,31 @@ Press ⌘3 to review up to 30 words, earliest due first. Press Space to reveal t
 
 After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
 
+### Vocabulary stats
+
+Open **Wordbook → Stats** to see the entire wordbook, regardless of search or filters. Each word counts once as mastered, learning, due now or archived. Learning includes new words that aren’t due yet.
+
+The table shows today and the last 7 and 30 calendar days, including today (UTC). New words are counted by the date you first saved each entry still in your wordbook, including archived words. Every saved Echo rating counts as a completed review, even if the word was later removed. Automatic encounters and practice don’t count. Choose **Refresh** to update the snapshot.
+
 ### Import and export words
 
 Open **Wordbook** with ⌘B. **Export words JSON** saves all entries, including notes, tags, examples and their source apps, stars, archive status and review schedules. The file leaves out history, settings and daily totals. Treat it as private. JSON, CSV and Anki TSV exports go to Downloads. Existing files are kept and a suffix such as `-2` is added to the new filename.
+
+#### Paste a batch of words
+
+In **Wordbook → Paste words…**, paste TSV from a spreadsheet or comma-separated CSV. Use one line per entry. Word and meaning are required. The example and the header below are optional. In CSV, wrap fields containing commas in double quotes and double any quote inside a quoted field.
+
+```csv
+word,meaning,example
+cat,animal,We cater for cats.
+take off,"leave, depart"
+```
+
+Choose **Preview words** to check the new words five at a time. Use **Previous page** and **Next page** to review the entire batch. Errors show the original line number and reason. Blank lines are ignored. Matching ignores case and extra spaces. Existing words take priority, and the first valid occurrence of each new word wins.
+
+Editing the text invalidates the preview. Preview again after changes, or press Esc to cancel. **Add words** saves all valid new words across every page and starts their review schedules. It skips errors and duplicates. The limit is 20 MiB and 20,000 data rows, including errors and duplicates. A word can have up to 200 characters, a meaning 500 and an example 220.
+
+#### Import a file
 
 Choose **Import words…** and check the counts before clicking **Add words**. Esc cancels. Existing words stay unchanged. Matching ignores case and extra spaces. The first occurrence in the file wins. Use the dedicated wordbook JSON to move review progress, or import a UTF-8 CSV with this header and one row per entry.
 
@@ -176,7 +198,7 @@ word,meaning
 take off,"leave the ground, depart"
 ```
 
-Glance’s six-column CSV (`word,meaning,encounters,context,app,definition`) also works. CSV starts a new review schedule. Anki TSV is for export only. Use **Restore** for full backups. Import limits are 20 MiB and 20,000 rows. An invalid row cancels the whole import.
+Glance’s six-column CSV (`word,meaning,encounters,context,app,definition`) also works. CSV starts a new review schedule. Anki TSV is for export only. Use **Restore** for full backups. File import limits are 20 MiB and 20,000 rows. An invalid row cancels the whole import.
 
 Glance parses the file once at preview. When you confirm, it checks your wordbook again and keeps any matching words you added after the preview. Canceling or choosing another file discards the previous preview. CSV review schedules start when you confirm.
 

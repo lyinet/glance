@@ -1178,6 +1178,26 @@ async fn preview_wordbook(
 }
 
 #[tauri::command]
+async fn preview_pasted_words(
+    state: State<'_, AppState>,
+    content: String,
+) -> Result<wordbook::PastePreview, wordbook::Error> {
+    let id = state.pending_wordbook.lock().begin();
+    let mut paste = wordbook::Paste::parse(&content)?;
+    paste.exclude_existing(&state.lexicon.lock());
+    paste.finish(&mut state.pending_wordbook.lock(), id)
+}
+
+#[tauri::command]
+fn pasted_words_page(
+    state: State<'_, AppState>,
+    id: u64,
+    offset: usize,
+) -> Result<Vec<wordbook::Sample>, wordbook::Error> {
+    state.pending_wordbook.lock().paste_page(id, offset)
+}
+
+#[tauri::command]
 fn discard_wordbook(state: State<'_, AppState>, id: u64) {
     let _ = state.pending_wordbook.lock().take(id);
 }
@@ -1283,6 +1303,11 @@ fn echo_review_grade(app: AppHandle, state: State<AppState>, word: String, grade
     })?;
     publish_review_badge(&app, s.due_count);
     Ok(s)
+}
+
+#[tauri::command]
+fn vocabulary_stats(state: State<AppState>) -> lexicon::VocabularyStats {
+    state.lexicon.lock().vocabulary_stats()
 }
 
 /// 回响顶栏胶囊数据：今日进度 / 连续天数 / 掌握分布 / 到期数
@@ -1762,6 +1787,8 @@ fn main() {
             lexicon_export_tsv,
             lexicon_export_json,
             preview_wordbook,
+            preview_pasted_words,
+            pasted_words_page,
             discard_wordbook,
             import_wordbook,
             export_backup,
@@ -1784,6 +1811,7 @@ fn main() {
             lexicon_review,
             echo_review_grade,
             echo_stats,
+            vocabulary_stats,
             echo_preview,
             echo_set_goal,
             weekly_stats,

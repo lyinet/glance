@@ -84,15 +84,39 @@
     return text.trim();
   }
 
-  // 在句子里找单词的区间：按词干匹配，再向右吃掉完整的词形变化
+  // A short CVC stem doubles its final consonant before -er (big → bigger).
+  // The broad lookup heuristic would otherwise turn cater into cat, even
+  // when the target itself is inflected. Apply this to both sides of a cloze.
+  function clozeForms(t) {
+    if (/^[b-df-hj-np-tv-z][aeiou][b-dfgklmnprstvz]er$/.test(t)) return [t];
+    if (t.endsWith("'s")) return [t, t.slice(0, -2)];
+    if (t.endsWith('er') && t.length >= 6 && t.at(-3) === t.at(-4)) {
+      return [...lemmas(t), t.slice(0, -3)];
+    }
+    return lemmas(t);
+  }
+
+  // 只匹配完整词。先记下首个词形候选，整句都没有原词才使用它。
   function wordRangeIn(sentence, word) {
-    const w = String(word);
-    const stem = w.toLowerCase().slice(0, Math.max(3, w.length - 2));
-    const i = sentence.toLowerCase().indexOf(stem);
-    if (i < 0) return null;
-    let j = i;
-    while (j < sentence.length && /[A-Za-z'’-]/.test(sentence[j])) j++;
-    return [i, j];
+    const normalize = s => s.toLowerCase().replace(/’/g, "'");
+    const target = normalize(String(word ?? '').trim()).replace(/\s+/g, ' ');
+    if (!target) return null;
+    // 保留原文的 UTF-16 偏移。引号不入词，内部撇号、连字符不拆词。
+    const tokens = Array.from(sentence.matchAll(/[\p{L}\p{M}\p{N}_]+(?:['’‑-][\p{L}\p{M}\p{N}_]+)*/gu));
+    const size = target.split(' ').length;
+    const roots = new Set(clozeForms(target));
+    let fallback = null;
+    for (let i = 0; i + size <= tokens.length; i++) {
+      const start = tokens[i].index;
+      const last = tokens[i + size - 1];
+      const end = last.index + last[0].length;
+      const surface = normalize(sentence.slice(start, end)).replace(/\s+/g, ' ');
+      if (surface === target) return [start, end];
+      if (!fallback && size === 1 && clozeForms(surface).some(form => roots.has(form))) {
+        fallback = [start, end];
+      }
+    }
+    return fallback;
   }
 
   // 回响卡片挖空：拆成 [前文, 被遮住的词, 后文]，找不到返回 null
@@ -789,13 +813,13 @@
 
   // 决定这一次 Esc 做什么（纯函数，main.js 把 UI 状态传进来）：
   // state = { editorOpen, modalOpen, view, drilledDown }
-  //  · 行内编辑器/弹层（含周报预览 view==='report'）→ close-overlay 先关最上层
+  //  · 行内编辑器/弹层（含周报预览和词汇统计）→ close-overlay 先关最上层
   //  · 点词下钻中（可以返回整句）→ back-to-sentence
   //  · 二级视图（settings/lexicon/history/review）→ back-to-main
   //  · 主视图 → hide-window
   function resolveEscAction(state) {
     const s = state || {};
-    if (s.editorOpen || s.modalOpen || s.view === 'report') return 'close-overlay';
+    if (s.editorOpen || s.modalOpen || s.view === 'report' || s.view === 'stats') return 'close-overlay';
     if (s.drilledDown) return 'back-to-sentence';
     if (s.view && s.view !== 'main') return 'back-to-main';
     return 'hide-window';

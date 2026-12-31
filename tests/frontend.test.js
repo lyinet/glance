@@ -137,6 +137,34 @@ test('sentenceAt 与从头匹配在回看窗口两端、连续标点及无匹配
   }
 });
 
+test('cloze #1 prefers an exact word anywhere over prefixes, embedded text and inflections', () => {
+  assert.deepEqual(H.cloze('A caterpillar met a CAT.', 'cat'), ['A caterpillar met a ', 'CAT', '.']);
+  assert.deepEqual(H.cloze('Cats scatter. A cat!', 'CAT'), ['Cats scatter. A ', 'cat', '!']);
+  assert.deepEqual(H.cloze('Running? I RUN.', 'run'), ['Running? I ', 'RUN', '.']);
+  assert.deepEqual(H.cloze('🐈 ‘CAT’ and cat.', 'cat'), ['🐈 ‘', 'CAT', '’ and cat.']);
+  assert.equal(H.cloze('A caterpillar scatters cat-like cat2 _cat.', 'cat'), null);
+  assert.equal(H.wordRangeIn('cat', '  '), null);
+});
+
+test('cloze rejects a spurious -er stem on either side and keeps regular inflections', () => {
+  assert.deepEqual(H.cloze('We cater for cats.', 'cat'), ['We cater for ', 'cats', '.']);
+  assert.equal(H.cloze('We cater.', 'cat'), null);
+  assert.equal(H.cloze('Only cats.', 'cater'), null);
+  assert.equal(H.cloze('We cater.', 'cats'), null);
+  assert.deepEqual(H.cloze('Cater for cats, CAT!', 'cat'), ['Cater for cats, ', 'CAT', '!']);
+  for (const [word, form] of [['cat', 'cats'], ['cat', 'Cat’s'], ['study', 'studied'],
+    ['run', 'running'], ['hope', 'hoped'], ['fast', 'faster'], ['big', 'bigger']]) {
+    assert.deepEqual(H.cloze(form + '.', word), ['', form, '.']);
+  }
+});
+
+test('cloze keeps whole inflections, contractions and phrases with original offsets', () => {
+  assert.deepEqual(H.cloze('A caterpillar saw cats.', 'cat'), ['A caterpillar saw ', 'cats', '.']);
+  assert.deepEqual(H.cloze('She studied!', 'study'), ['She ', 'studied', '!']);
+  assert.deepEqual(H.cloze('İ · He’s here.', "he's"), ['İ · ', 'He’s', ' here.']);
+  assert.deepEqual(H.cloze('Take office. TAKE  OFF!', 'take off'), ['Take office. ', 'TAKE  OFF', '!']);
+});
+
 test('wordRangeIn / cloze 挖空不破坏标点', () => {
   assert.deepEqual(H.cloze('I believe, truly, in you.', 'believe'),
     ['I ', 'believe', ', truly, in you.']);

@@ -29,7 +29,7 @@ const el = {
   collect: $('#btn-collect'), profileQuick: $('#profile-quick'),
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
-  review: $('#view-review'), report: $('#view-report'),
+  review: $('#view-review'), report: $('#view-report'), stats: $('#view-stats'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
   diagStats: $('#diag-stats'), diagError: $('#diag-error'), dictionaryStatus: $('#dictionary-status'),
@@ -68,7 +68,7 @@ const ocrNames = new Map([
   ['zh-Hant', 'zhTW'], ['fr-FR', 'french'], ['de-DE', 'german'], ['es-ES', 'spanish'],
 ]);
 let backState = null;     // 点词查询前的整句结果，用于「返回整句」
-let curView = 'main';     // 当前视图：main | settings | lexicon | review | report
+let curView = 'main';     // 当前视图：main | settings | lexicon | review | report | stats
 let needsSetup = null;    // 读到实际配置之前不显示「已配置」或默认快捷键
 const defaultHotkeys = [1, 2, 3].map(n => 'CommandOrControl+Shift+' + n);
 const speakHotkey = 'CommandOrControl+Shift+S';
@@ -1122,6 +1122,11 @@ shortcutDocument.addEventListener('keydown', (e) => {
 
 function handleViewKey(e, active, activeTag, meta) {
   const k = e.key.toLowerCase();
+  // Holding Enter to preview must not also activate the newly focused Add button.
+  if (curView === 'lexicon' && e.repeat && (k === 'enter' || k === ' ') && active === $('#word-apply')) {
+    e.preventDefault();
+    return;
+  }
   // 回响视图内的单键操作：空格揭晓 / ←→ 翻遇见记录 / 1-4 评分
   if (curView === 'review' && !meta && !e.shiftKey) {
     if (e.key === ' ' && rvCur && !rvRevealed && activeTag !== 'BUTTON') {
@@ -1146,7 +1151,7 @@ function handleViewKey(e, active, activeTag, meta) {
       else disarmHistClear();
       return;
     }
-    if (curView === 'lexicon' && pendingWordId !== null) {
+    if (curView === 'lexicon' && (pendingWordId !== null || !pastePanel.hidden)) {
       $('#word-cancel').click();
       return;
     }
@@ -1166,7 +1171,7 @@ function handleViewKey(e, active, activeTag, meta) {
     })) {
       case 'close-overlay':
         if (curView === 'lexicon') $('#restore-cancel').click();
-        else if (curView === 'report') openLexicon();
+        else if (curView === 'report' || curView === 'stats') openLexicon();
         else toggleEdit(false);
         break;
       case 'back-to-sentence': el.back.click(); break;
@@ -1247,7 +1252,7 @@ function showView(v) {
   if (previous === 'review' && v !== previous) clearReview();
   if (v !== 'main') speech.stop();
   curView = v;
-  for (const k of ['main', 'settings', 'lexicon', 'review', 'report']) el[k].hidden = v !== k;
+  for (const k of ['main', 'settings', 'lexicon', 'review', 'report', 'stats']) el[k].hidden = v !== k;
   $('#btn-book').classList.toggle('on', v === 'lexicon');
   $('#btn-book').setAttribute('aria-pressed', String(v === 'lexicon'));
   $('#btn-settings').setAttribute('aria-pressed', String(v === 'settings'));
@@ -2486,6 +2491,7 @@ async function openLexicon() {
   showView('lexicon');
   renderLexicon();
   if (from === 'report') $('#lex-report').focus();
+  else if (from === 'stats') $('#lex-stats-open').focus();
   else if (fromToday) $('#lex-today').focus();
   else if (from === 'review') el.lexReview.focus();
   else lexTabs[lexTab === 'history' ? 1 : 0].focus();
@@ -2494,6 +2500,43 @@ el.lexSearch.oninput = () => {
   if (lexTab === 'history') resetHistSelection();
   renderLexicon();
 };
+
+// ---------- 词汇统计 ----------
+let statsRequest = 0;
+async function loadVocabularyStats() {
+  const request = ++statsRequest;
+  $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
+  $('#stats-loading').hidden = false;
+  try {
+    const stats = await invoke('vocabulary_stats');
+    if (request !== statsRequest || curView !== 'stats') return;
+    $('#stats-total').textContent = String(stats.total);
+    for (const name of ['mastered', 'learning', 'due', 'archived']) {
+      $(`#stats-${name}`).textContent = String(stats[name]);
+      $(`#bar-${name}`).style.flexGrow = String(stats[name]);
+    }
+    for (const period of ['today', 'last_7', 'last_30']) {
+      for (const metric of ['added', 'reviewed']) {
+        $(`#stats-${period}-${metric}`).textContent = String(stats[period][metric]);
+      }
+    }
+    $('#stats-empty').hidden = stats.total !== 0;
+    // 删除所有词条后，近期评分仍属于已完成的复习。
+    $('#stats-content').hidden = !stats.total && !stats.last_30.reviewed;
+  } catch {
+    if (request === statsRequest && curView === 'stats') $('#stats-error').hidden = false;
+  } finally {
+    if (request === statsRequest) $('#stats-loading').hidden = true;
+  }
+}
+$('#lex-stats-open').onclick = () => {
+  showView('stats');
+  el.stats.scrollTop = 0;
+  $('#stats-back').focus();
+  return loadVocabularyStats();
+};
+$('#stats-back').onclick = () => openLexicon();
+$('#stats-refresh').onclick = loadVocabularyStats;
 
 // ---------- 回响：用你亲眼见过的句子复习 ----------
 let dueCount = 0;
@@ -3053,26 +3096,42 @@ const wordExports = [
 function discardWordPreview(id) {
   if (id != null) invoke('discard_wordbook', { id }).catch(() => {});
 }
-function clearBookTransfer() {
+const pastePanel = $('#paste-panel'), pasteText = $('#paste-text'), pasteCheck = $('#paste-check');
+let pastePage = null;
+function resetWordPreview() {
   discardWordPreview(pendingWordId);
   pendingWordId = null;
   pendingRestore = null;
   el.restoreBar.hidden = true;
   $('#word-preview').hidden = true;
-  $('#word-message').hidden = true;
-  $('#word-message').textContent = '';
+  $('#word-summary').textContent = '';
+  $('#word-summary').hidden = false;
+  $('#word-apply').setAttribute('aria-describedby', 'word-summary');
+  $('#paste-results').hidden = true;
+  pastePage = null;
+  $('#paste-pages').hidden = true;
+  $('#paste-close').hidden = false;
+  for (const id of ['#paste-summary', '#paste-samples', '#paste-errors', '#paste-range']) $(id).textContent = '';
+  pasteCheck.disabled = false;
+  bookMessage('');
   return ++bookRequest;
+}
+function clearBookTransfer() {
+  pastePanel.hidden = true;
+  pasteText.value = '';
+  $('#lex-paste').setAttribute('aria-expanded', 'false');
+  return resetWordPreview();
 }
 window.addEventListener('pagehide', clearBookTransfer);
 function bookMessage(text, error = false) {
   const node = $('#word-message');
-  node.hidden = false;
+  node.hidden = !text;
   node.classList.toggle('err', error);
   node.textContent = text;
 }
 function setBookWriting(on) {
   bookWriting = on;
-  for (const id of ['#lex-import', '#lex-restore', '#lex-backup', ...wordExports.map(([id]) => id)]) {
+  for (const id of ['#lex-import', '#lex-paste', '#lex-restore', '#lex-backup', ...wordExports.map(([id]) => id)]) {
     $(id).setAttribute('aria-disabled', String(on));
   }
 }
@@ -3095,6 +3154,113 @@ for (const [id, command] of wordExports) {
     } finally { setBookWriting(false); }
   };
 }
+$('#lex-paste').onclick = () => {
+  if (bookWriting) return;
+  if (!pastePanel.hidden) return pasteText.focus();
+  clearBookTransfer();
+  pastePanel.hidden = false;
+  $('#lex-paste').setAttribute('aria-expanded', 'true');
+  pasteText.focus();
+};
+pasteText.oninput = resetWordPreview;
+function pasteIssue(issue) {
+  switch (issue.reason) {
+    case 'word': return msg('pasteWord', issue);
+    case 'meaning': return msg('pasteMeaning', issue);
+    case 'columns': return msg('pasteColumns', issue);
+    case 'length': return msg('pasteLength', issue);
+    default: return msg('pasteQuotes', issue);
+  }
+}
+function showPasteResults(report) {
+  const { samples, errors } = report;
+  const summary = msg('pasteSummary', { ...report, errors: errors.length });
+  $('#paste-summary').textContent = summary;
+  const issues = $('#paste-errors');
+  issues.hidden = !errors.length;
+  issues.textContent = errors.map(pasteIssue).join('\n');
+  issues.scrollTop = 0;
+  pastePage = { offset: 0, size: samples.length, total: report.added, loading: false };
+  showPastePage(samples, 0);
+  $('#paste-results').hidden = false;
+}
+function showPastePage(samples, offset) {
+  const examples = $('#paste-samples');
+  examples.hidden = !samples.length;
+  if (!samples.length) return;
+  const lines = samples.map(({ word, meaning, sentence }) =>
+    [word, meaning, sentence].filter(Boolean).join(' · '));
+  examples.textContent = [msg('pasteSamples'), ...lines].join('\n');
+  examples.scrollTop = 0;
+  pastePage.offset = offset;
+  const last = offset + samples.length, total = pastePage.total;
+  $('#paste-pages').hidden = pastePage.size >= total;
+  $('#paste-range').textContent = msg('wordRange', { first: offset + 1, last, total });
+  $('#paste-prev').setAttribute('aria-disabled', String(offset === 0));
+  $('#paste-next').setAttribute('aria-disabled', String(last >= total));
+}
+async function movePastePage(direction) {
+  const page = pastePage;
+  if (pendingWordId === null || !page || page.loading || !page.size) return;
+  const offset = page.offset + direction * page.size;
+  if (offset < 0 || offset >= page.total) return;
+  page.loading = true;
+  $('#paste-range').textContent = msg('wordChecking');
+  try {
+    const samples = await invoke('pasted_words_page', { id: pendingWordId, offset });
+    if (page !== pastePage) return;
+    if (!Array.isArray(samples) || samples.length !== Math.min(page.size, page.total - offset)) {
+      throw new Error();
+    }
+    showPastePage(samples, offset);
+  } catch (err) {
+    if (page !== pastePage) return;
+    resetWordPreview();
+    bookMessage(err === 'expired' ? msg('wordExpired') : msg('pasteFailed'), true);
+    pasteCheck.focus();
+  } finally { page.loading = false; }
+}
+$('#paste-prev').onclick = () => movePastePage(-1);
+$('#paste-next').onclick = () => movePastePage(1);
+pasteCheck.onclick = async () => {
+  if (bookWriting || pastePanel.hidden || pasteCheck.disabled) return;
+  const request = resetWordPreview();
+  const content = pasteText.value;
+  if (!content.trim() && !content.includes('\t')) return bookMessage(msg('pasteEmpty'), true);
+  // Rust enforces the UTF-8 limit too. Avoid sending an oversized draft over IPC.
+  const limit = 20 * 1024 * 1024;
+  if (content.length > limit || (content.length > limit / 3 && new TextEncoder().encode(content).length > limit)) {
+    return bookMessage(msg('pasteLimit'), true);
+  }
+  pasteCheck.disabled = true;
+  bookMessage(msg('wordChecking'));
+  try {
+    const report = await invoke('preview_pasted_words', { content });
+    if (request !== bookRequest) return discardWordPreview(report.id);
+    bookMessage('');
+    if (!report.added && !report.skipped && !report.errors.length) return bookMessage(msg('pasteEmpty'), true);
+    if (report.added && (!Number.isSafeInteger(report.id) || report.id <= 0)) {
+      return bookMessage(msg('wordExpired'), true);
+    }
+    if (report.added && (!report.samples?.length || report.samples.length > report.added)) {
+      discardWordPreview(report.id);
+      return bookMessage(msg('pasteFailed'), true);
+    }
+    showPasteResults(report);
+    if (!report.added) return;
+    pendingWordId = report.id;
+    $('#paste-close').hidden = true;
+    $('#word-summary').hidden = true;
+    $('#word-apply').setAttribute('aria-describedby', 'paste-summary');
+    $('#word-preview').hidden = false;
+    $('#word-apply').focus();
+  } catch (err) {
+    if (request !== bookRequest) return;
+    bookMessage(err === 'limit' ? msg('pasteLimit') : err === 'expired' ? msg('wordExpired') : msg('pasteFailed'), true);
+  } finally {
+    if (request === bookRequest) pasteCheck.disabled = false;
+  }
+};
 $('#lex-import').onclick = () => {
   if (bookWriting) return;
   clearBookTransfer();
@@ -3122,7 +3288,7 @@ $('#word-file').onchange = async ({ target }) => {
     if (!report.added) return bookMessage(msg('wordNoChanges', report));
     if (!Number.isSafeInteger(report.id) || report.id <= 0) return bookMessage(msg('wordExpired'), true);
     pendingWordId = report.id;
-    $('#word-message').hidden = true;
+    bookMessage('');
     $('#word-summary').textContent = msg('wordPreview', report);
     $('#word-preview').hidden = false;
     $('#word-apply').focus();
@@ -3133,17 +3299,20 @@ $('#word-file').onchange = async ({ target }) => {
     }
   }
 };
-$('#word-cancel').onclick = () => {
+$('#paste-close').onclick = $('#word-cancel').onclick = () => {
+  const trigger = pastePanel.hidden ? $('#lex-import') : $('#lex-paste');
   clearBookTransfer();
-  $('#lex-import').focus();
+  trigger.focus();
 };
 $('#word-apply').onclick = async () => {
   if (pendingWordId === null || bookWriting) return;
   const id = pendingWordId;
+  const pasted = !pastePanel.hidden;
+  const draft = pasted ? pasteText.value : '';
   pendingWordId = null;
   const request = clearBookTransfer();
   setBookWriting(true);
-  $('#lex-import').focus();
+  (pasted ? $('#lex-paste') : $('#lex-import')).focus();
   bookMessage(msg('wordSaving'));
   let saved = false;
   try {
@@ -3159,6 +3328,12 @@ $('#word-apply').onclick = async () => {
     if (request === bookRequest) bookMessage(msg('wordAdded', report));
   } catch (err) {
     if (request === bookRequest) {
+      if (pasted && !saved) {
+        pastePanel.hidden = false;
+        $('#lex-paste').setAttribute('aria-expanded', 'true');
+        pasteText.value = draft;
+        pasteText.focus();
+      }
       const message = saved ? msg('wordReloadError') : err === 'expired' ? msg('wordExpired') : msg('wordSaveError');
       bookMessage(message, true);
     }

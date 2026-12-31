@@ -144,6 +144,7 @@
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
+      <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
       <button id="lex-report" class="ghost" title="Create a shareable weekly report" data-i18n-title="weeklyTip" data-i18n="weekly">Weekly</button>
     </div>
     <div class="lex-bar" id="lex-bar">
@@ -190,6 +191,7 @@
     </div>
     <div class="lex-data" id="lex-data">
       <button id="lex-import" class="ghost primary" title="Add new words from wordbook JSON or CSV" data-i18n-title="wordImportTip" data-i18n="wordImport" aria-controls="word-preview">Import words…</button>
+      <button id="lex-paste" class="ghost" data-i18n="pasteWords" aria-controls="paste-panel" aria-expanded="false">Paste words…</button>
       <input type="file" id="word-file" accept=".json,.csv,application/json,text/csv" hidden />
       <button id="lex-export-json" class="ghost" title="Save all words, notes, examples and review progress" data-i18n-title="wordExportTip" data-i18n="wordExport">Export words JSON</button>
       <button id="lex-export" class="ghost" title="Export all words to CSV for use in a spreadsheet" data-i18n-title="csvTip" data-i18n="csv">Export CSV</button>
@@ -197,6 +199,23 @@
       <button id="lex-backup" class="ghost" title="Back up your wordbook, history and redacted settings" data-i18n-title="backupTip" data-i18n="backup">Full backup</button>
       <button id="lex-restore" class="ghost" title="Restore from a Glance JSON backup" data-i18n-title="restoreTip" data-i18n="restore">Restore</button>
       <input type="file" id="restore-file" accept=".json,application/json" hidden />
+    </div>
+    <div id="paste-panel" class="restore-bar" hidden>
+      <label for="paste-text" data-i18n="pasteText">TSV or CSV words</label>
+      <span id="paste-hint" data-i18n="pasteHint">Enter a word, a meaning and an optional example on each line. Separate fields with tabs or commas. In CSV, wrap fields containing commas in double quotes. Preview before adding words.</span>
+      <textarea id="paste-text" rows="4" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" aria-describedby="paste-hint" placeholder="cat,animal,We cater for cats." data-i18n-placeholder="pasteExample"></textarea>
+      <button id="paste-check" class="ghost primary" aria-controls="paste-results word-preview" data-i18n="pasteCheck">Preview words</button>
+      <button id="paste-close" class="ghost" data-i18n="cancel">Cancel</button>
+      <div id="paste-results" hidden>
+        <div id="paste-summary" role="status"></div>
+        <div id="paste-errors" role="region" aria-label="Rows with errors" data-i18n-aria-label="pasteErrors" tabindex="0" hidden></div>
+        <div id="paste-samples" role="region" aria-label="New words" data-i18n-aria-label="pasteSamples" tabindex="0" hidden></div>
+        <div id="paste-pages" class="lex-pages" hidden>
+          <button id="paste-prev" class="ghost" aria-controls="paste-samples" data-i18n="prevPage">Previous page</button>
+          <span id="paste-range" role="status"></span>
+          <button id="paste-next" class="ghost" aria-controls="paste-samples" data-i18n="nextPage">Next page</button>
+        </div>
+      </div>
     </div>
     <div id="word-preview" class="restore-bar" hidden>
       <span id="word-summary" role="status"></span>
@@ -293,6 +312,47 @@
     <div id="rv-options" hidden>
       <button id="rv-practice" class="pill primary" data-i18n="practiceAction" hidden>Practice missed words</button>
       <button id="rv-more" class="pill" data-i18n="reviewContinue" hidden>Continue review</button>
+    </div>
+  </section>
+
+  <!-- 词汇统计 -->
+  <section id="view-stats" class="view vocab-stats" aria-label="Vocabulary stats" data-i18n-aria-label="statsTitle" hidden>
+    <div class="rv-top">
+      <button id="stats-back" class="ghost" data-i18n="back">Back</button>
+      <h2 id="stats-title" data-i18n="statsTitle">Vocabulary stats</h2>
+      <button id="stats-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div role="status">
+      <p id="stats-loading" data-i18n="statsLoading" hidden>Loading vocabulary stats…</p>
+      <p id="stats-error" data-i18n="statsError" hidden>Couldn’t load vocabulary stats. Select Refresh to try again.</p>
+      <p id="stats-empty" data-i18n="statsEmpty" hidden>Your wordbook is empty. Look up a word or import a list to get started.</p>
+    </div>
+    <div id="stats-content" hidden>
+      <div class="stats-card">
+        <div class="stats-total"><span data-i18n="statsTotal">Total words</span><b id="stats-total"></b></div>
+        <div class="stats-bar" aria-hidden="true">
+          <span id="bar-mastered"></span><span id="bar-learning"></span><span id="bar-due"></span><span id="bar-archived"></span>
+        </div>
+        <dl class="stats-counts">
+          <div><dt data-i18n="mastered">Mastered</dt><dd id="stats-mastered"></dd></div>
+          <div><dt data-i18n="learning">Learning</dt><dd id="stats-learning"></dd></div>
+          <div><dt data-i18n="statsDue">Due now</dt><dd id="stats-due"></dd></div>
+          <div><dt data-i18n="archived">Archived</dt><dd id="stats-archived"></dd></div>
+        </dl>
+      </div>
+      <table aria-labelledby="stats-title">
+        <thead><tr>
+          <th scope="col" data-i18n="statsPeriod">Period (UTC)</th>
+          <th scope="col" data-i18n="statsAdded">Words added</th>
+          <th scope="col" data-i18n="statsReviewed">Reviews completed</th>
+        </tr></thead>
+        <tbody>
+          <tr><th scope="row" data-i18n="today">Today</th><td id="stats-today-added"></td><td id="stats-today-reviewed"></td></tr>
+          <tr><th scope="row" data-i18n="statsWeek">Last 7 days</th><td id="stats-last_7-added"></td><td id="stats-last_7-reviewed"></td></tr>
+          <tr><th scope="row" data-i18n="statsMonth">Last 30 days</th><td id="stats-last_30-added"></td><td id="stats-last_30-reviewed"></td></tr>
+        </tbody>
+      </table>
+      <p class="stats-note" data-i18n="statsNote">Learning includes new words that aren’t due yet. Periods include today. Added words include archived entries. Each saved rating counts as one review.</p>
     </div>
   </section>
 

@@ -65,6 +65,21 @@ impl Pending {
         Ok(Preview { id, report })
     }
 
+    /// Viewing another page must neither consume the ID nor re-parse the draft.
+    pub fn paste_page(&self, id: u64, offset: usize) -> Result<Vec<Sample>, Error> {
+        let batch = self
+            .batch
+            .as_ref()
+            .filter(|b| id == self.generation && matches!(b.source, Source::Paste))
+            .ok_or(Error::Expired)?;
+        let entries = batch
+            .entries
+            .get(offset..)
+            .filter(|s| !s.is_empty())
+            .ok_or(Error::Invalid)?;
+        Ok(paste_samples(entries))
+    }
+
     /// Both confirmation and cancellation consume only the matching preview.
     pub fn take(&mut self, id: u64) -> Result<Batch, Error> {
         if id != self.generation {
@@ -143,10 +158,16 @@ impl Lexicon {
     }
 }
 
+enum Source {
+    Json,
+    Csv,
+    Paste,
+}
+
 pub struct Batch {
     entries: Vec<Entry>,
     total: usize,
-    csv: bool,
+    source: Source,
 }
 
 impl Batch {
@@ -189,7 +210,7 @@ impl Batch {
         Ok(Self {
             entries,
             total,
-            csv: !json,
+            source: if json { Source::Json } else { Source::Csv },
         })
     }
 
@@ -208,16 +229,20 @@ impl Batch {
         }
     }
 
-    pub fn apply(mut self, book: &mut Lexicon) -> Result<Report, Error> {
-        // Re-check under the caller's lock. Local edits made since preview always win.
+    fn exclude_existing(&mut self, book: &Lexicon) {
         if !book.entries.is_empty() {
             self.entries.retain(|e| !book.entries.contains_key(&e.word));
         }
+    }
+
+    pub fn apply(mut self, book: &mut Lexicon) -> Result<Report, Error> {
+        // Re-check under the caller's lock. Local edits made since preview always win.
+        self.exclude_existing(book);
         let added = self.entries.len();
         if added > 0 {
-            // A CSV has no timestamps. Start its review clock on confirmation,
+            // Only JSON carries timestamps. Start other review clocks on confirmation,
             // even if the preview has been open for a long time.
-            if self.csv {
+            if !matches!(self.source, Source::Json) {
                 let ts = now();
                 for entry in &mut self.entries {
                     entry.added = ts;
@@ -416,7 +441,7 @@ fn validate(e: &Entry) -> Result<WordShape, Error> {
 
 // A small strict reader for the two supported CSV schemas. Quoted cells may
 // contain commas, doubled quotes and embedded line breaks. Reject ragged rows.
-fn row(input: &mut &str, cells: &mut [String; 6]) -> Result<usize, Error> {
+fn row(input: &mut &str, cells: &mut [String; 6], delimiter: u8) -> Result<usize, Error> {
     for (index, cell) in cells.iter_mut().enumerate() {
         cell.clear();
         if let Some(rest) = input.strip_prefix('"') {
@@ -439,7 +464,7 @@ fn row(input: &mut &str, cells: &mut [String; 6]) -> Result<usize, Error> {
             let n = input
                 .as_bytes()
                 .iter()
-                .position(|b| matches!(b, b',' | b'"' | b'\r' | b'\n'))
+                .position(|b| *b == delimiter || matches!(b, b'"' | b'\r' | b'\n'))
                 .unwrap_or(input.len());
             cell.push_str(&input[..n]);
             *input = &input[n..];
@@ -447,7 +472,7 @@ fn row(input: &mut &str, cells: &mut [String; 6]) -> Result<usize, Error> {
         // Only a delimiter may follow a closing quote. A quote in an
         // unquoted field also stops the scan above and fails here.
         match input.as_bytes().first() {
-            Some(b',') => {
+            Some(&b) if b == delimiter => {
                 *input = &input[1..];
                 continue;
             }
@@ -514,7 +539,7 @@ fn parse_plain_pairs(input: &str) -> Result<Vec<Entry>, Error> {
 fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
     // Reuse the row and numeric field buffers. Move owned text into each entry.
     let mut fields = [const { String::new() }; 6];
-    let columns = row(&mut input, &mut fields)?;
+    let columns = row(&mut input, &mut fields, b',')?;
     let header = &fields[..columns];
     let full = header
         == [
@@ -533,7 +558,7 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
     }
     let mut entries = Vec::new();
     while !input.is_empty() {
-        let count = row(&mut input, &mut fields)?;
+        let count = row(&mut input, &mut fields, b',')?;
         if count == 1 && fields[0].is_empty() {
             continue;
         }
@@ -571,6 +596,192 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
     Ok(entries)
 }
 
+// Pasted lists are line-oriented. A broken quote must not swallow the
+// following records. File imports retain their strict, multiline CSV schema.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum PasteError {
+    Columns,
+    Quotes,
+    Word,
+    Meaning,
+    Length,
+}
+
+#[derive(Debug, Serialize)]
+struct PasteIssue {
+    line: usize,
+    reason: PasteError,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Sample {
+    word: String,
+    meaning: String,
+    sentence: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PastePreview {
+    #[serde(flatten)]
+    pub preview: Preview,
+    errors: Vec<PasteIssue>,
+    samples: Vec<Sample>,
+}
+
+pub struct Paste {
+    batch: Batch,
+    errors: Vec<PasteIssue>,
+}
+
+fn paste_samples(entries: &[Entry]) -> Vec<Sample> {
+    entries
+        .iter()
+        .take(5)
+        .map(|e| Sample {
+            word: e.word.clone(),
+            meaning: e.gloss.clone(),
+            sentence: e
+                .sightings
+                .first()
+                .map(|s| s.sentence.clone())
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+fn paste_row(mut line: &str, fields: &mut [String; 6]) -> Result<usize, PasteError> {
+    // Count separators outside quotes. A doubled quote switches twice, so the
+    // next character stays in the same field. The strict reader checks syntax.
+    let (mut tabs, mut commas) = (0, 0);
+    for byte in line.split('"').step_by(2).flat_map(str::bytes) {
+        match byte {
+            b'\t' => tabs += 1,
+            b',' => commas += 1,
+            _ => {}
+        }
+    }
+    let delimiter = match (tabs, commas) {
+        (0, 0..=2) => b',',
+        (1..=2, _) => b'\t',
+        _ => return Err(PasteError::Columns),
+    };
+    row(&mut line, fields, delimiter).map_err(|_| PasteError::Quotes)
+}
+
+fn paste_header(fields: &[String]) -> bool {
+    let names: Vec<_> = fields
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .collect();
+    matches!(names.len(), 2 | 3)
+        && matches!(names[0].as_str(), "word" | "词" | "詞" | "单词" | "單字")
+        && matches!(names[1].as_str(), "meaning" | "gloss" | "释义" | "釋義")
+        && (names.len() == 2
+            || matches!(
+                names[2].as_str(),
+                "sentence" | "example" | "context" | "例句"
+            ))
+}
+
+fn paste_entry(fields: &[String]) -> Result<Entry, PasteError> {
+    if !(2..=3).contains(&fields.len()) {
+        return Err(PasteError::Columns);
+    }
+    let word = fields[0].trim();
+    let meaning = fields[1].trim();
+    let sentence = fields.get(2).map_or("", |s| s.trim());
+    if word.is_empty() || word.chars().any(char::is_control) {
+        return Err(PasteError::Word);
+    }
+    if meaning.is_empty() {
+        return Err(PasteError::Meaning);
+    }
+    let mut entry = csv_entry(word.to_owned(), meaning.to_owned());
+    validate_pair(word, meaning)
+        .and_then(|shape| shape.normalize(&mut entry.word))
+        .map_err(|_| PasteError::Length)?;
+    entry.definition = entry.gloss.clone();
+    if !sentence.is_empty() {
+        if !fits(sentence, IMPORT_SENTENCE_MAX) {
+            return Err(PasteError::Length);
+        }
+        entry.sightings.push(Sighting {
+            sentence: sentence.to_owned(),
+            app: String::new(),
+            ts: 0,
+        });
+    }
+    Ok(entry)
+}
+
+impl Paste {
+    pub fn parse(content: &str) -> Result<Self, Error> {
+        if content.len() > MAX_BACKUP_BYTES {
+            return Err(Error::Limit);
+        }
+        let text = content.strip_prefix('\u{feff}').unwrap_or(content);
+        let text = text.replace("\r\n", "\n");
+        let mut fields = [const { String::new() }; 6];
+        let mut entries = Vec::new();
+        let mut errors = Vec::new();
+        let mut first = true;
+        for (i, line) in text.split(['\r', '\n']).enumerate() {
+            if line.trim().is_empty() && !line.contains('\t') {
+                continue;
+            }
+            if entries.len() + errors.len() >= MAX_IMPORT_ENTRIES {
+                return Err(Error::Limit);
+            }
+            // Decide per line so a malformed first row cannot set the format.
+            let is_first = std::mem::take(&mut first);
+            let parsed = match paste_row(line, &mut fields) {
+                Ok(n) if is_first && paste_header(&fields[..n]) => continue,
+                Ok(n) => paste_entry(&fields[..n]),
+                Err(reason) => Err(reason),
+            };
+            match parsed {
+                Ok(entry) => entries.push(entry),
+                Err(reason) => errors.push(PasteIssue {
+                    line: i + 1,
+                    reason,
+                }),
+            }
+        }
+        let total = entries.len();
+        deduplicate(&mut entries);
+        Ok(Self {
+            batch: Batch {
+                entries,
+                total,
+                source: Source::Paste,
+            },
+            errors,
+        })
+    }
+
+    // Freeze the approved set, even if an existing word is later deleted.
+    // Batch::apply also rechecks for words added while the preview was open.
+    pub fn exclude_existing(&mut self, book: &Lexicon) {
+        self.batch.exclude_existing(book);
+    }
+
+    pub fn finish(self, pending: &mut Pending, id: u64) -> Result<PastePreview, Error> {
+        let added = self.batch.entries.len();
+        let report = Report {
+            added,
+            skipped: self.batch.total - added,
+        };
+        let samples = paste_samples(&self.batch.entries);
+        let preview = pending.finish(id, self.batch, report)?;
+        Ok(PastePreview {
+            preview,
+            errors: self.errors,
+            samples,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::key;
@@ -591,6 +802,274 @@ mod tests {
 
     fn package(entries: &str) -> String {
         format!(r#"{{"format":"glance-wordbook","version":1,"entries":[{entries}]}}"#)
+    }
+
+    #[test]
+    fn paste_reports_lines_previews_without_writing_and_saves_only_confirmed_new_words() {
+        let mut book = Lexicon::default();
+        book.add_manual("Local", "original", "", "").unwrap();
+        let before = book.wordbook_json().unwrap();
+        let mut pending = Pending::default();
+        let id = pending.begin();
+        let text = "\u{feff}\r\nWord,Meaning,Example\r\n\
+            \"Take   OFF\",\"leave, depart\",\"We say \"\"take off\"\".\"\r\n\
+            take off,ignored\nLOCAL,ignored\n\
+            ,missing\nbad,\"unclosed\n\tdefinition\nshort\ncat,\n\
+            cat\t猫\tWe cater for cats.\n\
+            extra,a,b,c\nnew,新增\n";
+        let mut paste = Paste::parse(text).unwrap();
+        paste.exclude_existing(&book);
+        let result = paste.finish(&mut pending, id).unwrap();
+        assert_eq!(
+            result.preview.report,
+            Report {
+                added: 3,
+                skipped: 2
+            }
+        );
+        assert_eq!(result.preview.id, Some(id));
+        assert_eq!(result.samples[0].word, "take off");
+        assert_eq!(result.samples[0].meaning, "leave, depart");
+        assert_eq!(result.samples[0].sentence, "We say \"take off\".");
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["added"], 3);
+        assert_eq!(
+            json["errors"],
+            serde_json::json!([
+                {"line":6,"reason":"word"}, {"line":7,"reason":"quotes"},
+                {"line":8,"reason":"word"}, {"line":9,"reason":"columns"},
+                {"line":10,"reason":"meaning"}, {"line":12,"reason":"columns"}
+            ])
+        );
+        assert_eq!(book.wordbook_json().unwrap(), before);
+        book.add_manual("NEW", "local edit", "", "").unwrap();
+        let report = pending.take(id).unwrap().apply(&mut book).unwrap();
+        assert_eq!(
+            report,
+            Report {
+                added: 2,
+                skipped: 3
+            }
+        );
+        assert!(matches!(pending.take(id), Err(Error::Expired)));
+        assert_eq!(book.entries["new"].gloss, "local edit");
+        assert_eq!(book.entries["local"].gloss, "original");
+        assert_eq!(book.entries["take off"].definition, "leave, depart");
+        let cat = &book.entries["cat"];
+        assert_eq!(cat.sightings[0].ts, cat.added);
+        assert!(cat.due > cat.added && cat.added > 0);
+        assert_eq!(
+            super::super::cloze_blank(&cat.sightings[0].sentence, &cat.word),
+            "We cater for ______."
+        );
+    }
+
+    #[test]
+    fn paste_detects_only_unquoted_separators_and_recovers_by_physical_line() {
+        let text = "word,meaning,example\r\n\
+            pearl,\"white, \"\"round\"\"\tgem\",A pearl.\r\n\
+            stone\t\"rock, pebble\"\t\"One\tstone.\"\r\n\
+            bad,\"unterminated\r\n\
+            a,b,c,d,e,f,g\r\n\
+            pearl,\r\n\
+            PEARL,later\r\n\
+            shell,case";
+        let paste = Paste::parse(text).unwrap();
+        assert_eq!(paste.batch.total, 4);
+        assert_eq!(paste.batch.entries.len(), 3);
+        assert_eq!(paste.batch.entries[0].gloss, "white, \"round\"\tgem");
+        assert_eq!(paste.batch.entries[1].sightings[0].sentence, "One\tstone.");
+        assert_eq!(paste.batch.entries[2].word, "shell");
+        assert_eq!(
+            serde_json::to_value(paste.errors).unwrap(),
+            serde_json::json!([
+                {"line":4,"reason":"quotes"}, {"line":5,"reason":"columns"},
+                {"line":6,"reason":"meaning"}
+            ])
+        );
+
+        // Files remain all-or-nothing, including invalid duplicates.
+        let invalid = "word,meaning\npearl,gem\nPEARL,bad,extra,field\nshell,case";
+        assert!(matches!(Batch::decode(invalid), Err(Error::Invalid)));
+        assert_eq!(Paste::parse(invalid).unwrap().batch.entries.len(), 2);
+    }
+
+    #[test]
+    fn paste_enforces_limits_and_never_issues_an_empty_confirmation() {
+        let mut pending = Pending::default();
+        let text = format!(
+            "詞\t釋義\t例句\n{}\tx\nx\t{}\nx\tx\t{}\n\nx,  ",
+            "词".repeat(IMPORT_WORD_MAX + 1),
+            "m".repeat(IMPORT_GLOSS_MAX + 1),
+            "例".repeat(IMPORT_SENTENCE_MAX + 1)
+        );
+        let id = pending.begin();
+        let p = Paste::parse(&text)
+            .unwrap()
+            .finish(&mut pending, id)
+            .unwrap();
+        assert_eq!(p.preview.id, None);
+        assert_eq!(p.errors.len(), 4);
+        assert!(p.errors[..3].iter().all(|e| e.reason == PasteError::Length));
+        assert!(matches!(pending.take(id), Err(Error::Expired)));
+        assert!(matches!(
+            Paste::parse(&"bad\n".repeat(MAX_IMPORT_ENTRIES + 1)),
+            Err(Error::Limit)
+        ));
+        assert!(matches!(
+            Paste::parse(&"x".repeat(MAX_BACKUP_BYTES + 1)),
+            Err(Error::Limit)
+        ));
+        for empty in ["", "word,meaning\n", "\n  \n"] {
+            let id = pending.begin();
+            let p = Paste::parse(empty)
+                .unwrap()
+                .finish(&mut pending, id)
+                .unwrap();
+            assert_eq!(p.preview.id, None);
+            assert!(p.samples.is_empty() && p.errors.is_empty());
+        }
+    }
+
+    #[test]
+    fn paste_tsv_normalizes_keys_and_caps_samples_without_dropping_rows() {
+        let mut pending = Pending::default();
+        let id = pending.begin();
+        let text = "词\t释义\r  Take\u{3000}Off \t 离开, 起飞 \rtake off\tlater\
+            \rHELLO\t你好\tHello!\rA\t1\rB\t2\rC\t3\rD\t4";
+        let result = Paste::parse(text)
+            .unwrap()
+            .finish(&mut pending, id)
+            .unwrap();
+        assert_eq!(
+            result.preview.report,
+            Report {
+                added: 6,
+                skipped: 1
+            }
+        );
+        assert_eq!(result.samples.len(), 5);
+        assert_eq!(result.samples[0].meaning, "离开, 起飞");
+        assert_eq!(result.samples[1].sentence, "Hello!");
+        assert!(result.samples[2].sentence.is_empty());
+        assert!(result.errors.is_empty());
+        assert_eq!(pending.take(id).unwrap().entries.len(), 6);
+    }
+
+    #[test]
+    fn paste_pages_are_read_only_and_only_the_reviewed_set_reaches_disk_once() {
+        let dir = tmp();
+        let path = dir.join("synthetic.json");
+        let mut book = Lexicon::load_at(path.clone());
+        let mut pending = Pending::default();
+        let text = "local,ignore\na,one\nb,two\nc,three\nd,four\ne,five\n\
+                    ,bad\nF,six,Example.\nf,later\ng,seven";
+        let cancelled = pending.begin();
+        Paste::parse(text)
+            .unwrap()
+            .finish(&mut pending, cancelled)
+            .unwrap();
+        assert_eq!(pending.paste_page(cancelled, 5).unwrap().len(), 3);
+        drop(pending.take(cancelled).unwrap());
+        assert!(matches!(
+            pending.paste_page(cancelled, 0),
+            Err(Error::Expired)
+        ));
+        assert!(book.entries.is_empty());
+        assert!(!path.exists());
+
+        book.add_manual("local", "original", "", "").unwrap();
+        book.save();
+        let before = fs::read(&path).unwrap();
+        let id = pending.begin();
+        let mut paste = Paste::parse(text).unwrap();
+        paste.exclude_existing(&book);
+        let result = paste.finish(&mut pending, id).unwrap();
+        assert_eq!(
+            result.preview.report,
+            Report {
+                added: 7,
+                skipped: 2
+            }
+        );
+        assert_eq!(result.errors[0].line, 7);
+        let page = pending.paste_page(id, 5).unwrap();
+        assert_eq!(page.len(), 2);
+        assert_eq!(
+            (&*page[0].word, &*page[0].meaning, &*page[0].sentence),
+            ("f", "six", "Example.")
+        );
+        assert_eq!(page[1].word, "g");
+        assert_eq!(pending.paste_page(id, 0).unwrap().len(), 5);
+        assert!(matches!(
+            pending.paste_page(id, usize::MAX),
+            Err(Error::Invalid)
+        ));
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        // Local edits after preview can only shrink the approved additions.
+        book.remove("local");
+        book.add_manual("G", "local edit", "", "").unwrap();
+        let report = pending.take(id).unwrap().apply(&mut book).unwrap();
+        assert_eq!(
+            report,
+            Report {
+                added: 6,
+                skipped: 3
+            }
+        );
+        assert!(matches!(pending.take(id), Err(Error::Expired)));
+        assert!(matches!(pending.paste_page(id, 0), Err(Error::Expired)));
+        let saved = Lexicon::load_at(path);
+        assert_eq!(saved.entries.len(), 7);
+        assert!(!saved.entries.contains_key("local"));
+        assert_eq!(saved.entries["g"].gloss, "local edit");
+        assert_eq!(saved.entries["f"].gloss, "six");
+        assert_eq!(saved.entries["f"].sightings[0].sentence, "Example.");
+        assert!(saved.entries["f"].due > saved.entries["f"].added);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn paste_and_file_previews_replace_each_other_without_exposing_file_rows() {
+        let mut pending = Pending::default();
+        let mut book = Lexicon::default();
+        let pasted = pending.begin();
+        Paste::parse("old,first")
+            .unwrap()
+            .finish(&mut pending, pasted)
+            .unwrap();
+        let file = pending.begin();
+        let batch = Batch::decode("word,meaning\nfile,second").unwrap();
+        let report = batch.preview(&book);
+        pending.finish(file, batch, report).unwrap();
+        assert!(matches!(pending.paste_page(pasted, 0), Err(Error::Expired)));
+        assert!(matches!(pending.paste_page(file, 0), Err(Error::Expired)));
+        assert!(matches!(pending.take(pasted), Err(Error::Expired)));
+        let latest = pending.begin();
+        Paste::parse("final,third")
+            .unwrap()
+            .finish(&mut pending, latest)
+            .unwrap();
+        assert!(matches!(pending.take(file), Err(Error::Expired)));
+        pending.take(latest).unwrap().apply(&mut book).unwrap();
+        assert_eq!(book.entries.len(), 1);
+        assert_eq!(book.entries["final"].gloss, "third");
+
+        let duplicate = pending.begin();
+        let mut paste = Paste::parse("FINAL,same\nfinal,again").unwrap();
+        paste.exclude_existing(&book);
+        let result = paste.finish(&mut pending, duplicate).unwrap();
+        assert_eq!(result.preview.id, None);
+        assert_eq!(
+            result.preview.report,
+            Report {
+                added: 0,
+                skipped: 2
+            }
+        );
+        assert!(result.samples.is_empty());
+        assert!(matches!(pending.take(duplicate), Err(Error::Expired)));
     }
 
     #[test]
