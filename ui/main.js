@@ -3077,6 +3077,7 @@ function setBookWriting(on) {
   }
 }
 for (const [id, command] of wordExports) {
+  const anki = command === 'lexicon_export_tsv';
   $(id).onclick = async () => {
     if (bookWriting) return;
     const request = clearBookTransfer();
@@ -3084,9 +3085,13 @@ for (const [id, command] of wordExports) {
     bookMessage(msg('wordSaving'));
     try {
       const path = await invoke(command);
-      if (request === bookRequest) bookMessage(msg('exported', { path }));
+      if (request === bookRequest) {
+        bookMessage(anki ? msg('ankiSaved', { path }) : msg('exported', { path }));
+      }
     } catch (err) {
-      if (request === bookRequest) bookMessage(err === 'limit' ? msg('wordLimit') : msg('wordExportError'), true);
+      if (request !== bookRequest) return;
+      if (anki && err === 'empty') bookMessage(msg('ankiEmpty'), true);
+      else bookMessage(err === 'limit' ? msg('wordLimit') : msg('wordExportError'), true);
     } finally { setBookWriting(false); }
   };
 }

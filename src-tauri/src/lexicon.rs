@@ -2026,31 +2026,45 @@ impl Lexicon {
         (added, updated)
     }
 
-    /// 导出 Anki 可直接导入的 TSV：正面 = 单词 + 挖空句，背面 = 释义 + 笔记 + #标签。
-    /// 单元格内 Tab/回车清洗为空格、换行转 <br>，= + - @ 开头的字段前缀 ' 防公式注入。
-    pub fn export_tsv(&self, path: &std::path::Path) -> std::io::Result<PathBuf> {
-        let mut out = String::new();
+    /// Anki Basic notes. Keep the visible card layout and also export searchable tags.
+    pub fn export_tsv(&self, path: &std::path::Path) -> Result<PathBuf, wordbook::Error> {
+        const HEADER: &str = "#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n";
+        let mut out = String::from(HEADER);
         for e in self.ordered_entries() {
+            if e.word.trim().is_empty() {
+                continue;
+            }
             let mut front = e.word.clone();
-            if let Some(s) = e.sightings.last() {
+            if let Some(s) = e.sightings.last().filter(|s| !s.sentence.trim().is_empty()) {
                 front.push('\n');
                 front.push_str(&cloze_blank(&s.sentence, &e.word));
             }
-            let mut back = e.gloss.clone();
-            if !e.note.is_empty() {
-                back.push('\n');
-                back.push_str(&e.note);
-            }
-            if !e.tags.is_empty() {
-                back.push('\n');
-                back.push_str(&e.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "));
-            }
+            let meaning = if e.gloss.trim().is_empty() {
+                &e.definition
+            } else {
+                &e.gloss
+            };
+            let labels = e.tags.iter()
+                .map(|t| format!("#{t}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let back = [meaning.trim(), e.note.trim(), &labels]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
             out.push_str(&tsv_cell(&front));
             out.push('\t');
             out.push_str(&tsv_cell(&back));
+            out.push('\t');
+            out.push_str(&anki_tags(&e.tags));
             out.push('\n');
         }
+        if out.len() == HEADER.len() {
+            return Err(wordbook::Error::Empty);
+        }
         crate::storage::atomic_write_unique(path, out.as_bytes(), true)
+            .map_err(|_| wordbook::Error::Export)
     }
 
     /// 导出 CSV（UTF-8 BOM，RFC 4180 引用 + 公式注入防护，Excel / Anki 可直接导入）
@@ -2177,14 +2191,44 @@ fn cloze_blank(sentence: &str, word: &str) -> String {
     sentence.to_string()
 }
 
-/// TSV 单元格清洗：Tab/回车变空格、换行变 <br>（Anki 识别的换行标记），
-/// 以 = + - @ 开头的单元格前缀 ' 防公式注入（与 CSV 口径一致）。
+/// Only the line breaks we insert are HTML. A leading '#' would start an Anki
+/// comment, and a leading quote could consume the next field or record.
 fn tsv_cell(s: &str) -> String {
-    let mut body = s.replace(['\t', '\r'], " ").replace('\n', "<br>");
-    if matches!(body.chars().next(), Some('=' | '+' | '-' | '@')) {
+    let mut body = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '&' => body.push_str("&amp;"),
+            '<' => body.push_str("&lt;"),
+            '>' => body.push_str("&gt;"),
+            '"' => body.push_str("&quot;"),
+            // Keep literal Anki markup such as [sound:example.mp3] as text.
+            '[' => body.push_str("&#91;"),
+            '#' if body.is_empty() => body.push_str("&#35;"),
+            '\r' if chars.peek() == Some(&'\n') => (),
+            '\n' => body.push_str("<br>"),
+            c if c.is_control() => body.push(' '),
+            c => body.push(c),
+        }
+    }
+    if body.trim_start().starts_with(['=', '+', '-', '@']) {
         body.insert(0, '\'');
     }
     body
+}
+
+/// The tags column is plain text. Anki separates tags with spaces.
+fn anki_tags(tags: &[String]) -> String {
+    let mut field = tags.iter()
+        .map(|tag| tag.split_whitespace().collect::<Vec<_>>().join("_"))
+        .filter(|tag| !tag.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace(|c: char| c.is_control() || matches!(c, '<' | '>' | '"'), "_");
+    if field.starts_with(['=', '+', '-', '@']) {
+        field.insert(0, '\'');
+    }
+    field
 }
 
 /// 备份文件名时间戳：YYYYMMDD-HHMMSS（UTC，不引入 chrono 依赖）
@@ -3587,6 +3631,14 @@ mod tests {
         assert_eq!(tsv_cell("@x"), "'@x");
         assert_eq!(tsv_cell(" plain"), " plain");
         assert_eq!(tsv_cell("a=b"), "a=b");
+        assert_eq!(tsv_cell(" \t=2"), "'  =2");
+        assert_eq!(tsv_cell("a\r\nb\0c"), "a<br>b c");
+        assert_eq!(tsv_cell("#html:false"), "&#35;html:false");
+        assert_eq!(tsv_cell("[sound:example.mp3]"), "&#91;sound:example.mp3]");
+        assert_eq!(tsv_cell("'=literal"), "'=literal");
+        assert_eq!(tsv_cell("\"<br>&\""), "&quot;&lt;br&gt;&amp;&quot;");
+        assert_eq!(anki_tags(&["multi \tword".into(), "漢字".into()]), "multi_word 漢字");
+        assert_eq!(anki_tags(&["=1".into()]), "'=1");
     }
 
     #[test]
@@ -3599,14 +3651,54 @@ mod tests {
         let out = std::fs::read_to_string(&exported).unwrap();
         let _ = std::fs::remove_file(exported);
         let _ = std::fs::remove_file(&p);
-        assert_eq!(out.lines().count(), 1);
-        let cells: Vec<&str> = out.lines().next().unwrap().split('\t').collect();
-        assert_eq!(cells.len(), 2, "TSV 行必须恰好两个单元格");
+        let mut lines = out.lines();
+        assert_eq!(lines.next(), Some("#separator:tab"));
+        assert_eq!(lines.next(), Some("#html:true"));
+        assert_eq!(lines.next(), Some("#tags column:3"));
+        assert_eq!(lines.next(), Some("#columns:Front\tBack\tTags"));
+        let cells: Vec<&str> = lines.next().unwrap().split('\t').collect();
+        assert!(lines.next().is_none());
+        assert_eq!(cells.len(), 3);
         assert!(cells[0].starts_with("alpha<br>"), "{}", cells[0]);
         assert!(cells[0].contains("______"), "{}", cells[0]);
         assert!(cells[1].contains("甲"));
         assert!(cells[1].contains("note tab"));
         assert!(cells[1].contains("#t1 #t2"));
+        assert_eq!(cells[2], "t1 t2");
+    }
+
+    #[test]
+    fn anki_tsv_preserves_records_and_escapes_user_html() {
+        let (mut book, path) = persisted_lex("anki");
+        book.add_manual("tea", "茶", "Tea & milk", "ExampleApp").unwrap();
+        book.update_entry("tea", "茶", "\"<img>\r\nA\tB & C", &["hot drink".into()], false, true)
+            .unwrap();
+        book.entries.get_mut("tea").unwrap().last_seen = 1;
+        book.entries.insert("hash".into(), Entry {
+            word: "#sample".into(),
+            definition: "\"例子\"\n<literal>".into(),
+            last_seen: 2,
+            ..Default::default()
+        });
+        let exported = book.export_tsv(&path).unwrap();
+        let out = std::fs::read_to_string(&exported).unwrap();
+        std::fs::remove_file(exported).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let rows: Vec<_> = out.lines().filter(|line| !line.starts_with('#')).collect();
+        assert_eq!(rows, [
+            "&#35;sample\t&quot;例子&quot;<br>&lt;literal&gt;\t",
+            "tea<br>______ &amp; milk\t茶<br>&quot;&lt;img&gt;<br>A B &amp; C<br>#hot drink\thot_drink",
+        ]);
+        assert!(book.entries["tea"].archived);
+    }
+
+    #[test]
+    fn anki_empty_book_does_not_write_a_header_only_file() {
+        let (book, path) = persisted_lex("anki-empty");
+        let err = book.export_tsv(&path).unwrap_err();
+        assert_eq!(err, wordbook::Error::Empty);
+        assert_eq!(serde_json::to_string(&err).unwrap(), "\"empty\"");
+        assert!(!path.exists());
     }
 
     #[test]

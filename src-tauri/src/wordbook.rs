@@ -23,6 +23,7 @@ pub enum Error {
     Expired,
     Save,
     Export,
+    Empty,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]

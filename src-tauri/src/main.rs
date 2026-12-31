@@ -1158,9 +1158,7 @@ async fn lexicon_export(state: State<'_, AppState>) -> Result<String, wordbook::
 
 #[tauri::command]
 async fn lexicon_export_tsv(state: State<'_, AppState>) -> Result<String, wordbook::Error> {
-    write_wordbook(state, "Glance-遇见本-Anki.tsv", |book, path| {
-        book.export_tsv(path).map_err(|_| wordbook::Error::Export)
-    })
+    write_wordbook(state, "Glance-遇见本-Anki.tsv", lexicon::Lexicon::export_tsv)
 }
 
 #[tauri::command]

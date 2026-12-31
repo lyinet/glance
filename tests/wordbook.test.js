@@ -216,6 +216,48 @@ test('failed persistence is distinct from successful import followed by failed r
   assert.equal(status(), messages.wordReloadError[0]);
 });
 
+test('Anki TSV shows localized empty and import guidance with the actual export path', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const path = 'Downloads/Anki & <sample>-2.tsv';
+    let attempts = 0;
+    const { id, status } = await open({
+      lexicon_export_tsv: () => {
+        if (++attempts === 1) throw 'empty';
+        return path;
+      },
+    }, locale);
+    const button = id('lex-export-tsv');
+    assert.equal(button.textContent, messages.anki[i]);
+    assert.equal(button.getAttribute('title'), messages.ankiTip[i]);
+    await button.click();
+    assert.equal(status(), messages.ankiEmpty[i]);
+    assert.equal(id('word-message').classList.contains('err'), true);
+    await button.click();
+    assert.equal(status(), messages.ankiSaved[i].replace('{path}', path));
+    assert.equal(id('word-message').classList.contains('err'), false);
+    assert.equal(button.getAttribute('aria-disabled'), 'false');
+  }
+});
+
+test('Anki export ignores repeat clicks and late success after leaving the wordbook', async () => {
+  let finish, writes = 0;
+  const { id, status } = await open({
+    lexicon_list: () => words,
+    lexicon_export_tsv: () => { writes++; return new Promise(resolve => { finish = resolve; }); },
+  });
+  const button = id('lex-export-tsv');
+  const saving = button.click();
+  await button.click();
+  assert.equal(writes, 1);
+  assert.equal(status(), messages.wordSaving[0]);
+  assert.equal(id('lex-export').getAttribute('aria-disabled'), 'true');
+  await id('tab-history').click();
+  finish('sample.tsv');
+  await saving;
+  assert.equal(status(), '');
+  assert.equal(button.getAttribute('aria-disabled'), 'false');
+});
+
 test('all word exports use fixed commands, display the returned filename and localize failures', async () => {
   for (const [i, locale] of locales.entries()) {
     const { id, status } = await open({
