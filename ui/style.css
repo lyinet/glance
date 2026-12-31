@@ -18,6 +18,10 @@
   --on-accent: #fff;
   --hot-soft: rgba(242,84,45,.10);
   --ok: #126539;
+  --heat-empty: #eff1f4;
+  --heat-low: #d1ebdc;
+  --heat-mid: #93d0ad;
+  --heat-goal: #287c4e;
   --danger: #AB2512;
   --radius: 22px;
   color-scheme: light;
@@ -39,6 +43,10 @@
   --on-accent: #16171D;
   --hot-soft: rgba(255,106,69,.10);
   --ok: #64DFA0;
+  --heat-empty: #292c33;
+  --heat-low: #244c3b;
+  --heat-mid: #30664e;
+  --heat-goal: #56b488;
   --danger: #FFAAA0;
   color-scheme: dark;
 }
@@ -472,6 +480,37 @@ button.solid:hover { filter: brightness(1.15); }
 #stats-goal-summary { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; margin-top: 8px; }
 #stats-goal-progress { font-size: 15px; }
 #stats-goal-status { color: var(--fg-2); }
+#stats-best b, .heat-summary dd { font-weight: 650; margin: 0 0 0 4px; color: var(--fg); }
+#stats-weekly, #stats-heatmap { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+#stats-weekly-title, #stats-heat-title { margin: 0; font-size: inherit; font-weight: 600; }
+#stats-weekly table { margin-top: 4px; font-variant-numeric: tabular-nums; }
+#stats-weekly :is(th, td) { padding: 6px 3px; }
+#stats-weekly th:first-child { width: 38%; padding-left: 0; }
+#stats-weekly small { display: block; font-size: 12px; }
+#stats-weekly tbody tr:last-child :is(th, td) { font-weight: 650; color: var(--fg); }
+#stats-weekly-note { margin: 4px 0 0; }
+#stats-heatmap { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.heat-summary, #stats-heat-scale { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; color: var(--fg-2); }
+.heat-summary div, #stats-heat-scale li { display: flex; align-items: baseline; }
+#stats-heat-days, #stats-heat-scale { padding: 0; list-style: none; }
+#stats-heat-days { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 6px; margin: 12px 0 8px; }
+@media (max-width: 370px) {
+  #stats-heat-days { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
+.heat-0 { --heat: var(--heat-empty); }
+.heat-1 { --heat: var(--heat-low); }
+.heat-2 { --heat: var(--heat-mid); }
+.heat-3 { --heat: var(--heat-goal); }
+.heat-4 { --heat: var(--ok); }
+#stats-heat-days li { background: var(--heat); color: var(--ink); text-align: center; border-radius: 6px;
+  font-size: 12px; line-height: 2.25; cursor: default; }
+#stats-heat-days :is(.heat-3, .heat-4) { color: var(--on-ink); font-weight: 600; }
+#stats-heat-days [aria-current="date"] { box-shadow: 0 0 0 2px var(--hot); text-decoration: underline; }
+#stats-heat-days li:hover, #stats-heat-days li:focus { outline: 2px solid var(--ink); outline-offset: 2px; }
+#stats-heat-detail { font-size: 12px; line-height: 1.5; text-align: center; }
+#stats-heat-scale { justify-content: center; font-size: 12px; }
+#stats-heat-scale li::before { content: ""; width: 10px; height: 10px; margin-right: 4px; border-radius: 3px; background: var(--heat); }
+#stats-heat-hint { margin: 6px 0 0; }
 #stats-goal-days small { flex: 0 0 4em; text-align: right; font-size: 12px; color: var(--fg-2); }
 #stats-goal-days .reached small, #stats-goal-status.reached { color: var(--ok); font-weight: 600; }
 #stats-goal-days .reached .forecast-track span { background: var(--ok); }

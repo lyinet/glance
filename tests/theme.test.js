@@ -563,6 +563,15 @@ test('light and dark palettes keep text contrast on either native backdrop', t =
     }
     check('on-ink', get('ink'));
     for (const bg of ['hot', 'ok']) check('on-accent', get(bg));
+    const heat = ['heat-empty', 'heat-low', 'heat-mid', 'heat-goal', 'ok'];
+    for (const [level, bg] of heat.entries()) {
+      assert.ok(css.includes('.heat-' + level + ' { --heat: var(--' + bg + '); }'));
+      check(level < 3 ? 'ink' : 'on-ink', get(bg));
+      if (level) {
+        const delta = luminance(get(bg)) - luminance(get(heat[level - 1]));
+        assert.ok(mode === 'light' ? delta < 0 : delta > 0, mode + ' heatmap level ' + level);
+      }
+    }
     t.diagnostic(mode + ' min ' + worst.toFixed(2) + ':1');
   }
 });

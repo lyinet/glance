@@ -183,6 +183,14 @@ Open **Wordbook → Stats** to see the entire wordbook, regardless of search or 
 
 One saved rating per UTC day keeps your streak going, even below the goal. Until you review today, Glance counts back from yesterday. A full day without a rating breaks the streak. **Last 7 days** includes today and shows each day’s actual count, whether you met the goal and how many days you met it. Changing the goal recalculates all seven days against the current goal. Your ratings, streak and review schedule stay the same.
 
+**Best streak (days)** shows the longest run of study days on record, even after a break or after the daily counts expire. For older wordbooks, Glance also checks the dated counts still available. It never guesses dates from a word’s lifetime totals.
+
+**30-day review heatmap (UTC)** covers today and the previous 29 UTC days, oldest first. It shows the total reviews and **Days at goal**. The numbers in the cells are dates. Today is outlined and underlined. Hover over a cell or press Tab to reach the grid and use ← or → to see the full date, review count and goal status. Home and End jump to the first day and today.
+
+The five shades represent zero reviews, below half the goal, at least half but below the goal, at least the goal but below twice the goal, and twice the goal or more. The legend gives the exact counts. Changing the current goal updates the colors and days at goal for all 30 days without changing your review total or streaks.
+
+In **Wordbook → Stats**, the **Weekly review report (UTC)** compares **This week** (the last 7 UTC days including today) with **Last week** (the previous 7 days). It shows **Reviews completed** and **Days at goal** for both periods using your current goal. **Change** is this week minus last week. For example, an increase from 18 to 25 reviews shows +7. A drop from 4 to 3 days at goal shows -1. No change shows 0. The report appears when the heatmap’s daily counts are available.
+
 **Review by tag** appears under **Wordbook → Stats**. Each tag shows its active word count (excluding archived and mastered words) and how many are due now. If there are no tags, edit a word to add one. Tags with no words due, including those whose words are all mastered or archived, show why you can’t start a round.
 
 Choose **Start review** or **Start dictation** beside a tag. Each round takes up to 30 words due now, in the same order as **Today’s queue**. A word with several tags can appear under any of them, once per round. A saved rating updates the same spaced repetition schedule across all tags and counts once toward your daily goal. **End** returns to the updated counts.

@@ -2680,26 +2680,163 @@ function renderStatsDays(list, days, counts, goal = null) {
   });
 }
 
-function renderStatsGoal({ daily_goal: goal, current_streak: streak, today, recent_reviews: days }) {
-  const list = $('#stats-goal-days');
+function validReviewDays(days, length) {
+  if (!Array.isArray(days) || days.length !== length) return false;
+  let previous;
+  for (const day of days) {
+    if (!Number.isSafeInteger(day?.reviewed) || day.reviewed < 0 ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(day.date)) return false;
+    const time = Date.parse(day.date);
+    if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== day.date ||
+        (previous !== undefined && time - previous !== 86_400_000)) return false;
+    previous = time;
+  }
+  return true;
+}
+
+function reviewTotal(days) {
+  return days.reduce((sum, day) => sum + day.reviewed, 0);
+}
+
+function validReviewHistory({ review_heatmap: days, recent_reviews: week, last_7, last_30 }) {
+  // A partial snapshot cannot tell us how many days met the goal last week.
+  if (!validReviewDays(days, 30)) return false;
+  const recent = days.slice(-week.length);
+  return week.every(({ date, reviewed }, i) => date === recent[i].date && reviewed === recent[i].reviewed) &&
+    Number.isSafeInteger(last_30.reviewed) && reviewTotal(days) === last_30.reviewed &&
+    reviewTotal(week) === last_7.reviewed;
+}
+
+function renderWeeklyReport({ review_heatmap: days, recent_reviews: week, daily_goal: goal, last_7 }, met) {
+  // The snapshot ends today in UTC. Use its dates even if the local day differs.
+  const prior = days.slice(-14, -7);
+  const priorReviews = reviewTotal(prior);
+  const priorMet = prior.filter(day => day.reviewed >= goal).length;
+  const dates = new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const rows = $('#stats-weekly-rows');
+  function addRow(label, reviews, goalDays, period) {
+    const row = elem('tr');
+    const heading = elem('th');
+    heading.setAttribute('scope', 'row');
+    heading.append(elem('span', '', label));
+    if (period) {
+      const start = new Date(period[0].date), end = new Date(period[6].date);
+      const range = dates.formatRange?.(start, end) ?? (dates.format(start) + ' – ' + dates.format(end));
+      heading.append(elem('small', '', range));
+    }
+    row.append(heading, elem('td', '', String(reviews)), elem('td', '', String(goalDays)));
+    rows.append(row);
+  }
+  const signed = n => n > 0 ? '+' + n : String(n);
+  addRow(msg('statsThisWeek'), last_7.reviewed, met, week);
+  addRow(msg('statsLastWeek'), priorReviews, priorMet, prior);
+  addRow(msg('statsWeekChange'), signed(last_7.reviewed - priorReviews), signed(met - priorMet));
+  $('#stats-weekly').hidden = false;
+}
+
+function renderReviewHeatmap({ review_heatmap: days, daily_goal: goal, last_30 }) {
+  const list = $('#stats-heat-days'), detail = $('#stats-heat-detail');
+  const scale = $('#stats-heat-scale');
+  $('#stats-heat-total').textContent = String(last_30.reviewed);
+  $('#stats-heat-goal').textContent = days.filter(day => day.reviewed >= goal).length + '/' + days.length;
+
+  // Use the same integer thresholds for the swatches and the day cells, even for odd goals.
+  const limits = [0, 1, Math.ceil(goal / 2), goal, goal * 2];
+  limits.forEach((lower, level) => {
+    const next = limits[level + 1];
+    const range = next === undefined ? lower + '+'
+      : next === lower + 1 ? String(lower) : lower + '–' + (next - 1);
+    scale.append(elem('li', 'heat-' + level, range));
+  });
+
+  // A single tab stop starts on today. Arrow keys follow chronology across rows.
+  const last = days.length - 1;
+  let selected = last;
+  days.forEach(({ date, reviewed }, index) => {
+    const today = index === last;
+    const level = limits.filter(lower => reviewed >= lower).length - 1;
+    const cell = elem('li', 'heat-' + level);
+    const time = elem('time', '', String(Number(date.slice(-2))));
+    time.setAttribute('datetime', date);
+    cell.append(time);
+    const label = msg('statsHeatDay', {
+      date: today ? msg('statsForecastToday', { date }) : date,
+      count: reviewed, goal, status: msg(reviewed >= goal ? 'statsGoalMet' : 'statsGoalBelow'),
+    });
+    cell.title = label;
+    cell.setAttribute('aria-label', label);
+    if (today) cell.setAttribute('aria-current', 'date');
+    cell.tabIndex = today ? 0 : -1;
+    cell.onmouseenter = () => { detail.textContent = label; };
+    cell.onmouseleave = () => {
+      detail.textContent = list.contains(document.activeElement) ? list.children[selected].title : list.lastElementChild.title;
+    };
+    cell.onblur = () => { detail.textContent = list.lastElementChild.title; };
+    cell.onfocus = () => {
+      list.children[selected].tabIndex = -1;
+      selected = index;
+      cell.tabIndex = 0;
+      detail.textContent = label;
+    };
+    cell.onkeydown = event => {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      let target;
+      switch (event.key) {
+        case 'ArrowLeft': target = index - 1; break;
+        case 'ArrowRight': target = index + 1; break;
+        case 'Home': target = 0; break;
+        case 'End': target = last; break;
+        default: return;
+      }
+      event.preventDefault();
+      list.children[target]?.focus();
+    };
+    list.append(cell);
+  });
+  detail.textContent = list.lastElementChild.title;
+  $('#stats-heatmap').hidden = false;
+}
+
+function clearStatsGoal() {
+  $('#stats-daily').hidden = $('#stats-heatmap').hidden = $('#stats-best').hidden = true;
+  $('#stats-weekly').hidden = true;
+  $('#stats-weekly-rows').replaceChildren();
+  $('#stats-goal-days').replaceChildren();
+  const list = $('#stats-heat-days');
+  for (const cell of list.children) {
+    cell.onmouseenter = cell.onmouseleave = cell.onblur = cell.onfocus = cell.onkeydown = null;
+  }
   list.replaceChildren();
+  $('#stats-heat-scale').replaceChildren();
+  $('#stats-best-streak').textContent = $('#stats-heat-detail').textContent = '';
+  $('#stats-heat-total').textContent = $('#stats-heat-goal').textContent = '';
+}
+
+function renderStatsGoal(stats) {
+  const { daily_goal: goal, current_streak: streak, best_streak: best, today, recent_reviews: days } = stats;
   // Older snapshots have no daily breakdown. Never turn a missing day into a missed goal.
   const done = today.reviewed;
   if (!Number.isSafeInteger(goal) || goal < Number(statsGoal.input.min) || goal > Number(statsGoal.input.max) ||
-      !Number.isSafeInteger(streak) || streak < 0 || !Array.isArray(days) || days.length !== 7 ||
-      !days.every((day, i) => Number.isSafeInteger(day?.reviewed) && day.reviewed >= 0 &&
-        /^\d{4}-\d{2}-\d{2}$/.test(day.date) && Number.isFinite(Date.parse(day.date)) &&
-        (!i || Date.parse(day.date) - Date.parse(days[i - 1].date) === 86_400_000)) ||
+      !Number.isSafeInteger(streak) || streak < 0 || !validReviewDays(days, 7) ||
       days[6].reviewed !== done) return;
 
   statsDailyGoal = goal;
   $('#stats-goal-progress').textContent = msg('reviewStats', { done, goal, streak });
+  if (Number.isSafeInteger(best) && best >= streak) {
+    $('#stats-best-streak').textContent = String(best);
+    $('#stats-best').hidden = false;
+  }
   const status = $('#stats-goal-status');
   status.classList.toggle('reached', done >= goal);
   status.textContent = done >= goal ? msg('reviewGoalMet') : msg('reviewGoalLeft', { left: goal - done });
   const counts = days.map(day => day.reviewed);
-  $('#stats-goal-week').textContent = msg('statsGoalWeek', { count: counts.filter(n => n >= goal).length });
-  renderStatsDays(list, days, counts, goal);
+  const met = counts.filter(n => n >= goal).length;
+  $('#stats-goal-week').textContent = msg('statsGoalWeek', { count: met });
+  if (validReviewHistory(stats)) {
+    renderWeeklyReport(stats, met);
+    renderReviewHeatmap(stats);
+  }
+  renderStatsDays($('#stats-goal-days'), days, counts, goal);
   $('#stats-daily').hidden = false;
 }
 
@@ -2799,7 +2936,7 @@ async function loadVocabularyStats(focusTag = null, focusGoal = false) {
   statsGoal.setBusy(false);
   statsGoal.toggle(false, false);
   $('#stats-refresh').disabled = false;
-  $('#stats-daily').hidden = true;
+  clearStatsGoal();
   $('#stats-tags').hidden = true;
   $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
   $('#stats-loading').hidden = false;

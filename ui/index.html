@@ -410,7 +410,31 @@
       <div id="stats-goal-summary" role="status" aria-atomic="true">
         <strong id="stats-goal-progress"></strong>
         <span id="stats-goal-status"></span>
+        <span id="stats-best" hidden><span data-i18n="statsBest">Best streak (days)</span> <b id="stats-best-streak"></b></span>
       </div>
+      <section id="stats-weekly" aria-labelledby="stats-weekly-title" hidden>
+        <h4 id="stats-weekly-title" data-i18n="statsWeeklyTitle">Weekly review report (UTC)</h4>
+        <table aria-labelledby="stats-weekly-title" aria-describedby="stats-weekly-note">
+          <thead><tr>
+            <th scope="col" data-i18n="statsPeriod">Period (UTC)</th>
+            <th scope="col" data-i18n="statsReviewed">Reviews completed</th>
+            <th scope="col" data-i18n="statsGoalDays">Days at goal</th>
+          </tr></thead>
+          <tbody id="stats-weekly-rows"></tbody>
+        </table>
+        <p class="stats-note" id="stats-weekly-note" data-i18n="statsWeeklyNote">This week covers the last 7 days, including today. Change is this week’s total minus the previous 7 days’ total. Both weeks use your current goal.</p>
+      </section>
+      <section id="stats-heatmap" aria-labelledby="stats-heat-title" hidden>
+        <h4 id="stats-heat-title" data-i18n="statsHeatTitle">30-day review heatmap (UTC)</h4>
+        <dl class="heat-summary">
+          <div><dt id="stats-heat-reviews" data-i18n="statsReviewed">Reviews completed</dt><dd id="stats-heat-total"></dd></div>
+          <div><dt data-i18n="statsGoalDays">Days at goal</dt><dd id="stats-heat-goal"></dd></div>
+        </dl>
+        <ol id="stats-heat-days" role="list" aria-labelledby="stats-heat-title" aria-describedby="stats-heat-hint"></ol>
+        <div id="stats-heat-detail"></div>
+        <ul id="stats-heat-scale" role="list" aria-labelledby="stats-heat-reviews"></ul>
+        <p class="stats-note" id="stats-heat-hint" data-i18n="statsHeatHint">Cells show dates. Hover or use ← and → to check a day. The colors and days at goal use your current goal.</p>
+      </section>
       <p id="stats-goal-week"></p>
       <ol id="stats-goal-days" aria-labelledby="stats-goal-week" role="list"></ol>
       <p class="stats-note" data-i18n="statsGoalNote">One saved rating counts as a study day. Until you review today, your streak counts back from yesterday. All 7 days use your current goal.</p>

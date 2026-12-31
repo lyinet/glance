@@ -315,14 +315,18 @@ pub struct VocabularyStats {
     pub last_30: ActivityCounts,
     pub daily_goal: u32,
     pub current_streak: u32,
+    /// 历史最长连续学习天数，不受热力图窗口限制。
+    pub best_streak: u32,
     /// 最近 7 个 UTC 日，按日期升序。达标与否由界面按当前目标比较。
     pub recent_reviews: [ReviewDay; 7],
+    /// 含今天的 30 个 UTC 日，与 last_30 使用同一组次数。
+    pub review_heatmap: [ReviewDay; 30],
     /// 从 UTC 今天起，每个未归档、未掌握的词只计下一次到期。逾期并入今天。
     pub forecast: [ForecastDay; 7],
     pub tags: BTreeMap<String, TagCounts>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ReviewDay {
     pub date: String,
     pub reviewed: u32,
@@ -1939,6 +1943,8 @@ impl Lexicon {
         // Count before pruning. After a clock rollback the retained window
         // cannot grow backwards, so leave its previous boundary in place.
         let streak = self.streak_ending(today_num);
+        // An older run may only exist in the counts or prefix about to be pruned.
+        self.best_streak = self.best_streak_at(today_num, streak);
         let cutoff = today_num - KEEP_DAYS;
         if self.streak_prefix.is_none_or(|prefix| prefix.through < cutoff) {
             self.streak_prefix = (streak > KEEP_DAYS as u32).then(|| StreakPrefix {
@@ -1948,7 +1954,6 @@ impl Lexicon {
         }
         self.daily_counts
             .retain(|k, _| day_num(k).is_some_and(|n| n > cutoff));
-        self.best_streak = self.best_streak.max(streak);
         self.rated_day = parsed.map(|_| RatedDay {
             utc_day,
             key: today_key,
@@ -2077,6 +2082,26 @@ impl Lexicon {
         self.vocabulary_stats_at(now())
     }
 
+    // 旧词本可能已有逐日次数，但缺少最佳纪录。统计读取与评分裁剪前
+    // 都要补算，保留已存纪录。今天和昨天的连续段已由 current 覆盖。
+    fn best_streak_at(&self, today: i64, current: u32) -> u32 {
+        let mut best = self.best_streak.max(current);
+        if let Some(prefix) = self.streak_prefix.filter(|p| p.through <= today) {
+            best = best.max(prefix.days);
+        }
+        for (date, &count) in &self.daily_counts {
+            let Some(day) = day_num(date) else { continue };
+            if count == 0 || day >= today - 1 || key_of_day_num(day) != *date {
+                continue;
+            }
+            // 每段只从最后一个学习日向前数，沿用跨越 120 天边界的计算。
+            if !self.daily_counts.get(&key_of_day_num(day + 1)).is_some_and(|&n| n > 0) {
+                best = best.max(self.streak_ending(day));
+            }
+        }
+        best
+    }
+
     fn vocabulary_stats_at(&self, t: u64) -> VocabularyStats {
         let today = t / DAY;
         let progress = self.progress_at(t);
@@ -2084,6 +2109,7 @@ impl Lexicon {
             total: self.entries.len(),
             daily_goal: progress.daily_goal,
             current_streak: progress.current_streak,
+            best_streak: self.best_streak_at(today as i64, progress.current_streak),
             forecast: std::array::from_fn(|i| ForecastDay {
                 date: day_key(t.saturating_add(i as u64 * DAY)),
                 due: 0,
@@ -2126,17 +2152,18 @@ impl Lexicon {
 
         // 只读取窗口内的 UTC 日键。多次评分和已删除词的历史仍计入完成量。
         stats.today.reviewed = u64::from(progress.today_reviewed);
-        for age in 0..30 {
+        for (age, day) in stats.review_heatmap.iter_mut().rev().enumerate() {
             let date = key_of_day_num(today as i64 - age as i64);
             let reviewed = if age == 0 {
                 progress.today_reviewed
-            } else if age > today {
+            } else if age as u64 > today {
                 0 // Unix 纪元前的日期只占位，不能重复计算 1970-01-01。
             } else {
                 self.daily_counts.get(&date).copied().unwrap_or_default()
             };
+            *day = ReviewDay { date, reviewed };
             if age < 7 {
-                stats.recent_reviews[6 - age as usize] = ReviewDay { date, reviewed };
+                stats.recent_reviews[6 - age] = day.clone();
                 stats.last_7.reviewed += u64::from(reviewed);
             }
             stats.last_30.reviewed += u64::from(reviewed);
@@ -2965,14 +2992,62 @@ mod tests {
         assert_eq!(empty.forecast[0].date, "1970-01-01");
         assert_eq!(empty.forecast[6].date, "1970-01-07");
         assert_eq!(empty.forecast.map(|day| day.due), [0; 7]);
+        assert_eq!((empty.best_streak, empty.current_streak), (0, 0));
+        assert_eq!(empty.review_heatmap[0].date, "1969-12-03");
+        assert_eq!(empty.review_heatmap[29].date, "1970-01-01");
+        assert_eq!(empty.review_heatmap.map(|day| day.reviewed), [0; 30]);
         book.daily_counts.insert(day_key(0), u32::MAX);
         book.daily_counts.insert(day_key(DAY), 2);
         let stats = book.vocabulary_stats_at(DAY);
         assert_eq!(stats.today.reviewed, 2);
         assert_eq!(stats.last_7.reviewed, u64::from(u32::MAX) + 2);
         assert_eq!(stats.last_7.reviewed, stats.last_30.reviewed);
+        assert_eq!(stats.review_heatmap[28].reviewed, u32::MAX);
+        assert_eq!(stats.review_heatmap[29].reviewed, 2);
         assert_eq!(stats.recent_reviews[0].date, "1969-12-27");
         assert_eq!(stats.recent_reviews.map(|d| d.reviewed), [0, 0, 0, 0, 0, u32::MAX, 2]);
+    }
+
+    #[test]
+    fn vocabulary_stats_heatmap_rolls_across_leap_day_and_excludes_outside_dates() {
+        let mut book = lex();
+        let t = day_num("2024-03-01").unwrap() as u64 * DAY;
+        for (date, n) in [
+            ("2024-01-31", 90), ("2024-02-01", 15), ("2024-02-28", 4),
+            ("2024-02-29", 30), ("2024-02-30", 20), ("2024-03-02", 55),
+        ] {
+            book.daily_counts.insert(date.into(), n);
+        }
+        let stats = book.vocabulary_stats_at(t);
+        assert_eq!((stats.last_30.reviewed, stats.last_7.reviewed), (49, 34));
+        assert_eq!((stats.current_streak, stats.best_streak), (2, 2));
+        for (i, day) in stats.review_heatmap.iter().enumerate() {
+            assert_eq!(day.date, day_key(t - (29 - i as u64) * DAY));
+            assert_eq!(day.reviewed, match i { 0 => 15, 27 => 4, 28 => 30, _ => 0 });
+        }
+        let tomorrow = book.vocabulary_stats_at(t + DAY);
+        assert_eq!(tomorrow.review_heatmap[0].date, "2024-02-02");
+        assert_eq!((tomorrow.last_30.reviewed, tomorrow.best_streak), (89, 2));
+    }
+
+    #[test]
+    fn vocabulary_stats_recovers_an_older_run_without_writing_or_guessing_dates() {
+        let (_, path) = persisted_lex("heatmap-legacy");
+        let raw = r#"{"schema_version":1,"entries":[],"daily_counts":{
+            "2024-02-27":1,"2024-02-28":4,"2024-02-29":9,"2024-03-01":2,
+            "2024-03-02":0,"2024-03-03":1,"2024-04-14":1,"invalid":3,
+            "2024-5-1":9,"2024-05-02":1,"2024-05-03":1,"2024-05-04":1,
+            "2024-05-05":1,"2024-05-06":1}}"#;
+        std::fs::write(&path, raw).unwrap();
+        let book = Lexicon::load_at(path.clone());
+        let t = day_num("2024-04-15").unwrap() as u64 * DAY;
+        let stats = book.vocabulary_stats_at(t);
+        assert_eq!((stats.best_streak, stats.current_streak, stats.last_30.reviewed), (4, 1, 1));
+        assert_eq!(stats.review_heatmap[29].reviewed, 0);
+        let missed = book.vocabulary_stats_at(t + DAY);
+        assert_eq!((missed.best_streak, missed.current_streak), (4, 0));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), raw);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -2992,16 +3067,22 @@ mod tests {
         let today = book.vocabulary_stats_at(midnight);
         assert_eq!((today.daily_goal, today.today.reviewed, today.current_streak), (20, 0, 2));
         assert_eq!((today.last_7.reviewed, today.last_30.reviewed), (45, 47));
+        assert_eq!(today.review_heatmap[0].date, "2026-12-03");
+        assert_eq!(today.review_heatmap[29].date, "2027-01-01");
+        assert_eq!(today.review_heatmap[22].reviewed, 2);
+        assert_eq!(today.best_streak, 2);
         assert_eq!(today.recent_reviews[0].date, "2026-12-26");
         assert_eq!(today.recent_reviews[6].date, "2027-01-01");
         assert_eq!(today.recent_reviews.map(|d| d.reviewed), [20, 0, 21, 0, 1, 3, 0]);
         assert_eq!(book.vocabulary_stats_at(midnight + DAY).current_streak, 0);
 
         let undo = book.record_review_at(midnight);
-        assert_eq!(book.vocabulary_stats_at(midnight).current_streak, 3);
+        let rated = book.vocabulary_stats_at(midnight);
+        assert_eq!((rated.current_streak, rated.best_streak, rated.review_heatmap[29].reviewed), (3, 3, 1));
         book.undo_review_day(undo);
         let restored = book.vocabulary_stats_at(midnight);
         assert_eq!((restored.recent_reviews[6].reviewed, restored.current_streak), (0, 2));
+        assert_eq!((restored.review_heatmap[29].reviewed, restored.best_streak), (0, 2));
         book.record_review_at(midnight + DAY);
         assert_eq!(book.vocabulary_stats_at(midnight + DAY).current_streak, 1);
     }
@@ -4581,6 +4662,8 @@ mod tests {
         let stats = l.vocabulary_stats_at(300);
         assert_eq!((stats.daily_goal, stats.today.reviewed, stats.current_streak), (DEFAULT_GOAL, 0, 0));
         assert_eq!(stats.recent_reviews.map(|d| d.reviewed), [0; 7]);
+        assert_eq!(stats.review_heatmap.map(|d| d.reviewed), [0; 30]);
+        assert_eq!(stats.best_streak, 0);
         assert_eq!(std::fs::read(&p).unwrap(), migrated);
         l.set_goal(20).unwrap();
         let v: serde_json::Value =
@@ -4846,6 +4929,10 @@ mod tests {
         let saved = book.today_queue_at(today).round.progress;
         let stats = book.vocabulary_stats_at(today);
         assert_eq!((stats.daily_goal, stats.current_streak), (7, 365));
+        assert_eq!((stats.best_streak, stats.last_30.reviewed), (365, 36));
+        assert_eq!(stats.review_heatmap[29].reviewed, 7);
+        let waiting = book.vocabulary_stats_at(today + DAY);
+        assert_eq!((waiting.best_streak, waiting.current_streak, waiting.review_heatmap[29].reviewed), (365, 365, 0));
         assert_eq!(stats.recent_reviews.map(|d| d.reviewed), [1, 1, 1, 1, 1, 1, 7]);
         assert_eq!(
             (saved.today_reviewed, saved.daily_goal, saved.current_streak),
@@ -4872,6 +4959,10 @@ mod tests {
             (1, 100, 1)
         );
         assert_eq!(restarted.best_streak, 365);
+        let stats = restarted.vocabulary_stats_at(today + 2 * DAY);
+        assert_eq!((stats.best_streak, stats.current_streak), (365, 1));
+        let old = restarted.vocabulary_stats_at(today + 200 * DAY);
+        assert_eq!((old.best_streak, old.current_streak, old.last_30.reviewed), (365, 0, 0));
         assert!(restarted.streak_prefix.is_none());
         std::fs::remove_file(path).unwrap();
     }
@@ -4893,6 +4984,38 @@ mod tests {
         assert_eq!(book.progress_at(today + DAY).current_streak, 366);
         assert_eq!(book.best_streak, 366);
         assert_eq!(book.daily_counts.len(), 120);
+    }
+
+    #[test]
+    fn first_review_preserves_legacy_best_before_pruning_and_after_reload() {
+        let (_, path) = persisted_lex("legacy-best");
+        let raw = r#"{"entries":[],"daily_counts":{
+            "2024-02-27":1,"2024-02-28":3,"2024-02-29":1,"2024-03-01":2,
+            "2024-03-02":0,"2024-07-14":1}}"#;
+        std::fs::write(&path, raw).unwrap();
+        let mut book = Lexicon::load_at(path.clone());
+        // Loading a pre-schema file may already have migrated its envelope.
+        let loaded = std::fs::read(&path).unwrap();
+        let t = day_num("2024-07-15").unwrap() as u64 * DAY;
+        assert_eq!(book.best_streak, 0);
+        assert_eq!(book.vocabulary_stats_at(t).best_streak, 4);
+
+        let before = book.daily_counts.clone();
+        let undo = book.record_review_at(t);
+        assert_eq!(book.daily_counts.len(), 2);
+        assert_eq!(book.best_streak, 4);
+        book.undo_review_day(undo);
+        assert_eq!(book.daily_counts, before);
+        assert_eq!(book.best_streak, 0);
+        assert_eq!(std::fs::read(&path).unwrap(), loaded);
+
+        book.record_review_at(t);
+        book.save_review(None).unwrap();
+        let reloaded = Lexicon::load_at(path.clone());
+        let stats = reloaded.vocabulary_stats_at(t);
+        assert_eq!(reloaded.daily_counts.len(), 2);
+        assert_eq!((reloaded.best_streak, stats.best_streak, stats.current_streak), (4, 4, 2));
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

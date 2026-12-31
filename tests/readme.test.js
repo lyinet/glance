@@ -89,3 +89,29 @@ test('daily stats explain the shared goal, UTC streak and seven-day comparison i
     assert.match(paragraphs[index + 1], rules[i], page);
   }
 });
+
+test('the three stats guides cover the all-time record, UTC heatmap, keyboard and goal changes', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraphs = read(page).split('\n\n');
+    const index = paragraphs.findIndex(p => p.includes('**' + messages.statsHeatTitle[i] + '**'));
+    assert.ok(index > 0, page);
+    assert.ok(paragraphs[index - 1].includes('**' + messages.statsBest[i] + '**'), page);
+    assert.ok(paragraphs[index].includes('**' + messages.statsGoalDays[i] + '**'), page);
+    assert.match(paragraphs[index], /29 UTC|29 个 UTC|29 個 UTC/, page);
+    assert.match(paragraphs[index], /Tab.*←.*→.*Home.*End/, page);
+    assert.match(paragraphs[index + 1], /five shades.*current goal|五档.*当前目标|五級.*目前目標/, page);
+  }
+});
+
+test('weekly review guides identify both rolling weeks, counts and signed changes', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraph = read(page).split('\n\n').find(p => p.includes('**' + messages.statsWeeklyTitle[i] + '**'));
+    assert.ok(paragraph, page);
+    for (const key of ['statsThisWeek', 'statsLastWeek', 'statsReviewed', 'statsGoalDays', 'statsWeekChange']) {
+      assert.ok(paragraph.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(paragraph, /7.*UTC.*7.*(current goal|当前目标|目前目標).*\+7.*-1.*0/, page);
+  }
+});
