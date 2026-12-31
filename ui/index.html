@@ -406,6 +406,12 @@
           <div><dt data-i18n="archived">Archived</dt><dd id="stats-archived"></dd></div>
         </dl>
       </div>
+      <section id="stats-forecast" class="stats-card" aria-labelledby="stats-forecast-title" hidden>
+        <h3 id="stats-forecast-title" data-i18n="statsForecast">7-day review forecast (UTC)</h3>
+        <p id="stats-forecast-empty" role="status" data-i18n="statsForecastEmpty" hidden>No words are due today or in the next 6 days.</p>
+        <ol id="stats-forecast-days" role="list"></ol>
+        <p id="stats-forecast-note" class="stats-note" data-i18n="statsForecastNote">Each word counts once. Today includes overdue words and those due later today.</p>
+      </section>
       <table aria-labelledby="stats-title">
         <thead><tr>
           <th scope="col" data-i18n="statsPeriod">Period (UTC)</th>

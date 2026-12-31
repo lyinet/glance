@@ -2571,6 +2571,39 @@ $('#wrong-dictation').onclick = () => wrongItems.length ? openReview({ wrong: tr
 
 // ---------- 词汇统计 ----------
 let statsRequest = 0;
+function renderReviewForecast({ total, forecast }) {
+  const section = $('#stats-forecast');
+  const list = $('#stats-forecast-days');
+  list.replaceChildren();
+  // 空词本用原有提示。旧版快照没有预报，不能据此推断未来七天均无到期词。
+  section.hidden = !total || !Array.isArray(forecast) || forecast.length !== 7 ||
+    !forecast.every(day => Number.isSafeInteger(day?.due) && day.due >= 0 && Number.isFinite(Date.parse(day.date)));
+  if (section.hidden) return;
+
+  const peak = Math.max(...forecast.map(day => day.due));
+  $('#stats-forecast-empty').hidden = peak > 0;
+  list.hidden = $('#stats-forecast-note').hidden = peak === 0;
+  if (!peak) return;
+
+  // 给所有数字留出同样宽度，词数达到四位数时条形仍按同一比例显示。
+  list.style.setProperty('--forecast-count-width', String(peak).length + 'ch');
+  // 使用后端快照的 UTC 日期，避免本地时区或请求跨午夜导致日期偏移。
+  const dates = new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  forecast.forEach(({ date, due }, index) => {
+    const label = dates.format(new Date(date));
+    const time = elem('time', '', index ? label : msg('statsForecastToday', { date: label }));
+    time.setAttribute('datetime', date);
+    const track = elem('span', 'forecast-track');
+    track.setAttribute('aria-hidden', 'true');
+    const bar = elem('span');
+    bar.style.width = (due / peak * 100) + '%';
+    track.append(bar);
+    const row = elem('li');
+    row.append(time, track, elem('b', '', String(due)));
+    list.append(row);
+  });
+}
+
 async function loadVocabularyStats() {
   const request = ++statsRequest;
   $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
@@ -2588,6 +2621,7 @@ async function loadVocabularyStats() {
         $(`#stats-${period}-${metric}`).textContent = String(stats[period][metric]);
       }
     }
+    renderReviewForecast(stats);
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
     $('#stats-content').hidden = !stats.total && !stats.last_30.reviewed;

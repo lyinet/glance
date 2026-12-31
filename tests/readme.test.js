@@ -30,6 +30,21 @@ test('Localized README covers share the same text fields and link to the MIT lic
   }
 });
 
+test('review forecasts describe the seven UTC days, overdue words and localized controls', () => {
+  const messages = require('../ui/lib/messages.js');
+  const rules = [
+    /today.*next six days.*mastered and archived.*Today’s bar includes overdue words/,
+    /今天.*6 天.*已掌握.*已归档.*逾期词并入今天/,
+    /今天.*6 天.*已掌握.*已封存.*逾期詞併入今天/,
+  ];
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraph = read(page).split('\n\n').find(p => p.includes(messages.statsForecast[i]));
+    assert.ok(paragraph, page);
+    assert.match(paragraph, rules[i], page);
+    for (const key of ['statsDue', 'queueRefresh']) assert.ok(paragraph.includes('**' + messages[key][i] + '**'), key);
+  }
+});
+
 test('daily review instructions name the localized controls, range, presets and success message', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

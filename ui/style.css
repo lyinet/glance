@@ -460,6 +460,15 @@ button.solid:hover { filter: brightness(1.15); }
 #bar-due, .stats-counts div:nth-child(3) dt::before { background: var(--hot); }
 #bar-archived, .stats-counts div:nth-child(4) dt::before { background: var(--line); }
 .stats-counts dd { margin: 0; font-weight: 600; }
+#stats-forecast-title { margin: 0; font-size: inherit; font-weight: 600; }
+#stats-forecast-days { margin: 10px 0 0; padding: 0; list-style: none; }
+#stats-forecast-days li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+#stats-forecast-days time { flex-basis: 8.5em; color: var(--fg-2); }
+#stats-forecast-days li:first-child time { font-weight: 600; color: var(--fg); }
+#stats-forecast-days b { min-width: var(--forecast-count-width); text-align: right; font-weight: 600; }
+.forecast-track { flex: 1; height: 7px; border-radius: 4px; background: var(--line); }
+.forecast-track span { display: block; height: 100%; border-radius: inherit; background: var(--fg-2); }
+#stats-forecast-days li:first-child .forecast-track span { background: var(--hot); }
 .vocab-stats table { width: 100%; border-spacing: 0; table-layout: fixed; }
 .vocab-stats :is(th, td) { padding: 8px 10px; text-align: right; overflow-wrap: anywhere; }
 .vocab-stats th:first-child { text-align: left; }

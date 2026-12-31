@@ -179,7 +179,9 @@ Open **Wrong answers** from the Wordbook to see words rated **Again**. The list 
 
 Open **Wordbook → Stats** to see the entire wordbook, regardless of search or filters. Each word counts once as mastered, learning, due now or archived. Learning includes new words that aren’t due yet.
 
-The table shows today and the last 7 and 30 calendar days, including today (UTC). New words are counted by the date you first saved each entry still in your wordbook, including archived words. Every saved Echo rating counts as a completed review, even if the word was later removed. Automatic encounters and practice don’t count. Choose **Refresh** to update the snapshot.
+The **7-day review forecast (UTC)** shows how many words are due today and on each of the next six days. It counts each word’s next scheduled review once and excludes mastered and archived words. Today’s bar includes overdue words and those due later today, so it can be higher than **Due now**. Choose **Refresh** after a review or after midnight UTC to update the stats.
+
+The table shows today and the last 7 and 30 calendar days, including today (UTC). New words are counted by the date you first saved each entry still in your wordbook, including archived words. Every saved Echo rating counts as a completed review, even if the word was later removed. Automatic encounters and practice don’t count.
 
 ### Import and export words
 

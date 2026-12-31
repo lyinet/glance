@@ -313,6 +313,14 @@ pub struct VocabularyStats {
     pub today: ActivityCounts,
     pub last_7: ActivityCounts,
     pub last_30: ActivityCounts,
+    /// 从 UTC 今天起，每个未归档、未掌握的词只计下一次到期。逾期并入今天。
+    pub forecast: [ForecastDay; 7],
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ForecastDay {
+    pub date: String,
+    pub due: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -2035,11 +2043,25 @@ impl Lexicon {
 
     fn vocabulary_stats_at(&self, t: u64) -> VocabularyStats {
         let today = t / DAY;
-        let mut stats = VocabularyStats { total: self.entries.len(), ..Default::default() };
+        let mut stats = VocabularyStats {
+            total: self.entries.len(),
+            forecast: std::array::from_fn(|i| ForecastDay {
+                date: day_key(t.saturating_add(i as u64 * DAY)),
+                due: 0,
+            }),
+            ..Default::default()
+        };
         let mut counts = ReviewCounts::empty(t);
         for e in self.entries.values() {
             counts.tally(e, |n| *n += 1);
             stats.archived += usize::from(e.archived);
+            // 与今日队列同口径。先按 UTC 划日，再算偏移，避免把明天零点算进今天。
+            if !e.archived && !e.mastered() {
+                let offset = (e.due / DAY).saturating_sub(today);
+                if offset < stats.forecast.len() as u64 {
+                    stats.forecast[offset as usize].due += 1;
+                }
+            }
             // 新增按当前词本的首次收录时间统计，含归档，跳过未知及未来时间。
             if e.added > 0 && e.added <= t {
                 let age = today - e.added / DAY;
@@ -2798,10 +2820,74 @@ mod tests {
     }
 
     #[test]
+    fn vocabulary_stats_forecast_rolls_over_at_utc_midnight_and_carries_overdue_words() {
+        let mut book = lex();
+        let start = day_num("2026-12-31").unwrap() as u64 * DAY;
+        let t = start + DAY - 2;
+        for (word, due) in [
+            ("legacy", 0),
+            ("overdue", start - 1),
+            ("now", t),
+            ("later", t + 1),
+            ("tomorrow", start + DAY),
+            ("middle", start + 3 * DAY),
+            ("seventh", start + 6 * DAY),
+            ("last second", start + 7 * DAY - 1),
+            ("outside", start + 7 * DAY),
+        ] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(),
+                due,
+                ..Default::default()
+            });
+        }
+        let stats = book.vocabulary_stats_at(t);
+        assert_eq!(stats.due, 3);
+        assert_eq!(stats.forecast[0].due, book.today_queue_at(t).items.len());
+        assert_eq!(stats.forecast.each_ref().map(|day| day.due), [4, 1, 0, 1, 0, 0, 2]);
+        let payload = serde_json::to_value(&stats).unwrap();
+        assert_eq!(payload["due"], 3);
+        assert_eq!(payload["forecast"][0], serde_json::json!({"date": "2026-12-31", "due": 4}));
+        assert_eq!(payload["forecast"][6]["date"], "2027-01-06");
+
+        let next = book.vocabulary_stats_at(start + DAY);
+        assert_eq!(next.due, 5);
+        assert_eq!(next.forecast[0].date, "2027-01-01");
+        assert_eq!(next.forecast[6].date, "2027-01-07");
+        assert_eq!(next.forecast.map(|day| day.due), [5, 0, 1, 0, 0, 2, 1]);
+    }
+
+    #[test]
+    fn vocabulary_stats_forecast_excludes_archived_mastered_and_distant_words() {
+        let mut book = lex();
+        let start = 100 * DAY;
+        for (word, due) in [
+            ("archived", start - 1),
+            ("mastered", start + DAY),
+            ("later", start + 7 * DAY),
+            ("distant", u64::MAX),
+        ] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(),
+                archived: word == "archived",
+                stage: if word == "mastered" { INTERVALS.len() as u8 } else { 0 },
+                due,
+                ..Default::default()
+            });
+        }
+        let stats = book.vocabulary_stats_at(start + 1);
+        assert_eq!((stats.total, stats.due, stats.learning), (4, 0, 2));
+        assert_eq!(stats.forecast.map(|day| day.due), [0; 7]);
+    }
+
+    #[test]
     fn vocabulary_stats_keep_review_history_with_an_empty_book() {
         let mut book = lex();
         let empty = book.vocabulary_stats_at(0);
         assert_eq!((empty.total, empty.last_30.added, empty.last_30.reviewed), (0, 0, 0));
+        assert_eq!(empty.forecast[0].date, "1970-01-01");
+        assert_eq!(empty.forecast[6].date, "1970-01-07");
+        assert_eq!(empty.forecast.map(|day| day.due), [0; 7]);
         book.daily_counts.insert(day_key(0), u32::MAX);
         book.daily_counts.insert(day_key(DAY), 2);
         let stats = book.vocabulary_stats_at(DAY);
