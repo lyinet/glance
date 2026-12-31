@@ -29,7 +29,7 @@ const el = {
   collect: $('#btn-collect'), profileQuick: $('#profile-quick'),
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
-  review: $('#view-review'), report: $('#view-report'), stats: $('#view-stats'),
+  review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
   diagStats: $('#diag-stats'), diagError: $('#diag-error'), dictionaryStatus: $('#dictionary-status'),
@@ -1267,9 +1267,9 @@ function showView(v) {
   if (previous === 'review' && v !== previous) clearReview();
   if (v !== 'main') speech.stop();
   curView = v;
-  for (const k of ['main', 'settings', 'lexicon', 'review', 'report', 'stats']) el[k].hidden = v !== k;
-  $('#btn-book').classList.toggle('on', v === 'lexicon');
-  $('#btn-book').setAttribute('aria-pressed', String(v === 'lexicon'));
+  for (const k of ['main', 'settings', 'lexicon', 'wrong', 'review', 'report', 'stats']) el[k].hidden = v !== k;
+  $('#btn-book').classList.toggle('on', v === 'lexicon' || v === 'wrong');
+  $('#btn-book').setAttribute('aria-pressed', String(v === 'lexicon' || v === 'wrong'));
   $('#btn-settings').setAttribute('aria-pressed', String(v === 'settings'));
   if (v === 'main' && previous !== v) {
     let target = mainReturn;
@@ -2516,6 +2516,58 @@ el.lexSearch.oninput = () => {
   renderLexicon();
 };
 
+// ---------- 错题本 ----------
+let wrongItems = [], wrongRequest = 0;
+function renderWrongBook() {
+  const empty = $('#wrong-empty'), content = $('#wrong-content');
+  empty.hidden = wrongItems.length !== 0;
+  content.hidden = wrongItems.length === 0;
+  if (!wrongItems.length) return;
+  $('#wrong-summary').textContent = msg('wrongBookSummary', { count: wrongItems.length });
+  const rows = wrongItems.map(item => {
+    const row = elem('tr');
+    const word = elem('td');
+    word.append(elem('b', '', item.word));
+    if (item.gloss) word.append(elem('small', 'wrong-gloss', item.gloss));
+    word.append(elem('small', 'wrong-streak', msg('wrongBookStreak', { count: item.correct_streak || 0 })));
+    row.append(
+      word,
+      elem('td', '', msg('wrongBookCount', { count: item.forgot_count })),
+      elem('td', '', msg(['again', 'hard', 'good', 'easy'].includes(item.last_grade) ? item.last_grade : 'again')),
+      elem('td', '', queueTime(item.last_forgot)),
+    );
+    return row;
+  });
+  $('#wrong-rows').replaceChildren(...rows);
+}
+async function openWrongBook() {
+  const request = ++wrongRequest;
+  showView('wrong');
+  $('#wrong-content').hidden = true;
+  $('#wrong-empty').hidden = true;
+  const status = $('#wrong-status');
+  status.hidden = false;
+  status.classList.remove('error');
+  status.textContent = msg('wrongBookLoading');
+  try {
+    const items = await invoke('wrong_book');
+    if (request !== wrongRequest || curView !== 'wrong') return;
+    wrongItems = items;
+    status.hidden = true;
+    renderWrongBook();
+    (wrongItems.length ? $('#wrong-start') : $('#wrong-back')).focus();
+  } catch {
+    if (request !== wrongRequest || curView !== 'wrong') return;
+    status.classList.add('error');
+    status.textContent = msg('wrongBookLoadFailed');
+    $('#wrong-refresh').focus();
+  }
+}
+$('#lex-wrong').onclick = openWrongBook;
+$('#wrong-back').onclick = () => openLexicon();
+$('#wrong-refresh').onclick = openWrongBook;
+$('#wrong-start').onclick = () => wrongItems.length ? openReview({ wrong: true }) : undefined;
+
 // ---------- 词汇统计 ----------
 let statsRequest = 0;
 async function loadVocabularyStats() {
@@ -2577,7 +2629,7 @@ $('#lex-today').onclick = () => openReview({ today: true });
 // ---------- 回响 v2：SM-2 四档评分 · 连续天数 · 双模式 ----------
 let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
 let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
-let rvToday = false, rvPlan = null, rvPage = 0, rvTimer = null;
+let rvToday = false, rvWrong = false, rvPlan = null, rvPage = 0, rvTimer = null;
 const QUEUE_PAGE_SIZE = 30;
 const rvActions = document.querySelector('.review .rv-actions');
 const rvGrades = document.querySelectorAll('.rv-grade');
@@ -2728,7 +2780,7 @@ function setReviewTitle(key) {
 function startRound(round, midnight) {
   clearQueue();
   reviewStatus();
-  setReviewTitle('echo');
+  setReviewTitle(rvWrong ? 'wrongReview' : 'echo');
   $('#rv-mode').hidden = $('#rv-stats').hidden = $('#rv-bar').hidden = false;
   $('#rv-queue').hidden = !rvToday;
   rvQueue = round.cards;
@@ -2746,12 +2798,13 @@ $('#queue-start').onclick = () => {
 };
 $('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({ today: true });
 
-async function openReview({ today = false, start = false } = {}) {
+async function openReview({ today = false, start = false, wrong = false } = {}) {
   clearReview();
   rvToday = today;
+  rvWrong = wrong;
   const session = rvSession, midnight = reviewMidnight();
   showView('review');
-  setReviewTitle(today ? 'queueTitle' : 'echo');
+  setReviewTitle(wrong ? 'wrongReview' : today ? 'queueTitle' : 'echo');
   $('#rv-queue').hidden = true;
   $('#rv-mode').hidden = $('#rv-stats').hidden = $('#rv-bar').hidden = today;
   $('#rv-card').hidden = rvActions.hidden = $('#rv-done').hidden = true;
@@ -2764,7 +2817,7 @@ async function openReview({ today = false, start = false } = {}) {
   $('#rv-quit').focus();
   let data;
   try {
-    data = today ? await invoke('echo_today') : await invoke('echo_round');
+    data = wrong ? await invoke('wrong_round') : today ? await invoke('echo_today') : await invoke('echo_round');
     if (session !== rvSession) return;
   } catch {
     if (session === rvSession) reviewStatus('reviewLoadFailed', true);
@@ -2774,8 +2827,10 @@ async function openReview({ today = false, start = false } = {}) {
   if (today && (!start || !data.ready_count)) {
     reviewStatus();
     showQueue(data);
-  } else {
+  } else if (wrong || !today) {
     startRound(today ? data.round : data, midnight);
+  } else {
+    startRound(data.round, midnight);
   }
 }
 
@@ -2891,7 +2946,11 @@ function reviewSummary() {
   const big = elem('p', 'big');
   const sub = elem('p', 'sub');
   let title;
-  if (rvPractice) {
+  if (rvWrong) {
+    title = msg('wrongReviewDone');
+    big.textContent = String(n);
+    sub.append(msg('wrongReviewSummary', { count: n }), document.createElement('br'), reviewStats());
+  } else if (rvPractice) {
     title = msg('practiceDone');
     big.textContent = String(n);
     sub.append(msg('practiceSummary', { count: n }), document.createElement('br'), reviewStats());
@@ -2906,9 +2965,9 @@ function reviewSummary() {
   }
   done.replaceChildren(big, elem('p', '', title), sub);
   const practice = $('#rv-practice'), more = $('#rv-more');
-  practice.hidden = rvPractice || !miss;
+  practice.hidden = rvWrong || rvPractice || !miss;
   practice.textContent = msg('practiceMissed', { count: miss });
-  more.hidden = !rvEcho.due_count;
+  more.hidden = rvWrong || !rvEcho.due_count;
   more.textContent = msg('reviewMore', { count: rvEcho.due_count || 0 });
   $('#rv-options').hidden = practice.hidden && more.hidden;
 }
@@ -2977,13 +3036,13 @@ async function grade(g) {
   reviewBusy(true);
   reviewStatus();
   try {
-    const stats = await invoke('echo_review_grade', { word: rvCur.word, grade: g });
+    const stats = await invoke(rvWrong ? 'wrong_review_grade' : 'echo_review_grade', { word: rvCur.word, grade: g });
     if (session !== rvSession) return;
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
     if (session !== rvSession) return;
-    if (err === 'reviewChanged') {
-      reviewStatus('reviewChanged', true);
+    if (err === 'reviewChanged' || err === 'wrongChanged') {
+      reviewStatus(err, true);
     } else {
       reviewBusy(false);
       reviewStatus('reviewSaveFailed');
@@ -2998,7 +3057,7 @@ async function grade(g) {
   nextCard();
 }
 
-$('#rv-reload').onclick = () => openReview({ today: rvToday });
+$('#rv-reload').onclick = () => openReview({ today: rvToday, wrong: rvWrong });
 $('#rv-more').onclick = () => openReview({ today: rvToday, start: true });
 $('#rv-practice').onclick = () => {
   if (rvPractice || rvCur || !rvMissed.length || rvBusy) return;
@@ -3092,7 +3151,7 @@ $('#rv-stats').onclick = () => {
   return saveGoal(GOAL_STEPS[(i + 1) % GOAL_STEPS.length]);
 };
 rvGrades.forEach((b) => (b.onclick = () => grade(b.dataset.grade)));
-$('#rv-quit').onclick = () => openLexicon();
+$('#rv-quit').onclick = () => rvWrong ? openWrongBook() : openLexicon();
 
 // ---------- 遇见周报 v2：连续天数 / 掌握分布 / 来源应用 · 浅深双主题 ----------
 let reportData = '', reportTheme = 'dark', weeklyData = null;
@@ -3805,6 +3864,12 @@ function applyLanguage(code) {
   if (lastDiagnostics) renderDiagnosticLabels(lastDiagnostics);
   renderUpdates();
   if (packStatus) renderDictionaryLabel();
+  if (curView === 'wrong') {
+    const wrongStatus = $('#wrong-status');
+    if (wrongStatus.hidden) renderWrongBook();
+    else wrongStatus.textContent = wrongStatus.classList.contains('error')
+      ? msg('wrongBookLoadFailed') : msg('wrongBookLoading');
+  }
 }
 
 // Creating a profile also persists settings. Apply a pending language choice only on Save.

@@ -306,6 +306,21 @@ button.solid:hover { filter: brightness(1.15); }
 /* ---------- 遇见本 / 历史 ---------- */
 .lexicon { padding: 4px 16px 12px; min-height: 0; overflow-y: auto; }
 .lexicon > * { flex-shrink: 0; }
+.wrong-book { padding: 4px 18px 16px; gap: 12px; overflow-y: auto; }
+.wrong-book > * { flex-shrink: 0; }
+.wrong-book h2 { margin: 0; font-size: 15px; color: var(--fg); }
+.wrong-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.wrong-head .rv-note { margin: 0; text-align: left; }
+#wrong-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+#wrong-content .queue-scroll { flex: 1; }
+#wrong-table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+#wrong-table th, #wrong-table td { padding: 9px 10px; text-align: left; }
+#wrong-table th { font-size: 12px; color: var(--fg-2); }
+#wrong-table td { border-top: 1px solid var(--line); }
+#wrong-table td:first-child { font-weight: 600; }
+#wrong-table td:not(:first-child) { color: var(--fg-2); white-space: nowrap; }
+#wrong-table td:last-child, #wrong-table th:last-child { text-align: right; }
+.wrong-gloss, .wrong-streak { display: block; font-weight: 400; color: var(--fg-3); font-size: 11.5px; margin-top: 2px; }
 .lexicon #lex-panel { min-height: 64px; }
 #paste-panel { margin: 0 4px 6px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; line-height: 1.5; }
 #paste-panel label, #paste-summary { color: var(--fg); font-weight: 600; }
@@ -551,6 +566,7 @@ button.solid:hover { filter: brightness(1.15); }
   footer { padding: 8px 10px 12px 16px; }
   /* 320px 窄窗：五个视图里所有横排都允许换行或收缩，绝不溢出 */
   .lexicon { padding-left: 12px; padding-right: 12px; }
+  .wrong-book { padding-left: 12px; padding-right: 12px; }
   .lex-tabs, .lex-bar, .rv-top, .rv-actions { flex-wrap: wrap; }
   .rv-grades { flex-wrap: nowrap; }
   .review { gap: 8px; }

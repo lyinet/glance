@@ -62,6 +62,15 @@ pub struct Entry {
     /// 彻底遗忘（Again）次数（v0.6.4+）
     #[serde(default)]
     pub lapses: u32,
+    /// 最近一次选择「忘了」的 UTC 时间。0 表示当前不在错题本。
+    #[serde(default)]
+    pub last_forgot: u64,
+    /// 最近一次错题复习后的连续正确次数，达到 WRONG_BOOK_CLEAR_STREAK 后移出错题本。
+    #[serde(default)]
+    pub correct_streak: u8,
+    /// 最近一次评分，供错题本显示。
+    #[serde(default)]
+    pub last_grade: String,
 }
 
 /// 回响间隔（天）：1, 2, 4, 7, 15, 30, 60, 120——旧版 stage 即该表下标，
@@ -79,6 +88,7 @@ const DEFAULT_GOAL: u32 = 15;
 const ROUND_LIMIT: usize = 30;
 const GOAL_MIN: u32 = 5;
 const GOAL_MAX: u32 = 100;
+const WRONG_BOOK_CLEAR_STREAK: u8 = 3;
 /// daily_counts 只保留最近这些天的记录
 const KEEP_DAYS: i64 = 120;
 
@@ -150,6 +160,15 @@ impl ReviewGrade {
             "good" => Some(Self::Good),
             "easy" => Some(Self::Easy),
             _ => None,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Again => "again",
+            Self::Hard => "hard",
+            Self::Good => "good",
+            Self::Easy => "easy",
         }
     }
 }
@@ -242,6 +261,17 @@ pub struct ReviewCard {
     pub added: u64,
     pub sightings: Vec<Sighting>,
     pub preview: IntervalPreview,
+}
+
+/// A persisted word that still needs focused review after an Again rating.
+#[derive(Debug, Clone, Serialize)]
+pub struct WrongBookItem {
+    pub word: String,
+    pub gloss: String,
+    pub last_forgot: u64,
+    pub forgot_count: u32,
+    pub last_grade: String,
+    pub correct_streak: u8,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -806,6 +836,9 @@ impl ReviewRows {
                 ease: write_schedule,
                 interval_days: write_schedule,
                 lapses: write_uint,
+                last_forgot: write_uint,
+                correct_streak: write_uint,
+                last_grade: write_text,
             }
         );
         Ok(())
@@ -1560,6 +1593,35 @@ impl Lexicon {
         self.round_from(self.due_entries_at(ROUND_LIMIT, t).into_iter(), t)
     }
 
+    /// 错题本按最近忘记时间倒序，允许复习尚未再次到期的错题。
+    pub fn wrong_book(&self) -> Vec<WrongBookItem> {
+        let mut items: Vec<_> = self
+            .entries
+            .values()
+            .filter(|e| e.last_forgot > 0 && !e.archived && !e.mastered())
+            .map(|e| WrongBookItem {
+                word: e.word.clone(),
+                gloss: e.gloss.clone(),
+                last_forgot: e.last_forgot,
+                forgot_count: e.lapses,
+                last_grade: e.last_grade.clone(),
+                correct_streak: e.correct_streak,
+            })
+            .collect();
+        items.sort_unstable_by(|a, b| b.last_forgot.cmp(&a.last_forgot).then_with(|| a.word.cmp(&b.word)));
+        items
+    }
+
+    /// 只取错题本里的卡片，评分仍走同一套 SM-2 逻辑。
+    pub fn wrong_round(&self) -> ReviewRound {
+        let t = now();
+        let items = self.wrong_book();
+        self.round_from(
+            items.iter().filter_map(|item| self.entries.get(&key(&item.word))).take(ROUND_LIMIT),
+            t,
+        )
+    }
+
     /// Use the same UTC day as progress_at. The ordinary Echo shortcut keeps
     /// its oldest-first order, even when the user has a large backlog.
     pub fn today_queue(&self) -> TodayQueue {
@@ -1660,6 +1722,15 @@ impl Lexicon {
         self.apply_grade(word, grade, true)
     }
 
+    /// 错题本复习不要求卡片当前到期，但必须仍在错题本中。
+    pub fn grade_wrong(&mut self, word: &str, grade: ReviewGrade) -> Result<EchoStats, GradeError> {
+        let k = key(word);
+        if !self.entries.get(&k).is_some_and(|e| e.last_forgot > 0 && !e.archived && !e.mastered()) {
+            return Err(GradeError::Stale);
+        }
+        self.apply_grade(word, grade, false)
+    }
+
     fn apply_grade(&mut self, word: &str, grade: ReviewGrade, only_due: bool) -> Result<EchoStats, GradeError> {
         let t = now();
         let k = key(word);
@@ -1668,7 +1739,17 @@ impl Lexicon {
             return Err(GradeError::Stale);
         }
         // Only these fields change. Retain the definition, tags and sightings in place.
-        let previous = (e.reviews, e.ease, e.interval_days, e.due, e.stage, e.lapses);
+        let previous = (
+            e.reviews,
+            e.ease,
+            e.interval_days,
+            e.due,
+            e.stage,
+            e.lapses,
+            e.last_forgot,
+            e.correct_streak,
+            e.last_grade.clone(),
+        );
         let (ease, iv) = next_schedule(e, grade);
         // Both contributions use the same observation time. On failure the
         // speculative counts are dropped together with the encoded rows.
@@ -1682,14 +1763,37 @@ impl Lexicon {
         e.stage = stage_from_interval(iv);
         if grade == ReviewGrade::Again {
             e.lapses = e.lapses.saturating_add(1);
+            e.last_forgot = t;
+            e.correct_streak = 0;
+        } else if e.last_forgot > 0 {
+            e.correct_streak = match grade {
+                ReviewGrade::Good | ReviewGrade::Easy => e.correct_streak.saturating_add(1),
+                ReviewGrade::Hard => 0,
+                ReviewGrade::Again => 0,
+            };
+            if e.correct_streak >= WRONG_BOOK_CLEAR_STREAK {
+                e.last_forgot = 0;
+                e.correct_streak = 0;
+            }
         }
+        e.last_grade = grade.as_str().to_string();
         if let ReviewCache::Ready(rows) = &mut self.review_cache {
             rows.counts.tally(e, |n| *n += 1);
         }
         let undo = self.record_review_at(t);
         if self.save_review(Some(&k)).is_err() {
             if let Some(e) = self.entries.get_mut(&k) {
-                (e.reviews, e.ease, e.interval_days, e.due, e.stage, e.lapses) = previous;
+                (
+                    e.reviews,
+                    e.ease,
+                    e.interval_days,
+                    e.due,
+                    e.stage,
+                    e.lapses,
+                    e.last_forgot,
+                    e.correct_streak,
+                    e.last_grade,
+                ) = previous;
             }
             self.undo_review_day(undo);
             return Err(GradeError::Save);
@@ -2561,6 +2665,48 @@ mod tests {
     }
 
     #[test]
+    fn wrong_book_sorts_recent_forgetting_and_clears_after_three_correct_ratings() {
+        let mut book = lex();
+        let t = now();
+        let mut older = entry("older", "old", "older\nmeaning");
+        older.lapses = 2;
+        older.last_forgot = t.saturating_sub(100);
+        older.last_grade = "again".into();
+        let mut newer = entry("newer", "new", "newer\nmeaning");
+        newer.lapses = 1;
+        newer.last_forgot = t.saturating_sub(10);
+        newer.last_grade = "again".into();
+        book.entries.insert("older".into(), older);
+        book.entries.insert("newer".into(), newer);
+
+        let list = book.wrong_book();
+        assert_eq!(list.iter().map(|item| item.word.as_str()).collect::<Vec<_>>(), ["newer", "older"]);
+        assert_eq!(list[0].forgot_count, 1);
+        assert_eq!(list[0].last_grade, "again");
+        assert_eq!(book.wrong_round().cards.iter().map(|card| card.word.as_str()).collect::<Vec<_>>(), ["newer", "older"]);
+
+        book.grade_wrong("newer", ReviewGrade::Good).unwrap();
+        assert_eq!(book.wrong_book()[0].correct_streak, 1);
+        book.grade_wrong("newer", ReviewGrade::Easy).unwrap();
+        assert_eq!(book.wrong_book()[0].correct_streak, 2);
+        book.grade_wrong("newer", ReviewGrade::Good).unwrap();
+        assert!(book.wrong_book().iter().all(|item| item.word != "newer"));
+        let cleared = book.test_entry("newer").unwrap();
+        assert_eq!(cleared.last_forgot, 0);
+        assert_eq!(cleared.correct_streak, 0);
+        assert_eq!(cleared.last_grade, "good");
+        assert_eq!(cleared.lapses, 1);
+
+        let before = book.test_entry("older").unwrap().lapses;
+        book.grade_wrong("older", ReviewGrade::Again).unwrap();
+        let retried = book.test_entry("older").unwrap();
+        assert_eq!(retried.lapses, before + 1);
+        assert_eq!(retried.correct_streak, 0);
+        assert_eq!(retried.last_grade, "again");
+        assert!(retried.last_forgot >= t);
+    }
+
+    #[test]
     fn focus_count_expires_on_ties_and_clock_rollback() {
         let mut book = lex();
         for (word, due, archived, stage) in [
@@ -2918,6 +3064,9 @@ mod tests {
             ease: 2.5,
             interval_days: 0.125,
             lapses: 3,
+            last_forgot: 1700000000,
+            correct_streak: 2,
+            last_grade: "again".into(),
         };
         let mut bytes = vec![b'['];
         for value in [

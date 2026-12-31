@@ -1277,6 +1277,16 @@ fn echo_round(state: State<AppState>) -> lexicon::ReviewRound {
 }
 
 #[tauri::command]
+fn wrong_book(state: State<AppState>) -> Vec<lexicon::WrongBookItem> {
+    state.lexicon.lock().wrong_book()
+}
+
+#[tauri::command]
+fn wrong_round(state: State<AppState>) -> lexicon::ReviewRound {
+    state.lexicon.lock().wrong_round()
+}
+
+#[tauri::command]
 fn echo_today(state: State<AppState>) -> lexicon::TodayQueue {
     state.lexicon.lock().today_queue()
 }
@@ -1299,6 +1309,18 @@ fn echo_review_grade(app: AppHandle, state: State<AppState>, word: String, grade
     let g = lexicon::ReviewGrade::parse(&grade).ok_or_else(|| format!("无效的回响评分 {grade}"))?;
     let s = state.lexicon.lock().grade_due(&word, g).map_err(|err| match err {
         lexicon::GradeError::Stale => "reviewChanged",
+        lexicon::GradeError::Save => "reviewSaveFailed",
+    })?;
+    publish_review_badge(&app, s.due_count);
+    Ok(s)
+}
+
+/// 错题本专注复习：允许提前复习，但评分和状态更新与普通回响完全相同。
+#[tauri::command]
+fn wrong_review_grade(app: AppHandle, state: State<AppState>, word: String, grade: String) -> Result<lexicon::EchoStats, String> {
+    let g = lexicon::ReviewGrade::parse(&grade).ok_or_else(|| format!("无效的错题评分 {grade}"))?;
+    let s = state.lexicon.lock().grade_wrong(&word, g).map_err(|err| match err {
+        lexicon::GradeError::Stale => "wrongChanged",
         lexicon::GradeError::Save => "reviewSaveFailed",
     })?;
     publish_review_badge(&app, s.due_count);
@@ -1807,9 +1829,12 @@ fn main() {
             lens_lookup,
             echo_round,
             echo_today,
+            wrong_book,
+            wrong_round,
             lexicon_due,
             lexicon_review,
             echo_review_grade,
+            wrong_review_grade,
             echo_stats,
             vocabulary_stats,
             echo_preview,

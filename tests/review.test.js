@@ -32,6 +32,42 @@ test('Echo hides the standalone answer in the prompt and reveals its original ca
   assert.equal(blank().textContent, 'CAT');
 });
 
+for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · wrong-answer book sorts, shows metadata and starts a focused SRS round', async () => {
+    const submitted = [];
+    const items = [
+      { word: 'newer', gloss: 'new meaning', last_forgot: noon, forgot_count: 3, last_grade: 'again', correct_streak: 1 },
+      { word: 'older', gloss: 'old meaning', last_forgot: noon - 100, forgot_count: 1, last_grade: 'hard', correct_streak: 0 },
+    ];
+    const { id, document } = await app({
+      lexicon_list: () => [],
+      wrong_book: () => items,
+      wrong_round: () => round('newer'),
+      wrong_review_grade: ({ word, grade }) => { submitted.push([word, grade]); return stats(1); },
+    }, locale);
+    await id('lex-wrong').click();
+    assert.equal(id('view-wrong').hidden, false);
+    assert.equal(id('wrong-summary').textContent, messages.wrongBookSummary[i].replace('{count}', 2));
+    assert.equal(id('wrong-rows').children.length, 2);
+    assert.equal(id('wrong-rows').children[0].firstElementChild.firstElementChild.textContent, 'newer');
+    assert.equal(id('wrong-rows').children[0].children[1].textContent, messages.wrongBookCount[i].replace('{count}', 3));
+    assert.equal(id('wrong-rows').children[0].children[2].textContent, messages.again[i]);
+    assert.equal(id('wrong-rows').children[0].children[3].textContent, '2026-12-30 12:00');
+    assert.equal(document.activeElement, id('wrong-start'));
+    await id('wrong-start').click();
+    assert.equal(id('rv-title').textContent, messages.wrongReview[i]);
+    keydownReveal(document, id);
+    await document.querySelectorAll('.rv-grade')[2].click();
+    assert.deepEqual(submitted, [['newer', 'good']]);
+  });
+}
+
+function keydownReveal(document, id) {
+  id('rv-show').click();
+  assert.equal(id('rv-answer').hidden, false);
+  assert.equal(document.activeElement, id('rv-answer'));
+}
+
 const noon = Date.UTC(2026, 11, 30, 12) / 1000;
 class NoonDate extends Date { static now() { return noon * 1000; } }
 function plan(ready, later = [], done = 0) {

@@ -144,6 +144,7 @@
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
+      <button id="lex-wrong" class="ghost" data-i18n="wrongBook">Wrong answers</button>
       <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
       <button id="lex-report" class="ghost" title="Create a shareable weekly report" data-i18n-title="weeklyTip" data-i18n="weekly">Weekly</button>
     </div>
@@ -242,6 +243,38 @@
     <div id="lex-empty" class="empty" hidden>
       <p data-i18n="emptyBook">Your wordbook is empty</p>
       <p class="sub" data-i18n="emptyBookHint">Look up a word to save it here. Glance remembers each time it appears and the sentence you saw it in.</p>
+    </div>
+  </section>
+
+  <!-- 错题本 -->
+  <section id="view-wrong" aria-label="Wrong answers" data-i18n-aria-label="wrongBook" class="view wrong-book" hidden>
+    <div class="rv-top">
+      <button id="wrong-back" class="ghost" data-i18n="back">Back</button>
+      <h2 id="wrong-title" data-i18n="wrongBook">Wrong answers</h2>
+      <button id="wrong-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <p id="wrong-status" class="rv-status" role="status" hidden></p>
+    <div id="wrong-empty" class="empty" role="status" hidden>
+      <p class="big" data-i18n="wrongBook">Wrong answers</p>
+      <p class="sub" data-i18n="wrongBookEmpty">No forgotten words yet. Choose “Again” during review to add one here.</p>
+    </div>
+    <div id="wrong-content" hidden>
+      <div class="wrong-head">
+        <p id="wrong-summary" class="rv-note" role="status"></p>
+        <button id="wrong-start" class="pill primary" data-i18n="wrongBookStart">Start focused review</button>
+      </div>
+      <p class="wrong-tip" data-i18n="wrongBookTip">Review words you forgot recently. Three consecutive Good or Easy ratings remove a word.</p>
+      <div class="queue-scroll">
+        <table id="wrong-table" aria-labelledby="wrong-title">
+          <thead><tr>
+            <th scope="col" data-i18n="wrongBookWord">Word</th>
+            <th scope="col" data-i18n="wrongBookForgotten">Forgotten</th>
+            <th scope="col" data-i18n="wrongBookLastRating">Last rating</th>
+            <th scope="col" data-i18n="wrongBookLastForgot">Last forgotten</th>
+          </tr></thead>
+          <tbody id="wrong-rows"></tbody>
+        </table>
+      </div>
     </div>
   </section>
 

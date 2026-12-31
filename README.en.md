@@ -169,6 +169,10 @@ Each saved rating, including **Again**, counts once. Automatic re-encounters and
 
 After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
 
+### Wrong-answer book
+
+Open **Wrong answers** from the Wordbook to see words rated **Again**. The list is ordered by the most recent forgotten time and shows the forgotten count and last rating. **Start focused review** opens only these words. Ratings use the same SRS schedule and count toward the daily review total. Three consecutive **Good** or **Easy** ratings remove a word from the wrong-answer book. An empty book explains how to add the first word.
+
 ### Vocabulary stats
 
 Open **Wordbook → Stats** to see the entire wordbook, regardless of search or filters. Each word counts once as mastered, learning, due now or archived. Learning includes new words that aren’t due yet.
