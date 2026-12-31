@@ -311,6 +311,7 @@ button.solid:hover { filter: brightness(1.15); }
 .wrong-book h2 { margin: 0; font-size: 15px; color: var(--fg); }
 .wrong-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .wrong-head .rv-note { margin: 0; text-align: left; }
+.queue-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 #wrong-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 #wrong-content .queue-scroll { flex: 1; }
 #wrong-table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -321,6 +322,16 @@ button.solid:hover { filter: brightness(1.15); }
 #wrong-table td:not(:first-child) { color: var(--fg-2); white-space: nowrap; }
 #wrong-table td:last-child, #wrong-table th:last-child { text-align: right; }
 .wrong-gloss, .wrong-streak { display: block; font-weight: 400; color: var(--fg-3); font-size: 11.5px; margin-top: 2px; }
+.rv-dictation { display: flex; flex-direction: column; gap: 9px; width: min(100%, 520px); margin: 0 auto; padding: 8px 0 4px; }
+.dictation-meaning { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--fg-3); }
+.dictation-gloss { font-size: 21px; line-height: 1.35; color: var(--fg); }
+.dictation-clues { white-space: pre-wrap; color: var(--fg-2); line-height: 1.5; min-height: 0; }
+.dictation-clues:empty { display: none; }
+.rv-prompt.dictation-hidden { display: none; }
+.rv-dictation input { font-size: 18px; height: 42px; box-sizing: border-box; }
+.dictation-feedback { min-height: 1.5em; color: var(--fg-2); font-weight: 600; }
+.dictation-feedback.bad { color: var(--danger); }
+.dictation-feedback.good { color: var(--ok); }
 .lexicon #lex-panel { min-height: 64px; }
 #paste-panel { margin: 0 4px 6px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; line-height: 1.5; }
 #paste-panel label, #paste-summary { color: var(--fg); font-weight: 600; }

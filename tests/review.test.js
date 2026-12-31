@@ -916,3 +916,111 @@ test('an earlier midnight read cannot cancel the fresh read after a delayed rati
   checkDaily(id, 0, 1, 15, 3);
   assert.match(id('rv-done').lastElementChild.textContent, /1\/15/);
 });
+
+
+test('today queue dictation hides the word, validates, tolerates case and spaces, and skips without grading', async () => {
+  const submitted = [];
+  const cards = round('river', 'lake').cards;
+  cards[0].gloss = 'a stream of water';
+  cards[0].definition = 'river /ˈrɪvər/\nA natural stream of water';
+  const makePlan = () => {
+    const value = plan(['river', 'lake']);
+    value.round.cards = cards;
+    return value;
+  };
+  const { id } = await app({
+    echo_today: makePlan,
+    echo_review_grade: ({ word, grade }) => { submitted.push([word, grade]); return stats(submitted.length); },
+  });
+  await id('lex-today').click();
+  assert.equal(id('queue-dictation').hidden, false);
+  await id('queue-dictation').click();
+  assert.equal(id('rv-title').textContent, messages.dictationReview[0]);
+  assert.equal(id('rv-prompt').classList.contains('dictation-hidden'), true);
+  assert.equal(id('rv-prompt').hidden, true);
+  assert.equal(id('rv-answer').hidden, true);
+  assert.equal(id('rv-word').textContent, '');
+  assert.equal(id('rv-dictation-gloss').textContent, 'a stream of water');
+  assert.match(id('rv-dictation-clues').textContent, /rɪvər|natural stream/);
+  assert.equal(id('rv-dictation-input').value, '');
+  await id('rv-dictation-check').click();
+  assert.equal(id('rv-dictation-feedback').textContent, messages.dictationEmpty[0]);
+  assert.deepEqual(submitted, []);
+  id('rv-dictation-input').value = '  RIVER  ';
+  await id('rv-dictation-check').click();
+  assert.deepEqual(submitted, [['river', 'good']]);
+  assert.equal(id('rv-dictation-input').value, '');
+  assert.equal(id('rv-dictation-feedback').hidden, false);
+  assert.equal(id('rv-dictation-feedback').textContent, messages.dictationCorrect[0].replace('{word}', 'river'));
+  await id('rv-dictation-skip').click();
+  assert.equal(id('rv-dictation-feedback').hidden, true);
+  assert.match(id('rv-done').textContent, /1 correct/);
+  assert.match(id('rv-done').textContent, /1 skipped/);
+  assert.deepEqual(submitted, [['river', 'good']]);
+});
+
+test('today dictation uses the displayed batch, ignores repeat submissions and unlocks the next card', async () => {
+  const pending = deferred();
+  const submitted = [];
+  let reads = 0;
+  const { id, document, keydown } = await app({
+    echo_today: () => ++reads === 1 ? plan(['river', 'lake']) : plan(['ocean']),
+    echo_review_grade: ({ word, grade }) => {
+      submitted.push([word, grade]);
+      return submitted.length === 1 ? pending.promise : stats(2);
+    },
+  });
+  await id('lex-today').click();
+  await id('queue-dictation').click();
+  assert.equal(reads, 1);
+  const input = id('rv-dictation-input'), check = id('rv-dictation-check');
+  document.activeElement = document.body;
+  keydown(' ');
+  assert.equal(id('rv-answer').hidden, true);
+  assert.equal(id('rv-word').textContent, '');
+  input.focus();
+  input.value = 'river';
+  const saving = check.click();
+  assert.equal(check.disabled, true);
+  check.click();
+  id('rv-dictation-skip').click();
+  assert.deepEqual(submitted, [['river', 'good']]);
+  pending.resolve(stats(1));
+  await saving;
+  assert.equal(document.activeElement, input);
+  assert.equal(input.disabled, false);
+  assert.equal(input.readOnly, false);
+  assert.equal(check.disabled, false);
+  input.value = 'lake';
+  input.oninput();
+  assert.equal(id('rv-dictation-feedback').hidden, true);
+  await check.click();
+  assert.deepEqual(submitted, [['river', 'good'], ['lake', 'good']]);
+  assert.match(id('rv-done').textContent, /2 correct · 0 incorrect · 0 skipped/);
+});
+
+test('wrong-answer dictation shows the correct spelling and maps a miss to Again once', async () => {
+  const submitted = [];
+  const { id } = await app({
+    wrong_book: () => [{ word: 'resilient', gloss: 'able to recover', last_forgot: noon, forgot_count: 1, last_grade: 'again', correct_streak: 0 }],
+    wrong_round: () => round('resilient'),
+    wrong_review_grade: ({ word, grade }) => { submitted.push([word, grade]); return stats(1); },
+  });
+  await id('lex-wrong').click();
+  await id('wrong-dictation').click();
+  id('rv-dictation-input').value = 'resistant';
+  await id('rv-dictation-check').click();
+  assert.deepEqual(submitted, [['resilient', 'again']]);
+  assert.equal(id('rv-dictation-feedback').hidden, false);
+  assert.equal(id('rv-dictation-feedback').textContent, messages.dictationIncorrect[0].replace('{word}', 'resilient'));
+  assert.match(id('rv-done').textContent, /1 incorrect/);
+  await id('rv-quit').click();
+  assert.equal(id('rv-dictation-feedback').hidden, true);
+});
+
+test('wrong-answer dictation has an empty state with no start action', async () => {
+  const { id } = await app({ wrong_book: () => [] });
+  await id('lex-wrong').click();
+  assert.equal(id('wrong-empty').hidden, false);
+  assert.equal(id('wrong-content').hidden, true);
+});

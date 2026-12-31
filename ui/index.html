@@ -261,7 +261,10 @@
     <div id="wrong-content" hidden>
       <div class="wrong-head">
         <p id="wrong-summary" class="rv-note" role="status"></p>
-        <button id="wrong-start" class="pill primary" data-i18n="wrongBookStart">Start focused review</button>
+        <span class="queue-actions">
+          <button id="wrong-start" class="pill primary" data-i18n="wrongBookStart">Start focused review</button>
+          <button id="wrong-dictation" class="pill" data-i18n="dictationStartAction">Start dictation</button>
+        </span>
       </div>
       <p class="wrong-tip" data-i18n="wrongBookTip">Review words you forgot recently. Three consecutive Good or Easy ratings remove a word.</p>
       <div class="queue-scroll">
@@ -312,7 +315,10 @@
     <div id="rv-today" hidden>
       <div class="queue-head">
         <b id="queue-summary" role="status"></b>
-        <button id="queue-start" class="pill primary" aria-describedby="queue-order" data-i18n="queueStartAction" hidden>Start review</button>
+        <span class="queue-actions">
+          <button id="queue-start" class="pill primary" aria-describedby="queue-order" data-i18n="queueStartAction" hidden>Start review</button>
+          <button id="queue-dictation" class="pill" aria-describedby="queue-order" data-i18n="dictationStartAction" hidden>Start dictation</button>
+        </span>
       </div>
       <p id="queue-order" data-i18n="queueOrder">Words most at risk of being forgotten come first. Later words unlock when due.</p>
       <p id="queue-empty" class="rv-note" hidden></p>
@@ -335,6 +341,7 @@
       </div>
     </div>
     <div id="rv-practice-note" class="rv-note" data-i18n="practiceNote" hidden>Practice only. Your schedule and daily count stay the same.</div>
+    <div id="rv-dictation-feedback" class="rv-status dictation-feedback" role="status" aria-live="polite" hidden></div>
     <div id="rv-card" class="rv-card">
       <div class="rv-where-row">
         <span id="rv-where" class="rv-where"></span>
@@ -343,6 +350,13 @@
         </span>
       </div>
       <div id="rv-prompt" aria-live="polite" aria-atomic="true" class="rv-prompt"></div>
+      <div id="rv-dictation" class="rv-dictation" hidden>
+        <div class="dictation-meaning" data-i18n="dictationMeaning">Meaning</div>
+        <div id="rv-dictation-gloss" class="dictation-gloss"></div>
+        <div id="rv-dictation-clues" class="dictation-clues" aria-live="polite"></div>
+        <label for="rv-dictation-input" data-i18n="dictationInput">Type the spelling</label>
+        <input id="rv-dictation-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="rv-dictation-feedback" />
+      </div>
       <div id="rv-answer" tabindex="-1" role="group" aria-labelledby="rv-word rv-gloss" aria-describedby="rv-def" class="rv-answer" hidden>
         <div class="rv-word"><b id="rv-word"></b><span id="rv-gloss"></span></div>
         <div id="rv-def" class="rv-def"></div>
@@ -350,6 +364,8 @@
     </div>
     <div class="rv-actions">
       <button id="rv-show" aria-describedby="rv-progress rv-prompt" class="pill wide primary"><span data-i18n="showAnswer">Show answer</span> <kbd data-i18n="space">Space</kbd></button>
+      <button id="rv-dictation-check" class="pill wide primary" data-i18n="dictationCheck" hidden>Check spelling</button>
+      <button id="rv-dictation-skip" class="pill wide" data-i18n="dictationSkip" hidden>Skip</button>
       <button id="rv-advance" class="pill wide primary" aria-describedby="rv-word rv-gloss rv-def rv-practice-note" data-i18n="practiceNext" hidden>Next word</button>
       <div id="rv-grades" class="rv-grades" hidden>
         <button data-grade="again" class="rv-grade"><b data-i18n="again">Again</b><small></small><kbd>1</kbd></button>

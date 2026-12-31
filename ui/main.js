@@ -2567,6 +2567,7 @@ $('#lex-wrong').onclick = openWrongBook;
 $('#wrong-back').onclick = () => openLexicon();
 $('#wrong-refresh').onclick = openWrongBook;
 $('#wrong-start').onclick = () => wrongItems.length ? openReview({ wrong: true }) : undefined;
+$('#wrong-dictation').onclick = () => wrongItems.length ? openReview({ wrong: true, dictation: true }) : undefined;
 
 // ---------- 词汇统计 ----------
 let statsRequest = 0;
@@ -2629,7 +2630,8 @@ $('#lex-today').onclick = () => openReview({ today: true });
 // ---------- 回响 v2：SM-2 四档评分 · 连续天数 · 双模式 ----------
 let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
 let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
-let rvToday = false, rvWrong = false, rvPlan = null, rvPage = 0, rvTimer = null;
+let rvToday = false, rvWrong = false, rvDictation = false, rvPlan = null, rvPage = 0, rvTimer = null;
+let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
 const QUEUE_PAGE_SIZE = 30;
 const rvActions = document.querySelector('.review .rv-actions');
 const rvGrades = document.querySelectorAll('.rv-grade');
@@ -2645,14 +2647,18 @@ let rvDayRefresh = null;
 function clearReview() {
   ++rvSession; // Late reads and writes must never replace another round or steal focus.
   clearQueue();
+  clearDictationFeedback();
   clearTimeout(rvDayRefresh?.timer);
   rvDayRefresh = null;
   $('#rv-daily').hidden = true;
   $('#rv-goal-met').textContent = '';
   editGoal(false, false);
   rvToday = false;
+  rvWrong = false;
+  rvDictation = false;
   rvQueue = []; rvMissed = []; rvSights = [];
   rvIndex = 0; rvCur = null; rvPractice = false; rvRevealed = false;
+  rvDictationCorrect = rvDictationWrong = rvDictationSkipped = 0;
 }
 
 function reviewBusy(busy) {
@@ -2660,6 +2666,10 @@ function reviewBusy(busy) {
   $('#rv-stats').disabled = busy || !goalEditor.hidden;
   $('#rv-queue').disabled = $('#rv-more').disabled = busy;
   $('#rv-refresh').disabled = $('#queue-start').disabled = busy;
+  $('#queue-dictation').disabled = $('#wrong-start').disabled = $('#wrong-dictation').disabled = busy;
+  $('#rv-dictation-check').disabled = busy;
+  $('#rv-dictation-skip').disabled = busy;
+  $('#rv-dictation-input').readOnly = busy;
   goalEdit.disabled = goalSave.disabled = goalCancel.disabled = busy;
   goalInput.readOnly = busy;
   for (const button of rvGrades) button.disabled = busy;
@@ -2734,6 +2744,9 @@ function showQueue(plan, page = 0) {
   const start = $('#queue-start');
   start.hidden = !ready;
   start.textContent = msg('queueStart', { count: plan.round.cards.length });
+  const dictation = $('#queue-dictation');
+  dictation.hidden = !ready;
+  dictation.textContent = msg('dictationStartAction') + (plan.round.cards.length ? ` · ${plan.round.cards.length}` : '');
   const empty = $('#queue-empty'), scroll = $('#queue-scroll');
   empty.hidden = !!plan.items.length;
   $('#queue-order').hidden = scroll.hidden = !empty.hidden;
@@ -2780,8 +2793,9 @@ function setReviewTitle(key) {
 function startRound(round, midnight) {
   clearQueue();
   reviewStatus();
-  setReviewTitle(rvWrong ? 'wrongReview' : 'echo');
-  $('#rv-mode').hidden = $('#rv-stats').hidden = $('#rv-bar').hidden = false;
+  setReviewTitle(rvDictation ? 'dictationReview' : rvWrong ? 'wrongReview' : 'echo');
+  $('#rv-mode').hidden = rvDictation;
+  $('#rv-stats').hidden = $('#rv-bar').hidden = false;
   $('#rv-queue').hidden = !rvToday;
   rvQueue = round.cards;
   rvEcho = round.progress;
@@ -2789,24 +2803,29 @@ function startRound(round, midnight) {
   nextCard();
 }
 
+function startQueueRound(dictation) {
+  if (rvBusy || !rvPlan?.round.cards.length) return;
+  rvDictation = dictation;
+  startRound(rvPlan.round, reviewMidnight(rvPlan.as_of * 1000));
+}
+
 $('#queue-prev').onclick = () => renderQueuePage(rvPage - 1);
 $('#queue-next').onclick = () => renderQueuePage(rvPage + 1);
-$('#queue-start').onclick = () => {
-  if (!rvBusy && rvPlan?.round.cards.length) {
-    startRound(rvPlan.round, reviewMidnight(rvPlan.as_of * 1000));
-  }
-};
+$('#queue-start').onclick = () => startQueueRound(false);
+$('#queue-dictation').onclick = () => startQueueRound(true);
 $('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({ today: true });
 
-async function openReview({ today = false, start = false, wrong = false } = {}) {
+async function openReview({ today = false, start = false, wrong = false, dictation = false } = {}) {
   clearReview();
   rvToday = today;
   rvWrong = wrong;
+  rvDictation = dictation;
   const session = rvSession, midnight = reviewMidnight();
   showView('review');
-  setReviewTitle(wrong ? 'wrongReview' : today ? 'queueTitle' : 'echo');
+  setReviewTitle(dictation ? 'dictationReview' : wrong ? 'wrongReview' : today ? 'queueTitle' : 'echo');
   $('#rv-queue').hidden = true;
-  $('#rv-mode').hidden = $('#rv-stats').hidden = $('#rv-bar').hidden = today;
+  $('#rv-mode').hidden = dictation || today;
+  $('#rv-stats').hidden = $('#rv-bar').hidden = today;
   $('#rv-card').hidden = rvActions.hidden = $('#rv-done').hidden = true;
   $('#rv-practice-note').hidden = $('#rv-options').hidden = true;
   $('#rv-progress').textContent = $('#rv-stats').textContent = '';
@@ -2900,9 +2919,32 @@ function renderRvTop() {
   renderDailyGoal();
 }
 
+function dictationClues(card) {
+  const lines = String(card.definition || '').split('\n').map(line => line.trim()).filter(Boolean);
+  if (!lines.length) return '';
+  const word = String(card.word || '').trim();
+  const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const first = lines.shift();
+  const rest = escaped && new RegExp(`^${escaped}(?:\\b|\\s|[/·—–:-])`, 'i').test(first)
+    ? first.slice(word.length).replace(/^[\s/·—–:-]+/, '').trim()
+    : first.toLowerCase() === word.toLowerCase() ? '' : first;
+  if (rest) lines.unshift(rest);
+  return lines.join('\n');
+}
+
+function renderDictationPrompt() {
+  $('#rv-dictation-gloss').textContent = rvCur.gloss || msg('meaning');
+  $('#rv-dictation-clues').textContent = dictationClues(rvCur);
+  $('#rv-where').textContent = msg('lookedUp', { when: ago(rvCur.added), count: rvCur.encounters });
+  $('#rv-nav').hidden = true;
+  $('#rv-prompt').hidden = true;
+}
+
 // 只重画题干：翻页遇见记录时不动答案区（揭晓后换句也保持揭晓状态）
 function renderPrompt() {
   const prompt = $('#rv-prompt');
+  prompt.classList.toggle('dictation-hidden', rvDictation);
+  if (rvDictation) return renderDictationPrompt();
   prompt.textContent = '';
   const nav = $('#rv-nav');
   if (rvMode === 'recall') {
@@ -2946,7 +2988,13 @@ function reviewSummary() {
   const big = elem('p', 'big');
   const sub = elem('p', 'sub');
   let title;
-  if (rvWrong) {
+  if (rvDictation) {
+    title = msg('dictationDone');
+    big.textContent = String(n);
+    sub.append(msg('dictationSummary', {
+      correct: rvDictationCorrect, wrong: rvDictationWrong, skipped: rvDictationSkipped,
+    }), document.createElement('br'), reviewStats());
+  } else if (rvWrong) {
     title = msg('wrongReviewDone');
     big.textContent = String(n);
     sub.append(msg('wrongReviewSummary', { count: n }), document.createElement('br'), reviewStats());
@@ -2965,9 +3013,9 @@ function reviewSummary() {
   }
   done.replaceChildren(big, elem('p', '', title), sub);
   const practice = $('#rv-practice'), more = $('#rv-more');
-  practice.hidden = rvWrong || rvPractice || !miss;
+  practice.hidden = rvDictation || rvWrong || rvPractice || !miss;
   practice.textContent = msg('practiceMissed', { count: miss });
-  more.hidden = rvWrong || !rvEcho.due_count;
+  more.hidden = rvDictation || rvWrong || !rvEcho.due_count;
   more.textContent = msg('reviewMore', { count: rvEcho.due_count || 0 });
   $('#rv-options').hidden = practice.hidden && more.hidden;
 }
@@ -2980,7 +3028,15 @@ function nextCard() {
   $('#rv-card').hidden = rvActions.hidden = !rvCur;
   $('#rv-practice-note').hidden = !rvPractice || !rvCur;
   $('#rv-advance').hidden = $('#rv-grades').hidden = $('#rv-answer').hidden = true;
-  $('#rv-show').hidden = false;
+  $('#rv-show').hidden = rvDictation;
+  $('#rv-dictation').hidden = !rvDictation || !rvCur;
+  $('#rv-dictation-check').hidden = !rvDictation || !rvCur;
+  $('#rv-dictation-skip').hidden = !rvDictation || !rvCur;
+  $('#rv-prompt').hidden = rvDictation;
+  $('#rv-prompt').classList.toggle('dictation-hidden', rvDictation);
+  const input = $('#rv-dictation-input');
+  input.value = '';
+  input.disabled = false;
   done.hidden = !!rvCur;
   if (!rvCur) {
     rvSights = [];
@@ -2993,7 +3049,7 @@ function nextCard() {
   rvSightIdx = Math.max(0, rvSights.length - 1);
   $('#rv-card').scrollTop = 0;
   renderPrompt();
-  $('#rv-show').focus();
+  (rvDictation ? input : $('#rv-show')).focus();
 }
 
 // 翻遇见记录：cloze 模式、多句时可用（←/→ 同效）
@@ -3004,7 +3060,7 @@ function cycleSight(d) {
 }
 
 function reveal() {
-  if (!rvCur || rvRevealed) return;
+  if (rvDictation || !rvCur || rvRevealed) return;
   rvRevealed = true;
   const blank = $('#rv-prompt').querySelector('.blank');
   if (blank) {
@@ -3057,7 +3113,75 @@ async function grade(g) {
   nextCard();
 }
 
-$('#rv-reload').onclick = () => openReview({ today: rvToday, wrong: rvWrong });
+function normalizedSpelling(value) {
+  return String(value ?? '').trim().toLocaleLowerCase();
+}
+
+// Keep the last result visible across the automatic advance, including the summary.
+function clearDictationFeedback() {
+  const feedback = $('#rv-dictation-feedback');
+  if (feedback.hidden) return;
+  feedback.hidden = true;
+  feedback.textContent = '';
+  feedback.classList.remove('bad', 'good');
+}
+
+async function checkDictation() {
+  if (!rvDictation || !rvCur || rvBusy) return;
+  const input = $('#rv-dictation-input');
+  const feedback = $('#rv-dictation-feedback');
+  const answer = input.value.trim();
+  if (!answer) {
+    feedback.hidden = false;
+    feedback.classList.remove('bad', 'good');
+    feedback.textContent = msg('dictationEmpty');
+    input.focus();
+    return;
+  }
+  const correct = normalizedSpelling(answer) === normalizedSpelling(rvCur.word);
+  const gradeId = correct ? 'good' : 'again';
+  feedback.hidden = false;
+  feedback.classList.toggle('good', correct);
+  feedback.classList.toggle('bad', !correct);
+  feedback.textContent = msg(correct ? 'dictationCorrect' : 'dictationIncorrect', { word: rvCur.word });
+  input.disabled = true;
+  const session = rvSession, midnight = reviewMidnight();
+  reviewBusy(true);
+  reviewStatus();
+  try {
+    const stats = await invoke(rvWrong ? 'wrong_review_grade' : 'echo_review_grade', {
+      word: rvCur.word, grade: gradeId,
+    });
+    if (session !== rvSession) return;
+    if (Date.now() < midnight) rvEcho = stats;
+  } catch (err) {
+    if (session !== rvSession) return;
+    input.disabled = false;
+    reviewBusy(false);
+    if (err === 'reviewChanged' || err === 'wrongChanged') reviewStatus(err, true);
+    else {
+      reviewStatus('reviewSaveFailed');
+      input.focus();
+    }
+    return;
+  }
+  reviewBusy(false);
+  scheduleReviewDay(midnight);
+  if (correct) rvDictationCorrect++;
+  else rvDictationWrong++;
+  rvIndex++;
+  nextCard();
+}
+
+function skipDictation() {
+  if (!rvDictation || !rvCur || rvBusy) return;
+  clearDictationFeedback();
+  rvDictationSkipped++;
+  rvIndex++;
+  nextCard();
+}
+
+$('#rv-reload').onclick = () => openReview({ today: rvToday, wrong: rvWrong, dictation: rvDictation });
 $('#rv-more').onclick = () => openReview({ today: rvToday, start: true });
 $('#rv-practice').onclick = () => {
   if (rvPractice || rvCur || !rvMissed.length || rvBusy) return;
@@ -3073,6 +3197,15 @@ $('#rv-advance').onclick = () => {
   nextCard();
 };
 $('#rv-show').onclick = reveal;
+$('#rv-dictation-check').onclick = checkDictation;
+$('#rv-dictation-skip').onclick = skipDictation;
+$('#rv-dictation-input').oninput = clearDictationFeedback;
+$('#rv-dictation-input').onkeydown = e => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    if (!e.repeat) checkDictation();
+  }
+};
 $('#rv-prev').onclick = () => cycleSight(-1);
 $('#rv-next').onclick = () => cycleSight(1);
 $('#rv-mode').onclick = () => {
