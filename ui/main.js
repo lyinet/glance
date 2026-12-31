@@ -2480,11 +2480,13 @@ function appendWordDetails(item, e) {
 
 async function openLexicon() {
   const from = curView;
+  const fromToday = from === 'review' && rvToday;
   lexEntries = await invoke('lexicon_list');
   if (lexTab === 'history' && !await loadHistory()) return;
   showView('lexicon');
   renderLexicon();
   if (from === 'report') $('#lex-report').focus();
+  else if (fromToday) $('#lex-today').focus();
   else if (from === 'review') el.lexReview.focus();
   else lexTabs[lexTab === 'history' ? 1 : 0].focus();
 }
@@ -2512,10 +2514,13 @@ function renderDueLabels(n) {
 }
 el.dueBanner.onclick = () => openReview();
 el.lexReview.onclick = () => openReview();
+$('#lex-today').onclick = () => openReview({ today: true });
 
 // ---------- 回响 v2：SM-2 四档评分 · 连续天数 · 双模式 ----------
 let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
 let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
+let rvToday = false, rvPlan = null, rvPage = 0, rvTimer = null;
+const QUEUE_PAGE_SIZE = 30;
 const rvActions = document.querySelector('.review .rv-actions');
 const rvGrades = document.querySelectorAll('.rv-grade');
 let rvMode = 'cloze';   // 出题方式：cloze 原句挖空 / recall 看释义想词
@@ -2526,6 +2531,8 @@ const GOAL_STEPS = [10, 15, 20, 30];
 
 function clearReview() {
   ++rvSession; // Late reads and writes must never replace another round or steal focus.
+  clearQueue();
+  rvToday = false;
   rvQueue = []; rvMissed = []; rvSights = [];
   rvIndex = 0; rvCur = null; rvPractice = false; rvRevealed = false;
 }
@@ -2533,6 +2540,7 @@ function clearReview() {
 function reviewBusy(busy) {
   rvBusy = busy;
   $('#rv-stats').disabled = busy;
+  $('#rv-queue').disabled = busy;
   for (const button of rvGrades) button.disabled = busy;
 }
 
@@ -2542,13 +2550,124 @@ function reviewStatus(key = '', reload = false) {
   status.classList.toggle('error', !!key && key !== 'reviewLoading');
   status.textContent = key ? msg(key) : '';
   $('#rv-reload').hidden = !reload;
-  if (reload) $('#rv-reload').focus();
+  // A background refresh can fail while the current queue is still usable.
+  if (reload && !rvPlan) $('#rv-reload').focus();
 }
 
-async function openReview() {
+function clearQueue() {
+  clearTimeout(rvTimer);
+  rvPlan = null;
+  $('#rv-today').hidden = $('#rv-refresh').hidden = true;
+  $('#queue-rows').replaceChildren();
+}
+
+function queueTime(seconds) {
+  const date = new Date(seconds * 1000);
+  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16).replace('T', ' ') : '';
+}
+
+function renderQueuePage(page, keepScroll = false) {
+  const active = document.activeElement;
+  const { items, ready_count } = rvPlan;
+  const pages = Math.ceil(items.length / QUEUE_PAGE_SIZE);
+  rvPage = Math.max(0, Math.min(page, pages - 1));
+  const scroll = $('#queue-scroll');
+  const top = keepScroll && rvPage === page ? scroll.scrollTop : 0;
+  const start = rvPage * QUEUE_PAGE_SIZE;
+  const rows = items.slice(start, start + QUEUE_PAGE_SIZE).map((item, index) => {
+    const later = start + index >= ready_count;
+    const row = elem('tr', later ? 'queue-later' : '');
+    const word = elem('td');
+    if (later) word.append(elem('small', '', msg('queueLater')));
+    word.append(item.word);
+    row.append(word, elem('td', '', formatIntervalDays(item.interval_days)), elem('td', '', queueTime(item.due)));
+    return row;
+  });
+  $('#queue-rows').replaceChildren(...rows);
+  scroll.scrollTop = top;
+  $('#queue-pages').hidden = pages < 2;
+  $('#queue-page').textContent = pages ? `${rvPage + 1} / ${pages}` : '';
+  const prev = $('#queue-prev'), next = $('#queue-next');
+  prev.disabled = rvPage === 0;
+  next.disabled = rvPage + 1 >= pages;
+  if (pages > 1) {
+    if (prev.disabled && active === prev) next.focus();
+    else if (next.disabled && active === next) prev.focus();
+  }
+}
+
+function showQueue(plan, page = 0) {
+  // Hiding a focused control can blur it before we can check activeElement.
+  const first = !rvPlan, active = document.activeElement;
+  rvPlan = plan;
+  rvEcho = plan.round.progress;
+  $('#rv-today').hidden = $('#rv-refresh').hidden = false;
+  $('#rv-progress').textContent = reviewStats();
+  const ready = plan.ready_count, later = plan.items.length - ready;
+  $('#queue-summary').textContent = msg('queueSummary', { ready, later });
+  const start = $('#queue-start');
+  start.hidden = !ready;
+  start.textContent = msg('queueStart', { count: plan.round.cards.length });
+  const empty = $('#queue-empty'), scroll = $('#queue-scroll');
+  empty.hidden = !!plan.items.length;
+  $('#queue-order').hidden = scroll.hidden = !empty.hidden;
+  const time = plan.next_due && queueTime(plan.next_due);
+  empty.textContent = time ? msg('queueNext', { time }) : msg('nothingDue');
+  renderQueuePage(page, !first);
+  if (first || (active === start && start.hidden) || (active === scroll && scroll.hidden)
+      || ($('#queue-pages').hidden && (active === $('#queue-prev') || active === $('#queue-next')))) {
+    (ready ? start : $('#rv-refresh')).focus();
+  }
+
+  // Recheck the backend at the next due time or UTC midnight. A late
+  // response must not replace a round that started while it was in flight.
+  const midnight = (Math.floor(plan.as_of / 86400) + 1) * 86400;
+  const wake = Math.min(plan.next_due ?? midnight, midnight);
+  rvTimer = setTimeout(async () => {
+    if (rvPlan !== plan) return;
+    try {
+      const refreshed = await invoke('echo_today');
+      if (rvPlan === plan) showQueue(refreshed, rvPage);
+    } catch {
+      if (rvPlan === plan) reviewStatus('reviewLoadFailed', true);
+    }
+  }, Math.max(1, wake - plan.as_of) * 1000);
+}
+
+function setReviewTitle(key) {
+  const title = $('#rv-title');
+  title.dataset.i18n = key;
+  title.textContent = msg(key);
+  el.review.setAttribute('data-i18n-aria-label', key);
+  el.review.setAttribute('aria-label', title.textContent);
+}
+
+function startRound(round) {
+  clearQueue();
+  reviewStatus();
+  setReviewTitle('echo');
+  $('#rv-mode').hidden = $('#rv-stats').hidden = $('#rv-bar').hidden = false;
+  $('#rv-queue').hidden = !rvToday;
+  rvQueue = round.cards;
+  rvEcho = round.progress;
+  nextCard();
+}
+
+$('#queue-prev').onclick = () => renderQueuePage(rvPage - 1);
+$('#queue-next').onclick = () => renderQueuePage(rvPage + 1);
+$('#queue-start').onclick = () => {
+  if (rvPlan?.round.cards.length) startRound(rvPlan.round);
+};
+$('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({ today: true });
+
+async function openReview({ today = false, start = false } = {}) {
   clearReview();
+  rvToday = today;
   const session = rvSession;
   showView('review');
+  setReviewTitle(today ? 'queueTitle' : 'echo');
+  $('#rv-queue').hidden = true;
+  $('#rv-mode').hidden = $('#rv-stats').hidden = $('#rv-bar').hidden = today;
   $('#rv-card').hidden = rvActions.hidden = $('#rv-done').hidden = true;
   $('#rv-practice-note').hidden = $('#rv-options').hidden = true;
   $('#rv-progress').textContent = $('#rv-stats').textContent = '';
@@ -2557,18 +2676,21 @@ async function openReview() {
   reviewBusy(true);
   reviewStatus('reviewLoading');
   $('#rv-quit').focus();
+  let data;
   try {
-    const { cards, progress } = await invoke('echo_round');
+    data = today ? await invoke('echo_today') : await invoke('echo_round');
     if (session !== rvSession) return;
-    rvQueue = cards;
-    rvEcho = progress;
   } catch {
     if (session === rvSession) reviewStatus('reviewLoadFailed', true);
     return;
   }
-  reviewStatus();
   reviewBusy(false);
-  nextCard();
+  if (today && (!start || !data.ready_count)) {
+    reviewStatus();
+    showQueue(data);
+  } else {
+    startRound(today ? data.round : data);
+  }
 }
 
 // 顶栏：进度文本 + 进度条 + 今日目标/连续天数胶囊
@@ -2735,7 +2857,8 @@ async function grade(g) {
   nextCard();
 }
 
-$('#rv-reload').onclick = $('#rv-more').onclick = openReview;
+$('#rv-reload').onclick = () => openReview({ today: rvToday });
+$('#rv-more').onclick = () => openReview({ today: rvToday, start: true });
 $('#rv-practice').onclick = () => {
   if (rvPractice || rvCur || !rvMissed.length || rvBusy) return;
   rvPractice = true;

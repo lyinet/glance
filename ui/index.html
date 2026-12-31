@@ -142,7 +142,8 @@
         <button id="tab-history" role="tab" aria-controls="lex-panel" aria-selected="false" tabindex="-1" data-tab="history" data-i18n="history">History</button>
       </div>
       <span class="spacer"></span>
-      <button id="lex-review" class="ghost primary" data-i18n="echo">Echo</button>
+      <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
+      <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
       <button id="lex-report" class="ghost" title="Create a shareable weekly report" data-i18n-title="weeklyTip" data-i18n="weekly">Weekly</button>
     </div>
     <div class="lex-bar" id="lex-bar">
@@ -228,15 +229,42 @@
   <!-- 回响复习 -->
   <section id="view-review" aria-label="Echo" data-i18n-aria-label="echo" class="view review" hidden>
     <div class="rv-top">
-      <b data-i18n="echo">Echo</b>
+      <b id="rv-title" data-i18n="echo">Echo</b>
       <span id="rv-progress" class="rv-progress"></span>
       <button id="rv-stats" class="rv-pill" title="Daily progress and streak. Click to change your goal." data-i18n-title="progressTip" aria-label="Daily progress. Change daily goal." data-i18n-aria-label="progressLabel"></button>
+      <button id="rv-refresh" class="ghost" data-i18n="queueRefresh" hidden>Refresh</button>
+      <button id="rv-queue" class="ghost" data-i18n="queueTitle" hidden>Today’s queue</button>
       <button id="rv-mode" class="ghost" title="Change question type" data-i18n-title="reviewMode" data-i18n="recall">Recall word</button>
       <button id="rv-quit" class="ghost" data-i18n="quitReview">End</button>
     </div>
     <div id="rv-bar" class="rv-bar"><i></i></div>
     <div id="rv-status" class="rv-status" role="status" hidden></div>
     <button id="rv-reload" class="pill primary" data-i18n="reviewReload" hidden>Reload review</button>
+    <div id="rv-today" hidden>
+      <div class="queue-head">
+        <b id="queue-summary" role="status"></b>
+        <button id="queue-start" class="pill primary" aria-describedby="queue-order" data-i18n="queueStartAction" hidden>Start review</button>
+      </div>
+      <p id="queue-order" data-i18n="queueOrder">Words most at risk of being forgotten come first. Later words unlock when due.</p>
+      <p id="queue-empty" class="rv-note" hidden></p>
+      <div id="queue-scroll" class="queue-scroll" tabindex="0" role="region" aria-labelledby="queue-summary">
+        <table id="queue-table" aria-labelledby="rv-title">
+          <thead>
+            <tr>
+              <th scope="col" data-i18n="queueWord">Word</th>
+              <th scope="col" data-i18n="queueInterval">Interval</th>
+              <th scope="col" data-i18n="queueDue">Due (UTC)</th>
+            </tr>
+          </thead>
+          <tbody id="queue-rows"></tbody>
+        </table>
+      </div>
+      <div id="queue-pages" hidden>
+        <button id="queue-prev" class="ghost" data-i18n="prevPage" aria-controls="queue-rows">Previous page</button>
+        <span id="queue-page" aria-live="polite"></span>
+        <button id="queue-next" class="ghost" data-i18n="nextPage" aria-controls="queue-rows">Next page</button>
+      </div>
+    </div>
     <div id="rv-practice-note" class="rv-note" data-i18n="practiceNote" hidden>Practice only. Your schedule and daily count stay the same.</div>
     <div id="rv-card" class="rv-card">
       <div class="rv-where-row">

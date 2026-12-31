@@ -1259,6 +1259,11 @@ fn echo_round(state: State<AppState>) -> lexicon::ReviewRound {
 }
 
 #[tauri::command]
+fn echo_today(state: State<AppState>) -> lexicon::TodayQueue {
+    state.lexicon.lock().today_queue()
+}
+
+#[tauri::command]
 fn lexicon_due(state: State<AppState>) -> Vec<lexicon::Entry> {
     state.lexicon.lock().due(30)
 }
@@ -1776,6 +1781,7 @@ fn main() {
             lens_stop,
             lens_lookup,
             echo_round,
+            echo_today,
             lexicon_due,
             lexicon_review,
             echo_review_grade,

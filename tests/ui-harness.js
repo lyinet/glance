@@ -236,7 +236,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
     document, URL, console, performance, localStorage: { getItem: () => null, setItem() {} },
     ...browser,
     Option: function (label, value) { return element({ value }, label); },
-    setTimeout: () => 1, clearTimeout() {}, focus() {},
+    setTimeout: browser.setTimeout ?? (() => 1), clearTimeout: browser.clearTimeout ?? (() => {}), focus() {},
     innerWidth: 1440, innerHeight: 900,
     addEventListener(name, handler) { (windowEvents[name] ??= []).push(handler); },
     dispatchEvent(event) { for (const handler of windowEvents[event.type] || []) handler(event); },

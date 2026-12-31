@@ -76,6 +76,7 @@ const DEFAULT_EASE: f32 = 2.5;
 const INTERVAL_CAP: f32 = 365.0;
 /// 每日复习目标：默认 15，收敛 5..=100
 const DEFAULT_GOAL: u32 = 15;
+const ROUND_LIMIT: usize = 30;
 const GOAL_MIN: u32 = 5;
 const GOAL_MAX: u32 = 100;
 /// daily_counts 只保留最近这些天的记录
@@ -212,6 +213,24 @@ pub struct ReviewProgress {
 pub struct ReviewRound {
     pub cards: Vec<ReviewCard>,
     pub progress: ReviewProgress,
+}
+
+/// One snapshot for the list and its first round. Only the first batch needs
+/// definitions and sightings. Later words are never sent as playable cards.
+#[derive(Debug, Serialize)]
+pub struct TodayQueue {
+    pub as_of: u64,
+    pub next_due: Option<u64>,
+    pub ready_count: usize,
+    pub items: Vec<QueueItem>,
+    pub round: ReviewRound,
+}
+
+#[derive(Debug, Serialize)]
+pub struct QueueItem {
+    pub word: String,
+    pub due: u64,
+    pub interval_days: f32,
 }
 
 #[derive(Debug, Serialize)]
@@ -1504,9 +1523,61 @@ impl Lexicon {
     /// One lock and one timestamp for the cards, button labels and daily progress.
     pub fn review_round(&self) -> ReviewRound {
         let t = now();
-        let cards = self
-            .due_entries_at(30, t)
+        self.round_from(self.due_entries_at(ROUND_LIMIT, t).into_iter(), t)
+    }
+
+    /// Use the same UTC day as progress_at. The ordinary Echo shortcut keeps
+    /// its oldest-first order, even when the user has a large backlog.
+    pub fn today_queue(&self) -> TodayQueue {
+        self.today_queue_at(now())
+    }
+
+    fn today_queue_at(&self, t: u64) -> TodayQueue {
+        let mut ranked = Vec::new();
+        let mut next_due: Option<u64> = None;
+        let mut ready_count = 0;
+        for e in self.entries.values() {
+            if e.archived || e.mastered() {
+                continue;
+            }
+            if e.due > t {
+                next_due = Some(next_due.map_or(e.due, |next| next.min(e.due)));
+                if e.due / DAY > t / DAY {
+                    continue;
+                }
+            } else {
+                ready_count += 1;
+            }
+            // For a decay curve R = exp(-elapsed / interval), elapsed at
+            // review is one interval plus the overdue time. Rank by the
+            // exponent's magnitude without computing exp or claiming a
+            // calibrated recall probability. New words start at one day.
+            let days = effective_interval(e).max(1.0);
+            let overdue = t.saturating_sub(e.due) as f64 / (f64::from(days) * DAY as f64);
+            ranked.push((overdue, e, days));
+        }
+        // Due now and later today both have zero overdue time. Earlier due
+        // dates win ties, followed by the word for deterministic reloads.
+        ranked.sort_unstable_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.due.cmp(&b.1.due))
+                .then_with(|| a.1.word.cmp(&b.1.word))
+        });
+        let round = self.round_from(ranked.iter().take(ready_count).map(|&(_, e, _)| e), t);
+        let items = ranked
             .into_iter()
+            .map(|(_, e, interval_days)| QueueItem {
+                word: e.word.clone(),
+                due: e.due,
+                interval_days,
+            })
+            .collect();
+        TodayQueue { as_of: t, next_due, ready_count, items, round }
+    }
+
+    fn round_from<'a>(&self, entries: impl Iterator<Item = &'a Entry>, t: u64) -> ReviewRound {
+        let cards = entries
+            .take(ROUND_LIMIT)
             .map(|e| ReviewCard {
                 word: e.word.clone(),
                 gloss: e.gloss.clone(),
@@ -2357,6 +2428,126 @@ mod tests {
         let _ = std::fs::remove_file(&p);
         (Lexicon { path: p.clone(), persist: true, ..Default::default() }, p)
     }
+    #[test]
+    fn today_queue_ranks_relative_overdue_then_due_then_word_and_respects_utc() {
+        let mut book = lex();
+        let t = 100 * DAY + DAY / 2;
+        let midnight = 101 * DAY;
+        for (word, due, interval_days, stage) in [
+            ("long", t - 2 * DAY, 10.0, 0),
+            ("new", t - DAY / 2, 0.0, 0),
+            ("legacy", t - DAY, 0.0, 1), // two days, tied with new
+            ("zeta", t, 2.0, 0),
+            ("alpha", t, 1.0, 0),
+            ("last", midnight - 1, 0.0, 0),
+            ("later", t + 60, 0.0, 0),
+            ("tomorrow", midnight, 1.0, 0),
+            ("archived", t + 1, 1.0, 0),
+            ("mastered", 0, 0.0, 8),
+        ] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(),
+                due,
+                interval_days,
+                stage,
+                archived: word == "archived",
+                ..Entry::default()
+            });
+        }
+        let plan = book.today_queue_at(t);
+        assert_eq!(plan.as_of, t);
+        assert_eq!(plan.ready_count, book.due_count_at(t));
+        assert_eq!(plan.next_due, Some(t + 60));
+        let words: Vec<_> = plan.items.iter().map(|e| e.word.as_str()).collect();
+        assert_eq!(words, ["legacy", "new", "long", "alpha", "zeta", "later", "last"]);
+        assert_eq!(plan.items[0].interval_days, 2.0);
+        assert_eq!(plan.items[1].interval_days, 1.0);
+        let cards: Vec<_> = plan.round.cards.iter().map(|c| c.word.as_str()).collect();
+        assert_eq!(cards, words[..5]);
+        assert_eq!(book.today_queue_at(t + 59).ready_count, 5);
+        assert_eq!(book.today_queue_at(t + 60).ready_count, 6);
+        assert_eq!(book.today_queue_at(midnight - 1).ready_count, 7);
+        let tomorrow = book.today_queue_at(midnight);
+        assert_eq!(tomorrow.ready_count, 8);
+        assert_eq!(tomorrow.next_due, None);
+    }
+
+    #[test]
+    fn today_queue_ranks_the_whole_book_before_limiting_cards_and_omits_future_answers() {
+        let mut book = lex();
+        let t = 50 * DAY;
+        for i in 0..40 {
+            let word = format!("word{i:02}");
+            book.entries.insert(word.clone(), Entry {
+                word,
+                due: t - DAY,
+                interval_days: (40 - i) as f32,
+                note: "only for the editor".into(),
+                definition: format!("answer{i:02}"),
+                ..Entry::default()
+            });
+        }
+        let plan = book.today_queue_at(t);
+        assert_eq!((plan.ready_count, plan.items.len(), plan.round.cards.len()), (40, 40, 30));
+        for (i, card) in plan.round.cards.iter().enumerate() {
+            assert_eq!(card.word, format!("word{:02}", 39 - i));
+            assert_eq!(card.word, plan.items[i].word);
+            assert_eq!(card.preview.again, 1.0);
+        }
+        let json = serde_json::to_string(&plan).unwrap();
+        assert!(!json.contains("only for the editor"));
+        assert!(!json.contains("answer09"));
+        let waiting = book.today_queue_at(t - 2 * DAY);
+        assert!(waiting.items.is_empty() && waiting.round.cards.is_empty());
+        assert_eq!(waiting.next_due, Some(t - DAY));
+    }
+
+    #[test]
+    fn today_queue_grades_persist_once_and_reenter_at_the_scheduled_second() {
+        for (grade, days) in [
+            (ReviewGrade::Again, 1.0),
+            (ReviewGrade::Hard, 12.0),
+            (ReviewGrade::Good, 25.0),
+            (ReviewGrade::Easy, 32.5),
+        ] {
+            let (mut book, path) = persisted_lex("today");
+            book.entries.insert("river".into(), Entry {
+                word: "river".into(),
+                reviews: 3,
+                ease: 2.5,
+                interval_days: 10.0,
+                ..Entry::default()
+            });
+            let plan = book.today_queue();
+            assert_eq!(plan.ready_count, 1);
+            let card = &plan.round.cards[0];
+            let preview = match grade {
+                ReviewGrade::Again => card.preview.again,
+                ReviewGrade::Hard => card.preview.hard,
+                ReviewGrade::Good => card.preview.good,
+                ReviewGrade::Easy => card.preview.easy,
+            };
+            let stats = book.grade_due(&card.word, grade).unwrap();
+            assert_eq!((stats.today_reviewed, stats.due_count), (1, 0));
+            assert_eq!(book.grade_due(&card.word, grade).unwrap_err(), GradeError::Stale);
+            let loaded = Lexicon::load_at(path.clone());
+            let entry = &loaded.entries["river"];
+            assert_eq!(entry.interval_days, days);
+            assert_eq!(preview, days.round());
+            assert_eq!(entry.reviews, 4);
+            assert_eq!(entry.lapses, u32::from(grade == ReviewGrade::Again));
+            let rated_at = entry.due - (days * DAY as f32) as u64;
+            assert!((plan.as_of..=now()).contains(&rated_at));
+            let after = loaded.today_queue_at(rated_at);
+            assert!(after.items.is_empty());
+            assert_eq!(after.next_due, Some(entry.due));
+            assert_eq!(after.round.progress.today_reviewed, 1);
+            assert_eq!(loaded.today_queue_at(entry.due - 1).ready_count, 0);
+            assert_eq!(loaded.today_queue_at(entry.due).ready_count, 1);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
     #[test]
     fn round_matches_due_order_progress_and_intervals_without_notes() {
         let mut l = lex();

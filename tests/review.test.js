@@ -21,6 +21,265 @@ const deferred = () => {
   return { resolve, promise };
 };
 
+const noon = Date.UTC(2026, 11, 30, 12) / 1000;
+function plan(ready, later = [], done = 0) {
+  const batch = round(...ready.slice(0, 30));
+  batch.progress = stats(done, ready.length);
+  return {
+    as_of: noon, next_due: later.length ? noon + 60 : noon + 86400,
+    ready_count: ready.length, round: batch,
+    items: [...ready, ...later].map((word, i) => ({
+      word, interval_days: i + 1, due: i < ready.length ? noon : noon + 60,
+    })),
+  };
+}
+
+for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · today starts the displayed batch, grades once and refreshes progress on return', async () => {
+    let reads = 0, quick = 0;
+    const grades = [];
+    const { id, document, keydown } = await app({
+      echo_today: () => ++reads === 1 ? plan(['river'], ['lake']) : plan([], ['lake'], 1),
+      echo_round: () => { quick++; return round('wrong'); },
+      echo_review_grade: ({ word, grade }) => { grades.push([word, grade]); return stats(1); },
+      lexicon_list: () => [],
+    }, locale);
+    assert.equal(id('queue-start').textContent, messages.queueStartAction[i]);
+    await id('lex-today').click();
+    assert.equal(id('rv-title').textContent, messages.queueTitle[i]);
+    assert.equal(id('view-review').getAttribute('aria-label'), messages.queueTitle[i]);
+    assert.equal(id('view-review').getAttribute('data-i18n-aria-label'), 'queueTitle');
+    assert.equal(id('rv-title').dataset.i18n, 'queueTitle');
+    assert.equal(id('queue-summary').textContent, messages.queueSummary[i].replace('{ready}', 1).replace('{later}', 1));
+    assert.equal(id('queue-start').textContent, messages.queueStart[i].replace('{count}', 1));
+    assert.equal(document.activeElement, id('queue-start'));
+    const rows = id('queue-rows').children;
+    assert.equal(rows.length, 2);
+    assert.equal(rows[0].children[0].textContent, 'river');
+    assert.equal(rows[0].children[1].textContent, messages.day[i]);
+    assert.equal(rows[1].children[0].firstElementChild.textContent, messages.queueLater[i]);
+    assert.equal(rows[1].children[2].textContent, '2026-12-30 12:01');
+    keydown('3');
+    assert.equal(grades.length, 0);
+    id('queue-start').click();
+    assert.equal(id('view-review').getAttribute('aria-label'), messages.echo[i]);
+    assert.equal(id('view-review').getAttribute('data-i18n-aria-label'), 'echo');
+    assert.equal(id('rv-title').dataset.i18n, 'echo');
+    assert.equal(id('rv-today').hidden, true);
+    assert.equal(id('queue-rows').children.length, 0);
+    keydown(' ');
+    assert.equal(id('rv-word').textContent, 'river');
+    keydown('3');
+    await flush();
+    assert.deepEqual(grades, [['river', 'good']]);
+    assert.equal(id('rv-done').hidden, false);
+    assert.equal(reads, 1);
+    await id('rv-queue').click();
+    assert.equal(id('view-review').getAttribute('aria-label'), messages.queueTitle[i]);
+    assert.equal(id('queue-start').hidden, true);
+    assert.equal(document.activeElement, id('rv-refresh'));
+    assert.match(id('rv-progress').textContent, /1\/15/);
+    assert.equal(id('queue-rows').children.length, 1);
+    assert.equal(quick, 0);
+    await id('rv-quit').click();
+    assert.equal(document.activeElement, id('lex-today'));
+  });
+}
+
+test('today pages include the backlog and later words, while Continue takes a fresh risk-ranked batch', async () => {
+  const words = Array.from({ length: 31 }, (_, i) => 'word' + i);
+  let reads = 0;
+  const graded = [];
+  const { id, keydown } = await app({
+    echo_today: () => plan(++reads === 1 ? words : ['word30'], ['<b>later</b>']),
+    echo_review_grade: ({ word }) => { graded.push(word); return stats(graded.length, 31 - graded.length); },
+  });
+  await id('lex-today').click();
+  assert.equal(id('queue-page').textContent, '1 / 2');
+  assert.equal(id('queue-rows').children.length, 30);
+  id('queue-next').click();
+  assert.equal(id('queue-rows').children.length, 2);
+  assert.equal(id('queue-rows').children[0].firstElementChild.textContent, 'word30');
+  assert.equal(id('queue-rows').children[1].firstElementChild.textContent, 'Later<b>later</b>');
+  assert.equal(id('queue-next').disabled, true);
+  id('queue-prev').click();
+  assert.equal(id('queue-prev').disabled, true);
+  id('queue-start').click();
+  for (let i = 0; i < 30; i++) {
+    keydown(' ');
+    keydown('4');
+    await flush();
+  }
+  assert.deepEqual(graded, words.slice(0, 30));
+  await id('rv-more').click();
+  assert.equal(reads, 2);
+  keydown(' ');
+  assert.equal(id('rv-word').textContent, 'word30');
+});
+
+test('Continue returns to today’s queue when the remaining word is no longer due', async () => {
+  let reads = 0;
+  const { id, keydown, document } = await app({
+    echo_today: () => ++reads === 1 ? plan(['river'], ['lake']) : plan([], [], 1),
+    // A word became due during the round, then was rescheduled before Continue.
+    echo_review_grade: () => stats(1, 1),
+  });
+  await id('lex-today').click();
+  id('queue-start').click();
+  id('rv-show').click();
+  keydown('3');
+  await flush();
+  assert.equal(id('rv-more').hidden, false);
+  await id('rv-more').click();
+  assert.equal(reads, 2);
+  assert.equal(id('rv-today').hidden, false);
+  assert.equal(id('rv-card').hidden, true);
+  assert.equal(id('queue-start').hidden, true);
+  assert.equal(id('queue-empty').hidden, false);
+  assert.match(id('rv-progress').textContent, /1\/15/);
+  assert.equal(document.activeElement, id('rv-refresh'));
+});
+
+test('today reload handles failure, an empty day and an overdue reply after leaving', async () => {
+  let reads = 0;
+  const late = deferred();
+  const { id, emit } = await app({
+    echo_today: () => {
+      if (++reads === 1) throw Error();
+      return reads === 2 ? plan([]) : late.promise;
+    },
+  });
+  await id('lex-today').click();
+  assert.equal(id('rv-status').textContent, messages.reviewLoadFailed[0]);
+  await id('rv-reload').click();
+  assert.equal(id('queue-empty').textContent, 'Next review · 2026-12-31 12:00 UTC');
+  assert.equal(id('queue-scroll').hidden, true);
+  assert.equal(id('queue-start').hidden, true);
+  const request = id('rv-refresh').click();
+  await emit('open-review');
+  late.resolve(plan(['wrong']));
+  await request;
+  assert.equal(id('rv-today').hidden, true);
+  assert.equal(id('rv-queue').hidden, true);
+  id('rv-show').click();
+  assert.equal(id('rv-word').textContent, 'alpha');
+});
+
+test('a stale grade reloads today’s queue without resubmitting or falling back to Echo', async () => {
+  let reads = 0, writes = 0;
+  const { id, keydown } = await app({
+    echo_today: () => ++reads === 1 ? plan(['river']) : plan([], ['lake']),
+    echo_review_grade: () => { writes++; throw 'reviewChanged'; },
+  });
+  await id('lex-today').click();
+  id('queue-start').click();
+  id('rv-show').click();
+  keydown('3');
+  await flush();
+  assert.equal(id('rv-status').textContent, messages.reviewChanged[0]);
+  keydown('3');
+  await id('rv-reload').click();
+  assert.equal(writes, 1);
+  assert.equal(reads, 2);
+  assert.equal(id('rv-today').hidden, false);
+  assert.equal(id('rv-card').hidden, true);
+  assert.equal(id('queue-start').hidden, true);
+  assert.equal(id('queue-rows').children[0].firstElementChild.textContent, 'Laterlake');
+});
+
+test('today keeps keyboard focus on a visible control when a refresh removes a page or the last card', async () => {
+  const words = Array.from({ length: 31 }, (_, i) => 'word' + i);
+  const updates = [
+    plan(words, ['later']), plan(['later'], ['last']), plan([], ['waiting']),
+    plan([], ['next']), plan([]),
+  ];
+  let refresh;
+  const { id, document } = await start('index', {}, {
+    echo_today: () => updates.shift(),
+  }, undefined, undefined, {
+    setTimeout: (fn, ms) => { if (ms === 60000) refresh = fn; return ms; },
+  });
+  await id('lex-today').click();
+  id('queue-next').focus();
+  id('queue-next').click();
+  assert.equal(document.activeElement, id('queue-prev'));
+  await refresh();
+  assert.equal(id('queue-pages').hidden, true);
+  assert.equal(id('queue-rows').children[0].firstElementChild.textContent, 'later');
+  assert.equal(document.activeElement, id('queue-start'));
+  await refresh();
+  assert.equal(id('queue-start').hidden, true);
+  assert.equal(document.activeElement, id('rv-refresh'));
+  id('rv-quit').focus();
+  await refresh();
+  assert.equal(document.activeElement, id('rv-quit'));
+  id('queue-scroll').focus();
+  await refresh();
+  assert.equal(id('queue-scroll').hidden, true);
+  assert.equal(document.activeElement, id('rv-refresh'));
+});
+
+test('timed queue updates keep the reading position and a failed refresh does not steal focus', async () => {
+  const words = Array.from({ length: 31 }, (_, i) => 'word' + i);
+  let refresh, reads = 0;
+  const { id, document } = await start('index', {}, {
+    echo_today: () => {
+      if (++reads === 1) return plan(words, ['river', 'lake']);
+      if (reads === 3) throw Error('offline');
+      return plan([...words, 'river'], ['lake']);
+    },
+  }, undefined, undefined, {
+    setTimeout: (fn, ms) => { if (ms === 60000) refresh = fn; return ms; },
+  });
+  await id('lex-today').click();
+  const list = id('queue-scroll');
+  list.focus();
+  list.scrollTop = 120;
+  await refresh();
+  assert.equal(document.activeElement, list);
+  assert.equal(list.scrollTop, 120);
+  id('queue-next').click();
+  assert.equal(list.scrollTop, 0);
+  assert.equal(id('queue-rows').children[1].firstElementChild.textContent, 'river');
+  id('rv-quit').focus();
+  await refresh();
+  assert.equal(document.activeElement, id('rv-quit'));
+  assert.equal(id('rv-status').textContent, messages.reviewLoadFailed[0]);
+  assert.equal(id('rv-reload').hidden, false);
+  await id('rv-reload').click();
+  assert.equal(id('rv-status').hidden, true);
+  assert.equal(document.activeElement, id('queue-start'));
+});
+
+test('today wakes at due time and UTC midnight without replacing a round in flight', async () => {
+  const timers = new Map();
+  const late = deferred();
+  let reads = 0;
+  const { id } = await start('index', {}, {
+    echo_today: () => {
+      if (++reads === 1) return plan([], ['river']);
+      if (reads === 2) return { ...plan(['river']), as_of: noon + 60 };
+      return late.promise;
+    },
+  }, undefined, undefined, {
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; },
+    clearTimeout: ms => timers.delete(ms),
+  });
+  await id('lex-today').click();
+  assert.equal(id('queue-start').hidden, true);
+  await timers.get(60000)();
+  assert.equal(id('queue-start').hidden, false);
+  const midnight = (43200 - 60) * 1000;
+  const request = timers.get(midnight)();
+  id('queue-start').click();
+  assert.equal(timers.has(midnight), false);
+  late.resolve(plan(['wrong']));
+  await request;
+  assert.equal(id('rv-today').hidden, true);
+  id('rv-show').click();
+  assert.equal(id('rv-word').textContent, 'river');
+});
+
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
   test(locale + ' · one snapshot, four intervals, practice missed words once without grading twice', async () => {
     let opens = 0, legacy = 0;

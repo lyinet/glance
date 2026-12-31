@@ -157,6 +157,10 @@ Press ⌘4 to open **History**. Search or filter first, then choose **Select**. 
 
 ### Echo review and a second pass
 
+Open **Wordbook → Today’s queue** to see words due now and words due later today (UTC). A word one day overdue on a two-day interval comes before a word two days overdue on a ten-day interval. Ties go to the earlier due time, then to the word in alphabetical order. Archived and mastered words stay out of the queue. The list refreshes when the next word is due and at UTC midnight.
+
+Choose **Review first …** to start with up to 30 due words in the displayed order. Each rating updates the interval and the next due time. Return to **Today’s queue** to check your progress or continue with the next batch. New words are due after one day.
+
 Press ⌘3 to review up to 30 words, earliest due first. Press Space to reveal the answer, then 1–4 for Again, Hard, Good or Easy. Use ← and → to switch between examples. A saved rating advances to the next card. If saving fails, retry on the same card. Reload if the word is no longer due.
 
 After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
