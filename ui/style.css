@@ -460,7 +460,14 @@ button.solid:hover { filter: brightness(1.15); }
 #bar-due, .stats-counts div:nth-child(3) dt::before { background: var(--hot); }
 #bar-archived, .stats-counts div:nth-child(4) dt::before { background: var(--line); }
 .stats-counts dd { margin: 0; font-weight: 600; }
-#stats-forecast-title { margin: 0; font-size: inherit; font-weight: 600; }
+.stats-card h3 { margin: 0; font-size: inherit; font-weight: 600; }
+#stats-tag-list { margin: 8px 0 0; padding: 0; list-style: none; }
+#stats-tag-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 9px 0; }
+#stats-tag-list li + li { border-top: 1px solid var(--line); }
+#stats-tag-list li:last-child { padding-bottom: 0; }
+.tag-details { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+.tag-details small { display: block; margin-top: 3px; color: var(--fg-2); font-size: 12px; }
+#rv-tag { overflow-wrap: anywhere; color: var(--fg-2); background: var(--chip); padding: 3px 8px; border-radius: 10px; }
 #stats-forecast-days { margin: 10px 0 0; padding: 0; list-style: none; }
 #stats-forecast-days li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
 #stats-forecast-days time { flex-basis: 8.5em; color: var(--fg-2); }

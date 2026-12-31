@@ -1160,6 +1160,14 @@ function handleViewKey(e, active, activeTag, meta) {
   if (e.key === 'Escape' && !meta) {
     e.preventDefault();
     if (e.repeat) return;
+    if (curView === 'review' && rvTag !== null) {
+      if (rvBusy && rvGrading) {
+        rvQuitPending = true;
+        return;
+      }
+      openStats(rvTag);
+      return;
+    }
     if (curView === 'lexicon' && lexTab === 'history' && (histPending || histPicking || histClearTimer)) {
       if (histPending) dismissHistAction();
       else if (histPicking) setHistPicking(false);
@@ -2604,8 +2612,83 @@ function renderReviewForecast({ total, forecast }) {
   });
 }
 
-async function loadVocabularyStats() {
+function tagReviewStatus({ active, due, mastered, archived }) {
+  if (due) return msg('tagReviewDue', { count: due });
+  if (active) return msg('tagReviewNoneDue');
+  if (mastered && archived) return msg('tagReviewInactive');
+  return msg(mastered ? 'tagReviewMastered' : 'tagReviewArchived');
+}
+
+function renderReviewTags(tags, focusTag) {
+  const section = $('#stats-tags'), list = $('#stats-tag-list');
+  list.replaceChildren();
+  tagExportNotice();
+  // Older stats snapshots do not report tags.
+  if (!tags) return;
+  const names = Object.keys(tags).sort((a, b) => a.localeCompare(b));
+  $('#stats-tags-empty').hidden = names.length > 0;
+  list.hidden = $('#stats-tags-note').hidden = !names.length;
+  let target;
+  for (const tag of names) {
+    const counts = tags[tag];
+    const row = elem('li');
+    const details = elem('div', 'tag-details');
+    const active = msg('tagReviewActive', { count: counts.active });
+    details.append(elem('bdi', '', '#' + tag), elem('small', '', active + ' · ' + tagReviewStatus(counts)));
+    row.append(details);
+    const exportButton = elem('button', 'ghost tag-review-export', msg('tagExport'));
+    exportButton.setAttribute('title', msg('tagExportTip'));
+    exportButton.setAttribute('aria-label', msg('tagExport') + ' · #' + tag);
+    exportButton.onclick = () => exportTagTsv(tag, exportButton, false);
+    row.append(exportButton);
+    if (counts.due) {
+      const actions = elem('span', 'queue-actions');
+      for (const dictation of [false, true]) {
+        const label = msg(dictation ? 'dictationStartAction' : 'queueStartAction');
+        const button = elem('button', (dictation ? 'ghost' : 'ghost primary') + ' tag-review-start', label);
+        button.setAttribute('aria-label', label + ' · #' + tag);
+        button.onclick = () => openReview({ tag, start: true, dictation });
+        actions.append(button);
+      }
+      row.append(actions);
+    }
+    row.tabIndex = -1;
+    if (tag === focusTag) target = row;
+    list.append(row);
+  }
+  section.hidden = false;
+  if (target && document.activeElement === $('#stats-back')) target.focus();
+}
+
+function tagExportNotice(text = '', error = false, inReview = false) {
+  const node = $(inReview ? '#rv-status' : '#stats-tag-message');
+  if (!node) return;
+  node.hidden = !text;
+  node.classList.toggle('error', !!error);
+  node.textContent = text;
+}
+
+async function exportTagTsv(tag, sourceButton = null, inReview = false) {
+  if (bookWriting) return;
+  const request = clearBookTransfer();
+  setBookWriting(true);
+  sourceButton?.setAttribute('aria-disabled', 'true');
+  tagExportNotice(msg('wordSaving'), false, inReview);
+  try {
+    const path = await invoke('lexicon_export_tag_tsv', { tag });
+    if (request === bookRequest) tagExportNotice(msg('ankiTagSaved', { tag, path }), false, inReview);
+  } catch (err) {
+    if (request !== bookRequest) return;
+    tagExportNotice(err === 'empty' ? msg('ankiTagEmpty', { tag }) : msg('wordExportError'), true, inReview);
+  } finally {
+    sourceButton?.setAttribute('aria-disabled', 'false');
+    setBookWriting(false);
+  }
+}
+
+async function loadVocabularyStats(focusTag = null) {
   const request = ++statsRequest;
+  $('#stats-tags').hidden = true;
   $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
   $('#stats-loading').hidden = false;
   try {
@@ -2625,20 +2708,22 @@ async function loadVocabularyStats() {
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
     $('#stats-content').hidden = !stats.total && !stats.last_30.reviewed;
+    renderReviewTags(stats.tags, focusTag);
   } catch {
     if (request === statsRequest && curView === 'stats') $('#stats-error').hidden = false;
   } finally {
     if (request === statsRequest) $('#stats-loading').hidden = true;
   }
 }
-$('#lex-stats-open').onclick = () => {
+function openStats(focusTag = null) {
   showView('stats');
   el.stats.scrollTop = 0;
   $('#stats-back').focus();
-  return loadVocabularyStats();
-};
+  return loadVocabularyStats(focusTag);
+}
+$('#lex-stats-open').onclick = () => openStats();
 $('#stats-back').onclick = () => openLexicon();
-$('#stats-refresh').onclick = loadVocabularyStats;
+$('#stats-refresh').onclick = () => loadVocabularyStats();
 
 // ---------- 回响：用你亲眼见过的句子复习 ----------
 let dueCount = 0;
@@ -2664,7 +2749,9 @@ $('#lex-today').onclick = () => openReview({ today: true });
 // ---------- 回响 v2：SM-2 四档评分 · 连续天数 · 双模式 ----------
 let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
 let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
-let rvToday = false, rvWrong = false, rvDictation = false, rvPlan = null, rvPage = 0, rvTimer = null;
+let rvToday = false, rvWrong = false, rvDictation = false, rvStartRequested = false, rvPlan = null, rvPage = 0, rvTimer = null;
+let rvTag = null, rvTagRemaining = 0;
+let rvQuitPending = false, rvGrading = false;
 let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
 const QUEUE_PAGE_SIZE = 30;
 const rvActions = document.querySelector('.review .rv-actions');
@@ -2686,8 +2773,21 @@ function clearReview() {
   rvDayRefresh = null;
   $('#rv-daily').hidden = true;
   $('#rv-goal-met').textContent = '';
+  // A dismissed request will ignore its reply. Release shared controls here.
+  if (rvBusy) reviewBusy(false);
   editGoal(false, false);
   rvToday = false;
+  rvTag = null;
+  rvTagRemaining = 0;
+  rvStartRequested = false;
+  rvQuitPending = false;
+  rvGrading = false;
+  $('#rv-tag').hidden = true;
+  $('#rv-tag').textContent = '';
+  $('#rv-export-tag').hidden = true;
+  // A new dictation round never renders a regular prompt or answer.
+  $('#rv-prompt').textContent = $('#rv-word').textContent = '';
+  $('#rv-gloss').textContent = $('#rv-def').textContent = '';
   rvWrong = false;
   rvDictation = false;
   rvQueue = []; rvMissed = []; rvSights = [];
@@ -2766,6 +2866,10 @@ function reviewMidnight(at = Date.now()) {
   return at - at % day + day;
 }
 
+function readQueue() {
+  return rvTag === null ? invoke('echo_today') : invoke('echo_tag', { tag: rvTag });
+}
+
 function showQueue(plan, page = 0) {
   // Hiding a focused control can blur it before we can check activeElement.
   const first = !rvPlan, active = document.activeElement;
@@ -2782,12 +2886,14 @@ function showQueue(plan, page = 0) {
   dictation.hidden = !ready;
   dictation.textContent = msg('dictationStartAction') + (plan.round.cards.length ? ` · ${plan.round.cards.length}` : '');
   const empty = $('#queue-empty'), scroll = $('#queue-scroll');
-  empty.hidden = !!plan.items.length;
-  $('#queue-order').hidden = scroll.hidden = !empty.hidden;
+  const tagEmpty = rvTag !== null && !ready;
+  empty.hidden = !tagEmpty && !!plan.items.length;
+  $('#queue-order').hidden = scroll.hidden = !plan.items.length;
   const time = plan.next_due && queueTime(plan.next_due);
-  empty.textContent = time ? msg('queueNext', { time }) : msg('nothingDue');
+  empty.textContent = tagEmpty ? msg('tagReviewNoneDue') : time ? msg('queueNext', { time }) : msg('nothingDue');
+  if (tagEmpty && time) empty.textContent += ' · ' + msg('queueNext', { time });
   renderQueuePage(page, !first);
-  if (first || (active === start && start.hidden) || (active === scroll && scroll.hidden)
+  if (first || (!ready && (active === start || active === dictation)) || (active === scroll && scroll.hidden)
       || ($('#queue-pages').hidden && (active === $('#queue-prev') || active === $('#queue-next')))) {
     (ready ? start : $('#rv-refresh')).focus();
   }
@@ -2800,7 +2906,7 @@ function showQueue(plan, page = 0) {
     if (rvPlan !== plan) return;
     try {
       const before = rvEcho;
-      const refreshed = await invoke('echo_today');
+      const refreshed = await readQueue();
       if (rvPlan !== plan) return;
       // A goal saved during this read must survive the older queue response.
       if (rvEcho !== before) refreshed.round.progress.daily_goal = rvEcho.daily_goal;
@@ -2837,23 +2943,30 @@ function startRound(round, midnight) {
   nextCard();
 }
 
-function startQueueRound(dictation) {
-  if (rvBusy || !rvPlan?.round.cards.length) return;
+function startQueueRound(dictation, plan = rvPlan) {
+  if (rvBusy || !plan?.round.cards.length) return;
   rvDictation = dictation;
-  startRound(rvPlan.round, reviewMidnight(rvPlan.as_of * 1000));
+  // Grade replies carry the whole book's due count, never a tag count.
+  if (rvTag !== null) rvTagRemaining = plan.ready_count - plan.round.cards.length;
+  startRound(plan.round, reviewMidnight(plan.as_of * 1000));
 }
 
 $('#queue-prev').onclick = () => renderQueuePage(rvPage - 1);
 $('#queue-next').onclick = () => renderQueuePage(rvPage + 1);
 $('#queue-start').onclick = () => startQueueRound(false);
 $('#queue-dictation').onclick = () => startQueueRound(true);
-$('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({ today: true });
+$('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({ today: true, tag: rvTag });
 
-async function openReview({ today = false, start = false, wrong = false, dictation = false } = {}) {
+async function openReview({ tag = null, today = tag !== null, start = false, wrong = false, dictation = false } = {}) {
   clearReview();
+  rvTag = tag;
+  $('#rv-tag').hidden = tag === null;
+  $('#rv-tag').textContent = tag === null ? '' : '#' + tag;
+  $('#rv-export-tag').hidden = tag === null;
   rvToday = today;
   rvWrong = wrong;
   rvDictation = dictation;
+  rvStartRequested = start;
   const session = rvSession, midnight = reviewMidnight();
   showView('review');
   setReviewTitle(dictation ? 'dictationReview' : wrong ? 'wrongReview' : today ? 'queueTitle' : 'echo');
@@ -2870,20 +2983,22 @@ async function openReview({ today = false, start = false, wrong = false, dictati
   $('#rv-quit').focus();
   let data;
   try {
-    data = wrong ? await invoke('wrong_round') : today ? await invoke('echo_today') : await invoke('echo_round');
+    data = wrong ? await invoke('wrong_round') : today ? await readQueue() : await invoke('echo_round');
     if (session !== rvSession) return;
   } catch {
     if (session === rvSession) reviewStatus('reviewLoadFailed', true);
     return;
   }
   reviewBusy(false);
-  if (today && (!start || !data.ready_count)) {
+  if (!today) {
+    startRound(data, midnight);
+  } else if (rvStartRequested && data.ready_count) {
+    startQueueRound(dictation, data);
+  } else {
+    rvDictation = false;
+    setReviewTitle('queueTitle');
     reviewStatus();
     showQueue(data);
-  } else if (wrong || !today) {
-    startRound(today ? data.round : data, midnight);
-  } else {
-    startRound(data.round, midnight);
   }
 }
 
@@ -3049,9 +3164,26 @@ function reviewSummary() {
   const practice = $('#rv-practice'), more = $('#rv-more');
   practice.hidden = rvDictation || rvWrong || rvPractice || !miss;
   practice.textContent = msg('practiceMissed', { count: miss });
-  more.hidden = rvDictation || rvWrong || !rvEcho.due_count;
-  more.textContent = msg('reviewMore', { count: rvEcho.due_count || 0 });
+  const due = rvTag === null ? rvEcho.due_count : rvTagRemaining;
+  more.hidden = rvDictation || rvWrong || !due;
+  more.textContent = msg('reviewMore', { count: due || 0 });
   $('#rv-options').hidden = practice.hidden && more.hidden;
+}
+
+async function refreshTagRemaining() {
+  const session = rvSession, tag = rvTag;
+  if (tag === null || !rvToday) return;
+  rvTagRemaining = null;
+  reviewSummary();
+  try {
+    const refreshed = await readQueue();
+    if (session !== rvSession || rvTag !== tag || rvCur) return;
+    rvTagRemaining = refreshed.ready_count;
+    reviewSummary();
+  } catch {
+    // Keep Continue hidden when the end-of-round refresh cannot establish a
+    // current tag count. A later explicit reload starts a fresh read.
+  }
 }
 
 function nextCard() {
@@ -3075,6 +3207,7 @@ function nextCard() {
   if (!rvCur) {
     rvSights = [];
     reviewSummary();
+    if (rvTag !== null && rvToday && !rvPractice) refreshTagRemaining();
     done.focus();
     return;
   }
@@ -3123,6 +3256,7 @@ function reveal() {
 async function grade(g) {
   if (!rvCur || !rvRevealed || rvPractice || rvBusy) return;
   const session = rvSession, midnight = reviewMidnight();
+  rvGrading = true;
   reviewBusy(true);
   reviewStatus();
   try {
@@ -3131,6 +3265,8 @@ async function grade(g) {
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
     if (session !== rvSession) return;
+    rvGrading = false;
+    rvQuitPending = false;
     if (err === 'reviewChanged' || err === 'wrongChanged') {
       reviewStatus(err, true);
     } else {
@@ -3140,8 +3276,13 @@ async function grade(g) {
     }
     return;
   }
+  rvGrading = false;
   reviewBusy(false);
   scheduleReviewDay(midnight);
+  if (rvQuitPending) {
+    rvQuitPending = false;
+    return leaveReview();
+  }
   if (g === 'again') rvMissed.push(rvCur);
   rvIndex++;
   nextCard();
@@ -3180,6 +3321,7 @@ async function checkDictation() {
   feedback.textContent = msg(correct ? 'dictationCorrect' : 'dictationIncorrect', { word: rvCur.word });
   input.disabled = true;
   const session = rvSession, midnight = reviewMidnight();
+  rvGrading = true;
   reviewBusy(true);
   reviewStatus();
   try {
@@ -3190,6 +3332,8 @@ async function checkDictation() {
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
     if (session !== rvSession) return;
+    rvGrading = false;
+    rvQuitPending = false;
     input.disabled = false;
     reviewBusy(false);
     if (err === 'reviewChanged' || err === 'wrongChanged') reviewStatus(err, true);
@@ -3199,8 +3343,13 @@ async function checkDictation() {
     }
     return;
   }
+  rvGrading = false;
   reviewBusy(false);
   scheduleReviewDay(midnight);
+  if (rvQuitPending) {
+    rvQuitPending = false;
+    return leaveReview();
+  }
   if (correct) rvDictationCorrect++;
   else rvDictationWrong++;
   rvIndex++;
@@ -3215,8 +3364,10 @@ function skipDictation() {
   nextCard();
 }
 
-$('#rv-reload').onclick = () => openReview({ today: rvToday, wrong: rvWrong, dictation: rvDictation });
-$('#rv-more').onclick = () => openReview({ today: rvToday, start: true });
+$('#rv-reload').onclick = () => openReview({
+  today: rvToday, tag: rvTag, wrong: rvWrong, dictation: rvDictation, start: rvStartRequested,
+});
+$('#rv-more').onclick = () => openReview({ today: rvToday, tag: rvTag, start: true });
 $('#rv-practice').onclick = () => {
   if (rvPractice || rvCur || !rvMissed.length || rvBusy) return;
   rvPractice = true;
@@ -3318,7 +3469,20 @@ $('#rv-stats').onclick = () => {
   return saveGoal(GOAL_STEPS[(i + 1) % GOAL_STEPS.length]);
 };
 rvGrades.forEach((b) => (b.onclick = () => grade(b.dataset.grade)));
-$('#rv-quit').onclick = () => rvWrong ? openWrongBook() : openLexicon();
+function leaveReview() {
+  if (rvTag !== null) return openStats(rvTag);
+  return rvWrong ? openWrongBook() : openLexicon();
+}
+$('#rv-export-tag').onclick = () => {
+  if (rvTag !== null) return exportTagTsv(rvTag, $('#rv-export-tag'), true);
+};
+$('#rv-quit').onclick = () => {
+  if (rvBusy && rvGrading) {
+    rvQuitPending = true;
+    return;
+  }
+  return leaveReview();
+};
 
 // ---------- 遇见周报 v2：连续天数 / 掌握分布 / 来源应用 · 浅深双主题 ----------
 let reportData = '', reportTheme = 'dark', weeklyData = null;

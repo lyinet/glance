@@ -54,3 +54,18 @@ test('daily review instructions name the localized controls, range, presets and 
     assert.match(paragraph, /5\D+100\D+15\D+10\D+15\D+20\D+30/);
   }
 });
+
+test('tag review instructions match the localized controls and round size', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraphs = read(page).split('\n\n');
+    const index = paragraphs.findIndex(p => p.includes('**' + messages.tagReview[i] + '**'));
+    assert.ok(index >= 0, page);
+    const actions = paragraphs[index + 1];
+    for (const key of ['queueStartAction', 'dictationStartAction', 'queueTitle', 'quitReview']) {
+      assert.ok(actions.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(actions, /30/);
+    assert.match(actions, /once per round|同一轮只出现一次|同一輪只出現一次/);
+  }
+});

@@ -1162,6 +1162,16 @@ async fn lexicon_export_tsv(state: State<'_, AppState>) -> Result<String, wordbo
 }
 
 #[tauri::command]
+async fn lexicon_export_tag_tsv(
+    state: State<'_, AppState>,
+    tag: String,
+) -> Result<String, wordbook::Error> {
+    write_wordbook(state, "Glance-遇见本-Anki-tag.tsv", |book, path| {
+        book.export_tsv_for_tag(path, &tag)
+    })
+}
+
+#[tauri::command]
 async fn lexicon_export_json(state: State<'_, AppState>) -> Result<String, wordbook::Error> {
     write_wordbook(state, "Glance-wordbook.json", lexicon::Lexicon::export_json)
 }
@@ -1289,6 +1299,11 @@ fn wrong_round(state: State<AppState>) -> lexicon::ReviewRound {
 #[tauri::command]
 fn echo_today(state: State<AppState>) -> lexicon::TodayQueue {
     state.lexicon.lock().today_queue()
+}
+
+#[tauri::command]
+fn echo_tag(state: State<AppState>, tag: String) -> lexicon::TodayQueue {
+    state.lexicon.lock().tag_queue(&tag)
 }
 
 #[tauri::command]
@@ -1807,6 +1822,7 @@ fn main() {
             lexicon_toggle_archive,
             lexicon_export,
             lexicon_export_tsv,
+            lexicon_export_tag_tsv,
             lexicon_export_json,
             preview_wordbook,
             preview_pasted_words,
@@ -1829,6 +1845,7 @@ fn main() {
             lens_lookup,
             echo_round,
             echo_today,
+            echo_tag,
             wrong_book,
             wrong_round,
             lexicon_due,

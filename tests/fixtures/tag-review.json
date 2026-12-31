@@ -1,0 +1,27 @@
+{
+  "as_of": 8683200,
+  "entries": [
+    { "word": "river", "tags": ["water", "travel", "water"], "due": 8683199 },
+    { "word": "train", "tags": ["travel"], "due": 8683200 },
+    { "word": "tide", "tags": ["water", "later"], "due": 8683260 },
+    { "word": "lake", "tags": ["water"], "due": 8769600 },
+    { "word": "port", "tags": ["travel", "old", "mixed"], "archived": true },
+    { "word": "sea", "tags": ["water", "done", "mixed"], "stage": 8 },
+    { "word": "drop", "tags": ["waterfall"], "due": 8683201 },
+    { "word": "plain", "tags": ["", "  "] },
+    { "word": "untagged" }
+  ],
+  "tags": {
+    "done":      { "active": 0, "due": 0, "mastered": 1, "archived": 0 },
+    "later":     { "active": 1, "due": 0, "mastered": 0, "archived": 0 },
+    "mixed":     { "active": 0, "due": 0, "mastered": 1, "archived": 1 },
+    "old":       { "active": 0, "due": 0, "mastered": 0, "archived": 1 },
+    "travel":    { "active": 2, "due": 2, "mastered": 0, "archived": 1 },
+    "water":     { "active": 3, "due": 1, "mastered": 1, "archived": 0 },
+    "waterfall": { "active": 1, "due": 0, "mastered": 0, "archived": 0 }
+  },
+  "cards": {
+    "done": [], "later": [], "mixed": [], "old": [],
+    "travel": ["river", "train"], "water": ["river"], "waterfall": []
+  }
+}

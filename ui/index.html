@@ -285,11 +285,13 @@
   <section id="view-review" aria-label="Echo" data-i18n-aria-label="echo" class="view review" hidden>
     <div class="rv-top">
       <b id="rv-title" data-i18n="echo">Echo</b>
+      <bdi id="rv-tag" hidden></bdi>
       <span id="rv-progress" class="rv-progress"></span>
       <button id="rv-stats" class="rv-pill" title="Click to cycle through 10, 15, 20 and 30 reviews a day." data-i18n-title="progressTip" aria-label="Click to cycle through 10, 15, 20 and 30 reviews a day." data-i18n-aria-label="progressTip"></button>
       <button id="rv-refresh" class="ghost" data-i18n="queueRefresh" hidden>Refresh</button>
       <button id="rv-queue" class="ghost" data-i18n="queueTitle" hidden>Today’s queue</button>
       <button id="rv-mode" class="ghost" title="Change question type" data-i18n-title="reviewMode" data-i18n="recall">Recall word</button>
+      <button id="rv-export-tag" class="ghost" title="Export words with this tag to Anki TSV" data-i18n-title="tagExportTip" data-i18n="tagExport" hidden>Export Anki TSV</button>
       <button id="rv-quit" class="ghost" data-i18n="quitReview">End</button>
     </div>
     <div id="rv-bar" class="rv-bar"><i></i></div>
@@ -426,6 +428,13 @@
       </table>
       <p class="stats-note" data-i18n="statsNote">Learning includes new words that aren’t due yet. Periods include today. Added words include archived entries. Each saved rating counts as one review.</p>
     </div>
+    <section id="stats-tags" class="stats-card" aria-labelledby="stats-tags-title" hidden>
+      <h3 id="stats-tags-title" data-i18n="tagReview">Review by tag</h3>
+      <p id="stats-tags-empty" role="status" data-i18n="tagReviewEmpty" hidden>No tags yet. Edit a word in the Wordbook to add a tag.</p>
+      <p id="stats-tags-note" class="stats-note" data-i18n="tagReviewNote">Active words exclude archived and mastered words. Only words due now enter a round.</p>
+      <p id="stats-tag-message" class="stats-note" role="status" hidden></p>
+      <ul id="stats-tag-list" role="list"></ul>
+    </section>
   </section>
 
   <!-- 遇见周报 -->

@@ -2,7 +2,7 @@
 //! 之后它每一次出现在你的屏幕上（网页、视频字幕、PDF、游戏……），Glance 都会认出来，
 //! 记下「第几次遇见」和遇见时的那句话——你的屏幕就是你的课本。
 use serde::{Deserialize, Serialize};
-use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -315,6 +315,16 @@ pub struct VocabularyStats {
     pub last_30: ActivityCounts,
     /// 从 UTC 今天起，每个未归档、未掌握的词只计下一次到期。逾期并入今天。
     pub forecast: [ForecastDay; 7],
+    pub tags: BTreeMap<String, TagCounts>,
+}
+
+/// Keep inactive tags visible. Due words are a subset of active words.
+#[derive(Debug, Default, Serialize)]
+pub struct TagCounts {
+    pub active: usize,
+    pub due: usize,
+    pub mastered: usize,
+    pub archived: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -1637,12 +1647,28 @@ impl Lexicon {
     }
 
     fn today_queue_at(&self, t: u64) -> TodayQueue {
+        self.queue_at(t, None)
+    }
+
+    /// The tag comes from the normalized stats snapshot. An empty or removed
+    /// tag must never fall back to reviewing the whole wordbook.
+    pub fn tag_queue(&self, tag: &str) -> TodayQueue {
+        self.queue_at(now(), Some(tag))
+    }
+
+    fn queue_at(&self, t: u64, tag: Option<&str>) -> TodayQueue {
         let mut ranked = Vec::new();
         let mut next_due: Option<u64> = None;
         let mut ready_count = 0;
         for e in self.entries.values() {
             if e.archived || e.mastered() {
                 continue;
+            }
+            // Filter before computing wake-ups, risk order and the 30-card limit.
+            if let Some(tag) = tag {
+                if !normalize_tags(&e.tags).iter().any(|label| label == tag) {
+                    continue;
+                }
             }
             if e.due > t {
                 next_due = Some(next_due.map_or(e.due, |next| next.min(e.due)));
@@ -2055,6 +2081,17 @@ impl Lexicon {
         for e in self.entries.values() {
             counts.tally(e, |n| *n += 1);
             stats.archived += usize::from(e.archived);
+            for tag in normalize_tags(&e.tags) {
+                let counts = stats.tags.entry(tag).or_default();
+                if e.archived {
+                    counts.archived += 1;
+                } else if e.mastered() {
+                    counts.mastered += 1;
+                } else {
+                    counts.active += 1;
+                    counts.due += usize::from(e.due <= t);
+                }
+            }
             // 与今日队列同口径。先按 UTC 划日，再算偏移，避免把明天零点算进今天。
             if !e.archived && !e.mastered() {
                 let offset = (e.due / DAY).saturating_sub(today);
@@ -2250,11 +2287,33 @@ impl Lexicon {
 
     /// Anki Basic notes. Keep the visible card layout and also export searchable tags.
     pub fn export_tsv(&self, path: &std::path::Path) -> Result<PathBuf, wordbook::Error> {
+        self.export_tsv_filtered(path, None)
+    }
+
+    /// Export one normalized tag without duplicating a word that carries it once.
+    pub fn export_tsv_for_tag(&self, path: &std::path::Path, tag: &str) -> Result<PathBuf, wordbook::Error> {
+        let wanted = normalize_tags(&[tag.to_string()]).into_iter().next();
+        if wanted.is_none() {
+            return Err(wordbook::Error::Empty);
+        }
+        self.export_tsv_filtered(path, wanted.as_deref())
+    }
+
+    fn export_tsv_filtered(
+        &self,
+        path: &std::path::Path,
+        wanted_tag: Option<&str>,
+    ) -> Result<PathBuf, wordbook::Error> {
         const HEADER: &str = "#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n";
         let mut out = String::from(HEADER);
         for e in self.ordered_entries() {
             if e.word.trim().is_empty() {
                 continue;
+            }
+            if let Some(wanted) = wanted_tag {
+                if !normalize_tags(&e.tags).iter().any(|tag| tag == wanted) {
+                    continue;
+                }
             }
             let mut front = e.word.clone();
             if let Some(s) = e.sightings.last().filter(|s| !s.sentence.trim().is_empty()) {
@@ -2894,6 +2953,81 @@ mod tests {
         assert_eq!(stats.today.reviewed, 2);
         assert_eq!(stats.last_7.reviewed, u64::from(u32::MAX) + 2);
         assert_eq!(stats.last_7.reviewed, stats.last_30.reviewed);
+    }
+
+    #[test]
+    fn tag_review_stats_and_cards_match_the_shared_ui_fixture() {
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/tag-review.json")).unwrap();
+        let t = sample["as_of"].as_u64().unwrap();
+        let mut book = lex();
+        assert!(book.vocabulary_stats_at(t).tags.is_empty());
+        let entries: Vec<Entry> = serde_json::from_value(sample["entries"].clone()).unwrap();
+        for e in entries {
+            book.entries.insert(key(&e.word), e);
+        }
+        let stats = book.vocabulary_stats_at(t);
+        assert_eq!(serde_json::to_value(&stats.tags).unwrap(), sample["tags"]);
+        for (tag, counts) in &stats.tags {
+            let plan = book.queue_at(t, Some(tag));
+            assert_eq!(plan.ready_count, counts.due);
+            let words: Vec<_> = plan.round.cards.iter().map(|c| &c.word).collect();
+            assert_eq!(serde_json::to_value(words).unwrap(), sample["cards"][tag]);
+        }
+        let water = book.queue_at(t, Some("water"));
+        assert_eq!(water.next_due, Some(t + 60));
+        assert_eq!(water.items.len(), 2);
+        assert_eq!(water.items[1].word, "tide");
+        assert_eq!(book.queue_at(t + 60, Some("water")).ready_count, 2);
+        for tag in ["", "wat", "missing"] {
+            let plan = book.queue_at(t, Some(tag));
+            assert!(plan.items.is_empty() && plan.round.cards.is_empty());
+            assert_eq!(plan.next_due, None);
+        }
+    }
+
+    #[test]
+    fn tag_review_filters_before_ranking_and_limiting_the_round() {
+        let mut book = lex();
+        let t = 100 * DAY;
+        for i in 0..65 {
+            let word = format!("word{i:02}");
+            book.entries.insert(word.clone(), Entry {
+                word,
+                tags: vec![if i < 32 { "other" } else { " 語言 " }.into()],
+                due: t - DAY,
+                interval_days: (i + 1) as f32,
+                ..Entry::default()
+            });
+        }
+        let plan = book.queue_at(t, Some("語言"));
+        assert_eq!((plan.ready_count, plan.round.cards.len()), (33, 30));
+        assert_eq!(plan.round.cards[0].word, "word32");
+        assert_eq!(plan.round.cards[29].word, "word61");
+        assert_eq!(book.today_queue_at(t).round.cards[0].word, "word00");
+    }
+
+    #[test]
+    fn tag_review_saves_once_and_reschedules_the_word_for_every_tag() {
+        let (mut book, path) = persisted_lex("tags");
+        book.entries.insert("river".into(), Entry {
+            word: "river".into(),
+            tags: vec!["water".into(), "travel".into()],
+            ..Entry::default()
+        });
+        let card = &book.tag_queue("water").round.cards[0];
+        let stats = book.grade_due(&card.word, ReviewGrade::Good).unwrap();
+        assert_eq!(stats.today_reviewed, 1);
+        assert_eq!(book.grade_due(&card.word, ReviewGrade::Good).unwrap_err(), GradeError::Stale);
+        let loaded = Lexicon::load_at(path.clone());
+        let entry = &loaded.entries["river"];
+        assert_eq!(entry.reviews, 1);
+        assert_eq!(entry.interval_days, card.preview.good);
+        for tag in ["water", "travel"] {
+            assert_eq!(loaded.tag_queue(tag).ready_count, 0);
+            assert_eq!(loaded.queue_at(entry.due, Some(tag)).ready_count, 1);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -4131,6 +4265,28 @@ mod tests {
         assert_eq!(err, wordbook::Error::Empty);
         assert_eq!(serde_json::to_string(&err).unwrap(), "\"empty\"");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn anki_tsv_filters_one_tag_and_does_not_write_an_empty_file() {
+        let (mut book, path) = persisted_lex("anki-tag");
+        book.add_manual("river", "河流", "River", "Test").unwrap();
+        book.update_entry("river", "河流", "", &["water".into(), "travel".into()], false, false).unwrap();
+        book.add_manual("lake", "湖泊", "Lake", "Test").unwrap();
+        book.update_entry("lake", "湖泊", "", &["water".into()], false, false).unwrap();
+        book.add_manual("road", "道路", "Road", "Test").unwrap();
+        book.update_entry("road", "道路", "", &["travel".into()], false, false).unwrap();
+        let exported = book.export_tsv_for_tag(&path, " WATER ").unwrap();
+        let out = std::fs::read_to_string(&exported).unwrap();
+        std::fs::remove_file(&exported).unwrap();
+        assert_eq!(out.lines().filter(|line| !line.starts_with('#')).count(), 2);
+        assert!(out.contains("river"));
+        assert!(out.contains("lake"));
+        assert!(!out.contains("road"));
+        let empty = path.with_file_name("anki-tag-empty.tsv");
+        assert_eq!(book.export_tsv_for_tag(&empty, "missing").unwrap_err(), wordbook::Error::Empty);
+        assert!(!empty.exists());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
