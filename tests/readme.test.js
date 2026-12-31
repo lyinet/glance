@@ -29,3 +29,13 @@ test('Localized README covers share the same text fields and link to the MIT lic
     assert.deepEqual(keys, reference, page);
   }
 });
+
+test('daily review instructions name the localized controls, range, presets and success message', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraph = read(page).split('\n\n').find(p => p.includes(messages.reviewGoalMet[i]));
+    assert.ok(paragraph, page);
+    for (const key of ['reviewGoalEdit', 'save']) assert.ok(paragraph.includes('**' + messages[key][i] + '**'), key);
+    assert.match(paragraph, /5\D+100\D+15\D+10\D+15\D+20\D+30/);
+  }
+});

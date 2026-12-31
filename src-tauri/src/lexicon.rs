@@ -400,6 +400,14 @@ pub struct Hit {
     pub echoed: bool,
 }
 
+/// Consecutive days immediately before the retained 120-day window. Keep
+/// only the length and UTC boundary, never the individual expired counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct StreakPrefix {
+    through: i64,
+    days: u32,
+}
+
 /// lexicon.json 的落盘内容：词条表 + 学习统计（v0.6.4 起），
 /// v0.8.5 起顶层带 `schema_version: 1`。
 /// 旧文件是纯词条数组 / 裸词条映射 / 无版本信封，
@@ -415,6 +423,8 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>> {
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数（只留最近 120 天）
     daily_counts: Counts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    streak_prefix: Option<StreakPrefix>,
     /// 历史最长连续复习天数（高水位线，断了也不降）
     best_streak: u32,
 }
@@ -426,6 +436,7 @@ impl<T, Counts: Default> Default for LexiconData<T, Counts> {
             entries: vec![],
             daily_goal: DEFAULT_GOAL,
             daily_counts: Counts::default(),
+            streak_prefix: None,
             best_streak: 0,
         }
     }
@@ -917,7 +928,7 @@ struct RatedDay {
 
 enum DailyUndo {
     Increment { ts: u64, previous: u32 },
-    History(HashMap<String, u32>, u32),
+    History(HashMap<String, u32>, u32, Option<StreakPrefix>),
 }
 
 pub struct Lexicon {
@@ -940,6 +951,7 @@ pub struct Lexicon {
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数
     daily_counts: HashMap<String, u32>,
+    streak_prefix: Option<StreakPrefix>,
     /// 历史最长连续复习天数
     best_streak: u32,
 }
@@ -959,6 +971,7 @@ impl Default for Lexicon {
             last_flushed: None,
             daily_goal: DEFAULT_GOAL,
             daily_counts: HashMap::new(),
+            streak_prefix: None,
             best_streak: 0,
         }
     }
@@ -1081,6 +1094,7 @@ impl Lexicon {
             last_flushed: None,
             daily_goal: if data.daily_goal == 0 { DEFAULT_GOAL } else { data.daily_goal.clamp(GOAL_MIN, GOAL_MAX) },
             daily_counts: data.daily_counts,
+            streak_prefix: data.streak_prefix,
             best_streak: data.best_streak,
         };
         lex.rebuild_index();
@@ -1289,6 +1303,7 @@ impl Lexicon {
             entries,
             daily_goal: self.daily_goal,
             daily_counts: &self.daily_counts,
+            streak_prefix: self.streak_prefix,
             best_streak: self.best_streak,
         }
     }
@@ -1761,16 +1776,30 @@ impl Lexicon {
             return DailyUndo::Increment { ts, previous };
         }
 
-        // A first rating, date change or clock rollback can prune arbitrary
-        // imported keys and raise the high-water mark. Retain both for undo.
-        let undo = DailyUndo::History(self.daily_counts.clone(), self.best_streak);
+        // A first rating, date change or clock rollback can prune imported
+        // keys and change both streaks. Restore all three on a failed save.
+        let undo = DailyUndo::History(
+            self.daily_counts.clone(),
+            self.best_streak,
+            self.streak_prefix,
+        );
         let today_key = day_key(ts);
         let parsed = day_num(&today_key);
         let today_num = parsed.unwrap_or(0);
-        *self.daily_counts.entry(today_key.clone()).or_insert(0) += 1;
-        self.daily_counts
-            .retain(|k, _| day_num(k).is_some_and(|n| n > today_num - KEEP_DAYS));
+        let count = self.daily_counts.entry(today_key.clone()).or_default();
+        *count = count.saturating_add(1);
+        // Count before pruning. After a clock rollback the retained window
+        // cannot grow backwards, so leave its previous boundary in place.
         let streak = self.streak_ending(today_num);
+        let cutoff = today_num - KEEP_DAYS;
+        if self.streak_prefix.is_none_or(|prefix| prefix.through < cutoff) {
+            self.streak_prefix = (streak > KEEP_DAYS as u32).then(|| StreakPrefix {
+                through: cutoff,
+                days: streak - KEEP_DAYS as u32,
+            });
+        }
+        self.daily_counts
+            .retain(|k, _| day_num(k).is_some_and(|n| n > cutoff));
         self.best_streak = self.best_streak.max(streak);
         self.rated_day = parsed.map(|_| RatedDay {
             utc_day,
@@ -1786,8 +1815,9 @@ impl Lexicon {
                 // Recreate the key only on failure. The streak did not change.
                 self.daily_counts.insert(day_key(ts), previous);
             }
-            DailyUndo::History(counts, best) => {
+            DailyUndo::History(counts, best, prefix) => {
                 self.daily_counts = counts;
+                self.streak_prefix = prefix;
                 self.best_streak = best;
                 self.rated_day = None;
             }
@@ -1796,15 +1826,24 @@ impl Lexicon {
 
     /// 连续复习天数：今天还没复习时从昨天往前数，给今天留缓冲
     fn streak_ending(&self, today_num: i64) -> u32 {
-        // Yesterday contributes with or without a review today.
-        let today = self.daily_counts.get(&key_of_day_num(today_num));
-        let mut n = u32::from(today.is_some_and(|&count| count > 0));
-        let mut d = today_num - 1;
-        while self.daily_counts.get(&key_of_day_num(d)).copied().unwrap_or(0) > 0 {
-            n += 1;
+        let mut n = 0u32;
+        let mut d = today_num;
+        loop {
+            // A clock rollback can recreate a daily entry inside the pruned
+            // run. Join the prefix before reading that entry, counting it once.
+            if let Some(prefix) = self.streak_prefix.filter(|p| p.through >= d) {
+                let age = prefix.through.abs_diff(d);
+                if age < u64::from(prefix.days) {
+                    return n.saturating_add(prefix.days - age as u32);
+                }
+            }
+            if self.daily_counts.get(&key_of_day_num(d)).is_some_and(|&count| count > 0) {
+                n += 1;
+            } else if d != today_num {
+                return n; // Only today may still be empty.
+            }
             d -= 1;
         }
-        n
     }
 
     /// 设置每日复习目标（收敛 5..=100），原子落盘后返回最新统计
@@ -4298,9 +4337,10 @@ mod tests {
         l.best_streak = 119;
         let before = l.daily_counts.clone();
         let undo = l.record_review_at(t);
-        assert_eq!((l.daily_counts.len(), l.best_streak), (120, 120));
+        assert_eq!((l.daily_counts.len(), l.best_streak), (120, 121));
         assert!(!l.daily_counts.contains_key(&day_key(t - 120 * DAY)));
         l.undo_review_day(undo);
+        assert!(l.streak_prefix.is_none());
         assert_eq!(l.daily_counts, before);
         assert_eq!(l.best_streak, 119);
         assert!(l.rated_day.is_none());
@@ -4309,19 +4349,97 @@ mod tests {
         l.record_review_at(t + 1);
         l.record_review_at(t + DAY);
         assert_eq!(l.daily_counts[&day_key(t)], 2);
-        assert_eq!((l.daily_counts.len(), l.best_streak), (120, 120));
+        assert_eq!((l.daily_counts.len(), l.best_streak), (120, 122));
         assert!(!l.daily_counts.contains_key(&day_key(t - 119 * DAY)));
         let owned = LexiconData::<Entry> {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             entries: vec![],
             daily_goal: l.daily_goal,
             daily_counts: l.daily_counts.clone(),
+            streak_prefix: l.streak_prefix,
             best_streak: l.best_streak,
         };
         assert_eq!(
             serde_json::to_vec(&l.snapshot(Vec::<Entry>::new())).unwrap(),
             serde_json::to_vec(&owned).unwrap()
         );
+    }
+
+    #[test]
+    fn daily_progress_never_wraps_a_saturated_imported_count() {
+        let mut book = lex();
+        let t = 20_000 * DAY;
+        book.daily_counts.insert(day_key(t), u32::MAX);
+        let undo = book.record_review_at(t);
+        assert_eq!(book.progress_at(t).today_reviewed, u32::MAX);
+        assert_eq!(book.progress_at(t).current_streak, 1);
+        book.undo_review_day(undo);
+        assert_eq!(book.progress_at(t).today_reviewed, u32::MAX);
+        assert_eq!(book.progress_at(t + DAY).today_reviewed, 0);
+    }
+
+    #[test]
+    fn daily_goal_and_long_streak_survive_pruning_reload_undo_and_a_gap() {
+        let (mut book, path) = persisted_lex("long-streak");
+        let start = day_num("2024-01-01").unwrap() as u64 * DAY;
+        for day in 0..365 {
+            book.record_review_at(start + day * DAY);
+        }
+        let today = start + 364 * DAY;
+        for _ in 1..7 {
+            book.record_review_at(today + 1);
+        }
+        book.set_goal(7).unwrap();
+        let mut book = Lexicon::load_at(path.clone());
+        assert_eq!(book.daily_counts.len(), 120);
+        assert_eq!(book.best_streak, 365);
+        let saved = book.today_queue_at(today).round.progress;
+        assert_eq!(
+            (saved.today_reviewed, saved.daily_goal, saved.current_streak),
+            (7, 7, 365)
+        );
+        assert_eq!(book.progress_at(today + DAY).current_streak, 365);
+        assert_eq!(book.progress_at(today + DAY).today_reviewed, 0);
+        assert_eq!(book.progress_at(today + 2 * DAY).current_streak, 0);
+
+        // Revisit a retained day, then cross midnight again.
+        book.record_review_at(today - DAY);
+        assert_eq!(book.progress_at(today - DAY).current_streak, 364);
+        let undo = book.record_review_at(today + DAY);
+        assert_eq!(book.progress_at(today + DAY).current_streak, 366);
+        book.undo_review_day(undo);
+        assert_eq!(book.progress_at(today).current_streak, 365);
+        assert_eq!(book.best_streak, 365);
+        book.record_review_at(today + 2 * DAY);
+        book.set_goal(100).unwrap();
+        let restarted = Lexicon::load_at(path.clone());
+        let next = restarted.progress_at(today + 2 * DAY);
+        assert_eq!(
+            (next.today_reviewed, next.daily_goal, next.current_streak),
+            (1, 100, 1)
+        );
+        assert_eq!(restarted.best_streak, 365);
+        assert!(restarted.streak_prefix.is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn revisiting_a_pruned_day_cannot_truncate_or_double_count_the_streak() {
+        let mut book = lex();
+        let today = 20_000 * DAY;
+        for age in (0..365).rev() {
+            book.record_review_at(today - age * DAY);
+        }
+        let boundary = today - KEEP_DAYS as u64 * DAY;
+        book.record_review_at(boundary - DAY);
+        assert_eq!(book.progress_at(boundary - DAY).current_streak, 244);
+        book.record_review_at(boundary);
+        assert_eq!(book.progress_at(boundary).current_streak, 245);
+        assert_eq!(book.progress_at(today).current_streak, 365);
+        book.record_review_at(today + DAY);
+        assert_eq!(book.progress_at(today + DAY).current_streak, 366);
+        assert_eq!(book.best_streak, 366);
+        assert_eq!(book.daily_counts.len(), 120);
     }
 
     #[test]

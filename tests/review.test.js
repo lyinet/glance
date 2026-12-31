@@ -33,6 +33,7 @@ test('Echo hides the standalone answer in the prompt and reveals its original ca
 });
 
 const noon = Date.UTC(2026, 11, 30, 12) / 1000;
+class NoonDate extends Date { static now() { return noon * 1000; } }
 function plan(ready, later = [], done = 0) {
   const batch = round(...ready.slice(0, 30));
   batch.progress = stats(done, ready.length);
@@ -208,6 +209,7 @@ test('today keeps keyboard focus on a visible control when a refresh removes a p
   const { id, document } = await start('index', {}, {
     echo_today: () => updates.shift(),
   }, undefined, undefined, {
+    Date: NoonDate,
     setTimeout: (fn, ms) => { if (ms === 60000) refresh = fn; return ms; },
   });
   await id('lex-today').click();
@@ -240,6 +242,7 @@ test('timed queue updates keep the reading position and a failed refresh does no
       return plan([...words, 'river'], ['lake']);
     },
   }, undefined, undefined, {
+    Date: NoonDate,
     setTimeout: (fn, ms) => { if (ms === 60000) refresh = fn; return ms; },
   });
   await id('lex-today').click();
@@ -265,27 +268,33 @@ test('timed queue updates keep the reading position and a failed refresh does no
 test('today wakes at due time and UTC midnight without replacing a round in flight', async () => {
   const timers = new Map();
   const late = deferred();
-  let reads = 0;
+  let reads = 0, now = noon * 1000;
   const { id } = await start('index', {}, {
     echo_today: () => {
       if (++reads === 1) return plan([], ['river']);
-      if (reads === 2) return { ...plan(['river']), as_of: noon + 60 };
+      if (reads === 2) return { ...plan(['river'], [], 15), as_of: noon + 60 };
       return late.promise;
     },
+    echo_stats: () => stats(),
   }, undefined, undefined, {
+    Date: class extends Date { static now() { return now; } },
     setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; },
     clearTimeout: ms => timers.delete(ms),
   });
   await id('lex-today').click();
   assert.equal(id('queue-start').hidden, true);
+  now += 60000;
   await timers.get(60000)();
   assert.equal(id('queue-start').hidden, false);
   const midnight = (43200 - 60) * 1000;
+  now += midnight;
   const request = timers.get(midnight)();
   id('queue-start').click();
   assert.equal(timers.has(midnight), false);
   late.resolve(plan(['wrong']));
   await request;
+  await timers.get(0)();
+  checkDaily(id, 0, 0, 15, 2);
   assert.equal(id('rv-today').hidden, true);
   id('rv-show').click();
   assert.equal(id('rv-word').textContent, 'river');
@@ -468,4 +477,406 @@ test('daily goal retry preserves the current card and refreshes the completed su
   await id('rv-stats').click();
   assert.equal(id('rv-done').hidden, false);
   assert.match(id('rv-done').lastElementChild.textContent, /1\/20/);
+});
+
+function checkDaily(id, i, done, goal, streak, queue = false) {
+  const label = messages.reviewStats[i].replace('{done}', done).replace('{goal}', goal).replace('{streak}', streak);
+  const meter = id('rv-goal-meter');
+  assert.equal(id('rv-daily').hidden, false);
+  assert.equal(id(queue ? 'rv-progress' : 'rv-stats').textContent, label);
+  if (!queue) assert.ok(id('rv-stats').getAttribute('aria-label').includes(label));
+  assert.equal(meter.getAttribute('aria-label'), messages.progressLabel[i]);
+  assert.equal(meter.getAttribute('aria-valuetext'), label);
+  assert.equal(meter.max, goal);
+  assert.equal(meter.value, Math.min(goal, done));
+  assert.equal(id('rv-goal-left').hidden, done >= goal);
+  assert.equal(id('rv-goal-left').textContent, done >= goal ? '' : messages.reviewGoalLeft[i].replace('{left}', goal - done));
+  assert.equal(id('rv-goal-met').getAttribute('role'), 'status');
+  assert.equal(id('rv-goal-met').textContent, done >= goal ? messages.reviewGoalMet[i] : '');
+  assert.equal(id('rv-daily').classList.contains('reached'), done >= goal);
+}
+
+for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · only saved ratings reach the daily goal, once, without interrupting the round', async () => {
+    const batch = round('alpha', 'beta');
+    batch.progress = stats(14);
+    let attempts = 0;
+    const { id, document, keydown, emit } = await app({
+      echo_round: () => batch,
+      echo_review_grade: () => {
+        if (++attempts === 1) throw Error('simulated disk failure');
+        return stats(13 + attempts);
+      },
+    }, locale);
+    await emit('open-review');
+    checkDaily(id, i, 14, 15, 2);
+    const met = id('rv-goal-met');
+    let notices = 0;
+    const text = Object.getOwnPropertyDescriptor(met, 'textContent');
+    Object.defineProperty(met, 'textContent', {
+      ...text, set(value) { if (value) notices++; text.set.call(this, value); },
+    });
+    keydown(' ');
+    keydown('1');
+    await flush();
+    assert.equal(id('rv-status').textContent, messages.reviewSaveFailed[i]);
+    checkDaily(id, i, 14, 15, 2);
+    assert.equal(notices, 0);
+    keydown('1');
+    await flush();
+    checkDaily(id, i, 15, 15, 2);
+    assert.equal(document.activeElement, id('rv-show'));
+    assert.equal(id('rv-progress').textContent, '2 / 2');
+    assert.equal(id('rv-bar').firstElementChild.style.width, '50%');
+    keydown(' ');
+    keydown('3');
+    await flush();
+    checkDaily(id, i, 16, 15, 2);
+    assert.equal(document.activeElement, id('rv-done'));
+    id('rv-practice').click();
+    keydown(' ');
+    keydown('Enter');
+    assert.equal(id('rv-done').children[1].textContent, messages.practiceDone[i]);
+    checkDaily(id, i, 16, 15, 2);
+    assert.equal(notices, 1);
+    assert.equal(attempts, 3);
+  });
+
+  test(locale + ' · edit a goal in today’s queue and in a revealed card, then reopen with the saved goal', async () => {
+    const saved = [];
+    let goal = 15, grades = 0;
+    const { id, keydown, document, emit } = await app({
+      echo_today: () => plan(['alpha'], [], 8),
+      echo_round: () => ({ cards: [], progress: stats(8, 0, goal) }),
+      echo_review_grade: () => { grades++; },
+      echo_set_goal: args => { saved.push(args.goal); goal = args.goal; return stats(8, 1, goal); },
+    }, locale);
+    await id('lex-today').click();
+    checkDaily(id, i, 8, 15, 2, true);
+    const edit = id('rv-goal-edit'), input = id('rv-goal-input');
+    assert.equal(edit.textContent, messages.reviewGoalEdit[i]);
+    edit.click();
+    assert.equal(edit.getAttribute('aria-expanded'), 'true');
+    assert.equal(document.activeElement, input);
+    assert.equal(input.value, '15');
+    assert.equal(id('rv-goal-save').textContent, messages.save[i]);
+    assert.equal(id('rv-goal-cancel').textContent, messages.cancel[i]);
+    for (const invalid of ['', '4', '101', '-10', '12.5', '1e1', 'NaN']) {
+      input.value = invalid;
+      await id('rv-goal-save').click();
+      assert.equal(id('rv-goal-error').textContent, messages.reviewGoalInvalid[i]);
+      assert.equal(input.getAttribute('aria-invalid'), 'true');
+      checkDaily(id, i, 8, 15, 2, true);
+    }
+    assert.deepEqual(saved, []);
+    input.value = '7';
+    input.oninput();
+    assert.equal(id('rv-goal-error').hidden, true);
+    assert.equal(keydown('Enter'), true);
+    await flush();
+    assert.equal(document.activeElement, edit);
+    assert.equal(keydown('Enter', { repeat: true }), true);
+    assert.equal(edit.getAttribute('aria-expanded'), 'false');
+    checkDaily(id, i, 8, 7, 2, true);
+    id('queue-start').click();
+    checkDaily(id, i, 8, 7, 2);
+    keydown(' ');
+    edit.click();
+    assert.equal(input.value, '7');
+    assert.equal(keydown('1'), false);
+    assert.equal(keydown('ArrowLeft'), false);
+    assert.equal(keydown('Enter', { isComposing: true }), false);
+    input.value = '100';
+    assert.equal(keydown('Escape'), true);
+    assert.equal(id('rv-goal-editor').hidden, true);
+    assert.equal(id('rv-answer').hidden, false);
+    assert.deepEqual(saved, [7]);
+    edit.click();
+    assert.equal(input.value, '7');
+    input.value = '100';
+    await id('rv-goal-save').click();
+    checkDaily(id, i, 8, 100, 2);
+    assert.equal(id('rv-answer').hidden, false);
+    assert.equal(id('rv-word').textContent, 'alpha');
+    assert.equal(grades, 0);
+    await emit('open-review');
+    assert.equal(id('rv-card').hidden, true);
+    checkDaily(id, i, 8, 100, 2);
+    edit.click();
+    input.value = '5';
+    await id('rv-goal-save').click();
+    checkDaily(id, i, 8, 5, 2);
+    assert.equal(id('rv-done').children[1].textContent, messages.nothingDue[i]);
+    assert.deepEqual(saved, [7, 100, 5]);
+  });
+}
+
+test('failed goal saves keep the draft, retries serialize and late responses leave a new session alone', async () => {
+  const late = deferred();
+  let calls = 0, grades = 0;
+  const { id, keydown, emit, document } = await app({
+    echo_set_goal: () => { if (++calls === 1) throw Error('disk'); return late.promise; },
+    echo_review_grade: () => { grades++; },
+  });
+  await emit('open-review');
+  keydown(' ');
+  id('rv-goal-edit').click();
+  const input = id('rv-goal-input');
+  input.value = '6';
+  await id('rv-goal-save').click();
+  assert.equal(input.value, '6');
+  assert.equal(document.activeElement, input);
+  assert.equal(id('rv-goal-error').textContent, messages.reviewGoalFailed[0]);
+  checkDaily(id, 0, 0, 15, 2);
+  const pending = id('rv-goal-save').click();
+  assert.equal(input.readOnly, true);
+  assert.equal(id('rv-goal-cancel').disabled, true);
+  id('rv-goal-save').click();
+  id('rv-stats').click();
+  id('rv-answer').focus();
+  keydown('4');
+  assert.equal(calls, 2);
+  assert.equal(grades, 0);
+  await emit('open-review');
+  late.resolve(stats(8, 0, 6));
+  await pending;
+  checkDaily(id, 0, 0, 15, 2);
+  assert.equal(id('rv-goal-editor').hidden, true);
+  assert.equal(document.activeElement, id('rv-show'));
+});
+
+test('a queue refresh started before a goal save cannot restore the old target', async () => {
+  const late = deferred();
+  let refresh, reads = 0;
+  const { id } = await start('index', {}, {
+    echo_today: () => ++reads === 1 ? plan(['alpha'], ['beta'], 9) : late.promise,
+    echo_set_goal: ({ goal }) => stats(9, 1, goal),
+  }, undefined, undefined, {
+    Date: NoonDate,
+    setTimeout: (fn, ms) => { if (ms === 60000) refresh = fn; return ms; },
+  });
+  await id('lex-today').click();
+  const pending = refresh();
+  id('rv-goal-edit').click();
+  id('rv-goal-input').value = '9';
+  await id('rv-goal-save').click();
+  late.resolve(plan(['alpha', 'beta'], [], 9));
+  await pending;
+  checkDaily(id, 0, 9, 9, 2, true);
+  id('queue-start').click();
+  checkDaily(id, 0, 9, 9, 2);
+  assert.equal(id('rv-progress').textContent, '1 / 2');
+});
+
+test('UTC midnight refresh preserves a revealed card and draft, and never replaces a newer grade', async () => {
+  const timers = new Map(), late = deferred();
+  const day = 86400000;
+  let now = noon * 1000 + day / 2 - 1500, reads = 0;
+  const { id, keydown, emit, document } = await start('index', {}, {
+    echo_round: () => ({ ...round('alpha'), progress: stats(16) }),
+    echo_stats: () => ++reads === 1 ? stats() : late.promise,
+    echo_review_grade: () => ({ ...stats(1), current_streak: 3 }),
+    lexicon_list: () => [],
+  }, undefined, undefined, {
+    Date: class extends Date { static now() { return now; } },
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; },
+    clearTimeout: ms => timers.delete(ms),
+  });
+  await emit('open-review');
+  checkDaily(id, 0, 16, 15, 2);
+  keydown(' ');
+  id('rv-goal-edit').click();
+  id('rv-goal-input').value = '23';
+  now += 1500;
+  await timers.get(1500)();
+  checkDaily(id, 0, 0, 15, 2);
+  assert.equal(document.activeElement, id('rv-goal-input'));
+  assert.equal(id('rv-goal-input').value, '23');
+  assert.equal(id('rv-answer').hidden, false);
+  id('rv-goal-cancel').click();
+  now += day;
+  const pending = timers.get(day)();
+  keydown('3');
+  await flush();
+  late.resolve(stats());
+  await pending;
+  checkDaily(id, 0, 1, 15, 3);
+  await id('rv-quit').click();
+  assert.equal(timers.has(day), false);
+  assert.equal(id('rv-daily').hidden, true);
+});
+
+test('custom target retry and quick presets update both daily progress and the completed summary', async () => {
+  let failed = false;
+  const saved = [];
+  const { id, keydown, emit } = await app({
+    echo_review_grade: () => stats(15),
+    echo_set_goal: ({ goal }) => {
+      if (!failed) { failed = true; throw Error('disk'); }
+      saved.push(goal);
+      return stats(15, 0, goal);
+    },
+  });
+  await emit('open-review');
+  keydown(' ');
+  keydown('3');
+  await flush();
+  id('rv-goal-edit').click();
+  const input = id('rv-goal-input');
+  input.value = '24';
+  await id('rv-goal-save').click();
+  checkDaily(id, 0, 15, 15, 2);
+  assert.equal(input.value, '24');
+  await id('rv-goal-save').click();
+  checkDaily(id, 0, 15, 24, 2);
+  assert.equal(id('rv-goal-error').hidden, true);
+  assert.match(id('rv-done').lastElementChild.textContent, /15\/24/);
+  id('rv-goal-edit').click();
+  await id('rv-goal-save').click(); // unchanged value, no write
+  for (const next of [10, 15, 20, 30, 10]) {
+    id('rv-stats').focus();
+    assert.equal(keydown('Enter', { repeat: true }), true);
+    await id('rv-stats').click();
+    checkDaily(id, 0, 15, next, 2);
+    assert.ok(id('rv-done').lastElementChild.textContent.includes('15/' + next));
+  }
+  assert.deepEqual(saved, [24, 10, 15, 20, 30, 10]);
+});
+
+test('midnight retries a failed read on an empty round and ignores a response after leaving', async () => {
+  const timers = new Map(), late = deferred();
+  let reads = 0;
+  const { id, emit } = await start('index', {}, {
+    echo_round: () => ({ cards: [], progress: stats(15) }),
+    echo_stats: () => {
+      if (++reads === 1) throw Error('unavailable');
+      return reads === 2 ? { ...stats(), current_streak: 0 } : late.promise;
+    },
+    lexicon_list: () => [],
+  }, undefined, undefined, {
+    Date: class extends Date { static now() { return noon * 1000; } },
+    setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; },
+    clearTimeout: ms => timers.delete(ms),
+  });
+  await emit('open-review');
+  await timers.get(43200000)();
+  await timers.get(60000)();
+  checkDaily(id, 0, 0, 15, 0);
+  const pending = timers.get(43200000)();
+  await id('rv-quit').click();
+  late.resolve(stats(30));
+  await pending;
+  assert.equal(id('rv-daily').hidden, true);
+  assert.equal(id('rv-goal-met').textContent, '');
+  assert.equal(timers.has(43200000), false);
+});
+
+function midnightClock() {
+  const timers = new Map();
+  const clock = {
+    now: (noon + 43200) * 1000 - 1000,
+    browser: {
+      Date: class extends Date { static now() { return clock.now; } },
+      setTimeout: (fn, ms) => { timers.set(ms, fn); return ms; },
+      clearTimeout: ms => timers.delete(ms),
+    },
+    async tick(ms) {
+      const fn = timers.get(ms);
+      assert.ok(fn, 'expected a refresh after ' + ms + ' ms');
+      timers.delete(ms);
+      clock.now += ms;
+      await fn();
+    },
+  };
+  return clock;
+}
+
+test('opening Echo across midnight refreshes the old snapshot before the next day', async () => {
+  const clock = midnightClock();
+  const { id, emit } = await start('index', {}, {
+    echo_round: () => {
+      clock.now += 1000;
+      return { ...round('alpha'), progress: stats(15) };
+    },
+    echo_stats: () => stats(),
+  }, undefined, undefined, clock.browser);
+  await emit('open-review');
+  await clock.tick(0);
+  checkDaily(id, 0, 0, 15, 2);
+  id('rv-show').click();
+  assert.equal(id('rv-word').textContent, 'alpha');
+});
+
+for (const action of ['goal', 'grade']) {
+  test('a late ' + action + ' response across UTC midnight rechecks progress without replaying the write', async () => {
+    const clock = midnightClock(), late = deferred();
+    let writes = 0;
+    const goal = action === 'goal' ? 7 : 15;
+    const { id, emit, keydown } = await start('index', {}, {
+      echo_round: () => ({ ...round('alpha'), progress: stats(14) }),
+      echo_stats: () => stats(0, 0, goal),
+      echo_set_goal: () => { writes++; return late.promise; },
+      echo_review_grade: () => { writes++; return late.promise; },
+    }, undefined, undefined, clock.browser);
+    await emit('open-review');
+    keydown(' ');
+    if (action === 'goal') {
+      id('rv-goal-edit').click();
+      id('rv-goal-input').value = String(goal);
+      id('rv-goal-save').click();
+    } else keydown('3');
+    await clock.tick(1000);
+    checkDaily(id, 0, 0, goal, 2);
+    late.resolve(stats(action === 'goal' ? 14 : 15, 0, goal));
+    await flush();
+    await clock.tick(0);
+    checkDaily(id, 0, 0, goal, 2);
+    assert.equal(writes, 1);
+    assert.equal(id('rv-done').hidden, action === 'goal');
+    assert.equal(id('rv-answer').hidden, action === 'grade');
+  });
+}
+
+test('a failed midnight queue refresh retries without losing the draft or its focus', async () => {
+  const clock = midnightClock();
+  let reads = 0;
+  const { id, document } = await start('index', {}, {
+    echo_today: () => {
+      if (++reads === 2) throw Error('offline');
+      return { ...plan(['alpha'], [], reads === 1 ? 15 : 0), as_of: clock.now / 1000, next_due: null };
+    },
+  }, undefined, undefined, clock.browser);
+  await id('lex-today').click();
+  id('rv-goal-edit').click();
+  id('rv-goal-input').value = '27';
+  await clock.tick(1000);
+  assert.equal(id('rv-reload').hidden, false);
+  await clock.tick(60000);
+  checkDaily(id, 0, 0, 15, 2, true);
+  assert.equal(id('rv-status').hidden, true);
+  assert.equal(id('rv-reload').hidden, true);
+  assert.equal(document.activeElement, id('rv-goal-input'));
+  assert.equal(id('rv-goal-input').value, '27');
+});
+
+test('an earlier midnight read cannot cancel the fresh read after a delayed rating', async () => {
+  const clock = midnightClock(), pendingGrade = deferred(), firstRead = deferred();
+  let reads = 0;
+  const saved = { ...stats(1), current_streak: 3 };
+  const { id, emit, keydown } = await start('index', {}, {
+    echo_round: () => round('alpha'),
+    echo_review_grade: () => pendingGrade.promise,
+    echo_stats: () => ++reads === 1 ? firstRead.promise : saved,
+  }, undefined, undefined, clock.browser);
+  await emit('open-review');
+  keydown(' ');
+  keydown('3');
+  const pending = clock.tick(1000);
+  pendingGrade.resolve(saved);
+  await flush();
+  firstRead.resolve(stats());
+  await pending;
+  await clock.tick(0);
+  checkDaily(id, 0, 1, 15, 3);
+  assert.match(id('rv-done').lastElementChild.textContent, /1\/15/);
 });

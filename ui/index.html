@@ -250,13 +250,30 @@
     <div class="rv-top">
       <b id="rv-title" data-i18n="echo">Echo</b>
       <span id="rv-progress" class="rv-progress"></span>
-      <button id="rv-stats" class="rv-pill" title="Daily progress and streak. Click to change your goal." data-i18n-title="progressTip" aria-label="Daily progress. Change daily goal." data-i18n-aria-label="progressLabel"></button>
+      <button id="rv-stats" class="rv-pill" title="Click to cycle through 10, 15, 20 and 30 reviews a day." data-i18n-title="progressTip" aria-label="Click to cycle through 10, 15, 20 and 30 reviews a day." data-i18n-aria-label="progressTip"></button>
       <button id="rv-refresh" class="ghost" data-i18n="queueRefresh" hidden>Refresh</button>
       <button id="rv-queue" class="ghost" data-i18n="queueTitle" hidden>Today’s queue</button>
       <button id="rv-mode" class="ghost" title="Change question type" data-i18n-title="reviewMode" data-i18n="recall">Recall word</button>
       <button id="rv-quit" class="ghost" data-i18n="quitReview">End</button>
     </div>
     <div id="rv-bar" class="rv-bar"><i></i></div>
+    <div id="rv-daily" hidden>
+      <div class="rv-goal-row">
+        <span>
+          <span id="rv-goal-left"></span>
+          <span id="rv-goal-met" role="status" aria-atomic="true"></span>
+        </span>
+        <progress id="rv-goal-meter" aria-label="Daily review progress" data-i18n-aria-label="progressLabel" value="0" max="15"></progress>
+        <button id="rv-goal-edit" class="ghost" aria-controls="rv-goal-editor" aria-expanded="false" data-i18n="reviewGoalEdit">Edit goal</button>
+      </div>
+      <div id="rv-goal-editor" class="rv-goal-row" hidden>
+        <label for="rv-goal-input" data-i18n="reviewGoalLabel">Daily goal (5–100)</label>
+        <input id="rv-goal-input" type="number" inputmode="numeric" min="5" max="100" step="1" aria-describedby="rv-goal-error" />
+        <button id="rv-goal-save" class="ghost primary" data-i18n="save">Save</button>
+        <button id="rv-goal-cancel" class="ghost" data-i18n="cancel">Cancel</button>
+      </div>
+      <div id="rv-goal-error" class="rv-status error" role="alert" hidden></div>
+    </div>
     <div id="rv-status" class="rv-status" role="status" hidden></div>
     <button id="rv-reload" class="pill primary" data-i18n="reviewReload" hidden>Reload review</button>
     <div id="rv-today" hidden>

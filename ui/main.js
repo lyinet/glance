@@ -1115,6 +1115,21 @@ shortcutDocument.addEventListener('keydown', (e) => {
   // Check live focus even on repeats. The page body needs no DOM tag lookup.
   const active = shortcutDocument.activeElement;
   const activeTag = active === shortcutBody ? 'BODY' : active?.tagName;
+  // Holding Return after a save must not reopen the editor or cycle presets.
+  if (curView === 'review' && e.repeat && key === 'Enter' &&
+      (active === goalEdit || active === goalSave || active === $('#rv-stats'))) {
+    e.preventDefault();
+    return;
+  }
+  if (curView === 'review' && !goalEditor.hidden && !meta &&
+      (key === 'Escape' || (key === 'Enter' && active === goalInput))) {
+    e.preventDefault();
+    if (!e.repeat && !rvBusy) {
+      if (key === 'Escape') editGoal(false);
+      else saveCustomGoal();
+    }
+    return;
+  }
   if (activeTag && activeTag !== 'BODY' && activeTag !== 'BUTTON' &&
       shouldSuppressShortcut(activeTag, key, meta)) return;
   handleViewKey(e, active, activeTag, meta);
@@ -2571,10 +2586,18 @@ let rvSights = [];      // 当前卡可用于挖空的遇见记录
 let rvSightIdx = 0;
 let rvEcho = { today_reviewed: 0, daily_goal: 15, current_streak: 0, best_streak: 0 };
 const GOAL_STEPS = [10, 15, 20, 30];
+const goalEditor = $('#rv-goal-editor'), goalInput = $('#rv-goal-input');
+const goalEdit = $('#rv-goal-edit'), goalSave = $('#rv-goal-save'), goalCancel = $('#rv-goal-cancel');
+let rvDayRefresh = null;
 
 function clearReview() {
   ++rvSession; // Late reads and writes must never replace another round or steal focus.
   clearQueue();
+  clearTimeout(rvDayRefresh?.timer);
+  rvDayRefresh = null;
+  $('#rv-daily').hidden = true;
+  $('#rv-goal-met').textContent = '';
+  editGoal(false, false);
   rvToday = false;
   rvQueue = []; rvMissed = []; rvSights = [];
   rvIndex = 0; rvCur = null; rvPractice = false; rvRevealed = false;
@@ -2582,8 +2605,11 @@ function clearReview() {
 
 function reviewBusy(busy) {
   rvBusy = busy;
-  $('#rv-stats').disabled = busy;
-  $('#rv-queue').disabled = busy;
+  $('#rv-stats').disabled = busy || !goalEditor.hidden;
+  $('#rv-queue').disabled = $('#rv-more').disabled = busy;
+  $('#rv-refresh').disabled = $('#queue-start').disabled = busy;
+  goalEdit.disabled = goalSave.disabled = goalCancel.disabled = busy;
+  goalInput.readOnly = busy;
   for (const button of rvGrades) button.disabled = busy;
 }
 
@@ -2639,13 +2665,18 @@ function renderQueuePage(page, keepScroll = false) {
   }
 }
 
+function reviewMidnight(at = Date.now()) {
+  const day = 86_400_000;
+  return at - at % day + day;
+}
+
 function showQueue(plan, page = 0) {
   // Hiding a focused control can blur it before we can check activeElement.
   const first = !rvPlan, active = document.activeElement;
   rvPlan = plan;
   rvEcho = plan.round.progress;
   $('#rv-today').hidden = $('#rv-refresh').hidden = false;
-  $('#rv-progress').textContent = reviewStats();
+  renderDailyGoal();
   const ready = plan.ready_count, later = plan.items.length - ready;
   $('#queue-summary').textContent = msg('queueSummary', { ready, later });
   const start = $('#queue-start');
@@ -2664,17 +2695,26 @@ function showQueue(plan, page = 0) {
 
   // Recheck the backend at the next due time or UTC midnight. A late
   // response must not replace a round that started while it was in flight.
-  const midnight = (Math.floor(plan.as_of / 86400) + 1) * 86400;
-  const wake = Math.min(plan.next_due ?? midnight, midnight);
-  rvTimer = setTimeout(async () => {
+  const midnight = reviewMidnight(plan.as_of * 1000);
+  const wake = plan.next_due ? Math.min(plan.next_due * 1000, midnight) : midnight;
+  async function refresh() {
     if (rvPlan !== plan) return;
     try {
+      const before = rvEcho;
       const refreshed = await invoke('echo_today');
-      if (rvPlan === plan) showQueue(refreshed, rvPage);
+      if (rvPlan !== plan) return;
+      // A goal saved during this read must survive the older queue response.
+      if (rvEcho !== before) refreshed.round.progress.daily_goal = rvEcho.daily_goal;
+      reviewStatus();
+      showQueue(refreshed, rvPage);
     } catch {
-      if (rvPlan === plan) reviewStatus('reviewLoadFailed', true);
+      if (rvPlan !== plan) return;
+      reviewStatus('reviewLoadFailed', true);
+      rvTimer = setTimeout(refresh, 60000);
     }
-  }, Math.max(1, wake - plan.as_of) * 1000);
+  }
+  // Account for the time spent waiting for the queue response.
+  rvTimer = setTimeout(refresh, Math.max(0, wake - Date.now()));
 }
 
 function setReviewTitle(key) {
@@ -2685,7 +2725,7 @@ function setReviewTitle(key) {
   el.review.setAttribute('aria-label', title.textContent);
 }
 
-function startRound(round) {
+function startRound(round, midnight) {
   clearQueue();
   reviewStatus();
   setReviewTitle('echo');
@@ -2693,20 +2733,23 @@ function startRound(round) {
   $('#rv-queue').hidden = !rvToday;
   rvQueue = round.cards;
   rvEcho = round.progress;
+  scheduleReviewDay(midnight);
   nextCard();
 }
 
 $('#queue-prev').onclick = () => renderQueuePage(rvPage - 1);
 $('#queue-next').onclick = () => renderQueuePage(rvPage + 1);
 $('#queue-start').onclick = () => {
-  if (rvPlan?.round.cards.length) startRound(rvPlan.round);
+  if (!rvBusy && rvPlan?.round.cards.length) {
+    startRound(rvPlan.round, reviewMidnight(rvPlan.as_of * 1000));
+  }
 };
 $('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({ today: true });
 
 async function openReview({ today = false, start = false } = {}) {
   clearReview();
   rvToday = today;
-  const session = rvSession;
+  const session = rvSession, midnight = reviewMidnight();
   showView('review');
   setReviewTitle(today ? 'queueTitle' : 'echo');
   $('#rv-queue').hidden = true;
@@ -2732,11 +2775,65 @@ async function openReview({ today = false, start = false } = {}) {
     reviewStatus();
     showQueue(data);
   } else {
-    startRound(today ? data.round : data);
+    startRound(today ? data.round : data, midnight);
   }
 }
 
-// 顶栏：进度文本 + 进度条 + 今日目标/连续天数胶囊
+// Round position includes practice. Daily progress comes only from saved snapshots.
+function renderDailyGoal() {
+  const { today_reviewed: done, daily_goal: goal } = rvEcho;
+  const reached = done >= goal;
+  const stats = reviewStats();
+  if (rvPlan) $('#rv-progress').textContent = stats;
+  else {
+    $('#rv-stats').textContent = stats;
+    $('#rv-stats').setAttribute('aria-label', stats + ' · ' + msg('progressTip'));
+  }
+  const meter = $('#rv-goal-meter');
+  meter.max = goal;
+  meter.value = Math.min(done, goal);
+  meter.setAttribute('aria-valuetext', stats);
+  $('#rv-daily').hidden = false;
+  $('#rv-daily').classList.toggle('reached', reached);
+  const left = $('#rv-goal-left'), met = $('#rv-goal-met');
+  left.hidden = reached;
+  left.textContent = reached ? '' : msg('reviewGoalLeft', { left: goal - done });
+  // Only change the live region at the threshold, never on each extra card.
+  const notice = reached ? msg('reviewGoalMet') : '';
+  if (met.textContent !== notice) met.textContent = notice;
+}
+
+function refreshReviewProgress(stats) {
+  rvEcho = stats;
+  if (rvPlan) rvPlan.round.progress = stats;
+  renderDailyGoal();
+  if (!rvPlan && !rvCur) reviewSummary();
+}
+
+// Each snapshot expires at the UTC midnight following its request. A late
+// reply needs a fresh read immediately, without replaying a grade or goal save.
+function scheduleReviewDay(midnight) {
+  clearTimeout(rvDayRefresh?.timer);
+  // An expired write can leave rvEcho unchanged. Invalidate older reads
+  // by the scheduled refresh itself, even when the snapshot is identical.
+  const job = { timer: setTimeout(refresh, Math.max(0, midnight - Date.now())) };
+  rvDayRefresh = job;
+  async function refresh() {
+    if (rvDayRefresh !== job) return;
+    const next = reviewMidnight();
+    let stats;
+    try {
+      stats = await invoke('echo_stats');
+    } catch {
+      if (rvDayRefresh === job) job.timer = setTimeout(refresh, 60000);
+      return;
+    }
+    if (rvDayRefresh !== job) return;
+    refreshReviewProgress(stats);
+    scheduleReviewDay(next);
+  }
+}
+
 function reviewStats() {
   return msg('reviewStats', { done: rvEcho.today_reviewed, goal: rvEcho.daily_goal, streak: rvEcho.current_streak });
 }
@@ -2745,7 +2842,7 @@ function renderRvTop() {
   $('#rv-progress').textContent = n ? `${Math.min(rvIndex + 1, n)} / ${n}` : '';
   const pct = n ? Math.round(rvIndex * 100 / n) : 0;
   $('#rv-bar').firstElementChild.style.width = `${rvIndex >= n && n ? 100 : pct}%`;
-  $('#rv-stats').textContent = reviewStats();
+  renderDailyGoal();
 }
 
 // 只重画题干：翻页遇见记录时不动答案区（揭晓后换句也保持揭晓状态）
@@ -2876,13 +2973,13 @@ function reveal() {
 
 async function grade(g) {
   if (!rvCur || !rvRevealed || rvPractice || rvBusy) return;
-  const session = rvSession;
+  const session = rvSession, midnight = reviewMidnight();
   reviewBusy(true);
   reviewStatus();
   try {
     const stats = await invoke('echo_review_grade', { word: rvCur.word, grade: g });
     if (session !== rvSession) return;
-    rvEcho = stats;
+    if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
     if (session !== rvSession) return;
     if (err === 'reviewChanged') {
@@ -2895,6 +2992,7 @@ async function grade(g) {
     return;
   }
   reviewBusy(false);
+  scheduleReviewDay(midnight);
   if (g === 'again') rvMissed.push(rvCur);
   rvIndex++;
   nextCard();
@@ -2923,25 +3021,75 @@ $('#rv-mode').onclick = () => {
   $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
   if (rvCur) renderPrompt();
 };
-// 点统计胶囊切换每日目标（10 → 15 → 20 → 30 循环）
-$('#rv-stats').onclick = async () => {
-  if (rvBusy) return;
-  const session = rvSession;
-  const i = GOAL_STEPS.indexOf(rvEcho.daily_goal);
-  const next = GOAL_STEPS[(i + 1) % GOAL_STEPS.length];
-  reviewBusy(true);
-  reviewStatus();
-  try {
-    const stats = await invoke('echo_set_goal', { goal: next });
-    if (session !== rvSession) return;
-    rvEcho = stats;
-    renderRvTop();
-    if (!rvCur) reviewSummary();
-  } catch {
-    if (session === rvSession) reviewStatus('reviewGoalFailed');
-  } finally {
-    if (session === rvSession) reviewBusy(false);
+function goalError(message = '', invalid = false) {
+  const error = $('#rv-goal-error');
+  error.hidden = !message;
+  error.textContent = message;
+  goalInput.setAttribute('aria-invalid', String(invalid));
+}
+
+function editGoal(open, focus = true) {
+  goalEditor.hidden = !open;
+  goalEdit.setAttribute('aria-expanded', String(open));
+  $('#rv-stats').disabled = rvBusy || open;
+  goalError();
+  if (open) {
+    goalInput.value = String(rvEcho.daily_goal);
+    goalInput.focus();
+    goalInput.select();
+  } else if (focus) {
+    goalEdit.focus();
   }
+}
+
+async function saveGoal(goal) {
+  if (rvBusy) return;
+  const session = rvSession, midnight = reviewMidnight();
+  const editing = !goalEditor.hidden;
+  reviewBusy(true);
+  goalError();
+  if (!rvPlan) reviewStatus();
+  let stats;
+  try {
+    stats = await invoke('echo_set_goal', { goal });
+  } catch {
+    if (session !== rvSession) return;
+    reviewBusy(false);
+    if (editing) {
+      goalError(msg('reviewGoalFailed'));
+      goalInput.focus();
+    } else reviewStatus('reviewGoalFailed');
+    return;
+  }
+  if (session !== rvSession) return;
+  reviewBusy(false);
+  // A newer midnight read may already have reset the counters.
+  if (Date.now() >= midnight) stats = { ...rvEcho, daily_goal: stats.daily_goal };
+  refreshReviewProgress(stats);
+  if (!rvPlan) scheduleReviewDay(midnight);
+  if (editing) editGoal(false);
+}
+
+function saveCustomGoal() {
+  if (rvBusy || goalEditor.hidden) return;
+  const goal = Number(goalInput.value);
+  if (!/^\d+$/.test(goalInput.value) || goal < Number(goalInput.min) || goal > Number(goalInput.max)) {
+    goalError(msg('reviewGoalInvalid'), true);
+    goalInput.focus();
+    return;
+  }
+  if (goal === rvEcho.daily_goal) return editGoal(false);
+  return saveGoal(goal);
+}
+
+goalEdit.onclick = () => { if (!rvBusy) editGoal(goalEditor.hidden); };
+goalCancel.onclick = () => { if (!rvBusy) editGoal(false); };
+goalInput.oninput = () => goalError();
+goalSave.onclick = saveCustomGoal;
+$('#rv-stats').onclick = () => {
+  if (rvBusy || !goalEditor.hidden) return;
+  const i = GOAL_STEPS.indexOf(rvEcho.daily_goal);
+  return saveGoal(GOAL_STEPS[(i + 1) % GOAL_STEPS.length]);
 };
 rvGrades.forEach((b) => (b.onclick = () => grade(b.dataset.grade)));
 $('#rv-quit').onclick = () => openLexicon();

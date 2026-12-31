@@ -163,6 +163,10 @@ Choose **Review first …** to start with up to 30 due words in the displayed or
 
 Press ⌘3 to review up to 30 words, earliest due first. Press Space to reveal the answer, then 1–4 for Again, Hard, Good or Easy. Use ← and → to switch between examples. A saved rating advances to the next card. If saving fails, retry on the same card. Reload if the word is no longer due.
 
+**Daily review goal** · Echo and **Today’s queue** show today’s saved ratings, your goal and your streak. Choose **Edit goal**, enter a whole number from 5 to 100 (default 15) and choose **Save**. In Echo, click the count to cycle through 10, 15, 20 and 30. The daily bar shows how many reviews remain. **Daily goal reached!** appears when you meet the goal. You can keep reviewing and the count keeps growing.
+
+Each saved rating, including **Again**, counts once. Automatic re-encounters and extra practice don’t count. One rating per UTC day keeps the streak going, even if you miss your goal. Until your first rating today, the streak includes consecutive days through yesterday. Glance saves the goal and progress locally in your wordbook. It keeps 120 days of daily counts, and your streak can continue beyond 120 days.
+
 After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
 
 ### Vocabulary stats
