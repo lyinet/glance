@@ -1138,13 +1138,20 @@ fn write_wordbook(
     name: &str,
     write: impl FnOnce(&lexicon::Lexicon, &std::path::Path) -> Result<std::path::PathBuf, wordbook::Error>,
 ) -> Result<String, wordbook::Error> {
+    write_download(name, |path| write(&state.lexicon.lock(), path))
+}
+
+fn write_download(
+    name: &str,
+    write: impl FnOnce(&std::path::Path) -> Result<std::path::PathBuf, wordbook::Error>,
+) -> Result<String, wordbook::Error> {
     let requested = std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(std::path::PathBuf::from)
         .ok_or(wordbook::Error::Export)?
         .join("Downloads")
         .join(name);
-    let path = write(&state.lexicon.lock(), &requested)?;
+    let path = write(&requested)?;
     let _ = std::process::Command::new("/usr/bin/open").arg("-R").arg(&path).spawn();
     Ok(path.to_string_lossy().into_owned())
 }
@@ -1345,6 +1352,13 @@ fn wrong_review_grade(app: AppHandle, state: State<AppState>, word: String, grad
 #[tauri::command]
 fn vocabulary_stats(state: State<AppState>) -> lexicon::VocabularyStats {
     state.lexicon.lock().vocabulary_stats()
+}
+
+#[tauri::command]
+async fn export_review_stats(rows: Vec<[String; 9]>) -> Result<String, wordbook::Error> {
+    write_download("Glance-review-stats.csv", |path| {
+        lexicon::export_review_stats_csv(path, &rows).map_err(|_| wordbook::Error::Export)
+    })
 }
 
 /// 回响顶栏胶囊数据：今日进度 / 连续天数 / 掌握分布 / 到期数
@@ -1854,6 +1868,7 @@ fn main() {
             wrong_review_grade,
             echo_stats,
             vocabulary_stats,
+            export_review_stats,
             echo_preview,
             echo_set_goal,
             weekly_stats,

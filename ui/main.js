@@ -2623,7 +2623,11 @@ function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
 
 // ---------- 词汇统计 ----------
 let statsRequest = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
-const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, scheduleStatsDay);
+let statsReport = null, statsExportBusy = false;
+const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, () => {
+  scheduleStatsDay();
+  updateStatsExportButtons();
+});
 
 // Pause while editing. If midnight passes, closing the editor schedules an immediate read.
 function scheduleStatsDay() {
@@ -2674,7 +2678,7 @@ function renderStatsDays(list, days, counts, goal = null) {
     row.append(time, track, elem('b', '', String(count)));
     if (goal !== null) {
       row.classList.toggle('reached', count >= goal);
-      row.append(elem('small', '', msg(count >= goal ? 'statsGoalMet' : 'statsGoalBelow')));
+      row.append(elem('small', '', reviewGoalStatus(count, goal)));
     }
     list.append(row);
   });
@@ -2698,47 +2702,148 @@ function reviewTotal(days) {
   return days.reduce((sum, day) => sum + day.reviewed, 0);
 }
 
+function reviewGoalStatus(count, goal) {
+  return msg(count >= goal ? 'statsGoalMet' : 'statsGoalBelow');
+}
+
 function validReviewHistory({ review_heatmap: days, recent_reviews: week, last_7, last_30 }) {
   // A partial snapshot cannot tell us how many days met the goal last week.
   if (!validReviewDays(days, 30)) return false;
   const recent = days.slice(-week.length);
   return week.every(({ date, reviewed }, i) => date === recent[i].date && reviewed === recent[i].reviewed) &&
-    Number.isSafeInteger(last_30.reviewed) && reviewTotal(days) === last_30.reviewed &&
-    reviewTotal(week) === last_7.reviewed;
+    Number.isSafeInteger(last_30?.reviewed) && reviewTotal(days) === last_30.reviewed &&
+    reviewTotal(week) === last_7?.reviewed;
 }
 
-function renderWeeklyReport({ review_heatmap: days, recent_reviews: week, daily_goal: goal, last_7 }, met) {
-  // The snapshot ends today in UTC. Use its dates even if the local day differs.
-  const prior = days.slice(-14, -7);
-  const priorReviews = reviewTotal(prior);
-  const priorMet = prior.filter(day => day.reviewed >= goal).length;
+function reviewPeriod(label, days, goal) {
+  return {
+    label, start: days[0].date, end: days[days.length - 1].date,
+    reviews: reviewTotal(days), met: days.filter(day => day.reviewed >= goal).length,
+  };
+}
+
+// Share one validated UTC snapshot across the heatmap, weekly table and both exports.
+function reviewReport({ review_heatmap: days, daily_goal: goal, current_streak: streak, best_streak: best }, week) {
+  const prior = reviewPeriod(msg('statsLastWeek'), days.slice(-14, -7), goal);
+  const change = { label: msg('statsWeekChange'), reviews: week.reviews - prior.reviews, met: week.met - prior.met };
+  return { days, goal, streak, best, month: reviewPeriod(msg('statsMonth'), days, goal), weeks: [week, prior, change] };
+}
+
+function reviewPeriodValues({ start, reviews, met }) {
+  const format = n => !start && n > 0 ? '+' + n : String(n);
+  return [format(reviews), format(met)];
+}
+
+function reviewDailyRows({ days, goal }) {
+  return days.map(({ date, reviewed }) => [date, String(reviewed), String(goal), reviewGoalStatus(reviewed, goal)]);
+}
+
+function reviewMarkdown(report) {
+  const { month, weeks, streak, best } = report;
+  const table = (headers, rows) => [headers, headers.map(() => '---'), ...rows]
+    .map(row => '| ' + row.join(' | ') + ' |').join('\n');
+  const periods = [month, ...weeks].map(period =>
+    [period.label, period.start || '', period.end || '', ...reviewPeriodValues(period)]);
+  return [
+    '# ' + msg('statsExportTitle'),
+    '- ' + msg('statsGoal') + ' ' + report.goal + '\n- ' + msg('statsCurrent') + ' ' + streak +
+      '\n- ' + msg('statsBest') + ' ' + best,
+    table([msg('statsPeriod'), msg('statsStartDate'), msg('statsEndDate'), msg('statsReviewed'), msg('statsGoalDays')], periods),
+    msg('statsWeeklyNote'),
+    table([msg('statsDate'), msg('statsReviewed'), msg('statsGoal'), msg('statsGoalStatus')], reviewDailyRows(report)),
+  ].join('\n\n') + '\n';
+}
+
+function reviewCsvRows(report) {
+  const { month, weeks, goal, streak, best } = report;
+  // One rectangular table. Streaks describe the snapshot, never an individual past day.
+  const rows = [[msg('statsPeriod'), msg('statsStartDate'), msg('statsEndDate'), msg('statsReviewed'),
+    msg('statsGoal'), msg('statsGoalStatus'), msg('statsGoalDays'), msg('statsCurrent'), msg('statsBest')]];
+  for (const [date, count, target, status] of reviewDailyRows(report)) {
+    rows.push([msg('statsDay'), date, date, count, target, status, '', '', '']);
+  }
+  for (const period of [month, ...weeks]) {
+    rows.push([period.label, period.start || '', period.end || '', String(period.reviews),
+      period.start ? String(goal) : '', '', String(period.met),
+      period === month ? String(streak) : '', period === month ? String(best) : '']);
+  }
+  return rows;
+}
+
+function statsExportNotice(text = '', error = false) {
+  const node = $('#stats-export-message');
+  node.textContent = text;
+  node.classList.toggle('error', error);
+}
+
+function updateStatsExportButtons() {
+  const disabled = !canExportReviewStats();
+  $('#stats-copy-markdown').disabled = $('#stats-download-csv').disabled = disabled;
+}
+
+function canExportReviewStats() {
+  return curView === 'stats' && !!statsReport && !statsExportBusy && !statsGoal.open;
+}
+
+async function exportReviewStats(format) {
+  if (!canExportReviewStats()) return;
+  // After sleep, a click can arrive before the scheduled UTC midnight refresh.
+  if (Date.now() >= statsMidnight) {
+    const refresh = loadVocabularyStats();
+    const request = statsRequest;
+    await refresh;
+    if (request !== statsRequest || !canExportReviewStats()) return;
+  }
+  const report = statsReport;
+  statsExportBusy = true;
+  updateStatsExportButtons();
+  statsExportNotice(msg('statsExportBusy'));
+  let notice, failed = false;
+  try {
+    if (format === 'markdown') {
+      await invoke('copy', { text: reviewMarkdown(report) });
+      notice = msg('copied');
+    } else {
+      const path = await invoke('export_review_stats', { rows: reviewCsvRows(report) });
+      notice = msg('exported', { path });
+    }
+  } catch {
+    failed = true;
+    notice = msg(format === 'markdown' ? 'copyFailed' : 'statsExportFailed');
+  }
+  // A refresh, goal change or midnight rollover invalidates the old reply.
+  if (report !== statsReport || curView !== 'stats') return;
+  statsExportBusy = false;
+  updateStatsExportButtons();
+  statsExportNotice(notice, failed);
+}
+$('#stats-copy-markdown').onclick = () => exportReviewStats('markdown');
+$('#stats-download-csv').onclick = () => exportReviewStats('csv');
+
+function renderWeeklyReport(weeks) {
   const dates = new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const rows = $('#stats-weekly-rows');
-  function addRow(label, reviews, goalDays, period) {
+  for (const period of weeks) {
     const row = elem('tr');
     const heading = elem('th');
     heading.setAttribute('scope', 'row');
-    heading.append(elem('span', '', label));
-    if (period) {
-      const start = new Date(period[0].date), end = new Date(period[6].date);
+    heading.append(elem('span', '', period.label));
+    if (period.start) {
+      const start = new Date(period.start), end = new Date(period.end);
       const range = dates.formatRange?.(start, end) ?? (dates.format(start) + ' – ' + dates.format(end));
       heading.append(elem('small', '', range));
     }
-    row.append(heading, elem('td', '', String(reviews)), elem('td', '', String(goalDays)));
+    row.append(heading, ...reviewPeriodValues(period).map(value => elem('td', '', value)));
     rows.append(row);
   }
-  const signed = n => n > 0 ? '+' + n : String(n);
-  addRow(msg('statsThisWeek'), last_7.reviewed, met, week);
-  addRow(msg('statsLastWeek'), priorReviews, priorMet, prior);
-  addRow(msg('statsWeekChange'), signed(last_7.reviewed - priorReviews), signed(met - priorMet));
   $('#stats-weekly').hidden = false;
 }
 
-function renderReviewHeatmap({ review_heatmap: days, daily_goal: goal, last_30 }) {
+function renderReviewHeatmap({ days, goal, month }) {
   const list = $('#stats-heat-days'), detail = $('#stats-heat-detail');
   const scale = $('#stats-heat-scale');
-  $('#stats-heat-total').textContent = String(last_30.reviewed);
-  $('#stats-heat-goal').textContent = days.filter(day => day.reviewed >= goal).length + '/' + days.length;
+  $('#stats-heat-total').textContent = String(month.reviews);
+  $('#stats-heat-goal').textContent = month.met + '/' + days.length;
 
   // Use the same integer thresholds for the swatches and the day cells, even for odd goals.
   const limits = [0, 1, Math.ceil(goal / 2), goal, goal * 2];
@@ -2761,7 +2866,7 @@ function renderReviewHeatmap({ review_heatmap: days, daily_goal: goal, last_30 }
     cell.append(time);
     const label = msg('statsHeatDay', {
       date: today ? msg('statsForecastToday', { date }) : date,
-      count: reviewed, goal, status: msg(reviewed >= goal ? 'statsGoalMet' : 'statsGoalBelow'),
+      count: reviewed, goal, status: reviewGoalStatus(reviewed, goal),
     });
     cell.title = label;
     cell.setAttribute('aria-label', label);
@@ -2798,6 +2903,11 @@ function renderReviewHeatmap({ review_heatmap: days, daily_goal: goal, last_30 }
 }
 
 function clearStatsGoal() {
+  statsReport = null;
+  statsExportBusy = false;
+  $('#stats-export').hidden = true;
+  statsExportNotice();
+  updateStatsExportButtons();
   $('#stats-daily').hidden = $('#stats-heatmap').hidden = $('#stats-best').hidden = true;
   $('#stats-weekly').hidden = true;
   $('#stats-weekly-rows').replaceChildren();
@@ -2815,29 +2925,31 @@ function clearStatsGoal() {
 function renderStatsGoal(stats) {
   const { daily_goal: goal, current_streak: streak, best_streak: best, today, recent_reviews: days } = stats;
   // Older snapshots have no daily breakdown. Never turn a missing day into a missed goal.
-  const done = today.reviewed;
+  const done = today?.reviewed;
   if (!Number.isSafeInteger(goal) || goal < Number(statsGoal.input.min) || goal > Number(statsGoal.input.max) ||
       !Number.isSafeInteger(streak) || streak < 0 || !validReviewDays(days, 7) ||
       days[6].reviewed !== done) return;
 
   statsDailyGoal = goal;
   $('#stats-goal-progress').textContent = msg('reviewStats', { done, goal, streak });
-  if (Number.isSafeInteger(best) && best >= streak) {
+  const hasBest = Number.isSafeInteger(best) && best >= streak;
+  if (hasBest) {
     $('#stats-best-streak').textContent = String(best);
     $('#stats-best').hidden = false;
   }
   const status = $('#stats-goal-status');
   status.classList.toggle('reached', done >= goal);
   status.textContent = done >= goal ? msg('reviewGoalMet') : msg('reviewGoalLeft', { left: goal - done });
-  const counts = days.map(day => day.reviewed);
-  const met = counts.filter(n => n >= goal).length;
-  $('#stats-goal-week').textContent = msg('statsGoalWeek', { count: met });
-  if (validReviewHistory(stats)) {
-    renderWeeklyReport(stats, met);
-    renderReviewHeatmap(stats);
+  const week = reviewPeriod(msg('statsThisWeek'), days, goal);
+  $('#stats-goal-week').textContent = msg('statsGoalWeek', { count: week.met });
+  const report = validReviewHistory(stats) ? reviewReport(stats, week) : null;
+  if (report) {
+    renderWeeklyReport(report.weeks);
+    renderReviewHeatmap(report);
   }
-  renderStatsDays($('#stats-goal-days'), days, counts, goal);
+  renderStatsDays($('#stats-goal-days'), days, days.map(day => day.reviewed), goal);
   $('#stats-daily').hidden = false;
+  return hasBest ? report : null;
 }
 
 function renderReviewForecast({ total, forecast }) {
@@ -2950,15 +3062,20 @@ async function loadVocabularyStats(focusTag = null, focusGoal = false) {
     }
     for (const period of ['today', 'last_7', 'last_30']) {
       for (const metric of ['added', 'reviewed']) {
-        $(`#stats-${period}-${metric}`).textContent = String(stats[period][metric]);
+        const value = stats[period]?.[metric];
+        $(`#stats-${period}-${metric}`).textContent = Number.isSafeInteger(value) && value >= 0 ? String(value) : '—';
       }
     }
-    renderStatsGoal(stats);
+    const report = renderStatsGoal(stats);
     renderReviewForecast(stats);
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
-    $('#stats-content').hidden = !stats.total && !stats.last_30.reviewed;
+    $('#stats-content').hidden = !stats.total && !stats.last_30?.reviewed;
     renderReviewTags(stats.tags, focusTag);
+    statsReport = report;
+    $('#stats-export').hidden = false;
+    if (!report) statsExportNotice(msg('statsExportIncomplete'), true);
+    updateStatsExportButtons();
     if (!$('#stats-daily').hidden) {
       statsMidnight = midnight;
       scheduleStatsDay();

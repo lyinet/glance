@@ -115,3 +115,20 @@ test('weekly review guides identify both rolling weeks, counts and signed change
     assert.match(paragraph, /7.*UTC.*7.*(current goal|当前目标|目前目標).*\+7.*-1.*0/, page);
   }
 });
+
+test('review export guides match the localized actions, CSV layout and incomplete data message', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraphs = read(page).split('\n\n');
+    const index = paragraphs.findIndex(p => p.includes('**' + messages.statsExportTitle[i] + '**'));
+    assert.ok(index >= 0, page);
+    for (const key of ['statsCopyMarkdown', 'statsDownloadCsv']) {
+      assert.ok(paragraphs[index].includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(paragraphs[index], /30.*UTC.*(current daily goal|当前每日目标|目前每日目標)/, page);
+    const detail = paragraphs[index + 1];
+    assert.match(detail, /UTF-8.*Glance-review-stats\.csv.*30.*(four summary rows|四行汇总|四列彙總)/, page);
+    assert.match(detail, /zero.*disabled|全为 0.*禁用|全為 0.*停用/, page);
+    assert.ok(detail.includes('**' + messages.queueRefresh[i] + '**'), page);
+  }
+});

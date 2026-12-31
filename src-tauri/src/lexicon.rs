@@ -2432,6 +2432,35 @@ fn csv_cell(s: &str) -> String {
     format!("\"{body}\"")
 }
 
+/// Localized snapshot from the stats view. The header, 30 days, month, two weeks
+/// and change share one schema. Never read a second, potentially different day.
+pub fn export_review_stats_csv(
+    path: &std::path::Path,
+    rows: &[[String; 9]],
+) -> std::io::Result<PathBuf> {
+    if rows.len() != 1 + 30 + 4
+        || rows.iter().flatten().any(|s| s.len() > 128 || s.contains(['\r', '\n']))
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let mut out = String::from("\u{feff}");
+    for row in rows {
+        for (column, field) in row.iter().enumerate() {
+            if column != 0 {
+                out.push(',');
+            }
+            // Keep signed differences numeric. All other fields use the wordbook CSV protections.
+            if let Ok(value) = field.parse::<i64>() {
+                out.push_str(&value.to_string());
+            } else {
+                out.push_str(&csv_cell(field));
+            }
+        }
+        out.push_str("\r\n");
+    }
+    crate::storage::atomic_write_unique(path, out.as_bytes(), true)
+}
+
 fn push_sighting(e: &mut Entry, sentence: String, app: &str, ts: u64) {
     if e.sightings.last().map(|s| s.sentence == sentence).unwrap_or(false) {
         return;
@@ -4155,6 +4184,40 @@ mod tests {
         for line in out.lines().skip(1) {
             assert!(!line.starts_with("\"=") && !line.starts_with("\"+") && !line.starts_with("\"-") && !line.starts_with("\"@"), "{line}");
         }
+    }
+
+    #[test]
+    fn review_stats_csv_is_private_numeric_localized_and_preserves_previous_downloads() {
+        let path = tmp_csv("review-stats");
+        let mut rows = vec![std::array::from_fn(|_| String::new()); 35];
+        rows[0][0] = "時段（UTC）".into();
+        rows[1] = ["Day", "2024-02-29", "2024-02-29", "15", "15", "已达标", "", "", ""].map(String::from);
+        rows[31][3] = "128849018850".into();
+        rows[34] = ["Change", "", "", "-7", "", "", "2", "", ""].map(String::from);
+        assert!(export_review_stats_csv(&path, &rows[..34]).is_err());
+        assert!(!path.exists());
+        assert_eq!(export_review_stats_csv(&path, &rows).unwrap(), path);
+        let original = std::fs::read_to_string(&path).unwrap();
+        assert!(original.starts_with("\u{feff}\"時段（UTC）\","));
+        assert_eq!(original.matches("\r\n").count(), 35);
+        assert!(original.contains("\"Day\",\"2024-02-29\",\"2024-02-29\",15,15,\"已达标\","));
+        assert!(original.contains(",128849018850,"));
+        assert!(original.ends_with("\"Change\",\"\",\"\",-7,\"\",\"\",2,\"\",\"\"\r\n"));
+        rows[0][0] = "A, \"B\"".into();
+        rows[1][5] = "=1+2".into();
+        let next = export_review_stats_csv(&path, &rows).unwrap();
+        assert_ne!(next, path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        let csv = std::fs::read_to_string(&next).unwrap();
+        assert!(csv.starts_with("\u{feff}\"A, \"\"B\"\"\","));
+        assert!(csv.contains("\"'=1+2\""));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&next).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(next).unwrap();
     }
 
     #[test]

@@ -313,3 +313,191 @@ test('UTC midnight drops the oldest day, moves the marker and preserves the reco
   assert.equal(id('stats-best-streak').textContent, '365');
   assert.deepEqual(weeklyRows(id), [['16', '1'], ['0', '0'], ['+16', '+1']]);
 });
+
+for (const [i, language] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(language + ' · both exports match the heatmap and rolling weeks across leap day and a goal change', async () => {
+    let goal = 10, markdown, csv, reads = 0;
+    const values = [...Array(15).fill(0), 1000, 10, 5, 10, 10, 0, 0, 0, 9, 6, 0, 0, 0, 31, 0];
+    const t = key => messages[key][i];
+    const path = 'Downloads/Glance-review-stats-2.csv';
+    const { id, locale } = await start('index', i ? { ui_lang: language } : {}, {
+      vocabulary_stats: () => {
+        reads++;
+        return { ...snapshot({ values, end: '2024-03-01', goal, current: 1 }), tags: {
+          'synthetic-tag': { active: 1, due: 0, mastered: 0, archived: 0 },
+        } };
+      },
+      echo_set_goal: args => { goal = args.goal; },
+      copy: args => { markdown = args.text; },
+      export_review_stats: args => { csv = structuredClone(args.rows); return path; },
+    });
+    await id('lex-stats-open').click();
+    assert.equal(locale(), language);
+    const copy = id('stats-copy-markdown'), download = id('stats-download-csv');
+    const notice = id('stats-export-message');
+    assert.equal(id('stats-export').hidden, false);
+    assert.equal(id('stats-export-title').textContent, t('statsExportTitle'));
+    assert.equal(copy.textContent, t('statsCopyMarkdown'));
+    assert.equal(download.textContent, t('statsDownloadCsv'));
+    assert.equal(notice.getAttribute('role'), 'status');
+    for (const [target, monthMet, thisMet, priorMet] of [[10, 5, 1, 3], [5, 8, 3, 4]]) {
+      if (goal !== target) {
+        id('stats-goal-edit').click();
+        assert.ok(copy.disabled && download.disabled);
+        id('stats-goal-input').value = String(target);
+        await id('stats-goal-save').click();
+      }
+      assert.equal(copy.disabled, false);
+      assert.equal(download.disabled, false);
+      assert.equal(notice.textContent, '');
+      await copy.click();
+      assert.equal(notice.textContent, t('copied'));
+      await download.click();
+      assert.equal(notice.textContent, t('exported').replace('{path}', path));
+      assert.ok(markdown.startsWith('# ' + t('statsExportTitle') + '\n'));
+      assert.ok(markdown.includes('- ' + t('statsGoal') + ' ' + target + '\n'));
+      assert.ok(markdown.includes(t('statsCurrent') + ' 1\n- ' + t('statsBest') + ' 365'));
+      assert.ok(markdown.includes(t('statsWeeklyNote')));
+      assert.equal(markdown.match(/^\| \d{4}-\d{2}-\d{2} \|/gm).length, 30);
+      assert.equal(csv.length, 35);
+      assert.ok(csv.every(row => row.length === 9 && row.every(v => typeof v === 'string')));
+      assert.deepEqual(csv[0], ['statsPeriod', 'statsStartDate', 'statsEndDate', 'statsReviewed', 'statsGoal',
+        'statsGoalStatus', 'statsGoalDays', 'statsCurrent', 'statsBest'].map(t));
+      for (const [j, count] of values.entries()) {
+        const date = j === 29 ? '2024-03-01' : '2024-02-' + String(j + 1).padStart(2, '0');
+        const status = t(count >= target ? 'statsGoalMet' : 'statsGoalBelow');
+        assert.deepEqual(csv[j + 1], [t('statsDay'), date, date, String(count), String(target), status, '', '', '']);
+        assert.ok(markdown.includes('| ' + [date, count, target, status].join(' | ') + ' |\n'));
+        assert.ok(id('stats-heat-days').children[j].title.includes(status));
+      }
+      assert.deepEqual(csv.slice(31), [
+        [t('statsMonth'), '2024-02-01', '2024-03-01', '1081', String(target), '', String(monthMet), '1', '365'],
+        [t('statsThisWeek'), '2024-02-24', '2024-03-01', '46', String(target), '', String(thisMet), '', ''],
+        [t('statsLastWeek'), '2024-02-17', '2024-02-23', '35', String(target), '', String(priorMet), '', ''],
+        [t('statsWeekChange'), '', '', '11', '', '', String(thisMet - priorMet), '', ''],
+      ]);
+      assert.equal(csv[31][3], id('stats-heat-total').textContent);
+      assert.equal(csv[31][6] + '/30', id('stats-heat-goal').textContent);
+      const weekly = weeklyRows(id);
+      for (const [j, [label, from, to]] of csv.slice(32).entries()) {
+        assert.ok(markdown.includes('| ' + [label, from, to, ...weekly[j]].join(' | ') + ' |\n'));
+      }
+      assert.ok(!markdown.includes('synthetic-tag') && !JSON.stringify(csv).includes('synthetic-tag'));
+    }
+    assert.equal(reads, 2, 'each export uses the displayed snapshot');
+  });
+}
+
+test('30 explicit zeros remain exportable across New Year, including zero streaks and changes', async () => {
+  let markdown, csv;
+  const { id } = await start('index', {}, {
+    vocabulary_stats: () => snapshot({ values: Array(30).fill(0), current: 0, best: 0 }),
+    copy: ({ text }) => { markdown = text; },
+    export_review_stats: ({ rows }) => { csv = structuredClone(rows); return 'sample.csv'; },
+  });
+  await id('lex-stats-open').click();
+  assert.equal(id('stats-content').hidden, true);
+  await id('stats-copy-markdown').click();
+  await id('stats-download-csv').click();
+  assert.equal(markdown.match(/\| 0 \| 15 \| Not met \|/g).length, 30);
+  assert.ok(csv.slice(1, 31).every(row => row[3] === '0' && row[5] === 'Not met'));
+  assert.deepEqual(csv[31], ['Last 30 days', '2026-12-03', '2027-01-01', '0', '15', '', '0', '0', '0']);
+  assert.deepEqual(csv[32].slice(1, 3), ['2026-12-26', '2027-01-01']);
+  assert.deepEqual(csv[34], ['Change', '', '', '0', '', '', '0', '', '']);
+  assert.ok(markdown.includes('| Change |  |  | 0 | 0 |'));
+});
+
+test('an export clicked before a delayed UTC midnight timer refreshes first and stops on partial data', async () => {
+  let now = Date.UTC(2024, 1, 29, 23, 59, 59), data = snapshot({ end: '2024-02-29' });
+  const writes = [];
+  const { window, id } = await start('index', {}, {
+    vocabulary_stats: () => data,
+    copy: ({ text }) => { writes.push(text); },
+    export_review_stats: () => { writes.push('download'); return 'sample.csv'; },
+  });
+  window.Date = class extends Date { static now() { return now; } };
+  await id('lex-stats-open').click();
+  now += 1000;
+  data = snapshot({ end: '2024-03-01', goal: 25 });
+  await id('stats-copy-markdown').click();
+  assert.equal(writes.length, 1);
+  assert.ok(writes[0].includes('| 2024-03-01 | 0 | 25 | Not met |'));
+  assert.ok(!writes[0].includes('2024-01-31'));
+  assert.equal(id('stats-heat-days').lastElementChild.firstElementChild.getAttribute('datetime'), '2024-03-01');
+  now += 86_400_000;
+  data = { ...data, review_heatmap: undefined };
+  await id('stats-download-csv').click();
+  assert.equal(writes.length, 1);
+  assert.equal(id('stats-export-message').textContent, messages.statsExportIncomplete[0]);
+});
+
+test('old, incomplete or inconsistent snapshots cannot export stale or invented days', async () => {
+  const base = snapshot(), days = base.review_heatmap;
+  let data = base, writes = 0;
+  const { id } = await start('index', { ui_lang: 'zh-TW' }, {
+    vocabulary_stats: () => data,
+    copy: () => { writes++; }, export_review_stats: () => { writes++; return 'sample.csv'; },
+  });
+  await id('lex-stats-open').click();
+  const copy = id('stats-copy-markdown'), download = id('stats-download-csv');
+  await copy.click();
+  for (const patch of [
+    { daily_goal: undefined, recent_reviews: undefined, review_heatmap: undefined },
+    { best_streak: undefined }, { best_streak: 1 }, { current_streak: undefined }, { daily_goal: 0 },
+    { review_heatmap: days.slice(1) }, { review_heatmap: [days[1], ...days.slice(1)] },
+    { review_heatmap: [null, ...days.slice(1)] }, { recent_reviews: days.slice(-6) },
+    { today: undefined }, { last_7: undefined }, { last_30: undefined },
+    { last_30: { reviewed: 0 } }, { last_7: { reviewed: 0 } }, { today: { reviewed: 1 } },
+  ]) {
+    data = { ...base, ...patch };
+    await id('stats-refresh').click();
+    assert.equal(id('stats-error').hidden, true);
+    assert.equal(id('stats-export').hidden, false);
+    assert.equal(id('stats-export-message').textContent, messages.statsExportIncomplete[2]);
+    assert.ok(copy.disabled && download.disabled);
+    await copy.click();
+    await download.click();
+  }
+  assert.equal(writes, 1);
+  data = base;
+  await id('stats-refresh').click();
+  assert.equal(id('stats-export-message').textContent, '');
+  await download.click();
+  assert.equal(writes, 2);
+});
+
+test('export failures allow retry and late replies cannot overwrite a new snapshot or a failed refresh', async () => {
+  let pending, failRead = false, downloads = 0;
+  const { id } = await start('index', { ui_lang: 'zh-CN' }, {
+    vocabulary_stats: () => { if (failRead) throw Error('synthetic'); return snapshot(); },
+    copy: () => { throw Error('synthetic'); },
+    export_review_stats: () => {
+      if (++downloads === 1) throw Error('synthetic');
+      return new Promise(resolve => { pending = resolve; });
+    },
+  });
+  await id('lex-stats-open').click();
+  const copy = id('stats-copy-markdown'), download = id('stats-download-csv'), notice = id('stats-export-message');
+  await copy.click();
+  assert.equal(notice.textContent, messages.copyFailed[1]);
+  await download.click();
+  assert.equal(notice.textContent, messages.statsExportFailed[1]);
+  const old = download.click();
+  assert.equal(notice.textContent, messages.statsExportBusy[1]);
+  assert.ok(copy.disabled && download.disabled);
+  await download.click();
+  assert.equal(downloads, 2);
+  await id('stats-refresh').click();
+  await copy.click();
+  pending('old.csv');
+  await old;
+  assert.equal(notice.textContent, messages.copyFailed[1]);
+  const current = download.click();
+  failRead = true;
+  await id('stats-refresh').click();
+  pending('stale.csv');
+  await current;
+  assert.equal(id('stats-export').hidden, true);
+  assert.equal(notice.textContent, '');
+  assert.ok(copy.disabled && download.disabled);
+});

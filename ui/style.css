@@ -454,7 +454,11 @@ button.solid:hover { filter: brightness(1.15); }
 .vocab-stats > * { flex-shrink: 0; }
 #stats-title { flex: 1; margin: 0; color: var(--fg); font-size: 15px; text-align: center; }
 .vocab-stats p { line-height: 1.5; color: var(--fg-2); margin: 12px 4px 0; }
-#stats-error { color: var(--danger); }
+#stats-error, #stats-export-message.error { color: var(--danger); }
+#stats-export-title { flex: 1 0 100%; }
+#stats-export button:disabled { opacity: .5; }
+#stats-export-message { margin: 0; overflow-wrap: anywhere; }
+#stats-export-message:not(:empty) { margin-top: 6px; }
 .stats-card, .vocab-stats table { background: var(--chip); border-radius: 14px; margin-top: 12px; }
 .stats-card { padding: 12px 14px; }
 .stats-total { display: flex; align-items: center; justify-content: space-between; font-weight: 600; }

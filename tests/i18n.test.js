@@ -562,7 +562,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable',
     'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed',
     'settingsFontSize', 'settingsSource', 'hide', 'localHint',
-    'dict', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed', 'copied',
+    'dict', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed',
     'reviewLoading', 'reviewLoadFailed', 'reviewChanged', 'reviewSaveFailed', 'wrongChanged', 'wrongReview', 'dictationReview',
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',
     'badRequest', 'authError', 'notFound', 'rateLimit', 'serviceError', 'canceled',
