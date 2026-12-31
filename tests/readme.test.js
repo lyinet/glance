@@ -69,3 +69,23 @@ test('tag review instructions match the localized controls and round size', () =
     assert.match(actions, /once per round|同一轮只出现一次|同一輪只出現一次/);
   }
 });
+
+test('daily stats explain the shared goal, UTC streak and seven-day comparison in each language', () => {
+  const messages = require('../ui/lib/messages.js');
+  const rules = [
+    /One saved rating per UTC day.*yesterday.*breaks the streak.*current goal/,
+    /UTC 日.*至少保存一次评分.*昨天.*中断.*当前目标/,
+    /UTC 日.*至少儲存一次評分.*昨天.*中斷.*目前目標/,
+  ];
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraphs = read(page).split('\n\n');
+    const index = paragraphs.findIndex(p => p.includes('**' + messages.statsDaily[i] + '**'));
+    assert.ok(index >= 0, page);
+    for (const key of ['reviewGoalEdit', 'save']) {
+      assert.ok(paragraphs[index].includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(paragraphs[index], /5\D+100\D+15/);
+    assert.ok(paragraphs[index + 1].includes('**' + messages.statsWeek[i] + '**'), page);
+    assert.match(paragraphs[index + 1], rules[i], page);
+  }
+});

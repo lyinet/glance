@@ -179,13 +179,17 @@ Open **Wrong answers** from the Wordbook to see words rated **Again**. The list 
 
 Open **Wordbook → Stats** to see the entire wordbook, regardless of search or filters. Each word counts once as mastered, learning, due now or archived. Learning includes new words that aren’t due yet.
 
+**Daily review goal (UTC)** shows today’s saved ratings against your goal and your current streak. Choose **Edit goal**, enter a whole number from 5 to 100 (default 15) and choose **Save**. Echo and Today’s queue share this setting.
+
+One saved rating per UTC day keeps your streak going, even below the goal. Until you review today, Glance counts back from yesterday. A full day without a rating breaks the streak. **Last 7 days** includes today and shows each day’s actual count, whether you met the goal and how many days you met it. Changing the goal recalculates all seven days against the current goal. Your ratings, streak and review schedule stay the same.
+
 **Review by tag** appears under **Wordbook → Stats**. Each tag shows its active word count (excluding archived and mastered words) and how many are due now. If there are no tags, edit a word to add one. Tags with no words due, including those whose words are all mastered or archived, show why you can’t start a round.
 
 Choose **Start review** or **Start dictation** beside a tag. Each round takes up to 30 words due now, in the same order as **Today’s queue**. A word with several tags can appear under any of them, once per round. A saved rating updates the same spaced repetition schedule across all tags and counts once toward your daily goal. **End** returns to the updated counts.
 
 Each tag row has **Export Anki TSV**, and the same action remains available in a tag review. It exports every word carrying that tag once, using the same Front, Back and Tags columns as the full wordbook export. If no word matches, Glance reports that nothing was exported and creates no empty file. Existing files are preserved with a numbered name.
 
-The **7-day review forecast (UTC)** shows how many words are due today and on each of the next six days. It counts each word’s next scheduled review once and excludes mastered and archived words. Today’s bar includes overdue words and those due later today, so it can be higher than **Due now**. Choose **Refresh** after a review or after midnight UTC to update the stats.
+The **7-day review forecast (UTC)** shows how many words are due today and on each of the next six days. It counts each word’s next scheduled review once and excludes mastered and archived words. Today’s bar includes overdue words and those due later today, so it can be higher than **Due now**. Stats refresh automatically at midnight UTC. If you’re editing your goal, the refresh waits until you save or cancel. Choose **Refresh** to update the stats at any time.
 
 The table shows today and the last 7 and 30 calendar days, including today (UTC). New words are counted by the date you first saved each entry still in your wordbook, including archived words. Every saved Echo rating counts as a completed review, even if the word was later removed. Automatic encounters and practice don’t count.
 

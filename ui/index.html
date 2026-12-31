@@ -395,6 +395,26 @@
       <p id="stats-error" data-i18n="statsError" hidden>Couldn’t load vocabulary stats. Select Refresh to try again.</p>
       <p id="stats-empty" data-i18n="statsEmpty" hidden>Your wordbook is empty. Look up a word or import a list to get started.</p>
     </div>
+    <section id="stats-daily" class="stats-card" aria-labelledby="stats-daily-title" hidden>
+      <div class="rv-goal-row">
+        <h3 id="stats-daily-title" data-i18n="statsDaily">Daily review goal (UTC)</h3>
+        <button id="stats-goal-edit" class="ghost" aria-controls="stats-goal-editor" aria-expanded="false" data-i18n="reviewGoalEdit">Edit goal</button>
+      </div>
+      <div id="stats-goal-editor" class="rv-goal-row" hidden>
+        <label for="stats-goal-input" data-i18n="reviewGoalLabel">Daily goal (5–100)</label>
+        <input id="stats-goal-input" type="number" inputmode="numeric" min="5" max="100" step="1" aria-describedby="stats-goal-error" />
+        <button id="stats-goal-save" class="ghost primary" data-i18n="save">Save</button>
+        <button id="stats-goal-cancel" class="ghost" data-i18n="cancel">Cancel</button>
+      </div>
+      <div id="stats-goal-error" class="rv-status error" role="alert" hidden></div>
+      <div id="stats-goal-summary" role="status" aria-atomic="true">
+        <strong id="stats-goal-progress"></strong>
+        <span id="stats-goal-status"></span>
+      </div>
+      <p id="stats-goal-week"></p>
+      <ol id="stats-goal-days" aria-labelledby="stats-goal-week" role="list"></ol>
+      <p class="stats-note" data-i18n="statsGoalNote">One saved rating counts as a study day. Until you review today, your streak counts back from yesterday. All 7 days use your current goal.</p>
+    </section>
     <div id="stats-content" hidden>
       <div class="stats-card">
         <div class="stats-total"><span data-i18n="statsTotal">Total words</span><b id="stats-total"></b></div>

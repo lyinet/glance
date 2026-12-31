@@ -1115,18 +1115,18 @@ shortcutDocument.addEventListener('keydown', (e) => {
   // Check live focus even on repeats. The page body needs no DOM tag lookup.
   const active = shortcutDocument.activeElement;
   const activeTag = active === shortcutBody ? 'BODY' : active?.tagName;
+  const editor = curView === 'review' ? rvGoal : curView === 'stats' ? statsGoal : null;
   // Holding Return after a save must not reopen the editor or cycle presets.
-  if (curView === 'review' && e.repeat && key === 'Enter' &&
-      (active === goalEdit || active === goalSave || active === $('#rv-stats'))) {
+  if (editor && e.repeat && key === 'Enter' &&
+      (active === editor.edit || active === editor.save || active === $('#rv-stats'))) {
     e.preventDefault();
     return;
   }
-  if (curView === 'review' && !goalEditor.hidden && !meta &&
-      (key === 'Escape' || (key === 'Enter' && active === goalInput))) {
+  if (editor?.open && !meta && (key === 'Escape' || (key === 'Enter' && active === editor.input))) {
     e.preventDefault();
-    if (!e.repeat && !rvBusy) {
-      if (key === 'Escape') editGoal(false);
-      else saveCustomGoal();
+    if (!e.repeat && !editor.save.disabled) {
+      if (key === 'Escape') editor.toggle(false);
+      else editor.submit();
     }
     return;
   }
@@ -1273,6 +1273,7 @@ function showView(v) {
     resetHistory();
   }
   if (previous === 'review' && v !== previous) clearReview();
+  if (previous === 'stats' && v !== previous) clearTimeout(statsDayTimer);
   if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'wrong', 'review', 'report', 'stats']) el[k].hidden = v !== k;
@@ -2577,8 +2578,131 @@ $('#wrong-refresh').onclick = openWrongBook;
 $('#wrong-start').onclick = () => wrongItems.length ? openReview({ wrong: true }) : undefined;
 $('#wrong-dictation').onclick = () => wrongItems.length ? openReview({ wrong: true, dictation: true }) : undefined;
 
+// 统计与复习共用输入校验、键盘和错误反馈，各自管理请求和焦点。
+function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
+  const node = name => $('#' + prefix + '-goal-' + name);
+  const panel = node('editor'), input = node('input'), error = node('error');
+  const edit = node('edit'), save = node('save'), cancel = node('cancel');
+
+  function showError(message = '', invalid = false) {
+    error.hidden = !message;
+    error.textContent = message;
+    input.setAttribute('aria-invalid', String(invalid));
+    if (message) input.focus();
+  }
+  function toggle(open, focus = true) {
+    panel.hidden = !open;
+    edit.setAttribute('aria-expanded', String(open));
+    onToggle?.(open);
+    showError();
+    if (open) {
+      input.value = String(readGoal());
+      input.focus();
+      input.select();
+    } else if (focus) edit.focus();
+  }
+  function submit() {
+    if (save.disabled || panel.hidden) return;
+    const goal = Number(input.value);
+    if (!/^\d+$/.test(input.value) || goal < Number(input.min) || goal > Number(input.max)) {
+      return showError(msg('reviewGoalInvalid'), true);
+    }
+    if (goal === readGoal()) return toggle(false);
+    showError();
+    return onSave(goal);
+  }
+  function setBusy(busy) {
+    edit.disabled = save.disabled = cancel.disabled = input.readOnly = busy;
+  }
+  edit.onclick = () => { if (!edit.disabled) toggle(panel.hidden); };
+  cancel.onclick = () => { if (!cancel.disabled) toggle(false); };
+  input.oninput = () => showError();
+  save.onclick = submit;
+  return { edit, save, input, get open() { return !panel.hidden; }, submit, toggle, setBusy, showError };
+}
+
 // ---------- 词汇统计 ----------
-let statsRequest = 0;
+let statsRequest = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
+const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, scheduleStatsDay);
+
+// Pause while editing. If midnight passes, closing the editor schedules an immediate read.
+function scheduleStatsDay() {
+  clearTimeout(statsDayTimer);
+  if (!statsMidnight || statsGoal.open) return;
+  const request = statsRequest;
+  statsDayTimer = setTimeout(() => {
+    if (request === statsRequest && curView === 'stats' && !statsGoal.open) return loadVocabularyStats();
+  }, Math.max(0, statsMidnight - Date.now()));
+}
+
+async function saveStatsGoal(goal) {
+  const request = statsRequest;
+  statsGoal.setBusy(true);
+  $('#stats-refresh').disabled = true;
+  try {
+    await invoke('echo_set_goal', { goal });
+  } catch {
+    if (request === statsRequest && curView === 'stats') statsGoal.showError(msg('reviewGoalFailed'));
+    return;
+  } finally {
+    if (request === statsRequest) {
+      statsGoal.setBusy(false);
+      $('#stats-refresh').disabled = false;
+    }
+  }
+  // A save can straddle midnight. Read the counts, streak and dates together again.
+  if (request === statsRequest && curView === 'stats') return loadVocabularyStats(null, true);
+}
+
+function renderStatsDays(list, days, counts, goal = null) {
+  const peak = Math.max(...counts);
+  const scale = goal ?? peak;
+  const todayIndex = goal === null ? 0 : days.length - 1;
+  list.style.setProperty('--forecast-count-width', String(peak).length + 'ch');
+  const dates = new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  days.forEach(({ date }, index) => {
+    const count = counts[index];
+    const label = dates.format(new Date(date));
+    const time = elem('time', '', index === todayIndex ? msg('statsForecastToday', { date: label }) : label);
+    time.setAttribute('datetime', date);
+    const track = elem('span', 'forecast-track');
+    track.setAttribute('aria-hidden', 'true');
+    const bar = elem('span');
+    bar.style.width = (Math.min(count, scale) / scale * 100) + '%';
+    track.append(bar);
+    const row = elem('li');
+    row.append(time, track, elem('b', '', String(count)));
+    if (goal !== null) {
+      row.classList.toggle('reached', count >= goal);
+      row.append(elem('small', '', msg(count >= goal ? 'statsGoalMet' : 'statsGoalBelow')));
+    }
+    list.append(row);
+  });
+}
+
+function renderStatsGoal({ daily_goal: goal, current_streak: streak, today, recent_reviews: days }) {
+  const list = $('#stats-goal-days');
+  list.replaceChildren();
+  // Older snapshots have no daily breakdown. Never turn a missing day into a missed goal.
+  const done = today.reviewed;
+  if (!Number.isSafeInteger(goal) || goal < Number(statsGoal.input.min) || goal > Number(statsGoal.input.max) ||
+      !Number.isSafeInteger(streak) || streak < 0 || !Array.isArray(days) || days.length !== 7 ||
+      !days.every((day, i) => Number.isSafeInteger(day?.reviewed) && day.reviewed >= 0 &&
+        /^\d{4}-\d{2}-\d{2}$/.test(day.date) && Number.isFinite(Date.parse(day.date)) &&
+        (!i || Date.parse(day.date) - Date.parse(days[i - 1].date) === 86_400_000)) ||
+      days[6].reviewed !== done) return;
+
+  statsDailyGoal = goal;
+  $('#stats-goal-progress').textContent = msg('reviewStats', { done, goal, streak });
+  const status = $('#stats-goal-status');
+  status.classList.toggle('reached', done >= goal);
+  status.textContent = done >= goal ? msg('reviewGoalMet') : msg('reviewGoalLeft', { left: goal - done });
+  const counts = days.map(day => day.reviewed);
+  $('#stats-goal-week').textContent = msg('statsGoalWeek', { count: counts.filter(n => n >= goal).length });
+  renderStatsDays(list, days, counts, goal);
+  $('#stats-daily').hidden = false;
+}
+
 function renderReviewForecast({ total, forecast }) {
   const section = $('#stats-forecast');
   const list = $('#stats-forecast-days');
@@ -2588,28 +2712,11 @@ function renderReviewForecast({ total, forecast }) {
     !forecast.every(day => Number.isSafeInteger(day?.due) && day.due >= 0 && Number.isFinite(Date.parse(day.date)));
   if (section.hidden) return;
 
-  const peak = Math.max(...forecast.map(day => day.due));
-  $('#stats-forecast-empty').hidden = peak > 0;
-  list.hidden = $('#stats-forecast-note').hidden = peak === 0;
-  if (!peak) return;
-
-  // 给所有数字留出同样宽度，词数达到四位数时条形仍按同一比例显示。
-  list.style.setProperty('--forecast-count-width', String(peak).length + 'ch');
-  // 使用后端快照的 UTC 日期，避免本地时区或请求跨午夜导致日期偏移。
-  const dates = new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
-  forecast.forEach(({ date, due }, index) => {
-    const label = dates.format(new Date(date));
-    const time = elem('time', '', index ? label : msg('statsForecastToday', { date: label }));
-    time.setAttribute('datetime', date);
-    const track = elem('span', 'forecast-track');
-    track.setAttribute('aria-hidden', 'true');
-    const bar = elem('span');
-    bar.style.width = (due / peak * 100) + '%';
-    track.append(bar);
-    const row = elem('li');
-    row.append(time, track, elem('b', '', String(due)));
-    list.append(row);
-  });
+  const counts = forecast.map(day => day.due);
+  const hasDue = counts.some(n => n > 0);
+  $('#stats-forecast-empty').hidden = hasDue;
+  list.hidden = $('#stats-forecast-note').hidden = !hasDue;
+  if (hasDue) renderStatsDays(list, forecast, counts);
 }
 
 function tagReviewStatus({ active, due, mastered, archived }) {
@@ -2686,8 +2793,13 @@ async function exportTagTsv(tag, sourceButton = null, inReview = false) {
   }
 }
 
-async function loadVocabularyStats(focusTag = null) {
-  const request = ++statsRequest;
+async function loadVocabularyStats(focusTag = null, focusGoal = false) {
+  const request = ++statsRequest, midnight = reviewMidnight();
+  statsMidnight = 0;
+  statsGoal.setBusy(false);
+  statsGoal.toggle(false, false);
+  $('#stats-refresh').disabled = false;
+  $('#stats-daily').hidden = true;
   $('#stats-tags').hidden = true;
   $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
   $('#stats-loading').hidden = false;
@@ -2704,15 +2816,25 @@ async function loadVocabularyStats(focusTag = null) {
         $(`#stats-${period}-${metric}`).textContent = String(stats[period][metric]);
       }
     }
+    renderStatsGoal(stats);
     renderReviewForecast(stats);
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
     $('#stats-content').hidden = !stats.total && !stats.last_30.reviewed;
     renderReviewTags(stats.tags, focusTag);
+    if (!$('#stats-daily').hidden) {
+      statsMidnight = midnight;
+      scheduleStatsDay();
+    }
   } catch {
     if (request === statsRequest && curView === 'stats') $('#stats-error').hidden = false;
   } finally {
-    if (request === statsRequest) $('#stats-loading').hidden = true;
+    if (request === statsRequest) {
+      $('#stats-loading').hidden = true;
+      if (focusGoal && curView === 'stats') {
+        ($('#stats-daily').hidden ? $('#stats-refresh') : statsGoal.edit).focus();
+      }
+    }
   }
 }
 function openStats(focusTag = null) {
@@ -2723,7 +2845,7 @@ function openStats(focusTag = null) {
 }
 $('#lex-stats-open').onclick = () => openStats();
 $('#stats-back').onclick = () => openLexicon();
-$('#stats-refresh').onclick = () => loadVocabularyStats();
+$('#stats-refresh').onclick = () => { if (!$('#stats-refresh').disabled) return loadVocabularyStats(); };
 
 // ---------- 回响：用你亲眼见过的句子复习 ----------
 let dueCount = 0;
@@ -2761,8 +2883,9 @@ let rvSights = [];      // 当前卡可用于挖空的遇见记录
 let rvSightIdx = 0;
 let rvEcho = { today_reviewed: 0, daily_goal: 15, current_streak: 0, best_streak: 0 };
 const GOAL_STEPS = [10, 15, 20, 30];
-const goalEditor = $('#rv-goal-editor'), goalInput = $('#rv-goal-input');
-const goalEdit = $('#rv-goal-edit'), goalSave = $('#rv-goal-save'), goalCancel = $('#rv-goal-cancel');
+const rvGoal = bindGoalEditor('rv', () => rvEcho.daily_goal, saveGoal, open => {
+  $('#rv-stats').disabled = rvBusy || open;
+});
 let rvDayRefresh = null;
 
 function clearReview() {
@@ -2775,7 +2898,7 @@ function clearReview() {
   $('#rv-goal-met').textContent = '';
   // A dismissed request will ignore its reply. Release shared controls here.
   if (rvBusy) reviewBusy(false);
-  editGoal(false, false);
+  rvGoal.toggle(false, false);
   rvToday = false;
   rvTag = null;
   rvTagRemaining = 0;
@@ -2797,15 +2920,14 @@ function clearReview() {
 
 function reviewBusy(busy) {
   rvBusy = busy;
-  $('#rv-stats').disabled = busy || !goalEditor.hidden;
+  $('#rv-stats').disabled = busy || rvGoal.open;
   $('#rv-queue').disabled = $('#rv-more').disabled = busy;
   $('#rv-refresh').disabled = $('#queue-start').disabled = busy;
   $('#queue-dictation').disabled = $('#wrong-start').disabled = $('#wrong-dictation').disabled = busy;
   $('#rv-dictation-check').disabled = busy;
   $('#rv-dictation-skip').disabled = busy;
   $('#rv-dictation-input').readOnly = busy;
-  goalEdit.disabled = goalSave.disabled = goalCancel.disabled = busy;
-  goalInput.readOnly = busy;
+  rvGoal.setBusy(busy);
   for (const button of rvGrades) button.disabled = busy;
 }
 
@@ -3398,33 +3520,11 @@ $('#rv-mode').onclick = () => {
   $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
   if (rvCur) renderPrompt();
 };
-function goalError(message = '', invalid = false) {
-  const error = $('#rv-goal-error');
-  error.hidden = !message;
-  error.textContent = message;
-  goalInput.setAttribute('aria-invalid', String(invalid));
-}
-
-function editGoal(open, focus = true) {
-  goalEditor.hidden = !open;
-  goalEdit.setAttribute('aria-expanded', String(open));
-  $('#rv-stats').disabled = rvBusy || open;
-  goalError();
-  if (open) {
-    goalInput.value = String(rvEcho.daily_goal);
-    goalInput.focus();
-    goalInput.select();
-  } else if (focus) {
-    goalEdit.focus();
-  }
-}
-
 async function saveGoal(goal) {
   if (rvBusy) return;
   const session = rvSession, midnight = reviewMidnight();
-  const editing = !goalEditor.hidden;
+  const editing = rvGoal.open;
   reviewBusy(true);
-  goalError();
   if (!rvPlan) reviewStatus();
   let stats;
   try {
@@ -3432,10 +3532,8 @@ async function saveGoal(goal) {
   } catch {
     if (session !== rvSession) return;
     reviewBusy(false);
-    if (editing) {
-      goalError(msg('reviewGoalFailed'));
-      goalInput.focus();
-    } else reviewStatus('reviewGoalFailed');
+    if (editing) rvGoal.showError(msg('reviewGoalFailed'));
+    else reviewStatus('reviewGoalFailed');
     return;
   }
   if (session !== rvSession) return;
@@ -3444,27 +3542,11 @@ async function saveGoal(goal) {
   if (Date.now() >= midnight) stats = { ...rvEcho, daily_goal: stats.daily_goal };
   refreshReviewProgress(stats);
   if (!rvPlan) scheduleReviewDay(midnight);
-  if (editing) editGoal(false);
+  if (editing) rvGoal.toggle(false);
 }
 
-function saveCustomGoal() {
-  if (rvBusy || goalEditor.hidden) return;
-  const goal = Number(goalInput.value);
-  if (!/^\d+$/.test(goalInput.value) || goal < Number(goalInput.min) || goal > Number(goalInput.max)) {
-    goalError(msg('reviewGoalInvalid'), true);
-    goalInput.focus();
-    return;
-  }
-  if (goal === rvEcho.daily_goal) return editGoal(false);
-  return saveGoal(goal);
-}
-
-goalEdit.onclick = () => { if (!rvBusy) editGoal(goalEditor.hidden); };
-goalCancel.onclick = () => { if (!rvBusy) editGoal(false); };
-goalInput.oninput = () => goalError();
-goalSave.onclick = saveCustomGoal;
 $('#rv-stats').onclick = () => {
-  if (rvBusy || !goalEditor.hidden) return;
+  if (rvBusy || rvGoal.open) return;
   const i = GOAL_STEPS.indexOf(rvEcho.daily_goal);
   return saveGoal(GOAL_STEPS[(i + 1) % GOAL_STEPS.length]);
 };

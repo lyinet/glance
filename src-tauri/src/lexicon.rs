@@ -313,9 +313,19 @@ pub struct VocabularyStats {
     pub today: ActivityCounts,
     pub last_7: ActivityCounts,
     pub last_30: ActivityCounts,
+    pub daily_goal: u32,
+    pub current_streak: u32,
+    /// 最近 7 个 UTC 日，按日期升序。达标与否由界面按当前目标比较。
+    pub recent_reviews: [ReviewDay; 7],
     /// 从 UTC 今天起，每个未归档、未掌握的词只计下一次到期。逾期并入今天。
     pub forecast: [ForecastDay; 7],
     pub tags: BTreeMap<String, TagCounts>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct ReviewDay {
+    pub date: String,
+    pub reviewed: u32,
 }
 
 /// Keep inactive tags visible. Due words are a subset of active words.
@@ -2069,8 +2079,11 @@ impl Lexicon {
 
     fn vocabulary_stats_at(&self, t: u64) -> VocabularyStats {
         let today = t / DAY;
+        let progress = self.progress_at(t);
         let mut stats = VocabularyStats {
             total: self.entries.len(),
+            daily_goal: progress.daily_goal,
+            current_streak: progress.current_streak,
             forecast: std::array::from_fn(|i| ForecastDay {
                 date: day_key(t.saturating_add(i as u64 * DAY)),
                 due: 0,
@@ -2112,16 +2125,21 @@ impl Lexicon {
         stats.learning = counts.new + counts.learning - stats.due;
 
         // 只读取窗口内的 UTC 日键。多次评分和已删除词的历史仍计入完成量。
-        for age in 0..=today.min(29) {
-            let key = day_key((today - age) * DAY);
-            let reviews = u64::from(self.daily_counts.get(&key).copied().unwrap_or_default());
-            if age == 0 {
-                stats.today.reviewed = reviews;
-            }
+        stats.today.reviewed = u64::from(progress.today_reviewed);
+        for age in 0..30 {
+            let date = key_of_day_num(today as i64 - age as i64);
+            let reviewed = if age == 0 {
+                progress.today_reviewed
+            } else if age > today {
+                0 // Unix 纪元前的日期只占位，不能重复计算 1970-01-01。
+            } else {
+                self.daily_counts.get(&date).copied().unwrap_or_default()
+            };
             if age < 7 {
-                stats.last_7.reviewed += reviews;
+                stats.recent_reviews[6 - age as usize] = ReviewDay { date, reviewed };
+                stats.last_7.reviewed += u64::from(reviewed);
             }
-            stats.last_30.reviewed += reviews;
+            stats.last_30.reviewed += u64::from(reviewed);
         }
         stats
     }
@@ -2953,6 +2971,39 @@ mod tests {
         assert_eq!(stats.today.reviewed, 2);
         assert_eq!(stats.last_7.reviewed, u64::from(u32::MAX) + 2);
         assert_eq!(stats.last_7.reviewed, stats.last_30.reviewed);
+        assert_eq!(stats.recent_reviews[0].date, "1969-12-27");
+        assert_eq!(stats.recent_reviews.map(|d| d.reviewed), [0, 0, 0, 0, 0, u32::MAX, 2]);
+    }
+
+    #[test]
+    fn vocabulary_stats_daily_goal_counts_saved_ratings_across_utc_midnight() {
+        let mut book = lex();
+        let midnight = day_num("2027-01-01").unwrap() as u64 * DAY;
+        book.set_goal(20).unwrap();
+        for (age, n) in [(7, 2), (6, 20), (4, 21), (2, 1), (1, 3)] {
+            for _ in 0..n {
+                book.record_review_at(midnight - age * DAY);
+            }
+        }
+        book.daily_counts.insert("invalid".into(), 100);
+        book.daily_counts.insert(day_key(midnight + 5 * DAY), 100);
+        let before = book.vocabulary_stats_at(midnight - 1);
+        assert_eq!((before.today.reviewed, before.current_streak), (3, 2));
+        let today = book.vocabulary_stats_at(midnight);
+        assert_eq!((today.daily_goal, today.today.reviewed, today.current_streak), (20, 0, 2));
+        assert_eq!((today.last_7.reviewed, today.last_30.reviewed), (45, 47));
+        assert_eq!(today.recent_reviews[0].date, "2026-12-26");
+        assert_eq!(today.recent_reviews[6].date, "2027-01-01");
+        assert_eq!(today.recent_reviews.map(|d| d.reviewed), [20, 0, 21, 0, 1, 3, 0]);
+        assert_eq!(book.vocabulary_stats_at(midnight + DAY).current_streak, 0);
+
+        let undo = book.record_review_at(midnight);
+        assert_eq!(book.vocabulary_stats_at(midnight).current_streak, 3);
+        book.undo_review_day(undo);
+        let restored = book.vocabulary_stats_at(midnight);
+        assert_eq!((restored.recent_reviews[6].reviewed, restored.current_streak), (0, 2));
+        book.record_review_at(midnight + DAY);
+        assert_eq!(book.vocabulary_stats_at(midnight + DAY).current_streak, 1);
     }
 
     #[test]
@@ -4525,7 +4576,12 @@ mod tests {
         assert_eq!(e.ease, 2.5);
         assert_eq!(e.interval_days, 7.0);
         assert_eq!(l.daily_goal, DEFAULT_GOAL);
-        // 写盘后文件升级成带统计的对象格式
+        // load_at 已完成原有的版本迁移。读取统计不应写盘或猜测旧评分的日期。
+        let migrated = std::fs::read(&p).unwrap();
+        let stats = l.vocabulary_stats_at(300);
+        assert_eq!((stats.daily_goal, stats.today.reviewed, stats.current_streak), (DEFAULT_GOAL, 0, 0));
+        assert_eq!(stats.recent_reviews.map(|d| d.reviewed), [0; 7]);
+        assert_eq!(std::fs::read(&p).unwrap(), migrated);
         l.set_goal(20).unwrap();
         let v: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
@@ -4533,6 +4589,9 @@ mod tests {
         assert_eq!(v["daily_goal"], 20);
         assert_eq!(v["entries"][0]["ease"], 2.5);
         assert_eq!(v["entries"][0]["interval_days"], 7.0);
+        let mut expected: serde_json::Value = serde_json::from_slice(&migrated).unwrap();
+        expected["daily_goal"] = 20.into();
+        assert_eq!(v, expected, "only the goal changes on disk");
         let _ = std::fs::remove_file(&p);
     }
 
@@ -4785,6 +4844,9 @@ mod tests {
         assert_eq!(book.daily_counts.len(), 120);
         assert_eq!(book.best_streak, 365);
         let saved = book.today_queue_at(today).round.progress;
+        let stats = book.vocabulary_stats_at(today);
+        assert_eq!((stats.daily_goal, stats.current_streak), (7, 365));
+        assert_eq!(stats.recent_reviews.map(|d| d.reviewed), [1, 1, 1, 1, 1, 1, 7]);
         assert_eq!(
             (saved.today_reviewed, saved.daily_goal, saved.current_streak),
             (7, 7, 365)
