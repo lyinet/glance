@@ -146,6 +146,10 @@ impl Entry {
         self.stage as usize >= INTERVALS.len()
     }
 
+    fn is_due_at(&self, t: u64) -> bool {
+        self.due <= t && !self.archived && !self.mastered()
+    }
+
     /// 旧数据入场修正：ease 缺失补 2.5、收敛范围；
     /// interval_days 为 0 且旧版 stage>0 时按旧间隔表播种
     fn migrate_schedule(&mut self) {
@@ -243,6 +247,14 @@ pub struct ReviewProgress {
 pub struct ReviewRound {
     pub cards: Vec<ReviewCard>,
     pub progress: ReviewProgress,
+}
+
+/// Direct review only needs the current batch and the count across all tags.
+#[derive(Debug, Serialize)]
+pub struct WeakQueue {
+    pub as_of: u64,
+    pub ready_count: usize,
+    pub round: ReviewRound,
 }
 
 /// One snapshot for the list and its first round. Only the first batch needs
@@ -1685,7 +1697,7 @@ impl Lexicon {
         // 堆顶是入选词中最晚到期的一项。序号保留旧稳定排序的同秒顺序。
         let mut queue = BinaryHeap::with_capacity(limit.min(self.entries.len()));
         for (i, (k, e)) in self.entries.iter().enumerate() {
-            if e.due > latest || e.archived || e.mastered() {
+            if !e.is_due_at(latest) {
                 continue;
             }
             if queue.len() < limit {
@@ -1715,6 +1727,22 @@ impl Lexicon {
     pub fn review_round(&self) -> ReviewRound {
         let t = now();
         self.round_from(self.due_entries_at(ROUND_LIMIT, t).into_iter(), t)
+    }
+
+    pub fn weak_queue(&self) -> WeakQueue {
+        self.weak_queue_at(now())
+    }
+
+    fn weak_queue_at(&self, t: u64) -> WeakQueue {
+        // Rank the whole due set before round_from applies ROUND_LIMIT.
+        // Each word has one entry, regardless of how many tags it has.
+        let mut due: Vec<_> = self.entries.values().filter(|e| e.is_due_at(t)).collect();
+        due.sort_unstable_by_key(|&e| (e.stage, e.due, &e.word));
+        WeakQueue {
+            as_of: t,
+            ready_count: due.len(),
+            round: self.round_from(due.into_iter(), t),
+        }
     }
 
     /// Keep the list and its first round in the same order, even on ties.
@@ -1911,7 +1939,7 @@ impl Lexicon {
         let t = now();
         let k = key(word);
         let e = self.entries.get_mut(&k).ok_or(GradeError::Stale)?;
-        if only_due && (e.archived || e.mastered() || e.due > t) {
+        if only_due && !e.is_due_at(t) {
             return Err(GradeError::Stale);
         }
         // Only these fields change. Retain the definition, tags and sightings in place.
@@ -3515,6 +3543,94 @@ mod tests {
     }
 
     #[test]
+    fn weak_queue_ranks_across_tags_before_limiting_and_excludes_ineligible_words() {
+        let mut book = lex();
+        let t = 100 * DAY;
+        for i in 0..ROUND_LIMIT {
+            let word = format!("older{i:02}");
+            book.entries.insert(
+                word.clone(),
+                Entry {
+                    word,
+                    stage: 7,
+                    due: 1,
+                    tags: vec!["old".into()],
+                    ..Entry::default()
+                },
+            );
+        }
+        for (word, stage, due, archived, tags) in [
+            ("shared", 0, t, false, vec!["a", "b"]),
+            ("other", 0, t, false, vec!["b"]),
+            ("plain", 0, t - 1, false, vec![]),
+            ("learning", 1, t - DAY, false, vec!["a"]),
+            ("later", 0, t + 1, false, vec!["a"]),
+            ("mastered", 8, 0, false, vec!["b"]),
+            ("archived", 0, 0, true, vec![]),
+        ] {
+            book.entries.insert(
+                word.into(),
+                Entry {
+                    word: word.into(),
+                    stage,
+                    due,
+                    archived,
+                    tags: tags.into_iter().map(String::from).collect(),
+                    ..Entry::default()
+                },
+            );
+        }
+        let plan = book.weak_queue_at(t);
+        assert_eq!(plan.as_of, t);
+        assert_eq!(plan.ready_count, ROUND_LIMIT + 4);
+        let cards = &plan.round.cards;
+        assert_eq!(cards.len(), ROUND_LIMIT);
+        let first: Vec<_> = cards.iter().take(4).map(|card| card.word.as_str()).collect();
+        assert_eq!(first, ["plain", "other", "shared", "learning"]);
+        assert_eq!(cards[4].word, "older00");
+        for card in cards {
+            book.entries.get_mut(&card.word).unwrap().due = t + DAY;
+        }
+        let last = book.weak_queue_at(t);
+        assert_eq!(last.ready_count, 4);
+        assert_eq!(last.round.cards.len(), 4);
+        let tail: Vec<_> = last.round.cards.iter().map(|card| card.word.as_str()).collect();
+        assert_eq!(tail, ["older26", "older27", "older28", "older29"]);
+        assert_eq!(book.weak_queue_at(t + 1).round.cards[0].word, "later");
+    }
+
+    #[test]
+    fn weak_queue_uses_due_grading_and_refreshes_mastery_for_all_tags() {
+        let (mut book, path) = persisted_lex("weak");
+        book.entries.insert(
+            "river".into(),
+            Entry {
+                word: "river".into(),
+                tags: vec!["a".into(), "b".into()],
+                stage: 7,
+                interval_days: 60.0,
+                reviews: 3,
+                ..Entry::default()
+            },
+        );
+        let plan = book.weak_queue();
+        let word = &plan.round.cards[0].word;
+        book.grade_due(word, ReviewGrade::Easy).unwrap();
+        assert_eq!(book.grade_due(word, ReviewGrade::Easy).unwrap_err(), GradeError::Stale);
+        let loaded = Lexicon::load_at(path.clone());
+        std::fs::remove_file(path).unwrap();
+        assert!(loaded.weak_queue().round.cards.is_empty());
+        assert_eq!(loaded.entries[word].last_grade, "easy");
+        assert_eq!(loaded.review_events.as_ref().unwrap().len(), 1);
+        let stats = loaded.vocabulary_stats();
+        assert_eq!((stats.mastered, stats.due), (1, 0));
+        for tag in ["a", "b"] {
+            assert_eq!(stats.tags[tag].mastered, 1);
+            assert_eq!(stats.tags[tag].reviews, 4);
+        }
+    }
+
+    #[test]
     fn tag_review_filters_before_ranking_and_limiting_the_round() {
         let mut book = lex();
         let t = 100 * DAY;
@@ -3701,6 +3817,7 @@ mod tests {
                 stage: (i % 9) as u8,
                 archived: i % 13 == 0,
                 reviews: i % 4,
+                lapses: i % 4,
                 note: "not needed for review".into(),
                 tags: vec!["skip".into()],
                 ..Entry::default()
@@ -3720,6 +3837,7 @@ mod tests {
                 matches!(k.as_str(), "word" | "gloss" | "definition" | "sightings" | "encounters" | "added")
             });
             expected["preview"] = serde_json::to_value(l.preview(&e.word).unwrap()).unwrap();
+            expected["stubborn"] = serde_json::Value::Bool(e.lapses >= STUBBORN_MIN_LAPSES);
             assert_eq!(actual, expected);
         }
     }
@@ -5463,6 +5581,7 @@ mod tests {
             daily_counts: l.daily_counts.clone(),
             streak_prefix: l.streak_prefix,
             best_streak: l.best_streak,
+            review_events: l.review_events.clone(),
         };
         assert_eq!(
             serde_json::to_vec(&l.snapshot(Vec::<Entry>::new())).unwrap(),

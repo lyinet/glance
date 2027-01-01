@@ -488,6 +488,13 @@
       <p id="stats-error" data-i18n="statsError" hidden>Couldn’t load vocabulary stats. Select Refresh to try again.</p>
       <p id="stats-empty" data-i18n="statsEmpty" hidden>Your wordbook is empty. Look up a word or import a list to get started.</p>
     </div>
+    <div id="stats-weak" class="stats-card rv-goal-row" hidden>
+      <button id="stats-weak-review" class="ghost primary" aria-controls="view-review" aria-describedby="stats-weak-note" data-i18n="weakReviewStart" disabled>Review weak words</button>
+      <div id="stats-weak-note" class="stats-note" role="status">
+        <span id="stats-weak-hint" data-i18n="weakReviewHint">Review due words across all tags, starting with the lowest Echo stage.</span>
+        <span id="stats-weak-empty" data-i18n="weakReviewNoneDue" hidden>No weak words are due now.</span>
+      </div>
+    </div>
     <section id="stats-export" class="stats-card stats-download" aria-labelledby="stats-export-title" hidden>
       <div class="rv-goal-row">
         <h3 id="stats-export-title" data-i18n="statsExportTitle">30-day review stats (UTC)</h3>

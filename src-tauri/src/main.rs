@@ -1346,6 +1346,11 @@ fn echo_tag(state: State<AppState>, tag: String) -> lexicon::TodayQueue {
 }
 
 #[tauri::command]
+fn echo_weak(state: State<AppState>) -> lexicon::WeakQueue {
+    state.lexicon.lock().weak_queue()
+}
+
+#[tauri::command]
 fn lexicon_due(state: State<AppState>) -> Vec<lexicon::Entry> {
     state.lexicon.lock().due(30)
 }
@@ -1952,6 +1957,7 @@ fn main() {
             echo_round,
             echo_today,
             echo_tag,
+            echo_weak,
             wrong_book,
             wrong_round,
             stubborn_book,

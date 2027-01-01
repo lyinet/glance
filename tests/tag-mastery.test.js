@@ -172,6 +172,328 @@ for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
   });
 }
 
+// Like a tag round, a weak round is capped natively. There is no Today list.
+function weakPlan(words) {
+  const { as_of, ready_count, round } = tagPlan(words);
+  return { as_of, ready_count, round };
+}
+
+for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+  test((locale || 'default English') + ' · weak words use saved SRS ratings and refresh all affected tags', async () => {
+    let reads = 0;
+    const ratings = [];
+    const { id, document } = await app({
+      vocabulary_stats: () => {
+        reads++;
+        const n = ratings.length;
+        const shared = { ...empty, active: 1 - n, due: 1 - n, mastered: n, reviews: n, correct: n };
+        return { ...snapshot, total: 1, due: 1 - n, mastered: n, tags: { water: shared, travel: shared }, untagged: empty };
+      },
+      echo_weak: () => weakPlan(ratings.length ? [] : ['river']),
+      echo_review_grade: ({ word, grade }) => {
+        ratings.push([word, grade]);
+        return { today_reviewed: 1, daily_goal: 15, current_streak: 1, due_count: 0 };
+      },
+    }, locale);
+    await id('lex-stats-open').click();
+    const action = id('stats-weak-review');
+    assert.equal(action.textContent, messages.weakReviewStart[i]);
+    assert.equal(action.disabled, false);
+    assert.equal(id('stats-weak-hint').textContent, messages.weakReviewHint[i]);
+    assert.equal(id('stats-weak-hint').hidden, false);
+    assert.equal(id('stats-weak-empty').hidden, true);
+    await action.click();
+    assert.equal(id('rv-title').textContent, messages.weakReviewTitle[i]);
+    assert.equal(id('view-review').getAttribute('aria-label'), messages.weakReviewTitle[i]);
+    assert.equal(id('rv-progress').textContent, messages.weakReviewProgress[i].replace('{current}', 1).replace('{total}', 1));
+    for (const name of ['rv-tag', 'rv-export-tag', 'rv-queue', 'rv-today']) assert.equal(id(name).hidden, true);
+    await id('rv-show').click();
+    assert.equal(id('rv-word').textContent, 'river');
+    await reviewGrade(document, 'easy').click();
+    await flush();
+    assert.deepEqual(ratings, [['river', 'easy']]);
+    assert.equal(reads, 2);
+    assert.equal(id('view-stats').hidden, false);
+    assert.equal(id('stats-mastered').textContent, '1');
+    for (const tag of ['#water', '#travel']) assert.deepEqual(metrics(id, tag), ['1', '0', '1 (100%)', '100%']);
+    assert.equal(action.disabled, true);
+    assert.equal(id('stats-weak-hint').hidden, true);
+    assert.equal(id('stats-weak-empty').hidden, false);
+    assert.equal(id('stats-weak-empty').textContent, messages.weakReviewNoneDue[i]);
+  });
+
+  test((locale || 'default English') + ' · a stale positive count cannot start an empty weak round or a general round', async () => {
+    let reads = 0;
+    const { id, keydown } = await app({
+      echo_weak: () => { reads++; return weakPlan([]); },
+    }, locale);
+    await id('lex-stats-open').click();
+    await id('stats-weak-review').click();
+    assert.equal(reads, 1);
+    assert.equal(id('rv-card').hidden, true);
+    assert.equal(id('rv-done').hidden, false);
+    assert.equal(id('rv-done').children[1].textContent, messages.weakReviewNoneDue[i]);
+    assert.equal(id('rv-more').hidden, true);
+    keydown('Escape');
+    await flush();
+    assert.equal(id('view-stats').hidden, false);
+  });
+}
+
+for (const [state, lang] of [['card', 1], ['empty', 2], ['continue', 2], ['error', 1]]) {
+  test('a delayed language preference updates the visible weak review ' + state + ' in place', async () => {
+    let configure, reads = 0, ratings = 0;
+    const { id, document, locale } = await app({
+      get_config: () => new Promise(resolve => { configure = resolve; }),
+      echo_weak: () => {
+        reads++;
+        if (state === 'error') throw Error('offline');
+        return weakPlan(state === 'empty' ? [] : [reads === 1 ? 'first' : 'next']);
+      },
+      echo_review_grade: () => ({ today_reviewed: ++ratings, daily_goal: 15, current_streak: 1, due_count: 1 }),
+    });
+    await id('lex-stats-open').click();
+    await id('stats-weak-review').click();
+    assert.equal(locale(), 'en');
+    if (state === 'continue') {
+      await id('rv-show').click();
+      await reviewGrade(document, 'good').click();
+      await flush();
+    }
+    const active = document.activeElement;
+    const ui_lang = lang === 1 ? 'zh-CN' : 'zh-TW';
+    configure({ ui_lang });
+    await flush();
+    assert.equal(locale(), ui_lang);
+    assert.equal(id('rv-title').textContent, messages.weakReviewTitle[lang]);
+    assert.equal(id('view-review').getAttribute('aria-label'), messages.weakReviewTitle[lang]);
+    if (state === 'card') {
+      assert.equal(id('rv-progress').textContent, messages.weakReviewProgress[lang].replace('{current}', 1).replace('{total}', 1));
+    } else if (state === 'empty') {
+      assert.equal(id('rv-done').children[1].textContent, messages.weakReviewNoneDue[lang]);
+    } else if (state === 'continue') {
+      assert.equal(id('rv-more').textContent, messages.reviewMore[lang].replace('{count}', 1));
+    } else {
+      assert.equal(id('rv-status').textContent, messages.reviewLoadFailed[lang]);
+      assert.equal(id('rv-reload').hidden, false);
+    }
+    assert.equal(document.activeElement, active);
+    assert.equal(ratings, state === 'continue' ? 1 : 0);
+    assert.equal(reads, 1 + ratings);
+  });
+}
+
+test('weak review rereads after each batch and on Continue, independently of global counts', async () => {
+  const pending = Array.from({ length: 31 }, (_, i) => 'weak-' + i);
+  const saved = [];
+  let queueReads = 0, statsReads = 0;
+  const { id, document } = await app({
+    vocabulary_stats: () => { statsReads++; return { ...snapshot, total: 31, due: pending.length }; },
+    echo_weak: () => { queueReads++; return weakPlan(pending); },
+    echo_review_grade: ({ word }) => {
+      saved.push(word);
+      pending.shift();
+      return { today_reviewed: saved.length, daily_goal: 15, current_streak: 1, due_count: pending.length ? 0 : 55 };
+    },
+  });
+  await id('lex-stats-open').click();
+  await id('stats-weak-review').click();
+  const first = pending.slice(0, 30);
+  for (const word of first) {
+    await id('rv-show').click();
+    assert.equal(id('rv-word').textContent, word);
+    await reviewGrade(document, 'again').click();
+  }
+  await flush();
+  assert.deepEqual(saved, first);
+  assert.equal(statsReads, 1);
+  assert.equal(id('rv-more').hidden, false);
+  assert.equal(id('rv-more').textContent, messages.reviewMore[0].replace('{count}', 1));
+  assert.equal(id('rv-practice').hidden, true);
+  assert.match(id('rv-progress').textContent, /30 \/ 30/);
+  pending[0] = 'replacement';
+  await id('rv-more').click();
+  assert.match(id('rv-progress').textContent, /1 \/ 1/);
+  assert.equal(id('rv-title').textContent, messages.weakReviewTitle[0]);
+  await id('rv-show').click();
+  assert.equal(id('rv-word').textContent, 'replacement');
+  await reviewGrade(document, 'hard').click();
+  await flush();
+  assert.equal(queueReads, 4);
+  assert.equal(statsReads, 2);
+  assert.equal(id('view-stats').hidden, false);
+});
+
+for (const action of ['rv-more', 'rv-reload']) {
+  test('weak review returns to fresh Stats when no words remain on ' + action, async () => {
+    let reads = 0, statsReads = 0;
+    const { id, document } = await app({
+      vocabulary_stats: () => ({ ...snapshot, due: ++statsReads === 1 ? 2 : 0 }),
+      echo_weak: () => {
+        if (++reads === 1) return weakPlan(['first']);
+        if (reads === 2 && action === 'rv-reload') throw Error('offline');
+        return weakPlan(reads === 2 ? ['removed'] : []);
+      },
+      echo_review_grade: () => ({ today_reviewed: 1, daily_goal: 15, current_streak: 1, due_count: 1 }),
+    });
+    await id('lex-stats-open').click();
+    await id('stats-weak-review').click();
+    await id('rv-show').click();
+    await reviewGrade(document, 'good').click();
+    await flush();
+    assert.equal(id(action).hidden, false);
+    await id(action).click();
+    assert.equal(reads, 3);
+    assert.equal(statsReads, 2);
+    assert.equal(id('view-stats').hidden, false);
+    assert.equal(id('stats-weak-empty').hidden, false);
+    assert.equal(id('stats-weak-review').disabled, true);
+  });
+}
+
+test('Escape during a weak rating waits for the save and refreshes Stats exactly once', async () => {
+  let finish, writes = 0, reads = 0;
+  const { id, document, keydown } = await app({
+    vocabulary_stats: () => ({ ...snapshot, due: ++reads === 1 ? 2 : 1 }),
+    echo_weak: () => weakPlan(['first', 'second']),
+    echo_review_grade: () => { writes++; return new Promise(resolve => { finish = resolve; }); },
+  });
+  await id('lex-stats-open').click();
+  await id('stats-weak-review').click();
+  await id('rv-show').click();
+  const save = reviewGrade(document, 'hard').click();
+  keydown('Escape');
+  keydown('Escape', { repeat: true });
+  assert.equal(reads, 1);
+  assert.equal(id('view-review').hidden, false);
+  finish({ today_reviewed: 1, daily_goal: 15, current_streak: 1, due_count: 1 });
+  await save;
+  assert.equal(writes, 1);
+  assert.equal(reads, 2);
+  assert.equal(id('view-stats').hidden, false);
+  assert.equal(id('stats-due').textContent, '1');
+});
+
+for (const phase of ['load', 'grade']) {
+  test('a late weak ' + phase + ' cannot change a replacement Echo round', async () => {
+    let finish;
+    const pending = () => new Promise(resolve => { finish = resolve; });
+    const { id, document, emit, keydown } = await app({
+      echo_weak: phase === 'load' ? pending : () => weakPlan(['old']),
+      echo_review_grade: pending,
+      echo_round: () => weakPlan(['ordinary']).round,
+    });
+    await id('lex-stats-open').click();
+    let late = id('stats-weak-review').click();
+    if (phase === 'load') {
+      keydown('Escape');
+      await flush();
+      assert.equal(id('view-stats').hidden, false);
+    } else {
+      await late;
+      await id('rv-show').click();
+      late = reviewGrade(document, 'good').click();
+    }
+    await emit('open-review');
+    finish(phase === 'load' ? weakPlan(['old']) : { today_reviewed: 1, daily_goal: 15, current_streak: 1, due_count: 0 });
+    await late;
+    assert.equal(id('view-review').hidden, false);
+    assert.equal(id('rv-title').textContent, messages.echo[0]);
+    assert.equal(id('rv-progress').textContent, '1 / 1');
+    assert.equal(document.activeElement, id('rv-show'));
+    await id('rv-show').click();
+    assert.equal(id('rv-word').textContent, 'ordinary');
+  });
+}
+
+test('weak reload stays scoped after a failed read, a stale grade and a failed end-of-batch read', async () => {
+  let reads = 0, saves = 0;
+  const { id, document } = await app({
+    echo_weak: () => {
+      reads++;
+      if (reads === 1 || reads === 4) throw Error('offline');
+      return weakPlan([reads === 2 ? 'old' : 'fresh']);
+    },
+    echo_review_grade: () => {
+      if (++saves === 1) throw 'reviewChanged';
+      return { today_reviewed: 1, daily_goal: 15, current_streak: 1, due_count: 0 };
+    },
+  });
+  await id('lex-stats-open').click();
+  await id('stats-weak-review').click();
+  assert.equal(id('rv-reload').hidden, false);
+  await id('rv-reload').click();
+  await id('rv-show').click();
+  await reviewGrade(document, 'good').click();
+  assert.equal(id('rv-status').textContent, messages.reviewChanged[0]);
+  await reviewGrade(document, 'good').click();
+  assert.equal(saves, 1);
+  await id('rv-reload').click();
+  await id('rv-show').click();
+  assert.equal(id('rv-word').textContent, 'fresh');
+  await reviewGrade(document, 'good').click();
+  await flush();
+  assert.equal(id('view-review').hidden, false);
+  assert.equal(id('rv-more').hidden, true);
+  assert.equal(id('rv-reload').hidden, false);
+  await id('rv-reload').click();
+  assert.equal(reads, 5);
+  assert.equal(id('rv-title').textContent, messages.weakReviewTitle[0]);
+});
+
+for (const failGoal of [false, true]) {
+  test('weak batch retry survives a ' + (failGoal ? 'failed' : 'saved') + ' daily goal change', async () => {
+    let reads = 0, goals = 0, ratings = 0;
+    const { id, document } = await app({
+      echo_weak: () => {
+        if (++reads === 2) throw Error('offline');
+        return weakPlan(reads === 1 ? ['first'] : []);
+      },
+      echo_review_grade: () => ({ today_reviewed: ++ratings, daily_goal: 15, current_streak: 1, due_count: 0 }),
+      echo_set_goal: ({ goal }) => {
+        goals++;
+        if (failGoal) throw Error('offline');
+        return { today_reviewed: 1, daily_goal: goal, current_streak: 1, due_count: 5 };
+      },
+    });
+    await id('lex-stats-open').click();
+    await id('stats-weak-review').click();
+    await id('rv-show').click();
+    await reviewGrade(document, 'good').click();
+    await flush();
+    assert.equal(id('rv-reload').hidden, false);
+    await id('rv-stats').click();
+    assert.equal(goals, 1);
+    assert.equal(id('rv-reload').hidden, false);
+    assert.equal(id('rv-status').textContent, messages.reviewLoadFailed[0]);
+    assert.equal(id('rv-more').hidden, true);
+    if (failGoal) assert.equal(id('rv-goal-error').textContent, messages.reviewGoalFailed[0]);
+    await id('rv-reload').click();
+    assert.equal(id('view-stats').hidden, false);
+    assert.equal(reads, 3);
+    assert.equal(ratings, 1);
+  });
+}
+
+test('a late weak batch check cannot close a replacement review', async () => {
+  let finish, reads = 0;
+  const { id, document } = await app({
+    echo_weak: () => ++reads === 2 ? new Promise(resolve => { finish = resolve; }) : weakPlan(['word' + reads]),
+    echo_review_grade: () => ({ today_reviewed: 1, daily_goal: 15, current_streak: 1, due_count: 0 }),
+  });
+  await id('lex-stats-open').click();
+  await id('stats-weak-review').click();
+  await id('rv-show').click();
+  await reviewGrade(document, 'good').click();
+  await id('rv-quit').click();
+  await id('stats-weak-review').click();
+  finish(weakPlan([]));
+  await flush();
+  await id('rv-show').click();
+  assert.equal(id('view-review').hidden, false);
+  assert.equal(id('rv-word').textContent, 'word3');
+});
+
 test('mastery review continues through later SRS batches before returning to Stats', async () => {
   const words = Array.from({ length: 31 }, (_, i) => 'weak-' + i);
   let rated = 0, queueReads = 0;

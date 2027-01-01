@@ -95,6 +95,19 @@ test('tag mastery guides match each language’s controls, thresholds and rating
   }
 });
 
+test('weak review guides name the action, title, SRS limit, ranking and empty state', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('\n\n').find(p => p.includes('**' + messages.weakReviewStart[i] + '**'));
+    assert.ok(section, page);
+    for (const key of ['weakReviewTitle', 'weakReviewNoneDue']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(section, /stage/);
+    assert.match(section, /30/);
+  }
+});
+
 test('tag review instructions match the localized controls and round size', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
