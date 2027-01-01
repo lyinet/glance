@@ -3827,7 +3827,7 @@ function setForecastNotice(getText, error = false) {
 
 const statsOverdueFormats = ['overdue', 'overdue-anki'];
 const statsTomorrowFormats = ['tomorrow', 'tomorrow-anki'];
-const statsQueueFormats = ['today', ...statsOverdueFormats, ...statsTomorrowFormats];
+const statsQueueFormats = ['today', ...statsOverdueFormats, ...statsTomorrowFormats, 'upcoming-anki'];
 
 function statsQueueTable(format, options) {
   return {
@@ -3840,7 +3840,58 @@ function statsQueueTable(format, options) {
   };
 }
 
-function renderStatsQueueCopies(stats, now) {
+// Count local calendar dates, even if a clock change makes the week 167 or 169 hours.
+function upcomingWindow(now = Date.now()) {
+  const date = new Date(now);
+  const midnight = offset => new Date(date.getFullYear(), date.getMonth(), date.getDate() + offset).getTime() / 1000;
+  return { start: midnight(1), end: midnight(8) };
+}
+
+function currentUpcomingWindow(snapshot) {
+  const { start, end } = upcomingWindow();
+  return snapshot?.start === start && snapshot.end === end;
+}
+
+function renderUpcomingCount() {
+  const count = statsQueues?.['upcoming-anki'].snapshot?.words.length;
+  $('#stats-upcoming-count').textContent = count == null ? '—' : msg('statsUpcomingCount', { count });
+}
+
+function upcomingSnapshot(items, range, total) {
+  if (!Array.isArray(items) || items.length > total) return null;
+  const seen = new Set();
+  for (const item of items) {
+    if (!Array.isArray(item) || item.length !== 2) return null;
+    const [word, due] = item;
+    if (typeof word !== 'string' || !word.trim() || seen.has(word) ||
+        !Number.isSafeInteger(due) || due < range.start || due >= range.end) return null;
+    seen.add(word);
+  }
+  items.sort(([a, first], [b, second]) => first - second || a.localeCompare(b));
+  return { ...range, words: items.map(([word]) => word), due: items.map(([, due]) => due) };
+}
+
+async function loadUpcomingQueue(state, total, range) {
+  const table = statsTableCopies['upcoming-anki'];
+  const queue = state['upcoming-anki'] = { available: false };
+  $('#stats-upcoming').hidden = false;
+  renderUpcomingCount();
+  table.notice(() => msg('statsUpcomingLoading'));
+  const items = total ? await invoke('review_upcoming_queue', range).catch(() => null) : [];
+  // A refresh or a local midnight can supersede this count independently.
+  if (curView !== 'stats' || queue !== statsQueues?.['upcoming-anki']) return;
+  queue.snapshot = currentUpcomingWindow(range) ? upcomingSnapshot(items, range, total) : null;
+  if (!queue.snapshot) {
+    table.notice(table.stale, true);
+    return;
+  }
+  queue.available = queue.snapshot.words.length > 0;
+  renderUpcomingCount();
+  table.notice(queue.available ? table.hint : table.empty);
+  updateStatsExportButtons();
+}
+
+function renderStatsQueueCopies(stats, utcMidnight) {
   const state = statsQueues = Object.fromEntries(statsQueueFormats.map(format => [format, {}]));
   function reset(format, available, today = null) {
     // After sleep a click can already have checked the new local day.
@@ -3860,17 +3911,22 @@ function renderStatsQueueCopies(stats, now) {
 
   // A local date change can invalidate an empty result before the next UTC
   // refresh. Reopen the action without resetting other exports or a goal draft.
-  const next = localMidnight(now, true) * 1000;
-  if (stats.total && next < reviewMidnight(now)) {
+  // The stats read itself may have crossed local midnight. Schedule from
+  // the same local dates as the preview, not the time the read started.
+  const range = upcomingWindow();
+  const next = range.start * 1000;
+  if (stats.total && next < utcMidnight) {
     state.timer = setTimeout(() => {
       if (state !== statsQueues || curView !== 'stats') return;
       const today = localMidnight();
       const mayHaveOverdue = !statsForecast?.current || statsForecast.week[0].due > 0;
       for (const format of statsOverdueFormats) reset(format, mayHaveOverdue, today);
       for (const format of statsTomorrowFormats) reset(format, true, today);
+      loadUpcomingQueue(state, stats.total, upcomingWindow());
       updateStatsExportButtons();
     }, Math.max(0, next - Date.now()));
   }
+  return loadUpcomingQueue(state, stats.total, range);
 }
 
 // The table copies are independent of the 30-day report and 14-day calendar.
@@ -3901,6 +3957,12 @@ const statsTableCopies = {
     localDay: true, copyQueue: copyTomorrowAnki, hint: () => msg('statsTomorrowAnkiHint'),
     empty: () => msg('tomorrowEmpty'), stale: () => msg('queueCopyStale'),
     copying: () => msg('statsTomorrowAnkiCopying'), copied: () => msg('statsTomorrowAnkiCopied'),
+  }),
+  'upcoming-anki': statsQueueTable('upcoming-anki', {
+    section: 'upcoming',
+    localDay: true, copyQueue: copyUpcomingAnki, hint: () => msg('statsUpcomingAnkiHint'),
+    empty: () => msg('statsUpcomingEmpty'), stale: () => msg('statsUpcomingAnkiStale'),
+    copying: () => msg('statsUpcomingAnkiCopying'), copied: () => msg('statsUpcomingAnkiCopied'),
   }),
   mastery: {
     available: () => masteryRows.length > 0, markdown: tagMasteryMarkdown, notice: setMasteryNotice,
@@ -3933,12 +3995,25 @@ function canExportReviewStats(format) {
 
 async function exportReviewStats(format) {
   if (!canExportReviewStats(format)) return;
+  const upcoming = format === 'upcoming-anki';
+  const expired = () => !isCurrentStatsDay() ||
+    (upcoming && !currentUpcomingWindow(statsQueues[format].snapshot));
   // After sleep, a click can arrive before the scheduled midnight refresh.
-  if (!isCurrentStatsDay()) {
-    const refresh = loadVocabularyStats();
+  if (expired()) {
+    const refresh = loadVocabularyStats({ waitForUpcoming: upcoming });
     const read = statsRead;
-    await refresh;
-    if (read !== statsRead || !canExportReviewStats(format) || !isCurrentStatsDay()) return;
+    // Loading clears the previous lock. Keep this click exclusive while its
+    // refreshed queue is pending, without unlocking a newer read's export.
+    statsExportBusy = true;
+    try {
+      await refresh;
+    } finally {
+      if (read === statsRead) {
+        statsExportBusy = false;
+        updateStatsExportButtons();
+      }
+    }
+    if (read !== statsRead || !canExportReviewStats(format) || expired()) return;
   }
   const read = statsRead;
   const current = () => read === statsRead && curView === 'stats';
@@ -3946,6 +4021,7 @@ async function exportReviewStats(format) {
   const table = statsTableCopies[format];
   const queue = table?.copyQueue && statsQueues[format];
   const before = table?.localDay ? localMidnight() : null;
+  const range = upcoming ? queue.snapshot : null;
   const copy = !!table || format === 'markdown';
   const setExportNotice = table ? table.notice : calendar ? setCalendarNotice
     : (getText, error) => statsExportNotice('#stats-export-message', getText(), error);
@@ -3978,7 +4054,8 @@ async function exportReviewStats(format) {
   if (!current()) return;
   // The clipboard call may have finished while the app was asleep. Refresh
   // the table without replaying the write or dismissing an open goal editor.
-  if (table && (!isCurrentStatsDay() || (before !== null && before !== localMidnight()))) {
+  if (table && (!isCurrentStatsDay() || (before !== null && before !== localMidnight()) ||
+      (range && !currentUpcomingWindow(range)))) {
     return loadVocabularyStats({ keepEditor: statsGoal.open });
   }
   statsExportBusy = false;
@@ -4326,7 +4403,9 @@ function refreshVisibleStats() {
   if (curView === 'stats') loadVocabularyStats({ keepEditor: statsGoal.open });
 }
 
-async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEditor = false } = {}) {
+async function loadVocabularyStats({
+  focusTag = null, focusGoal = false, keepEditor = false, waitForUpcoming = true,
+} = {}) {
   // Background reads supersede earlier snapshots without cancelling a goal
   // save. List-only changes (e.g. stars) must not cancel the current read.
   if (!keepEditor) statsRequest++;
@@ -4367,7 +4446,7 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
     }
     const report = renderStatsGoal(stats);
     renderReviewForecast(stats, midnight);
-    renderStatsQueueCopies(stats, now);
+    const upcoming = renderStatsQueueCopies(stats, midnight);
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
     $('#stats-content').hidden = !stats.total && !stats.last_30?.reviewed;
@@ -4385,6 +4464,7 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
       statsMidnight = midnight;
       scheduleStatsDay();
     }
+    if (waitForUpcoming) return upcoming;
   } catch {
     if (isCurrent() && curView === 'stats') $('#stats-error').hidden = false;
   } finally {
@@ -4756,9 +4836,24 @@ async function copyTomorrowAnki(current, before) {
   const rows = tomorrowPreview(entries, before * 1000).rows;
   if (!rows.length) return 'empty';
   const snapshot = { words: rows.map(row => row.word), due: rows.map(row => row.due) };
-  const text = await invoke('review_tomorrow_anki_tsv', snapshot).catch(() => null);
+  return copyLocalQueueAnki(current, before, 'review_tomorrow_anki_tsv', snapshot);
+}
+
+async function copyUpcomingAnki(current, before) {
+  const queue = statsQueues['upcoming-anki'];
+  const result = await copyLocalQueueAnki(current, before, 'review_upcoming_anki_tsv', queue.snapshot);
+  if (result === 'stale' && current()) {
+    queue.snapshot = null;
+    renderUpcomingCount();
+  }
+  return result;
+}
+
+async function copyLocalQueueAnki(current, before, command, snapshot) {
+  const text = await invoke(command, snapshot).catch(() => null);
   if (!current()) return;
-  if (!completeQueueTsv(text, rows.length) || localMidnight() !== before || !isCurrentStatsDay()) return 'stale';
+  if (!completeQueueTsv(text, snapshot.words.length) || localMidnight() !== before || !isCurrentStatsDay() ||
+      (snapshot.start != null && !currentUpcomingWindow(snapshot))) return 'stale';
   await invoke('copy', { text });
   return 'copied';
 }
@@ -6465,6 +6560,7 @@ function applyLanguage(code) {
       const notice = statsQueues?.[format].notice;
       if (notice) $(`#stats-${format}-copy-status`).textContent = notice();
     }
+    renderUpcomingCount();
     if (statsForecast?.total) renderForecastDays();
     if (statsForecastNotice) $('#stats-forecast-copy-status').textContent = statsForecastNotice();
   }

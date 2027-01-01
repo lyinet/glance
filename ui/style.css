@@ -471,7 +471,9 @@ button.solid:hover { filter: brightness(1.15); }
 .vocab-stats p { line-height: 1.5; color: var(--fg-2); margin: 12px 4px 0; }
 #stats-error, .stats-download .error { color: var(--danger); }
 #stats-export-title { flex: 1 0 100%; }
-#stats-calendar-title, #stats-forecast-title, #stats-today-title, #stats-overdue-title, #stats-tomorrow-title { flex: auto; }
+#stats-calendar-title, #stats-forecast-title, #stats-today-title, #stats-overdue-title, #stats-tomorrow-title, #stats-upcoming-title { flex: auto; }
+.stats-upcoming-action { display: flex; align-items: center; gap: 8px; }
+#stats-upcoming-count { color: var(--fg-2); white-space: nowrap; }
 .stats-download button:disabled { opacity: .5; }
 .stats-download .stats-note { margin: 0; overflow-wrap: anywhere; }
 .stats-download .stats-note:not(:empty) { margin-top: 6px; }

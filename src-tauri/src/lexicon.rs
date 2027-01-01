@@ -1930,10 +1930,33 @@ impl Lexicon {
         anki_tsv_entries(entries)
     }
 
-    /// Resolve an exact local-calendar snapshot supplied by the UI. The local
-    /// date itself cannot be checked here because the WebView owns the user's
-    /// time zone, so every word and due second must still match the live book.
-    pub(crate) fn tomorrow_anki_tsv(
+    /// The WebView supplies both local midnights, including any DST change.
+    pub(crate) fn upcoming_entries(&self, start: u64, end: u64) -> impl Iterator<Item = &Entry> {
+        self.entries.values().filter(move |e| {
+            (start..end).contains(&e.due) && !e.archived && !e.mastered()
+        })
+    }
+
+    pub(crate) fn upcoming_anki_tsv(
+        &self,
+        words: &[String],
+        due: &[u64],
+        start: u64,
+        end: u64,
+    ) -> Result<String, wordbook::Error> {
+        // Each note must be unique, active and still due at the same instant.
+        // Matching the live count also catches additions since the stats read.
+        if !due.is_sorted()
+            || due.iter().any(|d| !(start..end).contains(d))
+            || self.upcoming_entries(start, end).count() != words.len()
+        {
+            return Err(wordbook::Error::Export);
+        }
+        self.local_queue_anki_tsv(words, due)
+    }
+
+    /// Both local queues verify the exact words and due seconds under the book lock.
+    pub(crate) fn local_queue_anki_tsv(
         &self,
         words: &[String],
         due: &[u64],
@@ -3807,6 +3830,75 @@ mod tests {
         assert!(book.queue_anki_tsv(&words, &due, t).unwrap().ends_with("first\t\t\nsecond\t\t\n"));
         book.entries.get_mut("first").unwrap().due -= 1;
         assert!(book.queue_anki_tsv(&words, &due, t).is_err());
+    }
+
+    #[test]
+    fn upcoming_anki_tsv_uses_local_boundaries_and_the_shared_three_column_encoder() {
+        let mut book = lex();
+        // Seven Denver dates starting on the spring clock change.
+        let start = 1_772_953_200;
+        let end = start + 7 * DAY - 3600;
+        for (word, due) in [
+            ("overdue", start - 2 * DAY), ("today", start - 1), ("#first", start),
+            ("archived", start), ("mastered", start), ("second", start + 1),
+            ("last", end - 1), ("eighth", end),
+        ] {
+            book.entries.insert(key(word), Entry {
+                word: word.into(), due, archived: word == "archived",
+                stage: if word == "mastered" { INTERVALS.len() as u8 } else { 0 },
+                definition: "fallback".into(), ..Entry::default()
+            });
+        }
+        let first = book.entries.get_mut(&key("#first")).unwrap();
+        first.gloss = "a\t<&>\r\nline".into();
+        first.tags = vec!["two words".into(), "茶".into()];
+        first.sightings = ["old", "Example.", " "].into_iter()
+            .map(|s| Sighting { sentence: s.into(), app: "Test".into(), ts: start })
+            .collect();
+        let mut items: Vec<_> = book.upcoming_entries(start, end)
+            .map(|e| (e.word.clone(), e.due)).collect();
+        items.sort_by_key(|item| item.1);
+        let (words, due): (Vec<_>, Vec<_>) = items.into_iter().unzip();
+        assert_eq!(words, ["#first", "second", "last"]);
+        assert_eq!(due, [start, start + 1, end - 1]);
+        let text = book.upcoming_anki_tsv(&words, &due, start, end).unwrap();
+        assert_eq!(text, format!(
+            "{ANKI_HEADER}&#35;first\ta &lt;&amp;&gt;<br>line<br>Example.\ttwo_words 茶\nsecond\tfallback\t\nlast\tfallback\t\n"
+        ));
+    }
+
+    #[test]
+    fn upcoming_anki_tsv_verifies_the_entire_snapshot_including_new_and_rescheduled_words() {
+        let mut book = lex();
+        let start = 100 * DAY;
+        let end = start + 7 * DAY + 3600;
+        assert!(matches!(book.upcoming_anki_tsv(&[], &[], start, end), Err(wordbook::Error::Empty)));
+        let words = ["first".to_string(), "last".to_string()];
+        let due = [start, end - 1];
+        for (word, date) in words.iter().zip(due) {
+            book.entries.insert(key(word), Entry {
+                word: word.clone(), due: date, ..Entry::default()
+            });
+        }
+        assert!(book.upcoming_anki_tsv(&words, &due, start, end).is_ok());
+        assert!(book.upcoming_anki_tsv(&words[..1], &due[..1], start, end).is_err());
+        assert!(book.upcoming_anki_tsv(&words, &due[..1], start, end).is_err());
+        assert!(book.upcoming_anki_tsv(&words, &due, start + 1, end).is_err());
+        assert!(book.upcoming_anki_tsv(&["last".into(), "first".into()], &[due[1], due[0]], start, end).is_err());
+        assert!(book.upcoming_anki_tsv(&["first".into(), "first".into()], &[start, start], start, end).is_err());
+        book.entries.get_mut("first").unwrap().due += 1;
+        assert!(book.upcoming_anki_tsv(&words, &due, start, end).is_err());
+        book.entries.get_mut("first").unwrap().due = start;
+        book.entries.insert("extra".into(), Entry {
+            word: "extra".into(), due: start, ..Entry::default()
+        });
+        assert!(book.upcoming_anki_tsv(&words, &due, start, end).is_err());
+        // Same count, different membership.
+        book.entries.get_mut("first").unwrap().archived = true;
+        assert!(book.upcoming_anki_tsv(&words, &due, start, end).is_err());
+        book.entries.get_mut("first").unwrap().archived = false;
+        book.entries.get_mut("first").unwrap().stage = INTERVALS.len() as u8;
+        assert!(book.upcoming_anki_tsv(&words, &due, start, end).is_err());
     }
 
     #[test]

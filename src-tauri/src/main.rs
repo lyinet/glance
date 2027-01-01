@@ -1481,7 +1481,26 @@ fn review_tomorrow_anki_tsv(
     words: Vec<String>,
     due: Vec<u64>,
 ) -> Result<String, wordbook::Error> {
-    state.lexicon.lock().tomorrow_anki_tsv(&words, &due)
+    state.lexicon.lock().local_queue_anki_tsv(&words, &due)
+}
+
+#[tauri::command]
+fn review_upcoming_queue(state: State<'_, AppState>, start: u64, end: u64) -> Vec<(String, u64)> {
+    // Keep meanings, examples and tags out of the stats preview.
+    state.lexicon.lock().upcoming_entries(start, end)
+        .map(|e| (e.word.clone(), e.due))
+        .collect()
+}
+
+#[tauri::command]
+fn review_upcoming_anki_tsv(
+    state: State<'_, AppState>,
+    words: Vec<String>,
+    due: Vec<u64>,
+    start: u64,
+    end: u64,
+) -> Result<String, wordbook::Error> {
+    state.lexicon.lock().upcoming_anki_tsv(&words, &due, start, end)
 }
 
 #[tauri::command]
@@ -2040,6 +2059,8 @@ fn main() {
             review_queue_anki_tsv,
             review_overdue_anki_tsv,
             review_tomorrow_anki_tsv,
+            review_upcoming_queue,
+            review_upcoming_anki_tsv,
             export_review_flashcards,
             echo_preview,
             echo_set_goal,
