@@ -2657,7 +2657,8 @@ function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
 
 // ---------- 词汇统计 ----------
 let statsRequest = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
-let statsReport = null, statsExportBusy = false;
+let statsReport = null, statsCalendar = null, statsExportBusy = false;
+let statsCalendarNotice = null;
 const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, () => {
   scheduleStatsDay();
   updateStatsExportButtons();
@@ -2718,11 +2719,11 @@ function renderStatsDays(list, days, counts, goal = null) {
   });
 }
 
-function validReviewDays(days, length) {
+function validReviewDays(days, length, metric = 'reviewed') {
   if (!Array.isArray(days) || days.length !== length) return false;
   let previous;
   for (const day of days) {
-    if (!Number.isSafeInteger(day?.reviewed) || day.reviewed < 0 ||
+    if (!Number.isSafeInteger(day?.[metric]) || day[metric] < 0 ||
         !/^\d{4}-\d{2}-\d{2}$/.test(day.date)) return false;
     const time = Date.parse(day.date);
     if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== day.date ||
@@ -2804,55 +2805,92 @@ function reviewCsvRows(report) {
   return rows;
 }
 
-function statsExportNotice(text = '', error = false) {
-  const node = $('#stats-export-message');
+// Use the forecast's UTC date labels as floating all-day dates. DTEND is exclusive.
+function reviewCalendarIcs(days) {
+  const stamp = new Date(Date.now()).toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Glance//Review Calendar//EN'];
+  for (const { date, due } of days) {
+    const start = date.replaceAll('-', '');
+    const end = new Date(Date.parse(date) + 86_400_000).toISOString().slice(0, 10).replaceAll('-', '');
+    const title = msg(due === 1 ? 'statsCalendarOne' : 'statsCalendarMany', { count: due });
+    lines.push(
+      'BEGIN:VEVENT',
+      'UID:glance-review-' + start + '@glance.local',
+      'DTSTAMP:' + stamp,
+      'DTSTART;VALUE=DATE:' + start,
+      'DTEND;VALUE=DATE:' + end,
+      'TRANSP:TRANSPARENT',
+      'SUMMARY:' + title.replace(/[\\,;]/g, '\\$&').replace(/\r\n?|\n/g, '\\n'),
+      'END:VEVENT',
+    );
+  }
+  lines.push('END:VCALENDAR', '');
+  return lines.join('\r\n');
+}
+
+function statsExportNotice(selector, text = '', error = false) {
+  const node = $(selector);
   node.textContent = text;
   node.classList.toggle('error', error);
 }
 
-function updateStatsExportButtons() {
-  const disabled = !canExportReviewStats();
-  $('#stats-copy-markdown').disabled = $('#stats-download-csv').disabled = disabled;
+// Startup language can arrive after the forecast or even after a download.
+function setCalendarNotice(getText, error = false) {
+  statsCalendarNotice = getText;
+  statsExportNotice('#stats-calendar-message', getText?.(), error);
 }
 
-function canExportReviewStats() {
-  return curView === 'stats' && !!statsReport && !statsExportBusy && !statsGoal.open;
+function updateStatsExportButtons() {
+  const disabled = !canExportReviewStats('csv');
+  $('#stats-copy-markdown').disabled = $('#stats-download-csv').disabled = disabled;
+  $('#stats-download-ics').disabled = !canExportReviewStats('ics');
+}
+
+function canExportReviewStats(format) {
+  const available = format === 'ics' ? !!statsCalendar?.length : !!statsReport;
+  return curView === 'stats' && available && !statsExportBusy && !statsGoal.open;
 }
 
 async function exportReviewStats(format) {
-  if (!canExportReviewStats()) return;
+  if (!canExportReviewStats(format)) return;
   // After sleep, a click can arrive before the scheduled UTC midnight refresh.
   if (Date.now() >= statsMidnight) {
     const refresh = loadVocabularyStats();
     const request = statsRequest;
     await refresh;
-    if (request !== statsRequest || !canExportReviewStats()) return;
+    if (request !== statsRequest || !canExportReviewStats(format)) return;
   }
-  const report = statsReport;
+  const request = statsRequest;
+  const calendar = format === 'ics';
+  const setExportNotice = calendar ? setCalendarNotice
+    : (getText, error) => statsExportNotice('#stats-export-message', getText(), error);
   statsExportBusy = true;
   updateStatsExportButtons();
-  statsExportNotice(msg('statsExportBusy'));
+  setExportNotice(() => msg(calendar ? 'statsCalendarBusy' : 'statsExportBusy'));
   let notice, failed = false;
   try {
     if (format === 'markdown') {
-      await invoke('copy', { text: reviewMarkdown(report) });
-      notice = msg('copied');
+      await invoke('copy', { text: reviewMarkdown(statsReport) });
+      notice = () => msg('copied');
     } else {
-      const path = await invoke('export_review_stats', { rows: reviewCsvRows(report) });
-      notice = msg('exported', { path });
+      const path = calendar
+        ? await invoke('export_review_calendar', { ics: reviewCalendarIcs(statsCalendar) })
+        : await invoke('export_review_stats', { rows: reviewCsvRows(statsReport) });
+      notice = () => msg('exported', { path });
     }
   } catch {
     failed = true;
-    notice = msg(format === 'markdown' ? 'copyFailed' : 'statsExportFailed');
+    notice = () => msg(format === 'markdown' ? 'copyFailed' : calendar ? 'statsCalendarFailed' : 'statsExportFailed');
   }
   // A refresh, goal change or midnight rollover invalidates the old reply.
-  if (report !== statsReport || curView !== 'stats') return;
+  if (request !== statsRequest || curView !== 'stats') return;
   statsExportBusy = false;
   updateStatsExportButtons();
-  statsExportNotice(notice, failed);
+  setExportNotice(notice, failed);
 }
 $('#stats-copy-markdown').onclick = () => exportReviewStats('markdown');
 $('#stats-download-csv').onclick = () => exportReviewStats('csv');
+$('#stats-download-ics').onclick = () => exportReviewStats('ics');
 
 function renderWeeklyReport(weeks) {
   const dates = new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -2937,10 +2975,11 @@ function renderReviewHeatmap({ days, goal, month }) {
 }
 
 function clearStatsGoal() {
-  statsReport = null;
+  statsReport = statsCalendar = null;
   statsExportBusy = false;
-  $('#stats-export').hidden = true;
-  statsExportNotice();
+  $('#stats-export').hidden = $('#stats-calendar').hidden = true;
+  statsExportNotice('#stats-export-message');
+  setCalendarNotice(null);
   updateStatsExportButtons();
   $('#stats-daily').hidden = $('#stats-heatmap').hidden = $('#stats-best').hidden = true;
   $('#stats-weekly').hidden = true;
@@ -2987,19 +3026,28 @@ function renderStatsGoal(stats) {
 }
 
 function renderReviewForecast({ total, forecast }) {
+  // A seven-day snapshot can still draw the chart, but cannot answer for week two.
+  const complete = validReviewDays(forecast, 14, 'due') &&
+    forecast.reduce((sum, day) => sum + day.due, 0) <= total;
+  statsCalendar = complete ? forecast.filter(day => day.due > 0) : null;
+  $('#stats-calendar').hidden = false;
+  const hint = !complete ? () => msg('statsCalendarIncomplete')
+    : statsCalendar.length ? () => msg('statsCalendarNote') : () => msg('statsCalendarEmpty');
+  setCalendarNotice(hint, !complete);
+
   const section = $('#stats-forecast');
   const list = $('#stats-forecast-days');
   list.replaceChildren();
   // 空词本用原有提示。旧版快照没有预报，不能据此推断未来七天均无到期词。
-  section.hidden = !total || !Array.isArray(forecast) || forecast.length !== 7 ||
-    !forecast.every(day => Number.isSafeInteger(day?.due) && day.due >= 0 && Number.isFinite(Date.parse(day.date)));
+  const week = Array.isArray(forecast) ? forecast.slice(0, 7) : [];
+  section.hidden = !total || !validReviewDays(week, 7, 'due');
   if (section.hidden) return;
 
-  const counts = forecast.map(day => day.due);
+  const counts = week.map(day => day.due);
   const hasDue = counts.some(n => n > 0);
   $('#stats-forecast-empty').hidden = hasDue;
   list.hidden = $('#stats-forecast-note').hidden = !hasDue;
-  if (hasDue) renderStatsDays(list, forecast, counts);
+  if (hasDue) renderStatsDays(list, week, counts);
 }
 
 function tagReviewStatus({ active, due, mastered, archived }) {
@@ -3108,9 +3156,9 @@ async function loadVocabularyStats(focusTag = null, focusGoal = false) {
     renderReviewTags(stats.tags, focusTag);
     statsReport = report;
     $('#stats-export').hidden = false;
-    if (!report) statsExportNotice(msg('statsExportIncomplete'), true);
+    if (!report) statsExportNotice('#stats-export-message', msg('statsExportIncomplete'), true);
     updateStatsExportButtons();
-    if (!$('#stats-daily').hidden) {
+    if (!$('#stats-daily').hidden || statsCalendar) {
       statsMidnight = midnight;
       scheduleStatsDay();
     }
@@ -4683,6 +4731,7 @@ function applyLanguage(code) {
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
   if (rvReceipt) renderReviewReceipt(rvReceipt);
+  if (statsCalendarNotice) $('#stats-calendar-message').textContent = statsCalendarNotice();
 }
 
 // Creating a profile also persists settings. Apply a pending language choice only on Save.

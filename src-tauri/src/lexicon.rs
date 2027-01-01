@@ -322,6 +322,8 @@ pub struct EchoStats {
     pub total_active: usize,
 }
 
+const FORECAST_DAYS: usize = 14;
+
 /// 词本快照。已到期的词单列，不与学习中重复计数。
 #[derive(Debug, Default, Serialize)]
 pub struct VocabularyStats {
@@ -341,8 +343,9 @@ pub struct VocabularyStats {
     pub recent_reviews: [ReviewDay; 7],
     /// 含今天的 30 个 UTC 日，与 last_30 使用同一组次数。
     pub review_heatmap: [ReviewDay; 30],
-    /// 从 UTC 今天起，每个未归档、未掌握的词只计下一次到期。逾期并入今天。
-    pub forecast: [ForecastDay; 7],
+    /// 从 UTC 今天起，前 7 天用于预报，全部 14 天用于日历。逾期并入今天。
+    /// 每个未归档、未掌握的词只计下一次到期。
+    pub forecast: [ForecastDay; FORECAST_DAYS],
     pub tags: BTreeMap<String, TagCounts>,
 }
 
@@ -2488,6 +2491,18 @@ pub fn export_review_stats_csv(
     crate::storage::atomic_write_unique(path, out.as_bytes(), true)
 }
 
+/// The UI formats the snapshot in the current language. Save its UTF-8 bytes without a BOM.
+pub fn export_review_calendar_ics(path: &std::path::Path, ics: &str) -> std::io::Result<PathBuf> {
+    if ics.len() > 8192
+        || !ics.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n")
+        || !ics.ends_with("END:VEVENT\r\nEND:VCALENDAR\r\n")
+        || !(1..=FORECAST_DAYS).contains(&ics.matches("\r\nBEGIN:VEVENT\r\n").count())
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    crate::storage::atomic_write_unique(path, ics.as_bytes(), true)
+}
+
 fn push_sighting(e: &mut Entry, sentence: String, app: &str, ts: u64) {
     if e.sightings.last().map(|s| s.sentence == sentence).unwrap_or(false) {
         return;
@@ -3084,7 +3099,9 @@ mod tests {
             ("middle", start + 3 * DAY),
             ("seventh", start + 6 * DAY),
             ("last second", start + 7 * DAY - 1),
-            ("outside", start + 7 * DAY),
+            ("eighth", start + 7 * DAY),
+            ("last calendar second", start + 14 * DAY - 1),
+            ("outside", start + 14 * DAY),
         ] {
             book.entries.insert(word.into(), Entry {
                 word: word.into(),
@@ -3095,17 +3112,25 @@ mod tests {
         let stats = book.vocabulary_stats_at(t);
         assert_eq!(stats.due, 3);
         assert_eq!(stats.forecast[0].due, book.today_queue_at(t).items.len());
-        assert_eq!(stats.forecast.each_ref().map(|day| day.due), [4, 1, 0, 1, 0, 0, 2]);
+        assert_eq!(
+            stats.forecast.each_ref().map(|day| day.due),
+            [4, 1, 0, 1, 0, 0, 2, 1, 0, 0, 0, 0, 0, 1]
+        );
         let payload = serde_json::to_value(&stats).unwrap();
         assert_eq!(payload["due"], 3);
         assert_eq!(payload["forecast"][0], serde_json::json!({"date": "2026-12-31", "due": 4}));
         assert_eq!(payload["forecast"][6]["date"], "2027-01-06");
+        assert_eq!(payload["forecast"][13], serde_json::json!({"date": "2027-01-13", "due": 1}));
 
         let next = book.vocabulary_stats_at(start + DAY);
         assert_eq!(next.due, 5);
         assert_eq!(next.forecast[0].date, "2027-01-01");
         assert_eq!(next.forecast[6].date, "2027-01-07");
-        assert_eq!(next.forecast.map(|day| day.due), [5, 0, 1, 0, 0, 2, 1]);
+        assert_eq!(next.forecast[13].date, "2027-01-14");
+        assert_eq!(
+            next.forecast.map(|day| day.due),
+            [5, 0, 1, 0, 0, 2, 1, 0, 0, 0, 0, 0, 1, 1]
+        );
     }
 
     #[test]
@@ -3115,7 +3140,7 @@ mod tests {
         for (word, due) in [
             ("archived", start - 1),
             ("mastered", start + DAY),
-            ("later", start + 7 * DAY),
+            ("later", start + 14 * DAY),
             ("distant", u64::MAX),
         ] {
             book.entries.insert(word.into(), Entry {
@@ -3128,7 +3153,7 @@ mod tests {
         }
         let stats = book.vocabulary_stats_at(start + 1);
         assert_eq!((stats.total, stats.due, stats.learning), (4, 0, 2));
-        assert_eq!(stats.forecast.map(|day| day.due), [0; 7]);
+        assert_eq!(stats.forecast.map(|day| day.due), [0; 14]);
     }
 
     #[test]
@@ -3138,7 +3163,8 @@ mod tests {
         assert_eq!((empty.total, empty.last_30.added, empty.last_30.reviewed), (0, 0, 0));
         assert_eq!(empty.forecast[0].date, "1970-01-01");
         assert_eq!(empty.forecast[6].date, "1970-01-07");
-        assert_eq!(empty.forecast.map(|day| day.due), [0; 7]);
+        assert_eq!(empty.forecast[13].date, "1970-01-14");
+        assert_eq!(empty.forecast.map(|day| day.due), [0; 14]);
         assert_eq!((empty.best_streak, empty.current_streak), (0, 0));
         assert_eq!(empty.review_heatmap[0].date, "1969-12-03");
         assert_eq!(empty.review_heatmap[29].date, "1970-01-01");
@@ -4302,6 +4328,31 @@ mod tests {
         for line in out.lines().skip(1) {
             assert!(!line.starts_with("\"=") && !line.starts_with("\"+") && !line.starts_with("\"-") && !line.starts_with("\"@"), "{line}");
         }
+    }
+
+    #[test]
+    fn review_calendar_preserves_utf8_and_previous_downloads() {
+        let path = tmp_csv("review-calendar").with_extension("ics");
+        let header = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Glance//Review Calendar//EN\r\n";
+        let event = concat!(
+            "BEGIN:VEVENT\r\nUID:synthetic-1\r\nDTSTAMP:20240228T120000Z\r\n",
+            "DTSTART;VALUE=DATE:20240229\r\nDTEND;VALUE=DATE:20240301\r\n",
+            "SUMMARY:Glance · 3 個詞到期\r\nEND:VEVENT\r\n"
+        );
+        let calendar = |n| format!("{header}{}END:VCALENDAR\r\n", event.repeat(n));
+        for invalid in [calendar(0), calendar(15), calendar(1).replace("\r\n", "\n")] {
+            assert!(export_review_calendar_ics(&path, &invalid).is_err());
+        }
+        assert!(!path.exists());
+        let original = calendar(1);
+        let updated = original.replace("3 個詞到期", "4 words due");
+        assert_eq!(export_review_calendar_ics(&path, &original).unwrap(), path);
+        let next = export_review_calendar_ics(&path, &updated).unwrap();
+        assert_ne!(next, path);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&next).unwrap(), updated);
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(next).unwrap();
     }
 
     #[test]

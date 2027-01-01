@@ -414,13 +414,20 @@
       <p id="stats-error" data-i18n="statsError" hidden>Couldn’t load vocabulary stats. Select Refresh to try again.</p>
       <p id="stats-empty" data-i18n="statsEmpty" hidden>Your wordbook is empty. Look up a word or import a list to get started.</p>
     </div>
-    <section id="stats-export" class="stats-card" aria-labelledby="stats-export-title" hidden>
+    <section id="stats-export" class="stats-card stats-download" aria-labelledby="stats-export-title" hidden>
       <div class="rv-goal-row">
         <h3 id="stats-export-title" data-i18n="statsExportTitle">30-day review stats (UTC)</h3>
         <button id="stats-copy-markdown" class="ghost" aria-describedby="stats-export-message" data-i18n="statsCopyMarkdown" disabled>Copy Markdown</button>
         <button id="stats-download-csv" class="ghost" aria-describedby="stats-export-message" data-i18n="statsDownloadCsv" disabled>Download CSV</button>
       </div>
       <p id="stats-export-message" class="stats-note" role="status" aria-atomic="true"></p>
+    </section>
+    <section id="stats-calendar" class="stats-card stats-download" aria-labelledby="stats-calendar-title" hidden>
+      <div class="rv-goal-row">
+        <h3 id="stats-calendar-title" data-i18n="statsCalendarTitle">14-day review calendar (UTC)</h3>
+        <button id="stats-download-ics" class="ghost" aria-describedby="stats-calendar-message" data-i18n="statsDownloadIcs" disabled>Download .ics</button>
+      </div>
+      <p id="stats-calendar-message" class="stats-note" role="status" aria-atomic="true"></p>
     </section>
     <section id="stats-daily" class="stats-card" aria-labelledby="stats-daily-title" hidden>
       <div class="rv-goal-row">

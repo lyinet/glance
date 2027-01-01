@@ -45,6 +45,17 @@ test('review forecasts describe the seven UTC days, overdue words and localized 
   }
 });
 
+test('review calendar guides match the localized download, example and empty state', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraph = read(page).split('\n\n').find(p => p.includes('**' + messages.statsCalendarTitle[i] + '**'));
+    assert.ok(paragraph, page);
+    assert.ok(paragraph.includes('**' + messages.statsDownloadIcs[i] + '**'), page);
+    assert.ok(paragraph.includes(messages.statsCalendarMany[i].replace('{count}', '3')), page);
+    assert.match(paragraph, /Glance-review-calendar\.ics.*13.*(all-day|全天).*(skipped|跳过|略過).*14.*(disabled|禁用|停用)/, page);
+  }
+});
+
 test('daily review instructions name the localized controls, range, presets and success message', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

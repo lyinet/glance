@@ -1393,6 +1393,13 @@ async fn export_review_stats(rows: Vec<[String; 9]>) -> Result<String, wordbook:
     })
 }
 
+#[tauri::command]
+async fn export_review_calendar(ics: String) -> Result<String, wordbook::Error> {
+    write_download("Glance-review-calendar.ics", |path| {
+        lexicon::export_review_calendar_ics(path, &ics).map_err(|_| wordbook::Error::Export)
+    })
+}
+
 /// 回响顶栏胶囊数据：今日进度 / 连续天数 / 掌握分布 / 到期数
 #[tauri::command]
 fn echo_stats(state: State<AppState>) -> lexicon::EchoStats {
@@ -1904,6 +1911,7 @@ fn main() {
             echo_stats,
             vocabulary_stats,
             export_review_stats,
+            export_review_calendar,
             echo_preview,
             echo_set_goal,
             weekly_stats,

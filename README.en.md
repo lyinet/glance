@@ -211,6 +211,8 @@ Each tag row has **Export Anki TSV**, and the same action remains available in a
 
 The **7-day review forecast (UTC)** shows how many words are due today and on each of the next six days. It counts each word’s next scheduled review once and excludes mastered and archived words. Today’s bar includes overdue words and those due later today, so it can be higher than **Due now**. Stats refresh automatically at midnight UTC. If you’re editing your goal, the refresh waits until you save or cancel. Choose **Refresh** to update the stats at any time.
 
+In **14-day review calendar (UTC)**, choose **Download .ics** to save `Glance-review-calendar.ics` to Downloads, then open it in your calendar app. It uses the same forecast rules for today and the next 13 days. Each day with words due gets one all-day event marked as free. The title shows the count in the interface language, such as **Glance · 3 words due**. No word text is included. Days with nothing due are skipped. If all 14 days are empty, the button is disabled and a message explains why. The file is a snapshot. Download it again if your schedule changes.
+
 The table shows today and the last 7 and 30 calendar days, including today (UTC). New words are counted by the date you first saved each entry still in your wordbook, including archived words. Every saved Echo rating counts as a completed review, even if the word was later removed. Automatic encounters and practice don’t count.
 
 ### Import and export words
