@@ -1181,6 +1181,16 @@ async fn lexicon_export_tsv(state: State<'_, AppState>) -> Result<String, wordbo
 }
 
 #[tauri::command]
+async fn lexicon_export_selected_tsv(
+    state: State<'_, AppState>,
+    words: Vec<String>,
+) -> Result<String, wordbook::Error> {
+    write_wordbook(state, "Glance-遇见本-Anki-selected.tsv", |book, path| {
+        book.export_tsv_for_words(path, &words)
+    })
+}
+
+#[tauri::command]
 async fn lexicon_export_tag_tsv(
     state: State<'_, AppState>,
     tag: String,
@@ -1917,6 +1927,7 @@ fn main() {
             lexicon_toggle_archive,
             lexicon_export,
             lexicon_export_tsv,
+            lexicon_export_selected_tsv,
             lexicon_export_tag_tsv,
             lexicon_export_json,
             preview_wordbook,

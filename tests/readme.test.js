@@ -190,11 +190,12 @@ test('batch tag instructions cover all pages, unique words and the localized act
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
     const section = read(page).split('\n### ').find(s => s.includes('**' + messages.lexTagSelect[i] + '**'));
     assert.ok(section, page);
-    for (const key of ['book', 'histAll', 'lexTagAdd', 'lexTagRemove', 'done']) {
+    for (const key of ['book', 'histAll', 'lexTagAdd', 'lexTagRemove', 'lexCopySelected', 'lexExportSelected', 'done']) {
       assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
     }
     assert.match(section, /all pages|所有页|所有頁/);
     assert.match(section, /counts once|只计一次|只計一次/);
+    assert.match(section, /Front.*Back.*Tags/);
     assert.match(section, /1–24[\s\S]+10/);
   }
 });

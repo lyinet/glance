@@ -2489,33 +2489,50 @@ impl Lexicon {
 
     /// Anki Basic notes. Keep the visible card layout and also export searchable tags.
     pub fn export_tsv(&self, path: &std::path::Path) -> Result<PathBuf, wordbook::Error> {
-        self.export_tsv_filtered(path, None)
+        Self::export_tsv_entries(path, self.ordered_entries())
     }
 
     /// Export one normalized tag without duplicating a word that carries it once.
-    pub fn export_tsv_for_tag(&self, path: &std::path::Path, tag: &str) -> Result<PathBuf, wordbook::Error> {
-        let wanted = normalize_tags(&[tag.to_string()]).into_iter().next();
-        if wanted.is_none() {
-            return Err(wordbook::Error::Empty);
-        }
-        self.export_tsv_filtered(path, wanted.as_deref())
-    }
-
-    fn export_tsv_filtered(
+    pub fn export_tsv_for_tag(
         &self,
         path: &std::path::Path,
-        wanted_tag: Option<&str>,
+        tag: &str,
+    ) -> Result<PathBuf, wordbook::Error> {
+        let wanted = normalize_tags(&[tag.to_string()])
+            .into_iter()
+            .next()
+            .ok_or(wordbook::Error::Empty)?;
+        let entries = self
+            .ordered_entries()
+            .into_iter()
+            .filter(|e| normalize_tags(&e.tags).contains(&wanted));
+        Self::export_tsv_entries(path, entries)
+    }
+
+    /// Use the requested order and the current saved entries. A missing or
+    /// empty selection must never fall back to exporting the whole book.
+    pub fn export_tsv_for_words(
+        &self,
+        path: &std::path::Path,
+        words: &[String],
+    ) -> Result<PathBuf, wordbook::Error> {
+        let mut seen = HashSet::new();
+        let entries = words.iter().filter_map(|word| {
+            let entry = self.entries.get(&key(word))?;
+            seen.insert(entry.word.as_str()).then_some(entry)
+        });
+        Self::export_tsv_entries(path, entries)
+    }
+
+    fn export_tsv_entries<'a>(
+        path: &std::path::Path,
+        entries: impl IntoIterator<Item = &'a Entry>,
     ) -> Result<PathBuf, wordbook::Error> {
         const HEADER: &str = "#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n";
         let mut out = String::from(HEADER);
-        for e in self.ordered_entries() {
+        for e in entries {
             if e.word.trim().is_empty() {
                 continue;
-            }
-            if let Some(wanted) = wanted_tag {
-                if !normalize_tags(&e.tags).iter().any(|tag| tag == wanted) {
-                    continue;
-                }
             }
             let mut front = e.word.clone();
             if let Some(s) = e.sightings.last().filter(|s| !s.sentence.trim().is_empty()) {
@@ -4886,6 +4903,44 @@ mod tests {
         assert_eq!(err, wordbook::Error::Empty);
         assert_eq!(serde_json::to_string(&err).unwrap(), "\"empty\"");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn anki_tsv_selected_words_are_unique_ordered_and_read_only() {
+        let (mut book, path) = persisted_lex("anki-selected");
+        for word in ["tea", "ice cream", "coffee"] {
+            book.entries.insert(
+                word.into(),
+                Entry {
+                    word: word.into(),
+                    gloss: "dessert & drink".into(),
+                    note: "saved <note>".into(),
+                    tags: vec!["food".into(), "week one".into()],
+                    starred: true,
+                    archived: word == "tea",
+                    stage: 3,
+                    due: 123456,
+                    reviews: 5,
+                    interval_days: 7.0,
+                    ..Default::default()
+                },
+            );
+        }
+        let before = serde_json::to_value(&book.entries).unwrap();
+        for words in [vec![], vec!["missing".into()]] {
+            assert_eq!(book.export_tsv_for_words(&path, &words).unwrap_err(), wordbook::Error::Empty);
+            assert!(!path.exists());
+        }
+        let words = [" ICE   cream ", "missing", "Tea", "ice cream"].map(String::from);
+        let exported = book.export_tsv_for_words(&path, &words).unwrap();
+        let out = std::fs::read_to_string(&exported).unwrap();
+        std::fs::remove_file(exported).unwrap();
+        assert_eq!(out.lines().skip(3).collect::<Vec<_>>(), [
+            "#columns:Front\tBack\tTags",
+            "ice cream\tdessert &amp; drink<br>saved &lt;note&gt;<br>#food #week one\tfood week_one",
+            "tea\tdessert &amp; drink<br>saved &lt;note&gt;<br>#food #week one\tfood week_one",
+        ]);
+        assert_eq!(serde_json::to_value(&book.entries).unwrap(), before);
     }
 
     #[test]

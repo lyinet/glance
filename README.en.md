@@ -185,9 +185,11 @@ Choose **Copy Markdown** in list view to copy matching words from **all pages** 
 
 The button shows only the latest copy result. Changing the results or layout, switching tabs or leaving the wordbook clears that feedback. Empty results disable copying. Grouping and copying leave entries and the review schedule unchanged.
 
-### Edit tags on several words
+### Tag or export selected words
 
 In **Wordbook**, choose **Batch tags** and click words or press Enter or Space to select them. **Select all matches** covers **all pages** after search and filters. Click any selected word to exclude it. A word shown in several groups counts once. Paging, sorting and switching layouts keep your selection. Changing the search or a filter clears it.
+
+**Copy selected as Markdown** copies each selected word with its meaning and tags. **Export selected Anki TSV** saves only the selected words to Downloads using the same Front, Back and Tags columns as the full Anki export. Both actions are disabled until you select a word. If a selected word is being deleted, wait for deletion to finish or deselect that word to export the others. You can leave the tag field blank. Exporting uses saved entries and leaves notes, stars and review schedules unchanged. If an edit, tag update or deletion is still in flight, the selected export waits for it and an older reload response is ignored.
 
 Enter one tag (1–24 characters, no commas or semicolons) and choose **Add tag** or **Remove tag**. Tags are trimmed and lowercased. Adding skips duplicates and words that already have 10 tags. Removing skips words without that tag. The result shows how many words changed. Notes, stars and review schedules stay intact. Choose **Done** or press Esc to leave selection mode.
 

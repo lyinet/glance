@@ -349,13 +349,15 @@
     return escapeHtml(line.replace(/[\\`*_{}\[\]()#+.!|~^$=:@-]/g, '\\$&'));
   }
 
-  function masteredMarkdown(entries) {
+  function masteredMarkdown(entries, { includeTags = false, includeDetails = true } = {}) {
     const lines = [];
     for (const e of entries) {
       const gloss = markdownText(e.gloss);
       const definition = markdownText(e.definition);
       const meaning = gloss || definition;
-      lines.push('- **' + markdownText(e.word) + '**' + (meaning ? ' — ' + meaning : ''));
+      const tags = includeTags ? (e.tags || []).map(markdownText).filter(Boolean).map(t => ' #' + t).join('') : '';
+      lines.push('- **' + markdownText(e.word) + '**' + (meaning ? ' — ' + meaning : '') + tags);
+      if (!includeDetails) continue;
       const details = new Set([definition, ...(e.sightings || []).map(s => markdownText(s.sentence))]);
       for (const detail of details) {
         if (detail && detail !== meaning) lines.push('  - ' + detail);
@@ -364,11 +366,11 @@
     return lines.length ? lines.join('\n') + '\n' : '';
   }
 
-  function lexiconMarkdown(groups) {
+  function lexiconMarkdown(groups, options) {
     const blocks = [];
     for (const group of groups || []) {
       const title = markdownText(group.title);
-      const body = masteredMarkdown(group.entries || []).trimEnd();
+      const body = masteredMarkdown(group.entries || [], options).trimEnd();
       if (title && body) blocks.push('## ' + title + '\n\n' + body);
       else if (body) blocks.push(body);
     }
