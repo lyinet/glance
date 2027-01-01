@@ -1008,7 +1008,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before);
 
         // Local edits after preview can only shrink the approved additions.
-        book.remove("local");
+        book.remove("local").unwrap();
         book.add_manual("G", "local edit", "", "").unwrap();
         let report = pending.take(id).unwrap().apply(&mut book).unwrap();
         assert_eq!(
@@ -1443,7 +1443,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(batch.preview(&book).added, 6);
-        book.remove("take two");
+        book.remove("take two").unwrap();
         book.add_manual("Look up", "local", "", "").unwrap();
         let revision = book.word_revision;
         assert_eq!(

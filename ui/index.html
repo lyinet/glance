@@ -165,6 +165,15 @@
         <option value="frequent" data-i18n="frequent">Most seen</option>
         <option value="alpha" data-i18n="alphabetical">A–Z</option>
       </select>
+      <button id="lex-select" class="ghost" data-i18n="lexTagSelect" aria-controls="lex-batch lex-list" aria-describedby="lex-tag-keys">Batch tags</button>
+      <div id="lex-batch" hidden>
+        <span id="lex-tag-keys" hidden data-i18n="lexTagKeys">Use Enter or Space to select a word. Choose “Select all matches” to include every page. Press Esc to finish.</span>
+        <button id="lex-all" class="ghost" data-i18n="histAll" aria-controls="lex-list">Select all matches</button>
+        <input id="lex-tag-input" placeholder="One tag" aria-label="One tag" data-i18n-placeholder="lexTagInput" data-i18n-aria-label="lexTagInput" aria-describedby="lex-stats" spellcheck="false" />
+        <button id="lex-add-tag" class="ghost primary" data-i18n="lexTagAdd" disabled>Add tag</button>
+        <button id="lex-remove-tag" class="ghost" data-i18n="lexTagRemove" disabled>Remove tag</button>
+        <button id="lex-done" class="ghost" data-i18n="done">Done</button>
+      </div>
     </div>
     <div class="lex-bar" id="hist-bar" hidden>
       <div class="fpills" id="hist-filters">

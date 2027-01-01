@@ -558,7 +558,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   // Give status callbacks, native error identifiers and other indirect
   // choices a name so deleting a row also fails.
   const indirect = [
-    'permissionStillDenied', 'checkFailed', 'permOpened', 'resume', 'resumeLens', 'done', 'unpinTip',
+    'permissionStillDenied', 'checkFailed', 'permOpened', 'resume', 'resumeLens', 'unpinTip',
     'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable',
     'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed',
     'settingsFontSize', 'settingsSource', 'hide', 'localHint', 'flatList',

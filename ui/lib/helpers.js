@@ -251,7 +251,7 @@
   function parseTagsInput(s) {
     const out = [];
     for (const raw of String(s || '').split(/[,，、;；]/)) {
-      const t = raw.trim().toLowerCase().slice(0, TAG_MAX_LEN);
+      const t = [...raw.trim().toLowerCase()].slice(0, TAG_MAX_LEN).join('');
       if (t && !out.includes(t)) out.push(t);
       if (out.length >= TAG_MAX_COUNT) break;
     }

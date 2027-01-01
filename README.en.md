@@ -185,6 +185,12 @@ Choose **Copy Markdown** in list view to copy matching words from **all pages** 
 
 The button shows only the latest copy result. Changing the results or layout, switching tabs or leaving the wordbook clears that feedback. Empty results disable copying. Grouping and copying leave entries and the review schedule unchanged.
 
+### Edit tags on several words
+
+In **Wordbook**, choose **Batch tags** and click words or press Enter or Space to select them. **Select all matches** covers **all pages** after search and filters. Click any selected word to exclude it. A word shown in several groups counts once. Paging, sorting and switching layouts keep your selection. Changing the search or a filter clears it.
+
+Enter one tag (1–24 characters, no commas or semicolons) and choose **Add tag** or **Remove tag**. Tags are trimmed and lowercased. Adding skips duplicates and words that already have 10 tags. Removing skips words without that tag. The result shows how many words changed. Notes, stars and review schedules stay intact. Choose **Done** or press Esc to leave selection mode.
+
 ### Due tomorrow
 
 Open **Wordbook → Due tomorrow** to see the date, total and words due on your device’s next calendar day. The preview checks the whole wordbook from the start of tomorrow up to, but excluding, the next local midnight. It leaves out overdue, archived and mastered words. The UTC forecast can show a different count.

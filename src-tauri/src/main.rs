@@ -1087,9 +1087,20 @@ fn window_focus_snapshot(state: State<AppState>, revision: Option<u64>) -> lexic
 }
 
 #[tauri::command]
-fn lexicon_delete(app: AppHandle, state: State<AppState>, word: String) {
-    state.lexicon.lock().remove(&word);
+fn lexicon_delete(app: AppHandle, state: State<AppState>, word: String) -> Result<(), String> {
+    state.lexicon.lock().remove(&word).map_err(|_| "lexDeleteFailed".to_string())?;
     refresh_review_badge(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn lexicon_batch_tag(
+    state: State<AppState>,
+    words: Vec<String>,
+    tag: String,
+    remove: bool,
+) -> Result<lexicon::TagReport, String> {
+    state.lexicon.lock().batch_tag(&words, &tag, remove).map_err(str::to_owned)
 }
 
 /// 用户编辑词条：释义/笔记/标签/星标/归档一次写全
@@ -1900,6 +1911,7 @@ fn main() {
             lexicon_words,
             window_focus_snapshot,
             lexicon_delete,
+            lexicon_batch_tag,
             lexicon_update,
             lexicon_toggle_star,
             lexicon_toggle_archive,

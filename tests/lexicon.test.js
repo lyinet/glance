@@ -693,3 +693,629 @@ test('star and archive toggles update filtered pages and the archive chip', asyn
   await before.querySelector('.e-arch').onclick();
   assert.ok(!words(list.children).includes(before.dataset.word));
 });
+
+test('only the newest reply for each flag can change a word across groups', async () => {
+  const data = entries(1), stars = [];
+  data[0].tags = ['a', 'b'];
+  const { id } = await openBook(data, 'en', {
+    lexicon_toggle_star: () => new Promise((resolve, reject) => stars.push({ resolve, reject })),
+    lexicon_toggle_archive: () => ({ archived: false }),
+  });
+  id('lex-group').click();
+  const list = id('lex-list');
+  list.querySelector('.lex-item').click();
+  const toggle = () => list.querySelector('.e-star').onclick();
+  const failed = toggle(), old = toggle(), latest = toggle();
+  await list.querySelector('.e-arch').onclick();
+  stars[2].resolve({ starred: false, archived: true });
+  await latest;
+  const status = id('lex-stats').textContent;
+  stars[1].resolve({ starred: true });
+  await old;
+  stars[0].reject(new Error('obsolete'));
+  await failed;
+  assert.deepEqual(list.querySelectorAll('.star').map(node => node.textContent), ['', '']);
+  assert.equal(list.querySelectorAll('.archived').length, 0);
+  assert.equal(id('lex-stats').textContent, status);
+});
+
+test('saving waits for confirmed star and archive values before sending the captured draft', async () => {
+  const data = entries(1), sent = [];
+  let star, archive;
+  const { id } = await openBook(data, 'en', {
+    lexicon_toggle_star: () => new Promise(resolve => { star = resolve; }),
+    lexicon_toggle_archive: () => new Promise(resolve => { archive = resolve; }),
+    lexicon_update: args => { sent.push({ ...args }); return { ...data[0], ...args }; },
+  });
+  const list = id('lex-list');
+  list.firstElementChild.click();
+  const note = list.querySelector('.e-note');
+  note.value = 'captured';
+  note.oninput();
+  const starring = list.querySelector('.e-star').onclick();
+  const archiving = list.querySelector('.e-arch').onclick();
+  const saving = list.querySelector('.e-save').onclick();
+  assert.equal(sent.length, 0);
+  note.value = 'still typing';
+  note.oninput();
+  archive({ archived: false, starred: true });
+  await archiving;
+  assert.equal(sent.length, 0);
+  star({ starred: false, archived: true });
+  await starring;
+  await saving;
+  assert.deepEqual(sent.map(x => [x.starred, x.archived, x.note]), [[false, false, 'captured']]);
+  assert.equal(list.querySelector('.e-note').value, 'still typing');
+});
+
+test('duplicate deletes coalesce and a late reply cannot delete a reloaded namesake', async () => {
+  const data = entries(1), pending = [];
+  data[0].tags = ['a', 'b'];
+  const { id, emit } = await openBook(data, 'en', {
+    lexicon_delete: () => new Promise(resolve => pending.push(resolve)),
+  });
+  id('lex-group').click();
+  const list = id('lex-list');
+  list.querySelector('.lex-item').click();
+  const first = list.querySelector('.e-del').onclick();
+  const second = list.querySelectorAll('.del')[1].onclick();
+  data[0].gloss = 'reloaded';
+  await emit('open-lexicon');
+  for (const finish of pending) finish();
+  await first;
+  await second;
+  assert.deepEqual(list.querySelectorAll('.gloss').map(g => g.textContent), ['reloaded', 'reloaded']);
+  assert.equal(pending.length, 1);
+});
+
+test('delete failures are handled in all three languages and the same word can be retried', async () => {
+  for (const [index, lang] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+    let attempts = 0;
+    const { id } = await openBook(entries(1), lang, {
+      lexicon_delete: () => { if (++attempts === 1) throw new Error('synthetic deletion failure'); },
+    });
+    const list = id('lex-list');
+    list.firstElementChild.click();
+    const del = list.querySelector('.e-del');
+    await assert.doesNotReject(del.onclick());
+    assert.equal(list.children.length, 1);
+    assert.equal(id('lex-stats').textContent, messages.lexDeleteFailed[index]);
+    assert.ok(!del.disabled);
+    await del.onclick();
+    assert.equal(attempts, 2);
+    assert.equal(list.children.length, 0);
+  }
+});
+
+test('a delayed save keeps the other word’s editor focused with its draft and selection intact', async () => {
+  for (const grouped of [false, true]) {
+    const data = entries(2);
+    data[1].tags = ['alpha', 'beta'];
+    let finish;
+    const { id, document } = await openBook(data, 'en', {
+      lexicon_update: args => new Promise(resolve => {
+        finish = () => resolve({ ...data[0], ...args, gloss: 'saved' });
+      }),
+    });
+    if (grouped) id('lex-group').click();
+    const list = id('lex-list');
+    const cards = list.querySelectorAll('.lex-item');
+    cards.find(c => c.dataset.word === data[0].word).click();
+    const saving = list.querySelector('.e-save').onclick();
+    const other = cards.filter(c => c.dataset.word === data[1].word).at(-1);
+    other.click();
+    const note = other.querySelector('.e-note');
+    note.focus();
+    note.value = 'a different draft';
+    note.oninput();
+    note.selectionStart = 2;
+    note.selectionEnd = 6;
+    finish();
+    await saving;
+    assert.ok(list.contains(note) && document.activeElement === note);
+    assert.ok(note.closest('.lex-item').classList.contains('open'));
+    assert.equal(note.closest('.lex-item').groupTag, other.groupTag);
+    assert.deepEqual([note.value, note.selectionStart, note.selectionEnd], ['a different draft', 2, 6]);
+    assert.ok(list.querySelectorAll('.gloss').some(g => g.textContent === 'saved'));
+  }
+});
+
+test('history loading immediately disables Markdown copy and marks loading until ready or cancelled', async () => {
+  const loads = [];
+  const { id } = await openBook(entries(1), 'en', {
+    history_list: () => new Promise(resolve => loads.push(resolve)),
+  });
+  const copy = id('lex-copy');
+  for (const cancel of [true, false]) {
+    const loading = id('tab-history').click();
+    assert.equal(copy.disabled, true);
+    assert.equal(copy.textContent, messages.lexHistoryLoading[0]);
+    assert.equal(id('lex-list')['aria-busy'], 'true');
+    if (cancel) await id('tab-words').click();
+    loads.shift()({ revision: 1, entries: [] });
+    await loading;
+    assert.equal(copy.disabled, !cancel);
+    assert.equal(copy.textContent, messages.statsCopyMarkdown[0]);
+    assert.equal(id('lex-list')['aria-busy'], 'false');
+  }
+});
+
+function enterTag(app, value) {
+  const input = app.id('lex-tag-input');
+  input.value = value;
+  input.oninput();
+}
+
+function tagBackend(data, calls) {
+  return ({ words, tag, remove }) => {
+    calls.push({ words: [...words], tag, remove });
+    const tags = Object.create(null);
+    let changed = 0;
+    for (const word of words) {
+      const e = data.find(row => row.word === word);
+      if (!e) continue;
+      if (remove && e.tags.includes(tag)) {
+        e.tags = e.tags.filter(t => t !== tag);
+        changed++;
+      } else if (!remove && !e.tags.includes(tag) && e.tags.length < 10) {
+        e.tags.push(tag);
+        changed++;
+      }
+      tags[word] = [...e.tags];
+    }
+    return { changed, tags };
+  };
+}
+
+test('batch tagging selects the full filtered result across pages and honors individual exceptions', async () => {
+  const data = entries(183), calls = [];
+  data[0].gloss = 'skip';
+  data[2].tags = ['other'];
+  data[4].starred = false;
+  const app = await openBook(data, 'en', { lexicon_batch_tag: tagBackend(data, calls) });
+  const { id, document } = app;
+  const list = id('lex-list');
+  id('lex-search').value = 'meaning';
+  id('lex-search').oninput();
+  id('lex-tag').value = 'tag-0';
+  id('lex-tag').onchange();
+  document.querySelectorAll('#lex-filters .fpill')[1].click();
+  const matching = data.filter(e => e.starred && e.tags.includes('tag-0') && e.gloss === 'meaning');
+  id('lex-select').click();
+  assert.equal(id('lex-batch').hidden, false);
+  assert.equal(id('lex-add-tag').disabled, true);
+  list.firstElementChild.click();
+  id('lex-next').click();
+  list.firstElementChild.click();
+  id('lex-prev').click();
+  assert.equal(list.firstElementChild.firstElementChild['aria-pressed'], 'true');
+  assert.equal(id('lex-stats').textContent, '2 of ' + matching.length + ' selected');
+  id('lex-all').click();
+  assert.equal(id('lex-all').textContent, messages.histNone[0]);
+  id('lex-next').click();
+  const excluded = list.firstElementChild;
+  excluded.click();
+  enterTag(app, '  Week One  ');
+  assert.equal(id('lex-add-tag').disabled, false);
+  await id('lex-add-tag').click();
+  const expected = names(matching).filter(word => word !== excluded.dataset.word);
+  assert.deepEqual(calls, [{ words: expected, tag: 'week one', remove: false }]);
+  assert.equal(list.firstElementChild.dataset.word, excluded.dataset.word);
+  assert.equal(list.firstElementChild.firstElementChild['aria-pressed'], 'false');
+  assert.ok(list.children[1].textContent.includes('#week one'));
+  assert.ok(id('lex-tag').children.some(o => o.value === 'week one'));
+  await id('lex-remove-tag').click();
+  assert.deepEqual(calls[1], { words: expected, tag: 'week one', remove: true });
+  assert.ok(!id('lex-tag').children.some(o => o.value === 'week one'));
+  id('lex-all').click();
+  id('lex-all').click();
+  assert.equal(id('lex-add-tag').disabled, true);
+});
+
+test('group occurrences share one keyboard selection and the batch touches each word only once', async () => {
+  const data = entries(2), calls = [];
+  data[0].tags = ['a', 'b'];
+  const app = await openBook(data, 'en', { lexicon_batch_tag: tagBackend(data, calls) });
+  const { id, keydown, document } = app;
+  const list = id('lex-list');
+  id('lex-group').click();
+  id('lex-select').click();
+  const copies = () => list.querySelectorAll('.lex-item').filter(row => row.dataset.word === data[0].word);
+  const pressed = () => copies().map(row => row.firstElementChild['aria-pressed']);
+  assert.ok(!list.querySelector('.del'));
+  copies()[1].firstElementChild.focus();
+  keydown(' ');
+  assert.deepEqual(pressed(), ['true', 'true']);
+  assert.equal(id('lex-stats').textContent, '1 of 2 selected');
+  copies()[0].click();
+  assert.deepEqual(pressed(), ['false', 'false']);
+  keydown('Enter');
+  assert.ok(!list.querySelector('.edit'));
+  id('lex-group').click();
+  id('lex-sort').value = 'frequent';
+  id('lex-sort').onchange();
+  assert.equal(list.lastElementChild.firstElementChild['aria-pressed'], 'true');
+  id('lex-group').click();
+  enterTag(app, 'a');
+  await id('lex-remove-tag').click();
+  assert.deepEqual(calls[0], { words: [data[0].word], tag: 'a', remove: true });
+  assert.deepEqual(pressed(), ['true']);
+  assert.ok(!list.textContent.includes('#a'));
+  id('lex-all').click();
+  enterTag(app, 'new');
+  await id('lex-add-tag').click();
+  assert.deepEqual(calls[1].words, names(data).reverse());
+  assert.deepEqual(pressed(), ['true', 'true']);
+  keydown('Escape');
+  assert.equal(id('lex-batch').hidden, true);
+  assert.equal(document.activeElement, id('lex-select'));
+  assert.ok(list.querySelector('.del'));
+});
+
+test('search, tag and status filters clear hidden selections and batches reapply the active filter', async () => {
+  const data = entries(6), calls = [];
+  const app = await openBook(data, 'en', { lexicon_batch_tag: tagBackend(data, calls) });
+  const { id, document } = app;
+  id('lex-select').click();
+  enterTag(app, 'tag-0');
+  for (const change of [
+    () => { id('lex-search').value = 'word'; id('lex-search').oninput(); },
+    () => document.querySelectorAll('#lex-filters .fpill')[1].click(),
+    () => { id('lex-tag').value = 'tag-0'; id('lex-tag').onchange(); },
+  ]) {
+    id('lex-all').click();
+    assert.equal(id('lex-remove-tag').disabled, false);
+    change();
+    assert.equal(id('lex-remove-tag').disabled, true);
+    await id('lex-remove-tag').onclick();
+    assert.equal(calls.length, 0);
+  }
+  id('lex-list').firstElementChild.click();
+  await id('lex-remove-tag').click();
+  assert.deepEqual(words(id('lex-list').children), [data[2].word, data[4].word]);
+  assert.equal(id('lex-remove-tag').disabled, true);
+  id('lex-search').value = 'absent';
+  id('lex-search').oninput();
+  assert.equal(id('lex-all').disabled, true);
+  id('lex-done').click();
+  assert.equal(id('lex-select').disabled, true);
+});
+
+test('batch validation, pending, no-op, success and retry messages use each interface language', async () => {
+  for (const [i, lang] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+    const data = entries(2), calls = [];
+    data[0].tags = Array.from({ length: 10 }, (_, n) => 't' + n);
+    const apply = tagBackend(data, calls);
+    let fail, attempts = 0;
+    const app = await openBook(data, lang, {
+      lexicon_batch_tag: args => ++attempts === 1 ? new Promise((_, reject) => { fail = reject; }) : apply(args),
+    });
+    const { id } = app;
+    const status = () => id('lex-stats').textContent;
+    assert.equal(id('lex-select').textContent, messages.lexTagSelect[i]);
+    id('lex-select').click();
+    id('lex-all').click();
+    for (const invalid of ['   ', ',x', 'x,y', 'one、two', 'a；b', 'a;b', 'a，b', 'z'.repeat(25)]) {
+      enterTag(app, invalid);
+      assert.equal(id('lex-add-tag').disabled, true);
+      await id('lex-add-tag').onclick();
+      assert.ok(status().includes(messages.lexTagInvalid[i]));
+    }
+    assert.equal(attempts, 0);
+    enterTag(app, '🌿'.repeat(24));
+    const pending = id('lex-add-tag').click();
+    assert.ok(status().includes(messages.lexTagBusy[i]));
+    assert.ok(id('lex-remove-tag').disabled && id('lex-all').disabled);
+    await id('lex-remove-tag').onclick();
+    assert.equal(attempts, 1);
+    fail(new Error('synthetic error'));
+    await pending;
+    assert.ok(status().includes(messages.lexTagFailed[i]));
+    assert.equal(id('lex-add-tag').disabled, false);
+    for (const [button, key, changed] of [['lex-add-tag', 'lexTagAdded', 1], ['lex-add-tag', 'lexTagAdded', 0],
+      ['lex-remove-tag', 'lexTagRemoved', 1]]) {
+      await id(button).click();
+      assert.ok(status().includes(messages[key][i].replace('{changed}', changed).replace('{total}', 2)));
+    }
+    assert.equal(data[0].tags.length, 10);
+  }
+});
+
+test('stale batch results cannot replace a newer tag set, a reloaded word or history feedback', async () => {
+  const data = entries(1), replies = [];
+  const app = await openBook(data, 'en', {
+    lexicon_batch_tag: () => new Promise((resolve, reject) => replies.push({ resolve, reject })),
+  });
+  const { id, emit } = app;
+  function submit(tag) {
+    id('lex-select').click();
+    id('lex-all').click();
+    enterTag(app, tag);
+    return id('lex-add-tag').click();
+  }
+  const report = tag => ({ changed: 1, tags: { [data[0].word]: [tag] } });
+  const first = submit('old');
+  id('lex-done').click();
+  const second = submit('latest');
+  replies[1].resolve(report('latest'));
+  await second;
+  const status = id('lex-stats').textContent;
+  replies[0].resolve(report('old'));
+  await first;
+  assert.equal(id('lex-stats').textContent, status);
+  assert.equal(id('lex-list').querySelector('.tagchip').textContent, '#latest');
+  id('lex-done').click();
+  const reloading = submit('before');
+  data[0].tags = ['replacement'];
+  await emit('open-lexicon');
+  replies[2].resolve(report('before'));
+  await reloading;
+  assert.equal(id('lex-batch').hidden, true);
+  assert.equal(id('lex-list').querySelector('.tagchip').textContent, '#replacement');
+  const leaving = submit('stale');
+  await id('tab-history').click();
+  const history = id('lex-stats').textContent;
+  replies[3].reject(new Error('obsolete'));
+  await leaving;
+  assert.equal(id('lex-stats').textContent, history);
+  await id('tab-words').click();
+  assert.equal(id('lex-batch').hidden, true);
+  assert.equal(id('lex-list').querySelector('.tagchip').textContent, '#replacement');
+});
+
+test('batch edits preserve unsaved notes and tags when the editor is reopened and saved', async () => {
+  const data = entries(1), calls = [], updates = [];
+  const app = await openBook(data, 'en', {
+    lexicon_batch_tag: tagBackend(data, calls),
+    lexicon_update: args => { updates.push(args); return { ...data[0], ...args }; },
+  });
+  const { id } = app;
+  const list = id('lex-list');
+  list.firstElementChild.click();
+  const note = list.querySelector('.e-note'), tags = list.querySelector('.e-tags');
+  note.value = 'unsaved note';
+  tags.value = 'tag-0, draft';
+  tags.oninput();
+  id('lex-select').click();
+  id('lex-all').click();
+  enterTag(app, 'new');
+  await id('lex-add-tag').click();
+  enterTag(app, 'tag-0');
+  await id('lex-remove-tag').click();
+  id('lex-done').click();
+  list.firstElementChild.click();
+  assert.equal(list.querySelector('.e-note').value, 'unsaved note');
+  await list.querySelector('.e-save').onclick();
+  assert.deepEqual([...updates[0].tags], ['draft', 'new']);
+  assert.equal(updates[0].note, 'unsaved note');
+});
+
+test('a pending save blocks tagging just that selection until the saved labels are confirmed', async () => {
+  const data = entries(2), calls = [];
+  let finish;
+  const app = await openBook(data, 'en', {
+    lexicon_update: args => new Promise(resolve => {
+      finish = () => resolve(Object.assign(data[0], args));
+    }),
+    lexicon_batch_tag: tagBackend(data, calls),
+  });
+  const { id } = app;
+  const list = id('lex-list');
+  list.firstElementChild.click();
+  const input = list.querySelector('.e-tags');
+  input.value = 'single';
+  input.oninput();
+  const saving = list.querySelector('.e-save').onclick();
+  id('lex-select').click();
+  enterTag(app, 'bulk');
+  list.lastElementChild.click();
+  assert.equal(id('lex-add-tag').disabled, false);
+  id('lex-all').click();
+  assert.equal(id('lex-add-tag').disabled, true);
+  assert.ok(id('lex-stats').textContent.includes(messages.lexTagSaving[0]));
+  await id('lex-add-tag').onclick();
+  assert.equal(calls.length, 0);
+  finish();
+  await saving;
+  assert.equal(id('lex-add-tag').disabled, false);
+  await id('lex-add-tag').click();
+  assert.deepEqual(list.firstElementChild.querySelectorAll('.tagchip').filter(c => !c.classList.contains('arch'))
+    .map(c => c.textContent), ['#single', '#bulk']);
+});
+
+test('leaving selection while writing cannot let an immediate note save undo confirmed tags', async () => {
+  const data = entries(1), updates = [];
+  let finish;
+  const app = await openBook(data, 'en', {
+    lexicon_batch_tag: args => new Promise(resolve => {
+      finish = () => resolve(tagBackend(data, [])(args));
+    }),
+    lexicon_update: args => { updates.push(args); return { ...data[0], ...args }; },
+  });
+  const { id } = app;
+  const list = id('lex-list');
+  id('lex-select').click();
+  id('lex-all').click();
+  enterTag(app, 'fresh');
+  const tagging = id('lex-add-tag').click();
+  id('lex-done').click();
+  list.firstElementChild.click();
+  const note = list.querySelector('.e-note');
+  note.value = 'after batch';
+  note.oninput();
+  const saving = list.querySelector('.e-save').onclick();
+  assert.equal(updates.length, 0);
+  finish();
+  await tagging;
+  await saving;
+  assert.deepEqual([...updates[0].tags], ['tag-0', 'fresh']);
+  assert.equal(updates[0].note, 'after batch');
+  assert.ok(!id('lex-stats').textContent.includes(messages.lexTagBusy[0]));
+});
+
+test('a changed search retains its selection and status when a previously submitted write completes', async () => {
+  const data = entries(3);
+  let finish;
+  const app = await openBook(data, 'en', {
+    lexicon_batch_tag: args => new Promise(resolve => {
+      finish = () => resolve(tagBackend(data, [])(args));
+    }),
+  });
+  const { id } = app;
+  const list = id('lex-list');
+  id('lex-select').click();
+  list.firstElementChild.click();
+  enterTag(app, 'applied');
+  const tagging = id('lex-add-tag').click();
+  id('lex-search').value = data[1].word;
+  id('lex-search').oninput();
+  list.firstElementChild.click();
+  const status = id('lex-stats').textContent;
+  finish();
+  await tagging;
+  assert.equal(id('lex-stats').textContent, status);
+  assert.equal(list.firstElementChild.firstElementChild['aria-pressed'], 'true');
+  id('lex-search').value = '';
+  id('lex-search').oninput();
+  assert.ok(list.firstElementChild.textContent.includes('#applied'));
+});
+
+test('a native report keyed by normalized words and 24 Unicode characters round-trips through editing', async () => {
+  const data = entries(1), updates = [];
+  data[0].word = 'Take   Off';
+  const tag = '🌿'.repeat(24);
+  const app = await openBook(data, 'en', {
+    lexicon_batch_tag: () => ({ changed: 1, tags: { 'take off': [tag] } }),
+    lexicon_update: args => { updates.push(args); return { ...data[0], ...args }; },
+  });
+  const { id } = app;
+  id('lex-select').click();
+  id('lex-all').click();
+  enterTag(app, tag);
+  await id('lex-add-tag').click();
+  id('lex-done').click();
+  id('lex-list').firstElementChild.click();
+  await id('lex-list').querySelector('.e-save').onclick();
+  assert.deepEqual([...updates[0].tags], [tag]);
+});
+
+test('removing the final filtered tag clears the selection when the filter falls back to all words', async () => {
+  const data = entries(3);
+  const app = await openBook(data, 'en', { lexicon_batch_tag: tagBackend(data, []) });
+  const { id } = app;
+  id('lex-tag').value = 'tag-0';
+  id('lex-tag').onchange();
+  id('lex-select').click();
+  id('lex-all').click();
+  enterTag(app, 'tag-0');
+  await id('lex-remove-tag').click();
+  assert.equal(id('lex-tag').value, '');
+  assert.equal(id('lex-list').children.length, 3);
+  assert.equal(id('lex-add-tag').disabled, true);
+  assert.ok(id('lex-list').children.every(row => row.firstElementChild['aria-pressed'] === 'false'));
+  assert.ok(id('lex-stats').textContent.includes(messages.lexTagRemoved[0].replace('{changed}', 2).replace('{total}', 2)));
+});
+
+test('the latest full tag report preserves earlier confirmed changes in a queued draft save', async () => {
+  const data = entries(1), replies = [], updates = [];
+  const app = await openBook(data, 'en', {
+    lexicon_batch_tag: () => new Promise(resolve => replies.push(resolve)),
+    lexicon_update: args => { updates.push(args); return { ...data[0], ...args }; },
+  });
+  const { id } = app;
+  function start(tag) {
+    id('lex-select').click();
+    id('lex-all').click();
+    enterTag(app, tag);
+    const request = id('lex-add-tag').click();
+    id('lex-done').click();
+    return request;
+  }
+  const first = start('first'), second = start('second');
+  const list = id('lex-list');
+  list.firstElementChild.click();
+  const input = list.querySelector('.e-tags');
+  input.value = 'tag-0, local';
+  input.oninput();
+  const saving = list.querySelector('.e-save').onclick();
+  replies[1]({ changed: 1, tags: { 'word-000': ['tag-0', 'first', 'second'] } });
+  await second;
+  assert.equal(updates.length, 0);
+  replies[0]({ changed: 1, tags: { 'word-000': ['tag-0', 'first'] } });
+  await first;
+  await saving;
+  assert.deepEqual([...updates[0].tags], ['tag-0', 'local', 'first', 'second']);
+  assert.equal(list.querySelector('.e-tags').value, 'tag-0, local, first, second');
+});
+
+test('a failed overlapping tag write keeps the earlier success before a note save in either reply order', async () => {
+  for (const secondReplyFirst of [false, true]) {
+    const data = entries(1), replies = [], updates = [];
+    const app = await openBook(data, 'en', {
+      lexicon_batch_tag: () => new Promise((resolve, reject) => replies.push({ resolve, reject })),
+      lexicon_update: args => { updates.push({ ...args }); return { ...data[0], ...args }; },
+    });
+    const { id } = app;
+    const submit = tag => {
+      id('lex-select').click();
+      id('lex-all').click();
+      enterTag(app, tag);
+      const request = id('lex-add-tag').click();
+      id('lex-done').click();
+      return request;
+    };
+    const first = submit('first');
+    const second = submit('second');
+    assert.equal(replies.length, 2);
+    const firstReport = { changed: 1, tags: { 'word-000': ['tag-0', 'first'] } };
+    if (secondReplyFirst) {
+      replies[1].reject(new Error('synthetic second failure'));
+      await second;
+    } else {
+      replies[0].resolve(firstReport);
+      await first;
+    }
+
+    const list = id('lex-list');
+    list.firstElementChild.click();
+    const note = list.querySelector('.e-note');
+    note.value = 'after overlap';
+    note.oninput();
+    const saving = list.querySelector('.e-save').onclick();
+    assert.equal(updates.length, 0);
+
+    if (secondReplyFirst) {
+      replies[0].resolve(firstReport);
+      await first;
+    } else {
+      replies[1].reject(new Error('synthetic second failure'));
+      await second;
+    }
+    await saving;
+    assert.deepEqual(updates.map(update => [[...update.tags], update.note]), [
+      [['tag-0', 'first'], 'after overlap'],
+    ]);
+  }
+});
+
+test('the history shortcut leaves tag selection and disables copying immediately, even on a slow read', async () => {
+  const loads = [];
+  const { id, keydown, document } = await openBook(entries(1), 'en', {
+    history_list: () => new Promise(resolve => loads.push(resolve)),
+  });
+  id('lex-select').click();
+  id('lex-all').click();
+  assert.equal(keydown('4', { metaKey: true }), true);
+  assert.equal(id('lex-batch').hidden, true);
+  assert.equal(id('lex-copy').disabled, true);
+  assert.equal(id('lex-copy').textContent, messages.lexHistoryLoading[0]);
+  assert.equal(id('lex-list')['aria-busy'], 'true');
+  assert.equal(document.activeElement, id('tab-history'));
+  await id('tab-words').click();
+  loads[0]({ revision: 1, entries: [] });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(id('lex-copy').disabled, false);
+  assert.equal(id('lex-list')['aria-busy'], 'false');
+  assert.equal(id('lex-list').children.length, 1);
+  assert.equal(id('lex-batch').hidden, true);
+});

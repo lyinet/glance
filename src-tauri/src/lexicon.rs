@@ -1097,6 +1097,13 @@ fn path() -> PathBuf {
     base.join("Library/Application Support/Glance/lexicon.json")
 }
 
+#[derive(Serialize)]
+pub struct TagReport {
+    changed: usize,
+    // Include unchanged words too so delayed replies can be superseded safely.
+    tags: HashMap<String, Vec<String>>,
+}
+
 pub fn key(word: &str) -> String {
     word.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
@@ -1469,13 +1476,27 @@ impl Lexicon {
         self.ordered_entries().into_iter().cloned().collect()
     }
 
-    pub fn remove(&mut self, word: &str) {
+    // Publish cache invalidations only after the atomic write. On error the
+    // caller restores the affected entries, preserving any pending encounters.
+    fn persist_edits(&mut self) -> std::io::Result<()> {
+        self.save_with(&[])?;
+        self.due_cache = None;
+        self.review_cache = ReviewCache::Cold;
+        self.dirty = false;
+        self.last_flushed = Some(Instant::now());
+        Ok(())
+    }
+
+    pub fn remove(&mut self, word: &str) -> std::io::Result<()> {
         let k = key(word);
-        if self.entries.remove(&k).is_some() {
+        if let Some(entry) = self.entries.remove(&k) {
+            if let Err(err) = self.persist_edits() {
+                self.entries.insert(k, entry);
+                return Err(err);
+            }
             self.index_remove(&k);
-            self.mark_dirty();
-            self.flush_now();
         }
+        Ok(())
     }
 
     /// 查词后收进遇见本。返回 (词, 遇见次数, 是否新词)
@@ -2350,6 +2371,42 @@ impl Lexicon {
         }
     }
 
+    /// Apply one label to a snapshot of selected words, without rewriting
+    /// their notes, flags or schedules from a potentially stale editor.
+    pub fn batch_tag(&mut self, words: &[String], tag: &str, remove: bool) -> Result<TagReport, &'static str> {
+        let tag = tag.trim().to_lowercase();
+        if tag.is_empty() || tag.chars().count() > MAX_TAG_LEN || tag.contains([',', '，', '、', ';', '；']) {
+            return Err("lexTagInvalid");
+        }
+        let mut tags = HashMap::new();
+        let mut undo = Vec::new();
+        for word in words {
+            let k = key(word);
+            if tags.contains_key(&k) {
+                continue;
+            }
+            let Some(entry) = self.entries.get_mut(&k) else { continue };
+            let present = entry.tags.contains(&tag);
+            if remove && present {
+                undo.push((k.clone(), entry.tags.clone()));
+                entry.tags.retain(|t| t != &tag);
+            } else if !remove && !present && entry.tags.len() < MAX_TAGS {
+                undo.push((k.clone(), entry.tags.clone()));
+                entry.tags.push(tag.clone());
+            }
+            tags.insert(k, entry.tags.clone());
+        }
+        if !undo.is_empty() && self.persist_edits().is_err() {
+            for (word, previous) in undo {
+                if let Some(entry) = self.entries.get_mut(&word) {
+                    entry.tags = previous;
+                }
+            }
+            return Err("lexTagFailed");
+        }
+        Ok(TagReport { changed: undo.len(), tags })
+    }
+
     /// 用户编辑：释义/笔记/标签/星标/归档一次写全。词条不存在返回 None。
     pub fn update_entry(
         &mut self,
@@ -2920,7 +2977,7 @@ mod tests {
         let river = book.focus_snapshot(Some(first.revision));
         assert_eq!(river.words, Some(vec!["river".to_string()]));
         book.add_manual("RIVER", "edited", "", "").unwrap();
-        book.remove("absent");
+        book.remove("absent").unwrap();
         assert!(book.focus_snapshot(Some(river.revision)).words.is_none());
 
         let entry = Entry { word: "Stream".into(), due: 1, ..Entry::default() };
@@ -2928,7 +2985,7 @@ mod tests {
         let stream = book.focus_snapshot(Some(river.revision));
         assert_eq!(stream.words, Some(vec!["stream".to_string()]));
         assert_eq!(stream.due, 1);
-        book.remove("STREAM");
+        book.remove("STREAM").unwrap();
         let empty = book.focus_snapshot(Some(stream.revision));
         assert_eq!(empty.words, Some(vec![]));
         assert_eq!(empty.due, 0);
@@ -4154,7 +4211,7 @@ mod tests {
         grade(&mut l);
         wordbook::Batch::decode("word,meaning\ntake off,fly").unwrap().apply(&mut l).unwrap();
         grade(&mut l);
-        l.remove("take off");
+        l.remove("take off").unwrap();
         grade(&mut l);
         l.import_entries(["alpha", "other"].map(|w| Entry {
             word: w.into(), gloss: "new".into(), ..Entry::default()
@@ -4558,6 +4615,80 @@ mod tests {
         assert_eq!(normalize_tags(&many).len(), MAX_TAGS);
         // 空输入 → 空
         assert!(normalize_tags(&[]).is_empty());
+    }
+
+    #[test]
+    fn batch_tag_counts_distinct_changes_and_preserves_other_fields() {
+        let mut book = lex();
+        for word in ["one", "two", "full"] {
+            book.add_manual(word, "meaning", "", "").unwrap();
+        }
+        let labels = (0..MAX_TAGS).map(|i| format!("tag{i}")).collect::<Vec<_>>();
+        book.entries.get_mut("full").unwrap().tags = labels.clone();
+        book.update_entry("one", "meaning", "note", &["first".into()], true, true).unwrap();
+        book.entries.get_mut("two").unwrap().tags = vec!["test".into()];
+        let before = serde_json::to_value(&book.entries).unwrap();
+        let words = ["ONE", " one ", "two", "missing", "full"].map(String::from);
+        for invalid in ["", "  ", "a,b", "a、b", "one；two", &"x".repeat(MAX_TAG_LEN + 1)] {
+            assert!(matches!(book.batch_tag(&words, invalid, false), Err("lexTagInvalid")));
+        }
+        let report = book.batch_tag(&words, " Test ", false).unwrap();
+        assert_eq!(report.changed, 1);
+        assert_eq!(report.tags.len(), 3);
+        assert_eq!(report.tags["one"], ["first", "test"]);
+        assert_eq!(report.tags["full"], labels);
+        assert_eq!(book.batch_tag(&words, "test", false).unwrap().changed, 0);
+        assert_eq!(book.batch_tag(&words[..2], "test", true).unwrap().changed, 1);
+        assert_eq!(serde_json::to_value(&book.entries).unwrap(), before);
+        assert_eq!(book.batch_tag(&words, "test", true).unwrap().changed, 1);
+        assert_eq!(book.batch_tag(&words, "test", true).unwrap().changed, 0);
+    }
+
+    #[test]
+    fn batch_tag_rolls_back_the_whole_write_and_can_retry() {
+        let (mut book, path) = persisted_lex("tag-retry");
+        let words = ["one", "two"].map(String::from);
+        for word in &words {
+            book.add_manual(word, "meaning", "", "").unwrap();
+        }
+        book.mark_dirty();
+        let before = std::fs::read(&path).unwrap();
+        let flushed = book.last_flushed;
+        book.path = path.join("impossible.json");
+        assert_eq!(book.batch_tag(&words, "absent", true).unwrap().changed, 0);
+        assert!(matches!(book.batch_tag(&words, "tag", false), Err("lexTagFailed")));
+        assert!(book.entries.values().all(|e| e.tags.is_empty()));
+        assert!(book.dirty);
+        assert_eq!(book.last_flushed, flushed);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        book.path = path.clone();
+        assert_eq!(book.batch_tag(&words, "tag", false).unwrap().changed, 2);
+        assert!(!book.dirty);
+        let loaded = Lexicon::load_at(path.clone());
+        assert_eq!(loaded.entries.len(), 2);
+        assert!(loaded.entries.values().all(|e| e.tags == ["tag"]));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn failed_delete_preserves_entry_index_and_pending_changes_for_retry() {
+        let (mut book, path) = persisted_lex("delete-retry");
+        book.add_manual("take off", "fly", "", "").unwrap();
+        book.mark_dirty();
+        let revision = book.word_revision;
+        book.path = path.join("impossible.json");
+        assert!(book.remove("TAKE OFF").is_err());
+        assert_eq!(book.entries["take off"].gloss, "fly");
+        assert_eq!(book.phrase_index["take"], ["take off"]);
+        assert_eq!(book.word_revision, revision);
+        assert!(book.dirty);
+        book.path = path.clone();
+        book.remove("take off").unwrap();
+        assert!(book.entries.is_empty());
+        assert!(book.phrase_index.is_empty());
+        assert_eq!(book.word_revision, revision + 1);
+        assert!(Lexicon::load_at(path.clone()).entries.is_empty());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -5569,7 +5700,7 @@ mod tests {
         assert!(!l.phrase_index.contains_key("single"));
         assert_eq!(l.phrase_index["take"], vec!["take off".to_string()]);
         // 删除短语 → 索引同步摘除（桶空即删）
-        l.remove("take off");
+        l.remove("take off").unwrap();
         assert!(!l.phrase_index.contains_key("take"));
         // 导入短语 → 索引同步补上，扫描可命中
         l.import_entries(vec![entry("break down", "g", "d")], true);
