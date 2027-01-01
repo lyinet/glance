@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { start, flush, read } = require('./ui-harness.js');
-const { masteredEntries, searchMastered, masteredMarkdown } = require('../ui/lib/helpers.js');
+const { masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown } = require('../ui/lib/helpers.js');
 const messages = require('../ui/lib/messages.js');
 // lexicon.rs checks this same snapshot against vocabulary_stats_at and today_queue_at.
 const sample = require('./fixtures/mastered.json');
@@ -12,7 +12,10 @@ const app = (ui_lang, handlers = {}) => start('index', { ui_lang }, {
   vocabulary_stats: () => sample.stats,
   ...handlers,
 });
-const words = id => id('mastered-rows').children.map(row => row.firstElementChild.firstElementChild.textContent);
+const bodies = id => id('mastered-table').children.filter(node => node.tagName === 'TBODY');
+const headings = id => bodies(id).map(body => body.firstElementChild.firstElementChild.textContent);
+const wordRows = id => bodies(id).flatMap(body => body.children.slice(1));
+const words = id => wordRows(id).map(row => row.firstElementChild.firstElementChild.textContent);
 function search(id, value) {
   id('mastered-search').value = value;
   id('mastered-search').oninput();
@@ -73,7 +76,8 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(document.activeElement, id('mastered-search'));
     assert.equal(id('mastered-summary').textContent, messages.masteredSummary[i].replace('{total}', total));
     assert.deepEqual(words(id), ['alpha', 'bridge', 'zebra']);
-    const rows = id('mastered-rows').children;
+    assert.deepEqual(headings(id), [messages.masteredUnknownDate[i]]);
+    const rows = wordRows(id);
     assert.equal(rows.length, Number(total));
     assert.deepEqual(rows.map(row => row.firstElementChild.lastElementChild.textContent), ['First', '连接', 'Striped animal']);
     assert.deepEqual(rows.map(row => row.lastElementChild.textContent), ['1', '4', '12']);
@@ -83,6 +87,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     keydown('Escape');
     await flush();
     assert.equal(id('view-mastered').hidden, true);
+    assert.deepEqual(bodies(id), []);
     assert.equal(document.activeElement, id('lex-mastered'));
     assert.equal(id('lex-search').value, 'nothing here');
   });
@@ -102,12 +107,14 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.deepEqual(words(id), ['zebra']);
     assert.equal(id('mastered-summary').textContent, messages.masteredMatches[i].replace('{total}', 3).replace('{count}', 1));
     await copy.click();
+    const heading = '## ' + messages.masteredUnknownDate[i] + '\n\n';
     const zebra = '- **zebra** — Striped animal\n  - A wild equine\n  - A zebra ran\\.\n';
-    assert.deepEqual(copies, [zebra]);
+    assert.deepEqual(copies, [heading + zebra]);
     assert.equal(id('mastered-status').textContent, messages.reviewReceiptCopied[i]);
     search(id, 'archived');
     assert.equal(id('mastered-status').textContent, messages.noMatches[i]);
     assert.equal(id('mastered-scroll').hidden, true);
+    assert.deepEqual(bodies(id), []);
     assert.equal(id('mastered-search').disabled, false);
     assert.equal(copy.disabled, true);
     await copy.click();
@@ -116,7 +123,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(id('mastered-status').hidden, true);
     assert.equal(copy.disabled, false);
     await copy.click();
-    assert.equal(copies[1], '- **alpha** — First\n- **bridge** — 连接\n' + zebra);
+    assert.equal(copies[1], heading + '- **alpha** — First\n- **bridge** — 连接\n' + zebra);
     assert.equal(reads, 1);
   });
 
@@ -140,11 +147,109 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const page = ['README.en.md', 'README.md', 'README.zh-TW.md'][i];
     const section = readFileSync(join(__dirname, '..', page), 'utf8')
       .split('### ' + messages.masteredBook[i] + '\n')[1]?.split('\n##')[0];
-    for (const term of [messages.book[i] + ' → ' + messages.mastered[i], '8', 'A–Z', messages.statsButton[i], messages.statsCopyMarkdown[i]]) {
+    for (const term of [messages.book[i] + ' → ' + messages.mastered[i], '8', 'A–Z', messages.statsButton[i],
+      messages.masteredToday[i].split(' · ')[0], messages.masteredYesterday[i].split(' · ')[0],
+      'YYYY-MM-DD', messages.masteredUnknownDate[i], messages.queueRefresh[i], messages.statsCopyMarkdown[i]]) {
       assert.ok(section?.includes(term), page + ' ' + term);
     }
   });
 }
+
+test('missing, zero and invalid mastery times stay together even with fresh encounters and reviews', () => {
+  const now = new Date(2024, 2, 1, 12).getTime();
+  const entries = [undefined, 0, null, -1, NaN, Infinity, Number.MAX_SAFE_INTEGER, '123', 1.5]
+    .map(mastered_at => ({ mastered_at, last_seen: now / 1000, added: now / 1000, reviews: 10 }));
+  const leapDay = { mastered_at: new Date(2024, 1, 29, 23, 59, 59).getTime() / 1000 };
+  assert.deepEqual(groupMasteredByDay([...entries, leapDay], now), [
+    { date: '2024-02-29', relative: 'yesterday', entries: [leapDay] },
+    { date: null, relative: null, entries },
+  ]);
+  assert.deepEqual(groupMasteredByDay([], now), []);
+});
+
+test('local midnight bounds include both ends of a short or long day and both occurrences of 01:30', () => {
+  const tz = process.env.TZ;
+  try {
+    process.env.TZ = 'America/New_York';
+    for (const [month, day, hours, label] of [[2, 10, 23, '2024-03-10'], [10, 3, 25, '2024-11-03']]) {
+      const start = new Date(2024, month, day).getTime() / 1000;
+      const end = new Date(2024, month, day + 1).getTime() / 1000;
+      assert.equal(end - start, hours * 3600);
+      const entries = [start - 1, start, start + 5400, start + 9000, end - 1, end]
+        .map(mastered_at => ({ mastered_at }));
+      const groups = groupMasteredByDay(entries, end * 1000);
+      assert.deepEqual(groups.map(g => g.relative), ['today', 'yesterday', null]);
+      assert.deepEqual(groups[0].entries, [entries[5]]);
+      assert.equal(groups[1].date, label);
+      assert.deepEqual(groups[1].entries, entries.slice(1, 5));
+      assert.deepEqual(groups[2].entries, [entries[0]]);
+    }
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
+});
+
+test('date groups, search and Markdown share the visible snapshot across locale changes and New Year', async () => {
+  const midnight = new Date(2025, 0, 1).getTime() / 1000;
+  let now = new Date(2025, 0, 1, 12).getTime();
+  const entries = [
+    { word: 'beta', mastered_at: midnight - 1, gloss: 'match' },
+    { word: 'zebra', mastered_at: midnight + 3600, definition: 'match', sightings: [{ sentence: 'A zebra!' }] },
+    { word: 'aardvark', mastered_at: 0, last_seen: midnight, gloss: 'match' },
+    { word: 'apple', mastered_at: midnight, gloss: 'fruit' },
+    { word: 'cherry', mastered_at: new Date(2024, 11, 29, 23).getTime() / 1000 },
+    { word: 'hidden', mastered_at: midnight, archived: true },
+    { word: 'learning', mastered_at: midnight - 1, stage: 7 },
+  ].map(e => ({ stage: 8, encounters: 3, ...e }));
+  const original = structuredClone(entries), copies = [];
+  let reads = 0;
+  const { id, window, locale } = await start('index', {}, {
+    lexicon_list: () => { reads++; return entries; },
+    copy: ({ text }) => copies.push(text),
+  }, undefined, undefined, { Date: class extends Date { static now() { return now; } } });
+  await id('lex-mastered').click();
+  assert.equal(locale(), 'en');
+  assert.deepEqual(headings(id), ['Today · 2025-01-01', 'Yesterday · 2024-12-31', '2024-12-29', 'Unknown mastery date']);
+  assert.deepEqual(words(id), ['apple', 'zebra', 'beta', 'cherry', 'aardvark']);
+  assert.equal(id('mastered-table').firstElementChild, id('mastered-columns'));
+  for (const body of bodies(id)) {
+    const th = body.firstElementChild.firstElementChild;
+    assert.equal(th.tagName, 'TH');
+    assert.equal(th.getAttribute('scope'), 'rowgroup');
+    assert.equal(th.colSpan, 2);
+  }
+  const copy = id('mastered-copy');
+  await copy.click();
+  assert.equal(copies[0], [
+    '## Today · 2025-01-01', '', '- **apple** — fruit', '- **zebra** — match', '  - A zebra\\!', '',
+    '## Yesterday · 2024-12-31', '', '- **beta** — match', '',
+    '## 2024-12-29', '', '- **cherry**', '',
+    '## Unknown mastery date', '', '- **aardvark** — match', '',
+  ].join('\n'));
+  search(id, 'MATCH');
+  assert.equal(reads, 1);
+  now = new Date(2025, 0, 2).getTime();
+  for (const [i, lang] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+    window.applyLanguage(lang);
+    const titles = [messages.masteredToday[i].replace('{date}', '2025-01-01'),
+      messages.masteredYesterday[i].replace('{date}', '2024-12-31'), messages.masteredUnknownDate[i]];
+    assert.deepEqual(headings(id), titles);
+    assert.deepEqual(words(id), ['zebra', 'beta', 'aardvark']);
+    assert.equal(id('mastered-summary').textContent, messages.masteredMatches[i].replace('{count}', 3).replace('{total}', 5));
+    await copy.click();
+    assert.equal(copies.at(-1), [
+      '## ' + titles[0], '', '- **zebra** — match', '  - A zebra\\!', '',
+      '## ' + titles[1], '', '- **beta** — match', '',
+      '## ' + titles[2], '', '- **aardvark** — match', '',
+    ].join('\n'));
+  }
+  await id('mastered-refresh').click();
+  assert.equal(reads, 2);
+  assert.deepEqual(headings(id), ['昨天 · 2025-01-01', '2024-12-31', '掌握日期不詳']);
+  assert.deepEqual(words(id), ['zebra', 'beta', 'aardvark']);
+  assert.deepEqual(entries, original);
+});
 
 test('default English and all 85 words are available without pagination, grading or queue commands', async () => {
   const entries = Array.from({ length: 85 }, (_, i) => ({
@@ -168,8 +273,8 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(id('mastered-title').textContent, 'Mastered words');
   assert.deepEqual(words(id), entries.map(e => e.word).reverse());
   await id('mastered-copy').click();
-  assert.equal(output.trim().split('\n').length, 85);
-  assert.ok(output.startsWith('- **word\\-00**\n'));
+  assert.equal(output.split('\n').filter(line => line.startsWith('- **')).length, 85);
+  assert.ok(output.startsWith('## Unknown mastery date\n\n- **word\\-00**\n'));
   assert.ok(output.endsWith('- **word\\-84**\n'));
   assert.deepEqual(calls, ['lexicon_list', 'copy']);
 });
@@ -247,10 +352,10 @@ test('markup-like words and glosses remain literal in cells, with no blank encou
     lexicon_list: () => [entry], copy: ({ text }) => { markdown = text; },
   });
   await id('lex-mastered').click();
-  const row = id('mastered-rows').firstElementChild;
+  const [row] = wordRows(id);
   assert.equal(row.firstElementChild.firstElementChild.textContent, entry.word);
   assert.equal(row.firstElementChild.lastElementChild.textContent, entry.gloss);
   assert.equal(row.lastElementChild.textContent, '0');
   await id('mastered-copy').click();
-  assert.equal(markdown, '- **&lt;i&gt;hi&lt;/i&gt;** — a \\| \\*\\*b\\*\\*\n');
+  assert.equal(markdown, '## Unknown mastery date\n\n- **&lt;i&gt;hi&lt;/i&gt;** — a \\| \\*\\*b\\*\\*\n');
 });

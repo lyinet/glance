@@ -305,6 +305,28 @@
       .some(value => value?.toLowerCase().includes(q))) : entries;
   }
 
+  // Preserve the A–Z order from masteredEntries inside each local calendar day.
+  function groupMasteredByDay(entries, nowMs = Date.now()) {
+    const now = new Date(nowMs);
+    const today = now.setHours(0, 0, 0, 0);
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
+    const days = new Map();
+    for (const entry of entries) {
+      const ts = entry.mastered_at;
+      const midnight = Number.isSafeInteger(ts) && ts > 0
+        ? new Date(ts * 1000).setHours(0, 0, 0, 0) : NaN;
+      // Legacy entries have no recorded transition. Keep them together after all dated days.
+      const day = Number.isFinite(midnight) ? midnight : -Infinity;
+      if (!days.has(day)) days.set(day, []);
+      days.get(day).push(entry);
+    }
+    return [...days].sort(([a], [b]) => b - a).map(([day, entries]) => ({
+      date: day === -Infinity ? null : localDayKey(day),
+      relative: day === today ? 'today' : day === yesterday ? 'yesterday' : null,
+      entries,
+    }));
+  }
+
   // Keep each field on one line. Escape Markdown punctuation before inserting HTML entities.
   function markdownText(value) {
     const line = (value || '').replace(/[\x00-\x1f\x7f\u0085\u2028\u2029]+/g, ' ').trim();
@@ -997,7 +1019,7 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
     lexiconFilterEntries, lexiconSortEntries,
-    masteredEntries, searchMastered, masteredMarkdown,
+    masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,
     SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,

@@ -187,9 +187,11 @@ Choose **Start focused review** to practise the first 30 words, or the whole lis
 
 ### Mastered words
 
-Open **Wordbook → Mastered** to see every unarchived word at stage 8 or higher, in alphabetical order (A–Z). The total matches **Stats** regardless of Wordbook filters. Each row shows a short definition and the encounter count. Browsing this list leaves the review schedule and queue unchanged.
+Open **Wordbook → Mastered** to see every unarchived word at stage 8 or higher. The total matches **Stats** regardless of Wordbook filters. Each row shows a short definition and the encounter count. Browsing this list leaves the review schedule and queue unchanged.
 
-Search by word or definition to see the match count alongside the total. **Copy Markdown** copies the matching words, definitions and any saved example sentences, with special characters escaped. Clear the search to copy the whole list. Copy is disabled if nothing is shown. If the list is empty, keep reviewing until a word reaches stage 8.
+Words are grouped by the local calendar day when mastery was first recorded, newest day first and A–Z within each day. **Today** and **Yesterday** also show the date (YYYY-MM-DD). Older entries without a recorded mastery time appear last under **Unknown mastery date**. Glance never guesses this date from encounters or reviews. Select **Refresh** after midnight or a time zone change to update the headings.
+
+Search by word or definition to see the match count alongside the total. Empty groups disappear. **Copy Markdown** keeps the visible date headings and word order, including definitions and saved examples with special characters escaped. Clear the search to copy the whole list. Copy is disabled if nothing is shown.
 
 ### Vocabulary stats
 

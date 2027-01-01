@@ -8,7 +8,8 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
-  masteredEntries, searchMastered, masteredMarkdown, weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
+  masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
+  weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, isEditableTarget, shouldSuppressShortcut, viewForShortcut,
   hotkeyGlyphs, inspectHotkeys, normalizeHotkey, recordedHotkey,
@@ -1281,7 +1282,7 @@ function showView(v) {
   if (previous === 'review' && v !== previous) clearReview();
   if (previous === 'mastered' && v !== previous) {
     masteredBook = null;
-    $('#mastered-rows').replaceChildren();
+    renderMasteredRows([]);
   }
   if (previous === 'stats' && v !== previous) clearTimeout(statsDayTimer);
   if (previous === 'report' && v !== previous) {
@@ -2547,8 +2548,8 @@ const masteredSearch = $('#mastered-search'), masteredCopy = $('#mastered-copy')
 let masteredBook = null;
 
 function renderMasteredLabels() {
-  const { entries, visible, failed, copying, copied } = masteredBook;
-  const total = entries?.length, count = visible.length;
+  const { entries, count, failed, copying, copied } = masteredBook;
+  const total = entries?.length;
   masteredSearch.disabled = !total;
   masteredCopy.disabled = !count || copying;
   $('#mastered-summary').textContent = !entries ? '' : masteredSearch.value.trim()
@@ -2564,20 +2565,42 @@ function renderMasteredLabels() {
   status.hidden = !status.textContent;
 }
 
+function masteredGroupTitle({ date, relative }) {
+  if (!date) return msg('masteredUnknownDate');
+  if (relative === 'today') return msg('masteredToday', { date });
+  if (relative === 'yesterday') return msg('masteredYesterday', { date });
+  return date;
+}
+
+function renderMasteredRows(groups) {
+  const rows = document.createDocumentFragment();
+  for (const group of groups) {
+    const body = elem('tbody'), header = elem('tr');
+    const heading = elem('th', '', masteredGroupTitle(group));
+    heading.setAttribute('scope', 'rowgroup');
+    heading.colSpan = 2;
+    header.append(heading);
+    body.append(header);
+    for (const entry of group.entries) {
+      const row = elem('tr'), word = elem('td');
+      word.append(elem('b', '', entry.word));
+      word.append(elem('small', 'wrong-gloss', entry.gloss?.trim() || entry.definition?.trim() || '—'));
+      row.append(word, elem('td', '', String(entry.encounters)));
+      body.append(row);
+    }
+    rows.append(body);
+  }
+  $('#mastered-table').replaceChildren($('#mastered-columns'), rows);
+}
+
 function renderMastered() {
   const book = masteredBook;
+  const matches = searchMastered(book.entries || [], masteredSearch.value);
   book.copied = null;
-  book.visible = searchMastered(book.entries || [], masteredSearch.value);
-  const rows = document.createDocumentFragment();
-  for (const entry of book.visible) {
-    const row = elem('tr'), word = elem('td');
-    word.append(elem('b', '', entry.word));
-    word.append(elem('small', 'wrong-gloss', entry.gloss?.trim() || entry.definition?.trim() || '—'));
-    row.append(word, elem('td', '', String(entry.encounters)));
-    rows.append(row);
-  }
-  $('#mastered-rows').replaceChildren(rows);
-  $('#mastered-scroll').hidden = !book.visible.length;
+  book.count = matches.length;
+  book.groups = groupMasteredByDay(matches);
+  renderMasteredRows(book.groups);
+  $('#mastered-scroll').hidden = !book.count;
   $('#mastered-scroll').scrollTop = 0;
   renderMasteredLabels();
 }
@@ -2607,21 +2630,23 @@ $('#mastered-back').onclick = () => openLexicon();
 masteredSearch.oninput = renderMastered;
 masteredCopy.onclick = async () => {
   const book = masteredBook;
-  if (!book?.visible.length || book.copying) return;
-  const visible = book.visible;
+  if (!book?.count || book.copying) return;
+  const groups = book.groups;
   book.copying = true;
   book.copied = null;
   renderMasteredLabels();
   let copied;
   try {
-    await invoke('copy', { text: masteredMarkdown(visible) });
+    const text = groups.map(group =>
+      '## ' + masteredGroupTitle(group) + '\n\n' + masteredMarkdown(group.entries)).join('\n');
+    await invoke('copy', { text });
     copied = true;
   } catch {
     copied = false;
   }
   if (book !== masteredBook) return;
   book.copying = false;
-  if (visible === book.visible) book.copied = copied;
+  if (groups === book.groups) book.copied = copied;
   renderMasteredLabels();
 };
 
@@ -4976,7 +5001,10 @@ function applyLanguage(code) {
   renderUpdates();
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
-  if (curView === 'mastered') renderMasteredLabels();
+  if (curView === 'mastered') {
+    renderMasteredRows(masteredBook.groups);
+    renderMasteredLabels();
+  }
   if (rvReceipt) renderReviewReceipt(rvReceipt);
   if (statsCalendarNotice) $('#stats-calendar-message').textContent = statsCalendarNotice();
   if (flashcardsNotice) $('#queue-flashcards-message').textContent = flashcardsNotice();

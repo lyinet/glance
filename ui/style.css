@@ -323,6 +323,9 @@ button.solid:hover { filter: brightness(1.15); }
 #wrong-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 #wrong-content .queue-scroll, #mastered-scroll { flex: 1; }
 #mastered-status { margin: 0; }
+#mastered-table th[scope="rowgroup"] {
+  text-align: left; color: var(--fg); background: var(--chip-2); border-top: 1px solid var(--line);
+}
 #mastered-scroll td { user-select: text; }
 #mastered-scroll .wrong-gloss { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .book-table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
