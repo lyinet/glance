@@ -450,6 +450,31 @@ test('lexiconSortEntries 三种排序且不改原数组', () => {
   assert.deepEqual(words(entries), ['alpha', 'beta', 'gamma', 'delta']);
 });
 
+test('groupLexiconByTag duplicates multi-tag entries, keeps untagged last and sorts each group A–Z', () => {
+  const entries = [
+    { word: 'zebra', tags: ['animals', 'all'] },
+    { word: 'apple', tags: ['all'] },
+    { word: 'blank', tags: [] },
+    { word: 'multi', tags: ['all', 'animals'] },
+  ];
+  const groups = H.groupLexiconByTag(entries);
+  assert.deepEqual(groups.map(group => group.tag), ['all', 'animals', '']);
+  assert.deepEqual(groups.map(group => group.entries.map(entry => entry.word)), [
+    ['apple', 'multi', 'zebra'], ['multi', 'zebra'], ['blank'],
+  ]);
+  assert.deepEqual(entries.map(entry => entry.word), ['zebra', 'apple', 'blank', 'multi']);
+});
+
+test('lexiconMarkdown preserves group order and escapes synthetic fields', () => {
+  const text = H.lexiconMarkdown([
+    { title: 'Tag #all · 2', entries: [{ word: 'first', gloss: 'A *meaning*', definition: '', sightings: [] }, { word: 'second', gloss: 'B', definition: '', sightings: [] }] },
+    { title: 'No tags · 1', entries: [{ word: 'last', gloss: 'C', definition: '', sightings: [] }] },
+  ]);
+  assert.ok(text.startsWith('## Tag \\#all · 2\n\n- **first** — A \\*meaning\\*'));
+  assert.ok(text.indexOf('**first**') < text.indexOf('**second**'));
+  assert.ok(text.indexOf('**second**') < text.indexOf('## No tags'));
+});
+
 // ---------- 回响 v2：SM-2 预览与出题模式 ----------
 test('entryIntervalDays 透传与旧 stage 播种', () => {
   assert.equal(H.entryIntervalDays({ interval_days: 7 }), 7);

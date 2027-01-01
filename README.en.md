@@ -175,6 +175,16 @@ After a completed round, **Review session summary** shows **Questions**, **Corre
 
 After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
 
+### Browse the wordbook by tag
+
+Open **Wordbook** with ⌘B and choose **Group by tag** beside the tag filter. Tags and the words in each group appear in A–Z order. Words without tags appear last under **No tags**. A word with several tags appears once in every matching group. Choose **Show as a list** to restore your previous sort order.
+
+Search and the **All**, **Starred**, **Due**, **Archived** and tag filters run before grouping. Each heading shows the group name and match count. Opening the same word in another group moves its editor and draft there. Star and archive changes appear in every group. After you save, the editor stays in that group. If you removed its tag, the editor moves to the first group that still shows the word.
+
+Choose **Copy Markdown** in list view to copy matching words from **all pages** in the current sort order, even when you’re on a later page. In grouped view, the copy includes group headings and lists each word once per matching group.
+
+The button shows only the latest copy result. Changing the results or layout, switching tabs or leaving the wordbook clears that feedback. Empty results disable copying. Grouping and copying leave entries and the review schedule unchanged.
+
 ### Due tomorrow
 
 Open **Wordbook → Due tomorrow** to see the date, total and words due on your device’s next calendar day. The preview checks the whole wordbook from the start of tomorrow up to, but excluding, the next local midnight. It leaves out overdue, archived and mastered words. The UTC forecast can show a different count.

@@ -294,6 +294,22 @@
     return list;
   }
 
+  // Group the already filtered wordbook snapshot. A multi-tag entry belongs to
+  // each matching group so the view never hides one of its labels.
+  function groupLexiconByTag(entries) {
+    const groups = new Map();
+    for (const entry of entries) {
+      const tags = [...new Set((entry.tags || []).map(tag => String(tag).trim()).filter(Boolean))];
+      for (const tag of tags.length ? tags : ['']) {
+        if (!groups.has(tag)) groups.set(tag, []);
+        groups.get(tag).push(entry);
+      }
+    }
+    return [...groups.entries()]
+      .sort(([a], [b]) => !a ? 1 : !b ? -1 : a.localeCompare(b))
+      .map(([tag, groupEntries]) => ({ tag, entries: lexiconSortEntries(groupEntries, 'alpha') }));
+  }
+
   // Match Entry::mastered and ReviewCounts::tally, independently of due dates and wordbook filters.
   function masteredEntries(entries) {
     return lexiconSortEntries(entries.filter(e => !e.archived && e.stage >= SRS_INTERVALS.length), 'alpha');
@@ -346,6 +362,17 @@
       }
     }
     return lines.length ? lines.join('\n') + '\n' : '';
+  }
+
+  function lexiconMarkdown(groups) {
+    const blocks = [];
+    for (const group of groups || []) {
+      const title = markdownText(group.title);
+      const body = masteredMarkdown(group.entries || []).trimEnd();
+      if (title && body) blocks.push('## ' + title + '\n\n' + body);
+      else if (body) blocks.push(body);
+    }
+    return blocks.length ? blocks.join('\n\n') + '\n' : '';
   }
 
   function localDayKey(ms) {
@@ -1044,7 +1071,7 @@
     LENS_FONT_SIZE, LENS_INTERVAL, LENS_OPACITY, LENS_OPACITY_STEPS,
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
-    lexiconFilterEntries, lexiconSortEntries,
+    lexiconFilterEntries, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown,
     masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,

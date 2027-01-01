@@ -8,6 +8,7 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
+  groupLexiconByTag, lexiconMarkdown,
   masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
@@ -41,7 +42,7 @@ const el = {
   lensButton: $('#btn-lens'), dueBadge: $('#due-badge'), dueBanner: $('#due-banner'), lexReview: $('#lex-review'),
   lexList: $('#lex-list'), lexStats: $('#lex-stats'), lexEmpty: $('#lex-empty'), lexSearch: $('#lex-search'),
   lexPages: $('#lex-pages'), lexPrev: $('#lex-prev'), lexNext: $('#lex-next'), lexRange: $('#lex-range'),
-  lexBar: $('#lex-bar'), lexData: $('#lex-data'), lexTag: $('#lex-tag'), lexSort: $('#lex-sort'),
+  lexBar: $('#lex-bar'), lexData: $('#lex-data'), lexTag: $('#lex-tag'), lexGroup: $('#lex-group'), lexSort: $('#lex-sort'), lexCopy: $('#lex-copy'),
   histBar: $('#hist-bar'), histClear: $('#hist-clear'), histExport: $('#hist-export'),
   restoreBar: $('#restore-bar'), restoreFile: $('#restore-file'),
   emptyDefault: $('#empty-default'), onboarding: $('#onboarding'), onbHotkey: $('#onb-hotkey'),
@@ -1240,7 +1241,7 @@ function handleViewKey(e, active, activeTag, meta) {
   }
   if (!meta) return;
   if (curView === 'lexicon' && lexTab === 'words' && (e.key === 'Home' || e.key === 'End')) {
-    if (lexResults.length > LEX_PAGE_SIZE && currentEntry && active === currentEntry.firstElementChild &&
+    if (!lexGrouped && lexResults.length > LEX_PAGE_SIZE && currentEntry && active === currentEntry.firstElementChild &&
         wordEdgeAvailable(e.metaKey, e.key) && window.getSelection?.()?.isCollapsed !== false) {
       e.preventDefault();
       jumpWordEdge(e.key === 'Home');
@@ -1280,6 +1281,7 @@ function showView(v) {
   if (previous === 'main' && v !== 'main') mainReturn = document.activeElement;
   if (curView === 'settings') { stopRecording(); resetTransfer(); clearSettingsSearch(); }
   if (previous === 'lexicon' && v !== previous) {
+    resetLexCopy();
     clearBookTransfer();
     resetHistory();
   }
@@ -1622,11 +1624,14 @@ let histAllKeys = [], histAllShortcuts = '';
 const histSelect = $('#hist-select'), histDone = $('#hist-done'), histAll = $('#hist-all');
 const histPin = $('#hist-pin'), histUnpin = $('#hist-unpin'), histDelete = $('#hist-delete');
 const histCsv = $('#hist-csv'), histConfirm = $('#hist-confirm');
-let lexFilter = 'all', lexTag = '', lexSort = 'recent', pendingRestore = null;
+let lexFilter = 'all', lexTag = '', lexSort = 'recent', lexGrouped = false, lexGroups = [], pendingRestore = null;
 const LEX_PAGE_SIZE = 40;
 // 同一批词条翻页或筛选后仍能继续编辑，重新加载后允许旧草稿随词条回收。
 const lexDrafts = new WeakMap();
-let lexResults = [], lexPage = 0;
+const lexSaves = new WeakMap();
+// Each rendered entry owns one lazy editor, even when several groups show it.
+const lexWordViews = new Map();
+let lexResults = [], lexPage = 0, lexVisibleCount = 0;
 el.lexPrev.onclick = () => renderLexPage(lexPage - 1, null, 0);
 el.lexNext.onclick = () => renderLexPage(lexPage + 1, null, 0);
 let histFilter = 'all';   // 历史筛选：all | pinned | dict(查词) | translate(句译)
@@ -1643,7 +1648,7 @@ function selectEntry(item) {
   for (const control of item.stops) control.tabIndex = 0;
 }
 
-function appendEntry(item, key, actions) {
+function appendEntry(item, key, actions, list = el.lexList) {
   if (!item.stops) {
     item.setAttribute('role', 'listitem');
     item.entryKey = key;
@@ -1651,21 +1656,27 @@ function appendEntry(item, key, actions) {
     const focus = () => selectEntry(item);
     for (const control of item.stops) control.onfocus = focus;
   }
-  item.entryIndex = el.lexList.children.length;
+  item.entryIndex = lexVisibleCount++;
   const tabIndex = currentEntry ? -1 : 0;
   for (const control of item.stops) {
     if (control.tabIndex !== tabIndex) control.tabIndex = tabIndex;
   }
   currentEntry ??= item;
-  el.lexList.append(item);
+  list.append(item);
+}
+
+function clearLibraryItems() {
+  currentEntry = null;
+  lexVisibleCount = 0;
+  lexWordViews.clear();
+  el.lexList.textContent = '';
 }
 
 // After deletion choose the next item at the same position, or the new last
 // item. After a reorder, follow the record itself. Leave filter focus alone.
 function resetEntries(list, keyOf, move = null) {
   const old = document.activeElement?.closest?.('.lex-item');
-  currentEntry = null;
-  el.lexList.textContent = '';
+  clearLibraryItems();
   if (!list.length) {
     if (old) el.lexSearch.focus();
     return null;
@@ -1683,6 +1694,7 @@ function wordEdgeAvailable(meta, key) {
 // Plain Home/End stay on this page. A modified jump skips all intermediate
 // pages, and preserves expanded cards when the destination is already here.
 function jumpWordEdge(first) {
+  if (lexGrouped) return;
   const page = first ? 0 : Math.floor((lexResults.length - 1) / LEX_PAGE_SIZE);
   if (lexPage !== page) return renderLexPage(page, null, first ? 0 : -1);
   const item = first ? el.lexList.firstElementChild : el.lexList.lastElementChild;
@@ -1693,7 +1705,7 @@ function navigateLibrary(e, active) {
   const key = e.key;
   if (key === 'PageUp' || key === 'PageDown') {
     if (lexTab === 'history') moveHistory(e, active);
-    else if (lexResults.length > 1 && currentEntry && active === currentEntry.firstElementChild &&
+    else if (!lexGrouped && lexResults.length > 1 && currentEntry && active === currentEntry.firstElementChild &&
              window.getSelection?.()?.isCollapsed !== false) pageLibrary(e);
     return;
   }
@@ -1710,8 +1722,14 @@ function navigateLibrary(e, active) {
   const item = currentEntry?.stops.includes(active) ? currentEntry : active?.closest('.lex-item');
   if (end && !item) return;
   const forward = key === 'ArrowDown' || key === 'Home';
-  const sibling = !end && (forward ? item?.nextElementSibling : item?.previousElementSibling);
-  const target = sibling || (forward ? el.lexList.firstElementChild : el.lexList.lastElementChild);
+  const step = forward ? 'nextElementSibling' : 'previousElementSibling';
+  const sibling = !end && (item?.[step] || item?.closest('.lex-group')?.[step]);
+  let target = sibling || (forward ? el.lexList.firstElementChild : el.lexList.lastElementChild);
+  // At a group boundary, move to the first or last word in the nested list.
+  if (target?.classList.contains('lex-group')) {
+    const rows = target.lastElementChild;
+    target = forward ? rows.firstElementChild : rows.lastElementChild;
+  }
   if (!target) return;
   e.preventDefault();
   if (histRange) clearHistRange();
@@ -1726,6 +1744,7 @@ function navigateLibrary(e, active) {
 // 切换 遇见本/历史 页签；render=true 时顺带重取历史并重绘（⌘4 直达历史走这里）
 async function setLexTab(tab, { render = false } = {}) {
   if (tab !== lexTab) {
+    resetLexCopy();
     clearBookTransfer();
     resetHistory();
   }
@@ -1759,6 +1778,47 @@ document.querySelectorAll('#lex-filters .fpill').forEach((b) => (b.onclick = () 
 }));
 el.lexSort.onchange = () => { lexSort = el.lexSort.value; renderLexicon(); };
 el.lexTag.onchange = () => { lexTag = el.lexTag.value; renderLexicon(); };
+el.lexGroup.onclick = () => {
+  lexGrouped = !lexGrouped;
+  renderLexicon();
+};
+
+function lexGroupTitle(group) {
+  return group.tag
+    ? msg('tagGroup', { tag: group.tag, count: group.entries.length })
+    : msg('untaggedGroup', { count: group.entries.length });
+}
+
+let lexCopyRequest = 0;
+function setLexCopyLabel(key) {
+  setActionLabel(el.lexCopy, key);
+  el.lexCopy.classList.toggle('done', key === 'copied');
+}
+
+// Invalidate pending replies and timers even if the next result set is empty.
+function resetLexCopy() {
+  setLexCopyLabel('statsCopyMarkdown');
+  return ++lexCopyRequest;
+}
+
+async function copyLexicon() {
+  if (curView !== 'lexicon' || lexTab !== 'words' || !lexResults.length || el.lexCopy.disabled) return;
+  const groups = lexGrouped
+    ? lexGroups
+    : [{ title: msg('book') + ' · ' + lexResults.length, entries: lexResults }];
+  const text = lexiconMarkdown(groups);
+  if (!text) return;
+  const request = resetLexCopy();
+  let key = 'copied';
+  try { await invoke('copy', { text }); }
+  catch { key = 'copyFailed'; }
+  if (request !== lexCopyRequest) return;
+  setLexCopyLabel(key);
+  setTimeout(() => {
+    if (request === lexCopyRequest) setLexCopyLabel('statsCopyMarkdown');
+  }, 1200);
+}
+el.lexCopy.onclick = copyLexicon;
 
 function rebuildTagFilter() {
   const tags = lexiconAllTags(lexEntries);
@@ -2290,16 +2350,22 @@ function renderHistory() {
 }
 
 async function deleteEntry(word) {
+  const active = document.activeElement;
   await invoke('lexicon_delete', { word });
   known.delete(word);
   knownChanged();
   lexEntries = lexEntries.filter((x) => x.word !== word);
+  if (curView !== 'lexicon' || lexTab !== 'words') return;
   renderLexicon({ page: lexPage });
+  if (!lexResults.length && document.activeElement === active) el.lexSearch.focus();
 }
 
-function renderLexicon({ page = 0, reopen = null } = {}) {
+function renderLexicon({ page = 0, reopenItem = null } = {}) {
+  resetLexCopy();
   if (lexTab === 'history') {
     lexResults = [];
+    lexGroups = [];
+    el.lexCopy.disabled = true;
     el.lexBar.hidden = true;
     el.lexData.hidden = true;
     el.restoreBar.hidden = true;
@@ -2317,19 +2383,25 @@ function renderLexicon({ page = 0, reopen = null } = {}) {
     }),
     lexSort,
   );
-  if (reopen) {
+  setActionLabel(el.lexGroup, lexGrouped ? 'flatList' : 'groupByTag');
+  el.lexGroup.setAttribute('aria-pressed', String(lexGrouped));
+  el.lexSort.disabled = lexGrouped;
+  const reopen = reopenItem?.dataset.word;
+  if (reopen && !lexGrouped) {
     const index = lexResults.findIndex(e => e.word === reopen);
     if (index >= 0) page = Math.floor(index / LEX_PAGE_SIZE);
   }
   syncWordKeys();
   renderWordStats();
   el.lexEmpty.hidden = lexEntries.length > 0;
-  renderLexPage(page, reopen);
+  el.lexCopy.disabled = !lexResults.length;
+  if (lexGrouped) renderLexGroups(reopenItem);
+  else renderLexPage(page, reopen);
 }
 
 function syncWordKeys() {
   let hint = msg('listKeys');
-  if (lexResults.length > 1) {
+  if (lexResults.length > 1 && !lexGrouped) {
     hint += ' ' + msg('wordPageKeys');
     let shortcuts = listPageKeys;
     if (lexResults.length > LEX_PAGE_SIZE) {
@@ -2392,8 +2464,47 @@ function renderLexPage(page, reopen = null, move = null) {
   if (reopen) el.lexList.querySelector('.open')?.scrollIntoView({ block: 'nearest' });
 }
 
-function appendWordCard(e, expanded) {
+function renderLexGroups(reopenItem) {
+  const old = reopenItem || document.activeElement?.closest?.('.lex-item');
+  const oldWord = old?.dataset.word;
+  const oldTag = old?.groupTag;
+  lexGroups = groupLexiconByTag(lexResults).map(group => ({
+    ...group,
+    title: lexGroupTitle(group),
+  }));
+  el.lexPages.hidden = true;
+  el.lexRange.textContent = '';
+  clearLibraryItems();
+  el.lexList.scrollTop = 0;
+  let focusItem = null, fallback = null;
+  for (const [index, group] of lexGroups.entries()) {
+    const section = elem('div', 'lex-group');
+    section.setAttribute('role', 'listitem');
+    const heading = elem('h3', 'lex-group-title', group.title);
+    heading.id = 'lex-group-title-' + index;
+    const rows = elem('div');
+    rows.setAttribute('role', 'list');
+    rows.setAttribute('aria-labelledby', heading.id);
+    section.append(heading, rows);
+    el.lexList.append(section);
+    for (const entry of group.entries) {
+      // Keep the edited occurrence, or the first visible one if its tag was removed.
+      const match = !focusItem && entry.word === oldWord &&
+        (group.tag === oldTag || !entry.tags?.includes(oldTag));
+      const item = appendWordCard(entry, match && !!reopenItem, rows);
+      item.groupTag = group.tag;
+      if (match) focusItem = item;
+      if (old && item.entryIndex <= old.entryIndex) fallback = item;
+    }
+  }
+  if (old) ((focusItem || fallback)?.firstElementChild || el.lexSearch).focus();
+}
+
+function appendWordCard(e, expanded, list) {
   const item = elem('div', 'lex-item' + (e.archived ? ' archived' : ''));
+  if (!lexWordViews.has(e)) lexWordViews.set(e, { cards: [] });
+  const view = lexWordViews.get(e);
+  view.cards.push(item);
   item.dataset.word = e.word;
   const row = elem('button', 'entry-toggle row1');
   row.setAttribute('aria-expanded', 'false');
@@ -2429,11 +2540,19 @@ function appendWordCard(e, expanded) {
   del.setAttribute('aria-label', msg('removeWord', { word: e.word }));
   del.onclick = () => deleteEntry(e.word);
   item.append(row, tagrow, ctx, del);
-  appendEntry(item, e.word, [...actions, del]);
+  appendEntry(item, e.word, [...actions, del], list);
 
-  // 首次展开才创建编辑器和全部例句，同页收起再展开保留草稿。
+  // Move the same editor and examples between occurrences, preserving the draft.
   const toggle = () => {
-    if (!item.querySelector('.edit')) appendWordDetails(item, e);
+    if (view.owner !== item) {
+      if (view.owner) {
+        view.owner.classList.remove('open');
+        view.owner.firstElementChild.setAttribute('aria-expanded', 'false');
+        for (const node of view.editor.nodes) node.remove();
+      } else view.editor = createWordDetails(e);
+      view.owner = item;
+      item.append(...view.editor.nodes);
+    }
     item.classList.toggle('open');
     row.setAttribute('aria-expanded', String(item.classList.contains('open')));
   };
@@ -2443,9 +2562,10 @@ function appendWordCard(e, expanded) {
     if (ev.detail === 0 || !window.getSelection()?.toString()) toggle();
   };
   if (expanded) toggle();
+  return item;
 }
 
-function appendWordDetails(item, e) {
+function createWordDetails(e) {
   const sg = elem('div', 'sightings');
   e.sightings.slice().reverse().forEach((s) => {
     const d = document.createElement('div');
@@ -2481,7 +2601,6 @@ function appendWordDetails(item, e) {
   eGloss.oninput = eNote.oninput = eTags.oninput = () => {
     lexDrafts.set(e, { gloss: eGloss.value, note: eNote.value, tags: eTags.value });
   };
-  item.append(elem('div', 'def', e.definition), sg, edit);
   const starBtn = edit.querySelector('.e-star');
   const archBtn = edit.querySelector('.e-arch');
   const syncFlags = () => {
@@ -2490,46 +2609,66 @@ function appendWordDetails(item, e) {
     archBtn.classList.toggle('warn', !e.archived);
   };
   syncFlags();
-  const toggleFlag = async (command) => {
+  const showError = err => {
+    if (curView === 'lexicon' && lexTab === 'words' && lexWordViews.has(e)) {
+      el.lexStats.textContent = errorText(err);
+    }
+  };
+  const toggleFlag = async (command, field) => {
     try {
-      Object.assign(e, await invoke(command, { word: e.word }));
-      if (lexTab !== 'words' || !lexResults.includes(e)) return;
+      const update = await invoke(command, { word: e.word });
+      e[field] = update[field];
+      if (curView !== 'lexicon' || lexTab !== 'words' || !lexResults.includes(e)) return;
       if ((lexFilter === 'starred' && !e.starred) || (lexFilter === 'archived' && !e.archived)
           || (lexFilter === 'due' && e.archived)) {
         renderLexicon({ page: lexPage });
         return;
       }
-      syncFlags();
-      const star = item.querySelector('.star');
-      star.textContent = e.starred ? '★' : '';
-      star.classList.toggle('on', !!e.starred);
-      item.classList.toggle('archived', !!e.archived);
-      const chip = item.querySelector('.arch');
-      if (!e.archived) chip?.remove();
-      else if (!chip) item.querySelector('.tagrow').append(elem('span', 'tagchip arch', msg('archived')));
+      resetLexCopy();
+      const view = lexWordViews.get(e);
+      view?.editor?.syncFlags();
+      for (const item of view?.cards || []) {
+        const star = item.querySelector('.star');
+        star.textContent = e.starred ? '★' : '';
+        star.classList.toggle('on', !!e.starred);
+        item.classList.toggle('archived', !!e.archived);
+        const chip = item.querySelector('.arch');
+        if (!e.archived) chip?.remove();
+        else if (!chip) item.querySelector('.tagrow').append(elem('span', 'tagchip arch', msg('archived')));
+      }
       renderWordStats();
-    } catch (err) { el.lexStats.textContent = errorText(err); }
+    } catch (err) { showError(err); }
   };
-  starBtn.onclick = () => toggleFlag('lexicon_toggle_star');
-  archBtn.onclick = () => toggleFlag('lexicon_toggle_archive');
-  item.querySelector('.e-del').onclick = () => deleteEntry(e.word);
-  item.querySelector('.e-save').onclick = async () => {
+  starBtn.onclick = () => toggleFlag('lexicon_toggle_star', 'starred');
+  archBtn.onclick = () => toggleFlag('lexicon_toggle_archive', 'archived');
+  edit.querySelector('.e-del').onclick = () => deleteEntry(e.word);
+  edit.querySelector('.e-save').onclick = async () => {
+    const saving = lexDrafts.get(e);
+    const update = {
+      word: e.word,
+      gloss: eGloss.value,
+      note: eNote.value,
+      tags: parseTagsInput(eTags.value),
+      starred: e.starred,
+      archived: e.archived,
+    };
+    lexSaves.set(e, update);
     try {
-      const saving = lexDrafts.get(e);
-      const u = await invoke('lexicon_update', {
-        word: e.word,
-        gloss: eGloss.value,
-        note: eNote.value,
-        tags: parseTagsInput(eTags.value),
-        starred: e.starred,
-        archived: e.archived,
-      });
-      Object.assign(e, u);
+      const saved = await invoke('lexicon_update', update);
+      if (lexSaves.get(e) !== update || !lexEntries.includes(e)) return;
+      // The save echoes the submitted flags. Later toggles may already have changed them.
+      Object.assign(e, saved, { starred: e.starred, archived: e.archived });
       if (lexDrafts.get(e) === saving) lexDrafts.delete(e);
-      if (!lexEntries.includes(e)) return;
-      renderLexicon({ page: lexPage, reopen: el.lexList.contains(item) ? e.word : null });
-    } catch (err) { el.lexStats.textContent = errorText(err); }
+      if (curView !== 'lexicon' || lexTab !== 'words') return;
+      const owner = lexWordViews.get(e)?.owner;
+      renderLexicon({ page: lexPage, reopenItem: owner?.classList.contains('open') ? owner : null });
+    } catch (err) {
+      if (lexSaves.get(e) === update) showError(err);
+    } finally {
+      if (lexSaves.get(e) === update) lexSaves.delete(e);
+    }
   };
+  return { nodes: [elem('div', 'def', e.definition), sg, edit], syncFlags };
 }
 
 async function openLexicon({ retryReturn = false } = {}) {
@@ -5121,6 +5260,7 @@ function applyLanguage(code) {
   renderUpdates();
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
+  if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {
     renderMasteredRows(masteredBook.groups);

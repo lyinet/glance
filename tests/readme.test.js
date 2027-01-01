@@ -66,6 +66,19 @@ test('daily review instructions name the localized controls, range, presets and 
   }
 });
 
+test('wordbook grouping guides name the localized controls and all-page copy scope in every README', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('\n### ').find(s => s.includes('**' + messages.groupByTag[i] + '**'));
+    assert.ok(section, page);
+    for (const key of ['book', 'flatList', 'all', 'starred', 'due', 'archived', 'statsCopyMarkdown']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    const copyScope = [/matching words from all pages/i, /所有页的匹配词条/, /所有頁中符合篩選條件的詞條/];
+    assert.match(section.replaceAll('**', ''), copyScope[i], page);
+  }
+});
+
 test('tag review instructions match the localized controls and round size', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

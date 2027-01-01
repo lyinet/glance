@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { start } = require('./ui-harness.js');
+const { read, start } = require('./ui-harness.js');
 const messages = require('../ui/lib/messages.js');
 
 function entries(n) {
@@ -91,6 +91,370 @@ test('sort, query, tag and due filters run before paging, with empty and exact p
   assert.deepEqual(words(list.children), names(due.slice(0, 40)));
   id('lex-next').onclick();
   assert.deepEqual(words(list.children), names(due.slice(40)));
+});
+
+test('tag grouping shows alphabetical groups, syncs search and copies the visible order', async () => {
+  const data = [
+    { word: 'zebra', gloss: 'animal', definition: '', encounters: 1, last_seen: 4, due: 0, stage: 0, sightings: [], tags: ['animals', 'all'], starred: false, archived: false },
+    { word: 'apple', gloss: 'fruit', definition: '', encounters: 2, last_seen: 3, due: 0, stage: 0, sightings: [], tags: ['all'], starred: false, archived: false },
+    { word: 'blank', gloss: 'empty', definition: '', encounters: 3, last_seen: 2, due: 0, stage: 0, sightings: [], tags: [], starred: false, archived: false },
+    { word: 'multi', gloss: 'several', definition: '', encounters: 4, last_seen: 1, due: 0, stage: 0, sightings: [], tags: ['all', 'animals'], starred: false, archived: false },
+  ];
+  let copied = '';
+  const { id } = await openBook(data, 'en', {
+    copy: ({ text }) => { copied = text; },
+  });
+  const list = id('lex-list');
+  id('lex-group').click();
+  assert.equal(id('lex-sort').disabled, true);
+  assert.deepEqual([...list.querySelectorAll('.lex-group-title')].map(node => node.textContent), [
+    'Tag #all · 3', 'Tag #animals · 2', 'No tags · 1',
+  ]);
+  assert.deepEqual([...list.querySelectorAll('.lex-item')].map(item => item.dataset.word), [
+    'apple', 'multi', 'zebra', 'multi', 'zebra', 'blank',
+  ]);
+  id('lex-search').value = 'multi';
+  id('lex-search').oninput();
+  assert.deepEqual([...list.querySelectorAll('.lex-group-title')].map(node => node.textContent), [
+    'Tag #all · 1', 'Tag #animals · 1',
+  ]);
+  assert.deepEqual([...list.querySelectorAll('.lex-item')].map(item => item.dataset.word), ['multi', 'multi']);
+  id('lex-search').value = '';
+  id('lex-search').oninput();
+  await id('lex-copy').onclick();
+  assert.match(copied, /^## Tag \\#all · 3/);
+  assert.ok(copied.indexOf('**apple**') < copied.indexOf('**multi**'));
+  assert.ok(copied.indexOf('**zebra**') < copied.indexOf('## Tag \\#animals'));
+  assert.ok(copied.indexOf('## No tags') > copied.indexOf('**zebra**'));
+  assert.equal(id('lex-copy').textContent, 'Copied');
+});
+
+test('tag headings label nested word lists and keyboard navigation skips group boundaries', async () => {
+  const data = entries(3);
+  data[2].tags = [];
+  const { id, document, keydown } = await openBook(data);
+  const list = id('lex-list');
+  id('lex-group').click();
+  assert.equal(list.role, 'list');
+  assert.equal(list.children.length, 3);
+  const ids = new Set();
+  for (const group of list.children) {
+    assert.equal(group.role, 'listitem');
+    const heading = group.querySelector('.lex-group-title');
+    assert.equal(heading.tagName, 'H3');
+    assert.ok(heading.id && !ids.has(heading.id));
+    ids.add(heading.id);
+    const rows = heading.nextElementSibling;
+    assert.equal(rows.role, 'list');
+    assert.equal(rows['aria-labelledby'], heading.id);
+    assert.equal(rows.children.length, 1);
+    assert.equal(rows.firstElementChild.role, 'listitem');
+    assert.ok(rows.firstElementChild.classList.contains('lex-item'));
+  }
+  const cards = list.querySelectorAll('.lex-item');
+  cards[0].firstElementChild.focus();
+  for (const [key, index] of [['ArrowDown', 1], ['End', 2], ['ArrowDown', 0], ['ArrowUp', 2], ['Home', 0]]) {
+    assert.ok(keydown(key));
+    assert.equal(document.activeElement, cards[index].firstElementChild);
+  }
+  id('lex-group').click();
+  assert.ok(list.children.every(row => row.role === 'listitem' && row.classList.contains('lex-item')));
+});
+
+test('tag headings reset the default h3 margins', () => {
+  const rule = read('style.css').match(/\.lex-group-title\s*\{([^}]*)\}/);
+  assert.match(rule?.[1] ?? '', /\bmargin:\s*0\s*(?:;|$)/);
+});
+
+test('saving a multi-tag word reopens only its edited occurrence, falling back when that tag is removed', async () => {
+  const data = entries(1);
+  data[0].tags = ['beta', 'alpha'];
+  const { id, document } = await openBook(data, 'en', {
+    lexicon_update: args => ({ ...data[0], ...args }),
+  });
+  const list = id('lex-list');
+  id('lex-group').click();
+  const second = list.querySelectorAll('.lex-item')[1];
+  second.firstElementChild.click();
+  const note = second.querySelector('.e-note');
+  note.value = 'Edited in beta';
+  note.oninput();
+  await second.querySelector('.e-save').onclick();
+
+  function checkEditor(index) {
+    const cards = list.querySelectorAll('.lex-item');
+    assert.equal(cards.length, 2);
+    assert.equal(list.querySelectorAll('.edit').length, 1);
+    assert.equal(list.querySelectorAll('.open').length, 1);
+    assert.equal(cards[index].firstElementChild['aria-expanded'], 'true');
+    assert.equal(cards[1 - index].firstElementChild['aria-expanded'], 'false');
+    assert.equal(document.activeElement, cards[index].firstElementChild);
+    assert.equal(cards[index].querySelector('.e-note').value, 'Edited in beta');
+    return cards[index];
+  }
+  const edited = checkEditor(1);
+  const tags = edited.querySelector('.e-tags');
+  tags.value = 'gamma, alpha';
+  tags.oninput();
+  await edited.querySelector('.e-save').onclick();
+  checkEditor(0);
+});
+
+test('only the latest Markdown copy timer can clear success or failure feedback', async () => {
+  for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+    let fail = false;
+    const { id, window } = await openBook(entries(1), locale, {
+      copy: () => { if (fail) throw new Error('clipboard unavailable'); },
+    });
+    const timers = [];
+    window.setTimeout = callback => timers.push(callback);
+    const copy = id('lex-copy');
+    const check = key => {
+      assert.equal(copy.dataset.i18n, key);
+      assert.equal(copy.textContent, messages[key][i]);
+      assert.equal(copy.classList.contains('done'), key === 'copied');
+    };
+    await copy.click();
+    check('copied');
+    for (const outcome of [false, true, true, false]) {
+      fail = outcome;
+      await copy.click();
+      timers.shift()();
+      check(fail ? 'copyFailed' : 'copied');
+    }
+    timers.shift()();
+    check('statsCopyMarkdown');
+  }
+});
+
+test('late Markdown copy replies cannot overwrite the latest result or schedule a reset', async () => {
+  const requests = [], timers = [];
+  const { id, window } = await openBook(entries(1), 'en', {
+    copy: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+  });
+  window.setTimeout = callback => timers.push(callback);
+  id('lex-group').click();
+  const copy = id('lex-copy');
+  for (const success of [true, false]) {
+    const first = copy.click(), latest = copy.click();
+    const [older, newer] = requests.splice(0);
+    assert.equal(copy.dataset.i18n, 'statsCopyMarkdown');
+    assert.equal(copy.classList.contains('done'), false);
+    if (success) newer.resolve();
+    else newer.reject(new Error('latest failed'));
+    await latest;
+    if (success) older.reject(new Error('older failed'));
+    else older.resolve();
+    await first;
+    assert.equal(copy.dataset.i18n, success ? 'copied' : 'copyFailed');
+    assert.equal(copy.classList.contains('done'), success);
+    assert.equal(timers.length, 1);
+    timers.shift()();
+    assert.equal(copy.dataset.i18n, 'statsCopyMarkdown');
+  }
+});
+
+test('Markdown feedback expires with the wordbook results, layout, tab or view', async () => {
+  const requests = [], timers = [];
+  const { id, window } = await openBook(entries(2), 'en', {
+    copy: () => new Promise((resolve, reject) => requests.push({ resolve, reject })),
+  });
+  window.setTimeout = callback => timers.push(callback);
+  const copy = id('lex-copy'), search = id('lex-search');
+  const reset = () => {
+    assert.equal(copy.dataset.i18n, 'statsCopyMarkdown');
+    assert.equal(copy.textContent, messages.statsCopyMarkdown[0]);
+    assert.equal(copy.classList.contains('done'), false);
+  };
+  const query = value => { search.value = value; search.oninput(); };
+  id('lex-group').click();
+  for (const change of [
+    () => query('absent'),
+    () => id('lex-group').click(),
+    async () => { await id('tab-history').click(); await id('tab-words').click(); },
+    async () => { id('btn-book').click(); await id('btn-book').click(); },
+  ]) {
+    const pending = copy.click();
+    await change();
+    requests.shift().resolve();
+    await pending;
+    reset();
+    assert.equal(timers.length, 0);
+    if (search.value) {
+      assert.equal(copy.disabled, true);
+      await copy.click();
+      assert.equal(requests.length, 0);
+      query('');
+    }
+  }
+  const first = copy.click();
+  requests.shift().resolve();
+  await first;
+  query('word-001');
+  reset();
+  const latest = copy.click();
+  requests.shift().reject(new Error('clipboard unavailable'));
+  await latest;
+  timers.shift()();
+  assert.equal(copy.dataset.i18n, 'copyFailed');
+  query('absent');
+  reset();
+  assert.equal(copy.disabled, true);
+});
+
+test('one editor follows a word between tag groups without splitting drafts or closing other words', async () => {
+  const data = entries(2);
+  data[0].tags = ['alpha', 'beta'];
+  const { id } = await openBook(data);
+  id('lex-group').click();
+  const list = id('lex-list');
+  const [first, second, other] = list.querySelectorAll('.lex-item');
+  other.firstElementChild.click();
+  first.firstElementChild.click();
+  const fields = ['.e-gloss', '.e-note', '.e-tags'];
+  for (const selector of fields) {
+    const input = first.querySelector(selector);
+    input.value = 'draft ' + selector;
+    input.oninput();
+  }
+  second.firstElementChild.click();
+  assert.equal(list.querySelectorAll('.edit').length, 2);
+  assert.equal(list.querySelectorAll('.open').length, 2);
+  assert.equal(first.firstElementChild['aria-expanded'], 'false');
+  assert.equal(second.firstElementChild['aria-expanded'], 'true');
+  assert.ok(other.classList.contains('open'));
+  for (const selector of fields) assert.equal(second.querySelector(selector).value, 'draft ' + selector);
+  const note = second.querySelector('.e-note');
+  note.value = 'second draft';
+  note.oninput();
+  second.firstElementChild.click();
+  first.firstElementChild.click();
+  assert.equal(first.querySelector('.e-note').value, 'second draft');
+  for (const selector of ['.edit', '.def', '.sightings']) {
+    assert.equal(list.querySelectorAll(selector).length, 2);
+  }
+});
+
+test('star and archive changes reach every occurrence across editor moves and delayed saves', async () => {
+  const data = entries(1);
+  data[0].tags = ['alpha', 'beta'];
+  let finishStar, finishSave, archived = data[0].archived;
+  const { id } = await openBook(data, 'en', {
+    lexicon_update: args => new Promise(resolve => {
+      finishSave = () => resolve({ ...data[0], ...args });
+    }),
+    lexicon_toggle_star: () => new Promise(resolve => { finishStar = resolve; }),
+    lexicon_toggle_archive: () => {
+      archived = !archived;
+      return { archived };
+    },
+  });
+  id('lex-group').click();
+  const list = id('lex-list');
+  const [first, second] = list.querySelectorAll('.lex-item');
+  first.firstElementChild.click();
+  async function toggleBoth(enabled, destination) {
+    await id('lex-copy').click();
+    const pending = list.querySelector('.e-star').onclick();
+    destination.firstElementChild.click();
+    finishStar({ starred: enabled });
+    await pending;
+    assert.equal(id('lex-copy').dataset.i18n, 'statsCopyMarkdown');
+    await list.querySelector('.e-arch').onclick();
+  }
+  function checkFlags(enabled) {
+    const cards = list.querySelectorAll('.lex-item');
+    assert.equal(cards.length, 2);
+    for (const card of cards) {
+      assert.equal(card.querySelector('.star').textContent, enabled ? '★' : '');
+      assert.equal(card.querySelector('.star').classList.contains('on'), enabled);
+      assert.equal(card.classList.contains('archived'), enabled);
+      assert.equal(card.querySelectorAll('.arch').length, enabled ? 1 : 0);
+    }
+    assert.equal(list.querySelector('.e-star').textContent, messages[enabled ? 'unstar' : 'star'][0]);
+    assert.equal(list.querySelector('.e-arch').textContent, messages[enabled ? 'unarchive' : 'archive'][0]);
+  }
+  await toggleBoth(false, second);
+  checkFlags(false);
+  const saving = list.querySelector('.e-save').onclick();
+  await toggleBoth(true, first);
+  checkFlags(true);
+  finishSave();
+  await saving;
+  checkFlags(true);
+  assert.ok(list.querySelector('.lex-item').classList.contains('open'));
+});
+
+test('older saves cannot roll back a newer edit, close its editor or report a stale error', async () => {
+  const data = entries(1), saves = [];
+  data[0].tags = ['alpha', 'beta'];
+  const { id, document } = await openBook(data, 'en', {
+    lexicon_update: args => new Promise((resolve, reject) => {
+      saves.push({ finish: () => resolve({ ...data[0], ...args }), reject });
+    }),
+  });
+  const list = id('lex-list');
+  id('lex-group').click();
+  list.querySelectorAll('.lex-item')[1].firstElementChild.click();
+  const save = text => {
+    for (const selector of ['.e-note', '.e-gloss']) {
+      const input = list.querySelector(selector);
+      input.value = text;
+      input.oninput();
+    }
+    return list.querySelector('.e-save').onclick();
+  };
+  const failed = save('stale'), old = save('old'), latest = save('new');
+  saves[2].finish();
+  await latest;
+  const stats = id('lex-stats').textContent;
+  saves[1].finish();
+  await old;
+  saves[0].reject(new Error('stale save'));
+  await failed;
+  assert.deepEqual(list.querySelectorAll('.gloss').map(node => node.textContent), ['new', 'new']);
+  assert.equal(list.querySelectorAll('.edit').length, 1);
+  assert.equal(list.querySelector('.e-note').value, 'new');
+  assert.equal(id('lex-stats').textContent, stats);
+  assert.equal(document.activeElement, list.querySelectorAll('.lex-item')[1].firstElementChild);
+});
+
+test('deleting the final word returns focus to search and clears Markdown feedback', async () => {
+  for (const grouped of [true, false]) {
+    const data = entries(1);
+    data[0].tags = ['alpha', 'beta'];
+    const { id, document } = await openBook(data);
+    if (grouped) id('lex-group').click();
+    await id('lex-copy').click();
+    const card = id('lex-list').querySelectorAll('.lex-item').at(-1);
+    card.firstElementChild.click();
+    const del = card.querySelector('.e-del');
+    del.focus();
+    await del.onclick();
+    assert.ok(document.activeElement === id('lex-search'));
+    assert.equal(id('lex-list').children.length, 0);
+    assert.equal(id('lex-empty').hidden, false);
+    assert.equal(id('lex-copy').disabled, true);
+    assert.equal(id('lex-copy').dataset.i18n, 'statsCopyMarkdown');
+  }
+});
+
+test('flat Markdown includes all matching pages in sort order and says so in every language', async () => {
+  const data = entries(82);
+  for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+    let copied;
+    const { id } = await openBook(data, locale, { copy: ({ text }) => { copied = text; } });
+    id('lex-sort').value = 'frequent';
+    id('lex-sort').onchange();
+    id('lex-tag').value = 'tag-1';
+    id('lex-tag').onchange();
+    id('lex-next').click();
+    assert.equal(id('lex-list').children.length, 1);
+    await id('lex-copy').click();
+    const expected = names(data.filter(e => e.tags.includes('tag-1')).reverse());
+    assert.deepEqual([...copied.matchAll(/^- \*\*word\\-(\d+)\*\*/gm)].map(m => 'word-' + m[1]), expected);
+    assert.match(id('lex-copy').title, [/all pages/i, /所有页/, /所有頁/][i]);
+  }
 });
 
 test('wordbook keyboard navigation crosses pages, wraps and retains focus', async () => {

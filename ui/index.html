@@ -159,6 +159,7 @@
         <button class="fpill" aria-pressed="false" data-filter="archived" data-i18n="archived">Archived</button>
       </div>
       <select id="lex-tag" title="Filter by tag" data-i18n-title="filterTag" aria-label="Filter by tag" data-i18n-aria-label="filterTag" hidden></select>
+      <button id="lex-group" class="ghost" data-i18n="groupByTag" data-i18n-title="groupTagTip" title="Browse words in alphabetical groups by tag. Words with several tags appear in each matching group." aria-pressed="false">Group by tag</button>
       <select id="lex-sort" title="Sort" data-i18n-title="sort" aria-label="Sort by" data-i18n-aria-label="sortBy">
         <option value="recent" data-i18n="recent">Recent</option>
         <option value="frequent" data-i18n="frequent">Most seen</option>
@@ -200,6 +201,7 @@
       <button id="lex-export-json" class="ghost" title="Save all words, notes, examples and review progress" data-i18n-title="wordExportTip" data-i18n="wordExport">Export words JSON</button>
       <button id="lex-export" class="ghost" title="Export all words to CSV for use in a spreadsheet" data-i18n-title="csvTip" data-i18n="csv">Export CSV</button>
       <button id="lex-export-tsv" class="ghost" title="Save all words, including archived words, with meanings, latest examples, notes and tags" data-i18n-title="ankiTip" data-i18n="anki">Export Anki TSV</button>
+      <button id="lex-copy" class="ghost" title="Copy Markdown in the current order. In list view, this includes matching words from all pages." data-i18n-title="lexCopyTip" data-i18n="statsCopyMarkdown" disabled>Copy Markdown</button>
       <button id="lex-backup" class="ghost" title="Back up your wordbook, history and redacted settings" data-i18n-title="backupTip" data-i18n="backup">Full backup</button>
       <button id="lex-restore" class="ghost" title="Restore from a Glance JSON backup" data-i18n-title="restoreTip" data-i18n="restore">Restore</button>
       <input type="file" id="restore-file" accept=".json,application/json" hidden />
