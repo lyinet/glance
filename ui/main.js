@@ -10,7 +10,7 @@ const {
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
   MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
-  groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv,
+  groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -3409,6 +3409,8 @@ const masteredCopyActions = [
     copying: 'masteredJsonCopying', copied: 'masteredJsonCopied' },
   { button: $('#mastered-csv-copy'), serialize: groups => masteredCsv(masteredRowsForCopy(groups)),
     copying: 'masteredCsvCopying', copied: 'masteredCsvCopied', failed: 'masteredCsvCopyFailed' },
+  { button: $('#mastered-tsv-copy'), serialize: groups => masteredTsv(masteredRowsForCopy(groups)),
+    copying: 'masteredTsvCopying', copied: 'masteredTsvCopied', failed: 'masteredTsvCopyFailed' },
 ];
 const masteredClearFilters = $('#mastered-clear-filters');
 const masteredRanges = Object.entries({
@@ -3467,6 +3469,7 @@ function renderMasteredLabels() {
     : sort === 'earliest' ? (filtered ? 'masteredMatchesEarliest' : 'masteredSummaryEarliest')
       : filtered ? 'masteredMatches' : 'masteredSummary';
   $('#mastered-summary').textContent = !entries ? '' : msg(summaryKey, { count, total });
+  $('#mastered-copy-empty').hidden = !entries || count > 0 || copying;
   const status = $('#mastered-status');
   if (failed) status.textContent = msg('masteredLoadFailed');
   else if (!entries) status.textContent = msg('masteredLoading');

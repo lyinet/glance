@@ -192,12 +192,13 @@ By default, groups use the first recorded local mastery date, newest first. **Ea
 
 The ranges update at local midnight. **Refresh** keeps your filters and sort. These choices are temporary. Leaving and reopening **Mastered** restores the defaults. After a time zone change or an overnight sleep, check the updated list and copy again when prompted.
 
-The summary shows the visible count. All four copy buttons use only the words shown after filtering and searching, in the order shown. An empty list or zero matches leaves the clipboard unchanged.
+The summary shows the visible count. All five copy buttons use only the words shown after filtering and searching, in the order shown. An empty list or zero matches leaves the clipboard unchanged. The summary tells you when there’s nothing to copy.
 
 - **Copy Markdown** keeps the date groups, meanings and examples. **Word A–Z** omits date headings.
 - **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes.
 - **Copy JSON** creates an array with `word` and `masteredAtUtc` (ISO 8601 UTC), adding `meaning` and `note` when present. Unknown dates use `null`.
 - **Copy CSV** starts with `word,masteredAtUtc,meaning,note` and uses the same UTC dates as JSON. Missing values leave cells blank. Quoted fields keep commas, double quotes and line breaks in one cell. Glance prefixes formula-like values with an apostrophe (`'`).
+- **Copy TSV** starts with a tab-separated header (`word`, `masteredAtUtc`, `meaning`, `note`). UTC dates, blank cells and formula protection follow the CSV rules. Each word takes one line. Within cells, tabs, carriage returns, line feeds and backslashes appear as `\t`, `\r`, `\n` and `\\`. For Anki imports, choose **Copy Anki TSV**.
 
 ## Mistakes and dictation
 

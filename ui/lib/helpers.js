@@ -595,8 +595,8 @@
     return header + rows.join('\n') + '\n';
   }
 
-  // Share the field allowlist between JSON and CSV. Keep local details such
-  // as review progress, examples, apps and tags out of both exports.
+  // JSON, CSV and TSV share an allowlist. Never include review progress,
+  // examples, apps or tags in these exports.
   function masteredExportRows(entries) {
     if (!Array.isArray(entries)) return [];
     const rows = [];
@@ -622,23 +622,33 @@
     return rows.length ? JSON.stringify(rows, null, 2) + '\n' : '';
   }
 
-  function masteredCsvCell(value) {
-    const text = value ?? '';
+  function masteredSpreadsheetText(text) {
     // As in the native CSV export, preserve existing apostrophes and guard
     // formula-like cells. Also check after whitespace, as in Anki copy.
-    const prefix = /^'*(?:[\t\r\n]|\s*[=+\-@])/.test(text) ? "'" : '';
-    return '"' + prefix + text.replace(/"/g, '""') + '"';
+    return /^'*(?:[\t\r\n]|\s*[=+\-@])/.test(text) ? "'" + text : text;
   }
 
-  function masteredCsv(entries) {
+  function masteredDelimited(entries, separator, newline, formatCell) {
     const rows = masteredExportRows(entries);
     if (!rows.length) return '';
     const columns = ['word', 'masteredAtUtc', 'meaning', 'note'];
-    const lines = [columns.join(',')];
+    const lines = [columns.join(separator)];
     for (const row of rows) {
-      lines.push(columns.map(key => masteredCsvCell(row[key])).join(','));
+      lines.push(columns.map(key => formatCell(row[key] ?? '')).join(separator));
     }
-    return lines.join('\r\n') + '\r\n';
+    return lines.join(newline) + newline;
+  }
+
+  function masteredCsv(entries) {
+    return masteredDelimited(entries, ',', '\r\n',
+      text => '"' + masteredSpreadsheetText(text).replace(/"/g, '""') + '"');
+  }
+
+  // Escape backslashes too, so literal "\t" stays distinct from an actual tab.
+  const TSV_ESCAPES = { '\\': '\\\\', '\t': '\\t', '\r': '\\r', '\n': '\\n' };
+  function masteredTsv(entries) {
+    return masteredDelimited(entries, '\t', '\n',
+      text => masteredSpreadsheetText(text.replace(/[\\\t\r\n]/g, c => TSV_ESCAPES[c])));
   }
 
   function lexiconMarkdown(groups, options) {
@@ -1350,7 +1360,7 @@
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
     MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
-    groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv,
+    groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,

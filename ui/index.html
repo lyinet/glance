@@ -312,7 +312,10 @@
       <button id="mastered-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
     </div>
     <div class="wrong-head">
-      <p id="mastered-summary" class="rv-note" role="status"></p>
+      <div role="status">
+        <p id="mastered-summary" class="rv-note"></p>
+        <p id="mastered-copy-empty" class="rv-note" data-i18n="masteredCopyEmpty" hidden>Nothing to copy. Clipboard unchanged.</p>
+      </div>
       <div class="queue-actions">
         <select id="mastered-sort" title="Sort by" data-i18n-title="sortBy" aria-label="Sort by" data-i18n-aria-label="sortBy"
           aria-controls="mastered-table" disabled>
@@ -328,6 +331,8 @@
           aria-describedby="mastered-summary mastered-status" title="Copy visible words with UTC mastery dates and meanings or notes as JSON." data-i18n-title="masteredJsonCopyTip">Copy JSON</button>
         <button id="mastered-csv-copy" class="pill" data-i18n="masteredCsvCopy" disabled
           aria-describedby="mastered-summary mastered-status" title="Copy visible words, UTC mastery dates, meanings and notes as CSV in the order shown." data-i18n-title="masteredCsvCopyTip">Copy CSV</button>
+        <button id="mastered-tsv-copy" class="pill" data-i18n="masteredTsvCopy" disabled
+          aria-describedby="mastered-summary mastered-status" title="Copy visible rows in order as TSV with headers for word, UTC mastery date, meaning and note." data-i18n-title="masteredTsvCopyTip">Copy TSV</button>
       </div>
     </div>
     <div class="mastered-search-row">

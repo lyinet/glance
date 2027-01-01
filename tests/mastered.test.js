@@ -4,7 +4,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { start, flush, read } = require('./ui-harness.js');
 const { masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches, groupMasteredByDay,
-  masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv } = require('../ui/lib/helpers.js');
+  masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv } = require('../ui/lib/helpers.js');
 const messages = require('../ui/lib/messages.js');
 // lexicon.rs checks this same snapshot against vocabulary_stats_at and today_queue_at.
 const sample = require('./fixtures/mastered.json');
@@ -17,8 +17,10 @@ const bodies = id => id('mastered-table').children.filter(node => node.tagName =
 const headings = id => bodies(id).map(body => body.firstElementChild.firstElementChild.textContent);
 const wordRows = id => bodies(id).flatMap(body => body.children.filter(row => row.firstElementChild?.tagName === 'TD'));
 const words = id => wordRows(id).map(row => row.firstElementChild.firstElementChild.textContent);
-const copyButtons = id => [id('mastered-copy'), id('mastered-anki-copy'), id('mastered-json-copy'), id('mastered-csv-copy')];
+const copyButtons = id => [id('mastered-copy'), id('mastered-anki-copy'), id('mastered-json-copy'),
+  id('mastered-csv-copy'), id('mastered-tsv-copy')];
 const csvHeader = 'word,masteredAtUtc,meaning,note\r\n';
+const tsvHeader = 'word\tmasteredAtUtc\tmeaning\tnote\n';
 function search(id, value) {
   id('mastered-search').value = value;
   id('mastered-search').oninput();
@@ -263,7 +265,36 @@ test('mastered JSON keeps order, uses UTC dates, includes optional meaning and n
   assert.equal(masteredJson([{ word: ' ' }]), '');
 });
 
-test('mastered CSV quotes multiline fields, shares the JSON field allowlist and never emits a partial list', () => {
+test('mastered TSV keeps four columns per line and distinguishes literal escapes from control characters', () => {
+  const entries = [
+    { word: 'a\tb\\t\r\nc', mastered_at: Date.UTC(2025, 0, 4, 6, 7, 8) / 1000,
+      gloss: ' 語\t義\r\n"<&>" ', definition: 'unused', note: ' one\\two\nthree\rfour\tfive ',
+      tags: ['excluded'], sightings: [{ sentence: 'hidden' }], app: 'omitted' },
+    { word: 'legacy', mastered_at: 0, gloss: ' ', definition: ' fallback ', note: '\t' },
+    { word: 'blank', mastered_at: Number.MAX_SAFE_INTEGER },
+  ];
+  const original = structuredClone(entries);
+  const text = masteredTsv(entries);
+  assert.equal(text, tsvHeader +
+    'a\\tb\\\\t\\r\\nc\t2025-01-04T06:07:08.000Z\t語\\t義\\r\\n"<&>"\tone\\\\two\\nthree\\rfour\\tfive\n' +
+    'legacy\t\tfallback\t\nblank\t\t\t\n');
+  assert.doesNotMatch(text, /\r/);
+  for (const line of text.slice(0, -1).split('\n')) assert.equal(line.split('\t').length, 4);
+  assert.deepEqual(entries, original);
+});
+
+test('mastered TSV protects formula-like cells without changing punctuation or literal escape sequences', () => {
+  assert.equal(masteredTsv([
+    { word: '  =1', gloss: '+2', note: '-3' },
+    { word: '\tstart', definition: '@name', note: "'=4" },
+    { word: 'a=b', gloss: 'a-b', note: 'a@b + c\\r\\n' },
+  ]), tsvHeader +
+    "'  =1\t\t'+2\t'-3\n" +
+    "\\tstart\t\t'@name\t''=4\n" +
+    'a=b\t\ta-b\ta@b + c\\\\r\\\\n\n');
+});
+
+test('mastered CSV quotes multiline fields and shares the JSON field allowlist', () => {
   const entries = [
     { word: 'a,"b"', mastered_at: Date.UTC(2025, 0, 4, 6, 7, 8) / 1000,
       gloss: ' 語,義\r\n"<&>" ', definition: 'unused', note: ' one\ttwo\nthree ',
@@ -276,7 +307,11 @@ test('mastered CSV quotes multiline fields, shares the JSON field allowlist and 
     '"a,""b""","2025-01-04T06:07:08.000Z","語,義\r\n""<&>""","one\ttwo\nthree"\r\n' +
     '"legacy","","fallback",""\r\n"blank","","",""\r\n');
   assert.deepEqual(entries, original);
-  for (const invalid of [undefined, [], [null], [entries[0], { word: '  ' }], [{ word: 12 }]]) {
+});
+
+test('empty or invalid mastered rows never produce a header or partial output', () => {
+  for (const invalid of [undefined, [], [null], [{ word: 'valid' }, { word: '  ' }], [{ word: 12 }]]) {
+    assert.equal(masteredTsv(invalid), '');
     assert.equal(masteredCsv(invalid), '');
     assert.equal(masteredJson(invalid), '');
   }
@@ -351,52 +386,56 @@ test('repeated JSON clicks and a late JSON reply after refresh write once and ca
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
-  test(locale + ' · CSV reports failures, locks all formats during retry and ignores late replies', async () => {
-    let resolve, reject;
-    const attempts = [];
-    const { id } = await openDated({
-      lexicon_list: () => [dated('apple', 0), dated('banana', -1)],
-      copy: ({ text }) => {
-        attempts.push(text);
-        return new Promise((done, fail) => { resolve = done; reject = fail; });
-      },
-    }, locale);
-    const csv = id('mastered-csv-copy'), status = id('mastered-status');
-    const first = csv.click();
-    assert.equal(status.textContent, messages.masteredCsvCopying[i]);
-    for (const button of copyButtons(id)) {
-      assert.equal(button.disabled, true);
-      await button.click();
-    }
-    assert.equal(attempts.length, 1);
-    reject(new Error('unavailable'));
-    await first;
-    assert.equal(status.textContent, messages.masteredCsvCopyFailed[i]);
-    assert.ok(status.classList.contains('error'));
-    for (const button of copyButtons(id)) assert.equal(button.disabled, false);
-    const retry = csv.click();
-    assert.equal(attempts[1], attempts[0]);
-    resolve();
-    await retry;
-    assert.equal(status.textContent, messages.masteredCsvCopied[i].replace('{count}', 2));
-    assert.equal(status.classList.contains('error'), false);
+  for (const [format, prefix] of [['CSV', 'masteredCsv'], ['TSV', 'masteredTsv']]) {
+    test(locale + ' · ' + format + ' reports failures, locks all formats during retry and ignores late replies', async () => {
+      let resolve, reject;
+      const attempts = [];
+      const { id } = await openDated({
+        lexicon_list: () => [dated('apple', 0), dated('banana', -1)],
+        copy: ({ text }) => {
+          attempts.push(text);
+          return new Promise((done, fail) => { resolve = done; reject = fail; });
+        },
+      }, locale);
+      const action = id('mastered-' + format.toLowerCase() + '-copy'), status = id('mastered-status');
+      const first = action.click();
+      assert.equal(status.textContent, messages[prefix + 'Copying'][i]);
+      for (const button of copyButtons(id)) {
+        assert.equal(button.disabled, true);
+        await button.click();
+      }
+      assert.equal(attempts.length, 1);
+      reject(new Error('unavailable'));
+      await first;
+      assert.equal(status.textContent, messages[prefix + 'CopyFailed'][i]);
+      assert.ok(status.classList.contains('error'));
+      for (const button of copyButtons(id)) assert.equal(button.disabled, false);
+      const retry = action.click();
+      assert.equal(attempts[1], attempts[0]);
+      resolve();
+      await retry;
+      assert.equal(status.textContent, messages[prefix + 'Copied'][i].replace('{count}', 2));
+      assert.equal(status.classList.contains('error'), false);
 
-    const changed = csv.click();
-    initial(id, 'Z').click();
-    await csv.click();
-    resolve();
-    await changed;
-    assert.equal(status.textContent, messages.masteredInitialEmpty[i].replace('{letter}', 'Z'));
-    assert.equal(csv.disabled, true);
-    id('mastered-clear-filters').click();
-    const stale = csv.click();
-    await id('mastered-refresh').click();
-    reject(new Error('old failure'));
-    await stale;
-    assert.equal(status.hidden, true);
-    assert.equal(csv.disabled, false);
-    assert.equal(attempts.length, 4);
-  });
+      const changed = action.click();
+      initial(id, 'Z').click();
+      assert.equal(id('mastered-copy-empty').hidden, true);
+      await action.click();
+      resolve();
+      await changed;
+      assert.equal(status.textContent, messages.masteredInitialEmpty[i].replace('{letter}', 'Z'));
+      assert.equal(id('mastered-copy-empty').hidden, false);
+      assert.equal(action.disabled, true);
+      id('mastered-clear-filters').click();
+      const stale = action.click();
+      await id('mastered-refresh').click();
+      reject(new Error('old failure'));
+      await stale;
+      assert.equal(status.hidden, true);
+      assert.equal(action.disabled, false);
+      assert.equal(attempts.length, 4);
+    });
+  }
 
   test(locale + ' · JSON action and receipt use the localized catalog', async () => {
     const copies = [];
@@ -472,10 +511,13 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(copies[3], csvHeader +
       '"a2","' + new Date(day(-2) * 1000).toISOString() + '","two","both"\r\n' +
       '"a10","' + new Date(day(-1) * 1000).toISOString() + '","","only"\r\n');
+    assert.equal(copies[4], tsvHeader +
+      'a2\t' + new Date(day(-2) * 1000).toISOString() + '\ttwo\tboth\n' +
+      'a10\t' + new Date(day(-1) * 1000).toISOString() + '\t\tonly\n');
     id('mastered-scroll').scrollTop = 15;
     option('note').click();
     assert.equal(id('mastered-scroll').scrollTop, 15);
-    assert.equal(status.textContent, messages.masteredCsvCopied[i].replace('{count}', 2));
+    assert.equal(status.textContent, messages.masteredTsvCopied[i].replace('{count}', 2));
     option('all').click();
     assert.deepEqual(words(id), ['a2', 'a10', 'able', 'axis']);
     assert.equal(id('mastered-search').value, ' A ');
@@ -497,11 +539,16 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(copies.length, actions.length);
     search(id, 'absent');
     assert.equal(status.textContent, messages.noMatches[i]);
-    assert.equal(id('mastered-csv-copy').disabled, true);
-    await id('mastered-csv-copy').click();
+    assert.equal(id('mastered-copy-empty').hidden, false);
+    assert.equal(id('mastered-copy-empty').textContent, messages.masteredCopyEmpty[i]);
+    for (const button of actions) {
+      assert.equal(button.disabled, true);
+      await button.click();
+    }
     assert.equal(copies.length, actions.length);
     checkCompleteness(id, { all: 0, meaning: 0, note: 0, neither: 0 }, 'neither', i);
     clear.click();
+    assert.equal(id('mastered-copy-empty').hidden, true);
     checkCompleteness(id, totals, 'all', i);
     assert.equal(sort.value, 'alpha');
     assert.equal(id('mastered-search').value, '');
@@ -513,7 +560,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
   });
 
   test(locale + ' · word length limits the sorted list and all copies, with two ways to recover from zero', async () => {
-    const noted = (...args) => ({ ...dated(...args), note: 'memo' });
+    const noted = (...args) => ({ ...dated(...args), note: 'memo\t1\r\n2\\t' });
     const entries = [
       noted('atom', -1), noted('almond', -2), noted('absolute', 0), noted('adventure', null),
       noted('apricot', -10), dated('atlas', 0), noted('archaic', -3, 'other'), noted('banana', 0),
@@ -582,18 +629,24 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(csv.textContent, messages.masteredCsvCopy[i]);
     assert.equal(csv.title, messages.masteredCsvCopyTip[i]);
     assert.equal(csv.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
+    const tsv = id('mastered-tsv-copy');
+    assert.equal(tsv.textContent, messages.masteredTsvCopy[i]);
+    assert.equal(tsv.title, messages.masteredTsvCopyTip[i]);
+    assert.equal(tsv.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
     for (const mode of ['recent', 'earliest', 'alpha']) {
       sort.value = mode;
       sort.onchange();
+      const rows = words(id).map(word => [word, new Date(day(word === 'absolute' ? 0 : -2) * 1000).toISOString()]);
       await csv.click();
-      const rows = words(id).map(word => {
-        const date = new Date(day(word === 'absolute' ? 0 : -2) * 1000).toISOString();
-        return '"' + word + '","' + date + '","match","memo"\r\n';
-      });
-      assert.equal(copies.at(-1), csvHeader + rows.join(''));
+      assert.equal(copies.at(-1), csvHeader + rows.map(([word, iso]) =>
+        '"' + word + '","' + iso + '","match","memo\t1\r\n2\\t"\r\n').join(''));
       assert.equal(status.textContent, messages.masteredCsvCopied[i].replace('{count}', 2));
+      await tsv.click();
+      assert.equal(copies.at(-1), tsvHeader + rows.map(([word, iso]) =>
+        word + '\t' + iso + '\tmatch\tmemo\\t1\\r\\n2\\\\t\n').join(''));
+      assert.equal(status.textContent, messages.masteredTsvCopied[i].replace('{count}', 2));
     }
-    assert.equal(copies.length, 6);
+    assert.equal(copies.length, 9);
     assert.equal(option('long').disabled, false);
     option('long').click();
     assert.equal(status.textContent, messages.masteredLengthEmpty[i]);
@@ -932,12 +985,17 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     await id('mastered-refresh').click();
     checkRanges(id, { all: 0, week: 0, month: 0 }, 'all', i);
     assert.equal(id('mastered-status').textContent, messages.masteredEmpty[i]);
-    assert.equal(id('mastered-csv-copy').disabled, true);
-    await id('mastered-csv-copy').click();
+    assert.equal(id('mastered-copy-empty').hidden, false);
+    assert.equal(id('mastered-copy-empty').textContent, messages.masteredCopyEmpty[i]);
+    for (const button of copyButtons(id)) {
+      assert.equal(button.disabled, true);
+      await button.click();
+    }
     assert.equal(calls, 0);
     entries = sample.entries;
     await id('mastered-refresh').click();
     for (const button of copyButtons(id)) assert.equal(button.disabled, false);
+    assert.equal(id('mastered-copy-empty').hidden, true);
     assert.equal(id('mastered-status').hidden, true);
   });
 
@@ -953,7 +1011,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       messages.masteredCompleteness[i], messages.masteredHasMeaning[i], messages.masteredHasNote[i], messages.masteredNeither[i],
       messages.masteredLength[i], messages.masteredLengthShort[i], messages.masteredLengthMedium[i], messages.masteredLengthLong[i],
       'Unicode', "can't", 'ice cream',
-      messages.masteredJsonCopy[i], messages.masteredCsvCopy[i], csvHeader.trim(), 'UTC', 'ISO 8601',
+      messages.masteredJsonCopy[i], messages.masteredCsvCopy[i], csvHeader.trim(), messages.masteredTsvCopy[i], 'UTC', 'ISO 8601',
       'word', 'masteredAtUtc', 'meaning', 'note',
       messages.lexClearFilters[i], 'Tab', '←', '→', ['selected sort', '当前排序', '目前排序'][i]]) {
       assert.ok(section?.includes(term), page + ' ' + term);
@@ -964,8 +1022,13 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.match(section, /temporary.*restores the defaults|临时生效.*恢复默认|暫時生效.*恢復預設/);
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
     assert.match(section, /Clear filters.*search.*all four|清除筛选.*搜索.*四组|清除篩選.*搜尋.*四組/);
-    assert.match(section, /All four copy buttons.*filtering and searching.*order shown|四个复制按钮.*显示顺序.*筛选和搜索后可见|四個複製按鈕.*顯示順序.*篩選和搜尋後可見/);
+    assert.match(section, /All five copy buttons.*filtering and searching.*order shown|五个复制按钮.*显示顺序.*筛选和搜索后可见|五個複製按鈕.*顯示順序.*篩選和搜尋後可見/);
     assert.match(section, /Copy CSV.*blank.*double quotes.*line breaks.*apostrophe|复制 CSV.*留空.*双引号.*换行.*单引号|複製 CSV.*留空.*雙引號.*換行.*單引號/);
+    const tsv = section.split('\n').find(line => line.startsWith('- **' + messages.masteredTsvCopy[i] + '**'));
+    assert.match(tsv, /tab-separated header|制表符分隔的表头|定位字元分隔的欄名/);
+    assert.deepEqual([...tsv.matchAll(/`([^`]+)`/g)].map(match => match[1]),
+      [...tsvHeader.trimEnd().split('\t'), '\\t', '\\r', '\\n', '\\\\']);
+    assert.ok(tsv.includes(messages.statsCopyAnki[i]));
     assert.match(section, /local midnight|本地午夜|本機午夜/);
     assert.match(section, /time zone change|切换时区|切換時區/);
     assert.match(section, /copy again when prompted|核对更新后的清单再复制|核對更新後的清單再複製/);
@@ -1469,30 +1532,36 @@ test('a late copy error arriving before the midnight timer cannot replace the ne
   assert.equal(id('mastered-copy').disabled, false);
 });
 
-test('CSV rechecks the date range before copying and cannot overwrite the clipboard with just a header', async () => {
-  const copies = [];
-  const { id, clock, window } = await openDated({
-    lexicon_list: () => [dated('old', -6), dated('new', 0)],
-    copy: ({ text }) => copies.push(text),
+for (const format of ['CSV', 'TSV']) {
+  test(format + ' rechecks the date range before copying and cannot overwrite the clipboard with just a header', async () => {
+    const copies = [];
+    const { id, clock, window } = await openDated({
+      lexicon_list: () => [dated('old', -6), dated('new', 0)],
+      copy: ({ text }) => copies.push(text),
+    });
+    const button = id('mastered-' + format.toLowerCase() + '-copy'), status = id('mastered-status');
+    id('mastered-range-week').click();
+    clock.now = day(1) * 1000;
+    await button.click();
+    assert.deepEqual(copies, []);
+    assert.equal(status.textContent, messages.masteredRangeUpdated[0]);
+    await button.click();
+    const iso = new Date(day(0) * 1000).toISOString();
+    assert.deepEqual(copies, [format === 'CSV' ? csvHeader + '"new","' + iso + '","match",""\r\n'
+      : tsvHeader + 'new\t' + iso + '\tmatch\t\n']);
+    clock.now = day(7) * 1000;
+    await button.click();
+    for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+      window.applyLanguage(locale);
+      assert.equal(status.textContent, messages.masteredRangeEmpty[i]);
+      assert.equal(id('mastered-copy-empty').textContent, messages.masteredCopyEmpty[i]);
+      assert.equal(id('mastered-copy-empty').hidden, false);
+      assert.equal(button.disabled, true);
+      await button.click();
+      assert.equal(copies.length, 1);
+    }
   });
-  const csv = id('mastered-csv-copy'), status = id('mastered-status');
-  id('mastered-range-week').click();
-  clock.now = day(1) * 1000;
-  await csv.click();
-  assert.deepEqual(copies, []);
-  assert.equal(status.textContent, messages.masteredRangeUpdated[0]);
-  await csv.click();
-  assert.deepEqual(copies, [csvHeader + '"new","' + new Date(day(0) * 1000).toISOString() + '","match",""\r\n']);
-  clock.now = day(7) * 1000;
-  await csv.click();
-  for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
-    window.applyLanguage(locale);
-    assert.equal(status.textContent, messages.masteredRangeEmpty[i]);
-    assert.equal(csv.disabled, true);
-    await csv.click();
-    assert.equal(copies.length, 1);
-  }
-});
+}
 
 test('copy before the midnight timer prompts a retry and never exports expired rows', async () => {
   const copies = [];
@@ -1699,7 +1768,10 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(output.split('\n').filter(line => line.startsWith('- **')).length, 85);
   assert.ok(output.startsWith('## Unknown mastery date\n\n- **word\\-00**\n'));
   assert.ok(output.endsWith('- **word\\-84**\n'));
-  assert.deepEqual(calls, ['lexicon_list', 'copy']);
+  assert.equal(id('mastered-tsv-copy').textContent, 'Copy TSV');
+  await id('mastered-tsv-copy').click();
+  assert.equal(output, tsvHeader + words(id).map(word => word + '\t\t\t\n').join(''));
+  assert.deepEqual(calls, ['lexicon_list', 'copy', 'copy']);
 });
 
 test('loading and errors block copying, late refreshes cannot replace newer data, Back clears the search on reentry', async () => {
@@ -1714,11 +1786,13 @@ test('loading and errors block copying, late refreshes cannot replace newer data
   });
   await id('lex-mastered').click();
   assert.equal(id('mastered-status').textContent, messages.masteredLoadFailed[0]);
-  assert.equal(id('mastered-copy').disabled, true);
+  assert.equal(id('mastered-copy-empty').hidden, true);
+  for (const button of copyButtons(id)) assert.equal(button.disabled, true);
   assert.equal(document.activeElement, id('mastered-refresh'));
   const first = id('mastered-refresh').click();
   assert.equal(id('mastered-status').textContent, messages.masteredLoading[0]);
-  assert.equal(id('mastered-copy').disabled, true);
+  assert.equal(id('mastered-copy-empty').hidden, true);
+  for (const button of copyButtons(id)) assert.equal(button.disabled, true);
   await id('mastered-refresh').click();
   search(id, 'alpha');
   await id('mastered-refresh').click();
