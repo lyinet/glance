@@ -595,14 +595,13 @@
     return header + rows.join('\n') + '\n';
   }
 
-  // Keep this export deliberately small. Review progress, examples, apps and
-  // tags can contain local details that are not part of the mastered list.
-  // JSON.stringify provides the escaping contract for every user value.
-  function masteredJson(entries) {
-    if (!Array.isArray(entries) || !entries.length) return '';
+  // Share the field allowlist between JSON and CSV. Keep local details such
+  // as review progress, examples, apps and tags out of both exports.
+  function masteredExportRows(entries) {
+    if (!Array.isArray(entries)) return [];
     const rows = [];
     for (const entry of entries) {
-      if (!entry || typeof entry.word !== 'string' || !entry.word.trim()) return '';
+      if (!entry || typeof entry.word !== 'string' || !entry.word.trim()) return [];
       const masteredAt = masteredTimestamp(entry);
       const date = masteredAt === null ? null : new Date(masteredAt * 1000);
       const row = {
@@ -615,7 +614,31 @@
       if (note) row.note = note;
       rows.push(row);
     }
-    return JSON.stringify(rows, null, 2) + '\n';
+    return rows;
+  }
+
+  function masteredJson(entries) {
+    const rows = masteredExportRows(entries);
+    return rows.length ? JSON.stringify(rows, null, 2) + '\n' : '';
+  }
+
+  function masteredCsvCell(value) {
+    const text = value ?? '';
+    // As in the native CSV export, preserve existing apostrophes and guard
+    // formula-like cells. Also check after whitespace, as in Anki copy.
+    const prefix = /^'*(?:[\t\r\n]|\s*[=+\-@])/.test(text) ? "'" : '';
+    return '"' + prefix + text.replace(/"/g, '""') + '"';
+  }
+
+  function masteredCsv(entries) {
+    const rows = masteredExportRows(entries);
+    if (!rows.length) return '';
+    const columns = ['word', 'masteredAtUtc', 'meaning', 'note'];
+    const lines = [columns.join(',')];
+    for (const row of rows) {
+      lines.push(columns.map(key => masteredCsvCell(row[key])).join(','));
+    }
+    return lines.join('\r\n') + '\r\n';
   }
 
   function lexiconMarkdown(groups, options) {
@@ -1327,7 +1350,7 @@
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
     MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
-    groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson,
+    groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,

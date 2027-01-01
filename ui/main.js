@@ -10,7 +10,7 @@ const {
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
   MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
-  groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson,
+  groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -3399,7 +3399,17 @@ tomorrowCopy.onclick = async () => {
 
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
 const masteredSearch = $('#mastered-search'), masteredSort = $('#mastered-sort');
-const masteredCopy = $('#mastered-copy'), masteredAnkiCopy = $('#mastered-anki-copy'), masteredJsonCopy = $('#mastered-json-copy');
+const masteredRowsForCopy = groups => groups.flatMap(group => group.entries);
+const masteredCopyActions = [
+  { button: $('#mastered-copy'), serialize: masteredGroupsMarkdown,
+    copied: 'reviewReceiptCopied', failed: 'reviewReceiptCopyFailed' },
+  { button: $('#mastered-anki-copy'), serialize: groups => masteredAnkiTsv(masteredRowsForCopy(groups)),
+    copying: 'masteredAnkiCopying', copied: 'masteredAnkiCopied' },
+  { button: $('#mastered-json-copy'), serialize: groups => masteredJson(masteredRowsForCopy(groups)),
+    copying: 'masteredJsonCopying', copied: 'masteredJsonCopied' },
+  { button: $('#mastered-csv-copy'), serialize: groups => masteredCsv(masteredRowsForCopy(groups)),
+    copying: 'masteredCsvCopying', copied: 'masteredCsvCopied', failed: 'masteredCsvCopyFailed' },
+];
 const masteredClearFilters = $('#mastered-clear-filters');
 const masteredRanges = Object.entries({
   all: $('#mastered-range-all'), week: $('#mastered-range-week'), month: $('#mastered-range-month'),
@@ -3440,7 +3450,7 @@ function renderMasteredFilter(buttons, selected, counts, total) {
 
 function renderMasteredLabels() {
   const { entries, range, counts, initial, initialCounts, completeness, completenessCounts, wordLength, lengthCounts,
-    searchCount, rangeCount, initialCount, count, sort, failed, copying, copied, copyFormat, rangeUpdated } = masteredBook;
+    searchCount, rangeCount, initialCount, count, sort, failed, copying, copied, copyAction, rangeUpdated } = masteredBook;
   const total = entries?.length;
   renderMasteredFilter(masteredRanges, range, counts, total);
   renderMasteredFilter(masteredInitials, initial, initialCounts, total);
@@ -3451,9 +3461,7 @@ function renderMasteredLabels() {
   const hasFilter = range !== 'all' || initial !== 'all' || completeness !== 'all' || wordLength !== 'all';
   masteredSearch.disabled = !total;
   masteredClearFilters.disabled = !total || (!hasFilter && !masteredSearch.value);
-  masteredCopy.disabled = !count || copying;
-  masteredAnkiCopy.disabled = !count || copying;
-  masteredJsonCopy.disabled = !count || copying;
+  for (const { button } of masteredCopyActions) button.disabled = !count || copying;
   const filtered = total && (hasFilter || masteredSearch.value.trim());
   const summaryKey = sort === 'alpha' ? (filtered ? 'masteredMatchesAlpha' : 'masteredSummaryAlpha')
     : sort === 'earliest' ? (filtered ? 'masteredMatchesEarliest' : 'masteredSummaryEarliest')
@@ -3469,12 +3477,10 @@ function renderMasteredLabels() {
   else if (!lengthCounts.all) status.textContent = msg('masteredCompletenessEmpty');
   else if (!count) status.textContent = msg('masteredLengthEmpty');
   else if (rangeUpdated) status.textContent = msg('masteredRangeUpdated');
-  else if (copying && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopying');
-  else if (copying && copyFormat === 'json') status.textContent = msg('masteredJsonCopying');
+  else if (copying && copyAction?.copying) status.textContent = msg(copyAction.copying);
   else if (copied === null) status.textContent = '';
-  else if (copied && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopied', { count });
-  else if (copied && copyFormat === 'json') status.textContent = msg('masteredJsonCopied', { count });
-  else status.textContent = msg(copied ? 'reviewReceiptCopied' : 'reviewReceiptCopyFailed');
+  else if (copied) status.textContent = msg(copyAction.copied, { count });
+  else status.textContent = msg(copyAction.failed || 'copyFailed');
   status.classList.toggle('error', failed || copied === false);
   status.hidden = !status.textContent;
 }
@@ -3484,6 +3490,13 @@ function masteredGroupTitle({ date, relative }) {
   if (relative === 'today') return msg('masteredToday', { date });
   if (relative === 'yesterday') return msg('masteredYesterday', { date });
   return date;
+}
+
+function masteredGroupsMarkdown(groups) {
+  return groups.map(group => {
+    const heading = group.hideTitle ? '' : '## ' + masteredGroupTitle(group) + '\n\n';
+    return heading + masteredMarkdown(group.entries);
+  }).join('\n');
 }
 
 function renderMasteredRows(groups) {
@@ -3519,7 +3532,7 @@ function renderMastered() {
   const ordered = masteredSortEntries(matches, book.sort);
   book.rangeUpdated = false;
   book.copied = null;
-  book.copyFormat = null;
+  book.copyAction = null;
   book.searchCount = results.length;
   book.rangeCount = rangeCount;
   book.initialCount = initialCount;
@@ -3645,7 +3658,7 @@ masteredClearFilters.onclick = () => {
   renderMastered();
   masteredSearch.focus();
 };
-async function copyMastered(format) {
+async function copyMastered(action) {
   const book = masteredBook;
   if (!book?.count || book.copying) return;
   // A click can beat the midnight timer. Never silently copy a different set of words.
@@ -3658,16 +3671,11 @@ async function copyMastered(format) {
   book.copying = true;
   book.rangeUpdated = false;
   book.copied = null;
-  book.copyFormat = format;
+  book.copyAction = action;
   renderMasteredLabels();
   let copied;
   try {
-    const visibleEntries = groups.flatMap(group => group.entries);
-    const text = format === 'anki'
-      ? masteredAnkiTsv(visibleEntries)
-      : format === 'json' ? masteredJson(visibleEntries)
-      : book.sort === 'alpha' ? masteredMarkdown(visibleEntries)
-        : groups.map(group => '## ' + masteredGroupTitle(group) + '\n\n' + masteredMarkdown(group.entries)).join('\n');
+    const text = action.serialize(groups);
     if (!text) copied = false;
     else {
       await invoke('copy', { text });
@@ -3682,9 +3690,7 @@ async function copyMastered(format) {
   if (groups === book.groups) book.copied = copied;
   renderMasteredLabels();
 }
-masteredCopy.onclick = () => copyMastered('markdown');
-masteredAnkiCopy.onclick = () => copyMastered('anki');
-masteredJsonCopy.onclick = () => copyMastered('json');
+for (const action of masteredCopyActions) action.button.onclick = () => copyMastered(action);
 
 // ---------- 错题本 / 顽固词 ----------
 const WRONG_BOOK = {

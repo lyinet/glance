@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { start, flush, read } = require('./ui-harness.js');
-const { masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson } = require('../ui/lib/helpers.js');
+const { masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches, groupMasteredByDay,
+  masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv } = require('../ui/lib/helpers.js');
 const messages = require('../ui/lib/messages.js');
 // lexicon.rs checks this same snapshot against vocabulary_stats_at and today_queue_at.
 const sample = require('./fixtures/mastered.json');
@@ -16,6 +17,8 @@ const bodies = id => id('mastered-table').children.filter(node => node.tagName =
 const headings = id => bodies(id).map(body => body.firstElementChild.firstElementChild.textContent);
 const wordRows = id => bodies(id).flatMap(body => body.children.filter(row => row.firstElementChild?.tagName === 'TD'));
 const words = id => wordRows(id).map(row => row.firstElementChild.firstElementChild.textContent);
+const copyButtons = id => [id('mastered-copy'), id('mastered-anki-copy'), id('mastered-json-copy'), id('mastered-csv-copy')];
+const csvHeader = 'word,masteredAtUtc,meaning,note\r\n';
 function search(id, value) {
   id('mastered-search').value = value;
   id('mastered-search').oninput();
@@ -260,6 +263,36 @@ test('mastered JSON keeps order, uses UTC dates, includes optional meaning and n
   assert.equal(masteredJson([{ word: ' ' }]), '');
 });
 
+test('mastered CSV quotes multiline fields, shares the JSON field allowlist and never emits a partial list', () => {
+  const entries = [
+    { word: 'a,"b"', mastered_at: Date.UTC(2025, 0, 4, 6, 7, 8) / 1000,
+      gloss: ' 語,義\r\n"<&>" ', definition: 'unused', note: ' one\ttwo\nthree ',
+      tags: ['excluded'], sightings: [{ sentence: 'hidden' }], app: 'omitted' },
+    { word: 'legacy', mastered_at: 0, gloss: ' ', definition: ' fallback ', note: '\t' },
+    { word: 'blank', mastered_at: Number.MAX_SAFE_INTEGER },
+  ];
+  const original = structuredClone(entries);
+  assert.equal(masteredCsv(entries), csvHeader +
+    '"a,""b""","2025-01-04T06:07:08.000Z","語,義\r\n""<&>""","one\ttwo\nthree"\r\n' +
+    '"legacy","","fallback",""\r\n"blank","","",""\r\n');
+  assert.deepEqual(entries, original);
+  for (const invalid of [undefined, [], [null], [entries[0], { word: '  ' }], [{ word: 12 }]]) {
+    assert.equal(masteredCsv(invalid), '');
+    assert.equal(masteredJson(invalid), '');
+  }
+});
+
+test('mastered CSV protects spreadsheet prefixes in every text column without changing ordinary punctuation', () => {
+  assert.equal(masteredCsv([
+    { word: '  =1', gloss: '+2', note: '-3' },
+    { word: '\tstart', definition: '@name', note: "'=4" },
+    { word: 'a=b', gloss: 'a-b', note: 'a@b + c' },
+  ]), csvHeader +
+    '"\'  =1","","\'+2","\'-3"\r\n' +
+    '"\'\tstart","","\'@name","\'\'=4"\r\n' +
+    '"a=b","","a-b","a@b + c"\r\n');
+});
+
 test('JSON copy follows search, date, initial and sort filters and leaves empty selections untouched', async () => {
   const copies = [];
   const entries = [
@@ -318,6 +351,53 @@ test('repeated JSON clicks and a late JSON reply after refresh write once and ca
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · CSV reports failures, locks all formats during retry and ignores late replies', async () => {
+    let resolve, reject;
+    const attempts = [];
+    const { id } = await openDated({
+      lexicon_list: () => [dated('apple', 0), dated('banana', -1)],
+      copy: ({ text }) => {
+        attempts.push(text);
+        return new Promise((done, fail) => { resolve = done; reject = fail; });
+      },
+    }, locale);
+    const csv = id('mastered-csv-copy'), status = id('mastered-status');
+    const first = csv.click();
+    assert.equal(status.textContent, messages.masteredCsvCopying[i]);
+    for (const button of copyButtons(id)) {
+      assert.equal(button.disabled, true);
+      await button.click();
+    }
+    assert.equal(attempts.length, 1);
+    reject(new Error('unavailable'));
+    await first;
+    assert.equal(status.textContent, messages.masteredCsvCopyFailed[i]);
+    assert.ok(status.classList.contains('error'));
+    for (const button of copyButtons(id)) assert.equal(button.disabled, false);
+    const retry = csv.click();
+    assert.equal(attempts[1], attempts[0]);
+    resolve();
+    await retry;
+    assert.equal(status.textContent, messages.masteredCsvCopied[i].replace('{count}', 2));
+    assert.equal(status.classList.contains('error'), false);
+
+    const changed = csv.click();
+    initial(id, 'Z').click();
+    await csv.click();
+    resolve();
+    await changed;
+    assert.equal(status.textContent, messages.masteredInitialEmpty[i].replace('{letter}', 'Z'));
+    assert.equal(csv.disabled, true);
+    id('mastered-clear-filters').click();
+    const stale = csv.click();
+    await id('mastered-refresh').click();
+    reject(new Error('old failure'));
+    await stale;
+    assert.equal(status.hidden, true);
+    assert.equal(csv.disabled, false);
+    assert.equal(attempts.length, 4);
+  });
+
   test(locale + ' · JSON action and receipt use the localized catalog', async () => {
     const copies = [];
     const { id } = await openDated({
@@ -351,7 +431,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     }, locale);
     const option = key => id('mastered-completeness-' + key);
     const status = id('mastered-status'), sort = id('mastered-sort'), clear = id('mastered-clear-filters');
-    const actions = [id('mastered-copy'), id('mastered-anki-copy'), id('mastered-json-copy')];
+    const actions = copyButtons(id);
     const totals = { all: 8, meaning: 3, note: 5, neither: 1 };
     assert.equal(id('mastered-completeness-label').textContent, messages.masteredCompleteness[i]);
     assert.equal(id('mastered-completeness-help').textContent, messages.masteredCompletenessHelp[i]);
@@ -380,14 +460,22 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.deepEqual(words(id), ['a2', 'a10']);
     assert.equal(id('mastered-summary').textContent,
       messages.masteredMatchesAlpha[i].replace('{count}', 2).replace('{total}', 8));
-    for (const button of actions) await button.click();
+    for (const button of actions) {
+      await button.click();
+      if (button === id('mastered-json-copy')) {
+        assert.equal(status.textContent, messages.masteredJsonCopied[i].replace('{count}', 2));
+      }
+    }
     assert.equal(copies[0], '- **a2** — two\n- **a10**\n');
     assert.deepEqual(copies[1].split('\n').filter(line => line && !line.startsWith('#')), ['a2\ttwo\t', 'a10\t\t']);
     assert.deepEqual(JSON.parse(copies[2]).map(row => [row.word, row.note]), [['a2', 'both'], ['a10', 'only']]);
+    assert.equal(copies[3], csvHeader +
+      '"a2","' + new Date(day(-2) * 1000).toISOString() + '","two","both"\r\n' +
+      '"a10","' + new Date(day(-1) * 1000).toISOString() + '","","only"\r\n');
     id('mastered-scroll').scrollTop = 15;
     option('note').click();
     assert.equal(id('mastered-scroll').scrollTop, 15);
-    assert.equal(status.textContent, messages.masteredJsonCopied[i].replace('{count}', 2));
+    assert.equal(status.textContent, messages.masteredCsvCopied[i].replace('{count}', 2));
     option('all').click();
     assert.deepEqual(words(id), ['a2', 'a10', 'able', 'axis']);
     assert.equal(id('mastered-search').value, ' A ');
@@ -406,9 +494,12 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       assert.equal(button.disabled, true);
       await button.click();
     }
-    assert.equal(copies.length, 3);
+    assert.equal(copies.length, actions.length);
     search(id, 'absent');
     assert.equal(status.textContent, messages.noMatches[i]);
+    assert.equal(id('mastered-csv-copy').disabled, true);
+    await id('mastered-csv-copy').click();
+    assert.equal(copies.length, actions.length);
     checkCompleteness(id, { all: 0, meaning: 0, note: 0, neither: 0 }, 'neither', i);
     clear.click();
     checkCompleteness(id, totals, 'all', i);
@@ -436,7 +527,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     }, locale);
     const option = key => id('mastered-length-' + key);
     const clear = id('mastered-clear-filters'), sort = id('mastered-sort'), status = id('mastered-status');
-    const actions = [id('mastered-copy'), id('mastered-anki-copy'), id('mastered-json-copy')];
+    const actions = copyButtons(id);
     const totals = { all: 8, short: 1, medium: 6, long: 1 };
     assert.equal(id('mastered-length-label').textContent, messages.masteredLength[i]);
     assert.equal(id('mastered-length-help').textContent, messages.masteredLengthHelp[i]);
@@ -487,6 +578,22 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.deepEqual(copies[1].trimEnd().split('\n').slice(4).map(row => row.split('\t')[0]), words(id));
     await actions[0].click();
     assert.equal(copies[2], '- **absolute** — match\n- **almond** — match\n');
+    const csv = id('mastered-csv-copy');
+    assert.equal(csv.textContent, messages.masteredCsvCopy[i]);
+    assert.equal(csv.title, messages.masteredCsvCopyTip[i]);
+    assert.equal(csv.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
+    for (const mode of ['recent', 'earliest', 'alpha']) {
+      sort.value = mode;
+      sort.onchange();
+      await csv.click();
+      const rows = words(id).map(word => {
+        const date = new Date(day(word === 'absolute' ? 0 : -2) * 1000).toISOString();
+        return '"' + word + '","' + date + '","match","memo"\r\n';
+      });
+      assert.equal(copies.at(-1), csvHeader + rows.join(''));
+      assert.equal(status.textContent, messages.masteredCsvCopied[i].replace('{count}', 2));
+    }
+    assert.equal(copies.length, 6);
     assert.equal(option('long').disabled, false);
     option('long').click();
     assert.equal(status.textContent, messages.masteredLengthEmpty[i]);
@@ -816,21 +923,21 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(id('mastered-status').textContent, messages.masteredEmpty[i]);
     assert.match(id('mastered-status').textContent, /8/);
     assert.equal(id('mastered-sort').disabled, true);
-    assert.equal(id('mastered-copy').disabled, true);
-    assert.equal(id('mastered-anki-copy').disabled, true);
-    assert.equal(id('mastered-json-copy').disabled, true);
-    await id('mastered-copy').click();
-    await id('mastered-anki-copy').click();
-    await id('mastered-json-copy').click();
+    for (const button of copyButtons(id)) {
+      assert.equal(button.disabled, true);
+      await button.click();
+    }
     assert.equal(calls, 0);
     entries = [];
     await id('mastered-refresh').click();
     checkRanges(id, { all: 0, week: 0, month: 0 }, 'all', i);
     assert.equal(id('mastered-status').textContent, messages.masteredEmpty[i]);
+    assert.equal(id('mastered-csv-copy').disabled, true);
+    await id('mastered-csv-copy').click();
+    assert.equal(calls, 0);
     entries = sample.entries;
     await id('mastered-refresh').click();
-    assert.equal(id('mastered-copy').disabled, false);
-    assert.equal(id('mastered-json-copy').disabled, false);
+    for (const button of copyButtons(id)) assert.equal(button.disabled, false);
     assert.equal(id('mastered-status').hidden, true);
   });
 
@@ -846,7 +953,8 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       messages.masteredCompleteness[i], messages.masteredHasMeaning[i], messages.masteredHasNote[i], messages.masteredNeither[i],
       messages.masteredLength[i], messages.masteredLengthShort[i], messages.masteredLengthMedium[i], messages.masteredLengthLong[i],
       'Unicode', "can't", 'ice cream',
-      messages.masteredJsonCopy[i], 'UTC', 'ISO 8601', 'word', 'masteredAtUtc', 'meaning', 'note',
+      messages.masteredJsonCopy[i], messages.masteredCsvCopy[i], csvHeader.trim(), 'UTC', 'ISO 8601',
+      'word', 'masteredAtUtc', 'meaning', 'note',
       messages.lexClearFilters[i], 'Tab', '←', '→', ['selected sort', '当前排序', '目前排序'][i]]) {
       assert.ok(section?.includes(term), page + ' ' + term);
     }
@@ -856,7 +964,8 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.match(section, /temporary.*restores the defaults|临时生效.*恢复默认|暫時生效.*恢復預設/);
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
     assert.match(section, /Clear filters.*search.*all four|清除筛选.*搜索.*四组|清除篩選.*搜尋.*四組/);
-    assert.match(section, /All three copy buttons.*filtering and searching|三个复制按钮.*筛选和搜索后可见|三個複製按鈕.*篩選和搜尋後可見/);
+    assert.match(section, /All four copy buttons.*filtering and searching.*order shown|四个复制按钮.*显示顺序.*筛选和搜索后可见|四個複製按鈕.*顯示順序.*篩選和搜尋後可見/);
+    assert.match(section, /Copy CSV.*blank.*double quotes.*line breaks.*apostrophe|复制 CSV.*留空.*双引号.*换行.*单引号|複製 CSV.*留空.*雙引號.*換行.*單引號/);
     assert.match(section, /local midnight|本地午夜|本機午夜/);
     assert.match(section, /time zone change|切换时区|切換時區/);
     assert.match(section, /copy again when prompted|核对更新后的清单再复制|核對更新後的清單再複製/);
@@ -1360,6 +1469,31 @@ test('a late copy error arriving before the midnight timer cannot replace the ne
   assert.equal(id('mastered-copy').disabled, false);
 });
 
+test('CSV rechecks the date range before copying and cannot overwrite the clipboard with just a header', async () => {
+  const copies = [];
+  const { id, clock, window } = await openDated({
+    lexicon_list: () => [dated('old', -6), dated('new', 0)],
+    copy: ({ text }) => copies.push(text),
+  });
+  const csv = id('mastered-csv-copy'), status = id('mastered-status');
+  id('mastered-range-week').click();
+  clock.now = day(1) * 1000;
+  await csv.click();
+  assert.deepEqual(copies, []);
+  assert.equal(status.textContent, messages.masteredRangeUpdated[0]);
+  await csv.click();
+  assert.deepEqual(copies, [csvHeader + '"new","' + new Date(day(0) * 1000).toISOString() + '","match",""\r\n']);
+  clock.now = day(7) * 1000;
+  await csv.click();
+  for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+    window.applyLanguage(locale);
+    assert.equal(status.textContent, messages.masteredRangeEmpty[i]);
+    assert.equal(csv.disabled, true);
+    await csv.click();
+    assert.equal(copies.length, 1);
+  }
+});
+
 test('copy before the midnight timer prompts a retry and never exports expired rows', async () => {
   const copies = [];
   const { id, clock, window } = await openDated({
@@ -1597,6 +1731,16 @@ test('loading and errors block copying, late refreshes cannot replace newer data
   await id('lex-mastered').click();
   assert.equal(id('mastered-search').value, '');
   assert.equal(words(id).length, 3);
+});
+
+test('failed JSON and Anki copies do not show Markdown errors', async () => {
+  const { id } = await app('en', { copy: () => { throw new Error('unavailable'); } });
+  await id('lex-mastered').click();
+  for (const key of ['mastered-json-copy', 'mastered-anki-copy']) {
+    await id(key).click();
+    assert.equal(id('mastered-status').textContent, messages.copyFailed[0]);
+    assert.equal(id('mastered-csv-copy').disabled, false);
+  }
 });
 
 test('clipboard errors are retryable, duplicate clicks are blocked and old notices cannot cross searches or refreshes', async () => {
