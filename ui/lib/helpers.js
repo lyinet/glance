@@ -400,20 +400,34 @@
       .some(value => value?.toLowerCase().includes(q))) : entries;
   }
 
-  // Count all three ranges in the search results, before applying the selected one.
-  function masteredRangeMatches(entries, range = 'all', nowMs = Date.now()) {
+  const MASTERED_INITIALS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+
+  // Each count applies the search and the other filter, so it predicts the result of a click.
+  function masteredRangeMatches(entries, range = 'all', nowMs = Date.now(), initial = 'all') {
     const { startMs, endMs } = localWeekWindow(nowMs);
     const now = new Date(nowMs);
     const monthStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
-    const counts = { all: entries.length, week: 0, month: 0 };
-    const matches = entries.filter(({ mastered_at: ts }) => {
+    const counts = { all: 0, week: 0, month: 0 };
+    const initialCounts = { all: 0 };
+    for (const letter of MASTERED_INITIALS) initialCounts[letter] = 0;
+    const matches = entries.filter(({ word, mastered_at: ts }) => {
+      const letter = word?.trimStart().match(/^[a-z]/i)?.[0].toUpperCase();
+      const inInitial = initial === 'all' || initial === letter;
       const inMonth = Number.isSafeInteger(ts) && ts > 0 && ts * 1000 >= monthStart && ts * 1000 < endMs;
       const inWeek = inMonth && ts * 1000 >= startMs;
-      if (inMonth) counts.month++;
-      if (inWeek) counts.week++;
-      return range === 'all' || (range === 'month' && inMonth) || (range === 'week' && inWeek);
+      const inRange = range === 'all' || (range === 'month' && inMonth) || (range === 'week' && inWeek);
+      if (inInitial) {
+        counts.all++;
+        if (inMonth) counts.month++;
+        if (inWeek) counts.week++;
+      }
+      if (inRange) {
+        initialCounts.all++;
+        if (letter) initialCounts[letter]++;
+      }
+      return inRange && inInitial;
     });
-    return { matches, counts, endMs };
+    return { matches, counts, initialCounts, endMs };
   }
 
   // Preserve the A–Z order from masteredEntries inside each local calendar day.
@@ -1214,7 +1228,7 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
-    masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
+    MASTERED_INITIALS, masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,

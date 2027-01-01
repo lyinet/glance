@@ -320,16 +320,25 @@
           aria-describedby="mastered-summary mastered-status" title="Copy visible words, meanings and latest examples as Anki TSV." data-i18n-title="masteredAnkiCopyTip">Copy Anki TSV</button>
       </div>
     </div>
-    <input id="mastered-search" type="search" aria-keyshortcuts="Meta+F" spellcheck="false" disabled
-      aria-label="Search words or definitions" data-i18n-aria-label="masteredSearch"
-      placeholder="Search words or definitions" data-i18n-placeholder="masteredSearch" />
+    <div class="mastered-search-row">
+      <input id="mastered-search" type="search" aria-keyshortcuts="Meta+F" spellcheck="false" disabled
+        aria-label="Search words or definitions" data-i18n-aria-label="masteredSearch"
+        placeholder="Search words or definitions" data-i18n-placeholder="masteredSearch" />
+      <button id="mastered-clear-filters" class="ghost" aria-controls="mastered-table" data-i18n="lexClearFilters" disabled>Clear filters</button>
+    </div>
     <div id="mastered-ranges" class="fpills" role="group" aria-labelledby="mastered-range-label" aria-describedby="mastered-range-help"
-      title="Both periods include today in local time. Counts reflect your search. Choose All to include unknown dates." data-i18n-title="masteredRangeHelp">
+      title="Both periods include today in local time. Counts reflect your search and first letter. Choose All to include unknown dates." data-i18n-title="masteredRangeHelp">
       <span id="mastered-range-label" data-i18n="masteredRange">Mastery date</span>
-      <span id="mastered-range-help" hidden data-i18n="masteredRangeHelp">Both periods include today in local time. Counts reflect your search. Choose All to include unknown dates.</span>
+      <span id="mastered-range-help" hidden data-i18n="masteredRangeHelp">Both periods include today in local time. Counts reflect your search and first letter. Choose All to include unknown dates.</span>
       <button id="mastered-range-all" class="fpill on" aria-pressed="true" aria-controls="mastered-table" data-i18n="all" disabled>All</button>
       <button id="mastered-range-week" class="fpill" aria-pressed="false" aria-controls="mastered-table" data-i18n="statsWeek" disabled>Last 7 days</button>
       <button id="mastered-range-month" class="fpill" aria-pressed="false" aria-controls="mastered-table" data-i18n="statsMonth" disabled>Last 30 days</button>
+    </div>
+    <div id="mastered-initials" class="fpills" role="group" aria-labelledby="mastered-initial-label" aria-describedby="mastered-initial-help"
+      title="Counts reflect your search and mastery date. All includes words starting outside A–Z. Use ← and → to switch letters." data-i18n-title="masteredInitialHelp">
+      <span id="mastered-initial-label" data-i18n="masteredInitial">First letter</span>
+      <span id="mastered-initial-help" hidden data-i18n="masteredInitialHelp">Counts reflect your search and mastery date. All includes words starting outside A–Z. Use ← and → to switch letters.</span>
+      <button id="mastered-initial-all" class="fpill on" aria-pressed="true" aria-controls="mastered-table" data-i18n="all" disabled>All</button>
     </div>
     <p id="mastered-status" class="rv-status" role="status" hidden></p>
     <div id="mastered-scroll" class="queue-scroll" tabindex="0" role="region" aria-labelledby="mastered-title" hidden>

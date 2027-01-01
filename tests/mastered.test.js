@@ -34,6 +34,24 @@ function checkRanges(id, counts, selected = 'all', lang = 0) {
   }
 }
 
+const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const letterButtons = id => id('mastered-initials').children.filter(node =>
+  node.tagName === 'BUTTON' && node.id !== 'mastered-initial-all');
+const initial = (id, letter) => letter === 'all' ? id('mastered-initial-all') : letterButtons(id)[letters.indexOf(letter)];
+function checkInitials(id, counts, selected = 'all', lang = 0) {
+  assert.equal(letterButtons(id).length, 26);
+  for (const key of ['all', ...letters]) {
+    const button = initial(id, key);
+    const label = key === 'all' ? messages.all[lang] : key;
+    assert.equal(button.textContent, counts
+      ? messages.lexDueCount[lang].replace('{label}', label).replace('{count}', counts[key] ?? 0) : label);
+    assert.equal(button.getAttribute('aria-controls'), 'mastered-table');
+    assert.equal(button.getAttribute('aria-pressed'), String(key === selected));
+    assert.equal(button.classList.contains('on'), key === selected);
+    assert.equal(button.tabIndex, key === selected ? 0 : -1);
+  }
+}
+
 // Synthetic local calendar dates on either side of New Year.
 const day = offset => new Date(2025, 0, 4 + offset).getTime() / 1000;
 const dated = (word, offset, gloss = 'match') => ({
@@ -75,6 +93,21 @@ test('recent ranges use local midnight boundaries across both DST changes and ne
     if (tz === undefined) delete process.env.TZ;
     else process.env.TZ = tz;
   }
+});
+
+test('initial counts use the first trimmed ASCII letter, leaving other starts under All', () => {
+  const entries = [' Apple', 'apricot', 'ZOO', '2alpha', '-zoo', 'éclair', '中文', 'ßeta', ''].map(word => dated(word, 0));
+  entries.push(dated('ant', -10), dated('atlas', null));
+  const now = day(0) * 1000;
+  const all = masteredRangeMatches(entries, 'week', now);
+  assert.deepEqual(all.matches, entries.slice(0, 9));
+  assert.equal(all.initialCounts.all, 9);
+  assert.deepEqual([...letters].map(key => all.initialCounts[key]), [2, ...Array(24).fill(0), 1]);
+  const a = masteredRangeMatches(entries, 'week', now, 'A');
+  assert.deepEqual(a.matches, entries.slice(0, 2));
+  assert.deepEqual(a.counts, { all: 4, week: 2, month: 3 });
+  assert.deepEqual(a.initialCounts, all.initialCounts);
+  assert.deepEqual(masteredRangeMatches(entries, 'all', now, 'Z').matches, [entries[2]]);
 });
 
 test('stage boundary and archive exclusion match Stats without changing source entries or the schedule', () => {
@@ -126,6 +159,96 @@ test('Anki TSV keeps visible order, uses the latest example, escapes fields and 
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · first letter, date and search narrow both exports and reset in one click', async () => {
+    const entries = [
+      dated('acorn', -6), dated('Apple', 0), dated('April', -10), dated('atlas', null), dated('azure', -1, 'other'),
+      dated('banana', 0), dated('zebra', -8), dated('3D', -2),
+      { ...dated('archived', 0), archived: true }, { ...dated('ant', 0), stage: 7 },
+    ];
+    const original = structuredClone(entries), copies = [];
+    let reads = 0;
+    const { id, document } = await openDated({
+      lexicon_list: () => { reads++; return entries; }, copy: ({ text }) => copies.push(text),
+    }, locale);
+    const clear = id('mastered-clear-filters'), status = id('mastered-status');
+    const markdown = id('mastered-copy'), anki = id('mastered-anki-copy');
+    const a = initial(id, 'A'), z = initial(id, 'Z');
+    const totals = { all: 8, A: 5, B: 1, Z: 1 };
+    const full = words(id);
+    assert.equal(full.length, 8);
+    assert.equal(id('mastered-initial-label').textContent, messages.masteredInitial[i]);
+    assert.equal(id('mastered-initial-help').textContent, messages.masteredInitialHelp[i]);
+    assert.equal(id('mastered-initials').title, messages.masteredInitialHelp[i]);
+    assert.equal(clear.textContent, messages.lexClearFilters[i]);
+    assert.equal(clear.disabled, true);
+    checkInitials(id, totals, 'all', i);
+    id('mastered-range-week').click();
+    checkInitials(id, { all: 5, A: 3, B: 1 }, 'all', i);
+    search(id, ' MATCH ');
+    a.click();
+    const week = { all: 4, A: 2, B: 1 };
+    checkInitials(id, week, 'A', i);
+    checkRanges(id, { all: 4, week: 2, month: 3 }, 'week', i);
+    assert.deepEqual(words(id), ['Apple', 'acorn']);
+    assert.equal(id('mastered-summary').textContent, messages.masteredMatches[i].replace('{count}', 2).replace('{total}', 8));
+    await markdown.click();
+    assert.equal(copies[0], [
+      '## ' + messages.masteredToday[i].replace('{date}', '2025-01-04'), '', '- **Apple** — match', '',
+      '## 2024-12-29', '', '- **acorn** — match', '',
+    ].join('\n'));
+    await anki.click();
+    assert.equal(copies[1], [
+      '#separator:tab', '#html:true', '#tags column:3', '#columns:Front\tBack\tTags',
+      'Apple\tmatch\t', 'acorn\tmatch\t', '',
+    ].join('\n'));
+    id('mastered-scroll').scrollTop = 12;
+    a.click();
+    assert.equal(id('mastered-scroll').scrollTop, 12);
+    assert.equal(status.textContent, messages.masteredAnkiCopied[i].replace('{count}', 2));
+
+    assert.equal(z.disabled, false);
+    z.click();
+    checkInitials(id, week, 'Z', i);
+    checkRanges(id, { all: 1, week: 0, month: 1 }, 'week', i);
+    assert.equal(status.textContent, messages.masteredInitialEmpty[i].replace('{letter}', 'Z'));
+    assert.equal(id('mastered-summary').textContent, messages.masteredMatches[i].replace('{count}', 0).replace('{total}', 8));
+    assert.equal(id('mastered-scroll').hidden, true);
+    assert.deepEqual(bodies(id), []);
+    assert.equal(markdown.disabled, true);
+    assert.equal(anki.disabled, true);
+    await markdown.click();
+    await anki.click();
+    assert.equal(copies.length, 2);
+    initial(id, 'all').click();
+    assert.deepEqual(words(id), ['Apple', 'banana', '3D', 'acorn']);
+    z.click();
+    id('mastered-range-all').click();
+    assert.deepEqual(words(id), ['zebra']);
+    assert.equal(id('mastered-search').value, ' MATCH ');
+    checkInitials(id, { ...totals, all: 7, A: 4 }, 'Z', i);
+
+    id('mastered-range-week').click();
+    search(id, 'absent');
+    checkInitials(id, { all: 0 }, 'Z', i);
+    assert.equal(status.textContent, messages.noMatches[i]);
+    assert.equal(clear.disabled, false);
+    clear.click();
+    assert.equal(document.activeElement, id('mastered-search'));
+    assert.equal(id('mastered-search').value, '');
+    checkRanges(id, { all: 8, week: 5, month: 7 }, 'all', i);
+    checkInitials(id, totals, 'all', i);
+    assert.deepEqual(words(id), full);
+    assert.equal(status.hidden, true);
+    assert.equal(clear.disabled, true);
+    assert.equal(markdown.disabled, false);
+    assert.equal(anki.disabled, false);
+    await anki.click();
+    clear.click();
+    assert.equal(status.textContent, messages.masteredAnkiCopied[i].replace('{count}', 8));
+    assert.equal(reads, 1);
+    assert.deepEqual(entries, original);
+  });
+
   test(locale + ' · search and date counts stay in sync with both visible exports, including zero matches', async () => {
     const entries = [
       dated('delta', -29), dated('old', -30), dated('legacy', null), dated('beta', -1, 'other'),
@@ -334,6 +457,11 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       button.click();
     }
     checkRanges(id, { all: 0, week: 0, month: 0 }, 'all', i);
+    for (const button of [initial(id, 'all'), ...letterButtons(id), id('mastered-clear-filters')]) {
+      assert.equal(button.disabled, true);
+      button.click();
+    }
+    checkInitials(id, { all: 0 }, 'all', i);
     assert.equal(id('mastered-summary').textContent, messages.masteredSummary[i].replace('{total}', 0));
     assert.equal(id('mastered-status').textContent, messages.masteredEmpty[i]);
     assert.match(id('mastered-status').textContent, /8/);
@@ -359,11 +487,14 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     for (const term of [messages.book[i] + ' → ' + messages.mastered[i], '8', 'A–Z', messages.statsButton[i],
       messages.masteredToday[i].split(' · ')[0], messages.masteredYesterday[i].split(' · ')[0],
       'YYYY-MM-DD', messages.masteredUnknownDate[i], messages.queueRefresh[i], messages.statsCopyMarkdown[i],
-      messages.statsCopyAnki[i], 'UTF-8', messages.masteredRange[i], messages.all[i], messages.statsWeek[i], messages.statsMonth[i]]) {
+      messages.statsCopyAnki[i], 'UTF-8', messages.masteredRange[i], messages.all[i], messages.statsWeek[i], messages.statsMonth[i],
+      messages.masteredInitial[i], messages.lexClearFilters[i], 'Tab', '←', '→']) {
       assert.ok(section?.includes(term), page + ' ' + term);
     }
     assert.match(section, /include today.*local calendar days|本地自然日.*含今天|本機日曆日.*含今天/);
-    assert.match(section, /count follows your search.*0|计数随搜索更新.*0|筆數隨搜尋更新.*0/);
+    assert.match(section, /count follows your search and the other filter.*0|计数随搜索和另一组筛选更新.*0|筆數隨搜尋和另一組篩選更新.*0/);
+    assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
+    assert.match(section, /Clear filters.*search.*both|清除筛选.*搜索.*两组|清除篩選.*搜尋.*兩組/);
     assert.match(section, /Both copy buttons.*filtering and searching|两个复制按钮.*筛选和搜索后可见|兩個複製按鈕.*篩選和搜尋後可見/);
     assert.match(section, /local midnight|本地午夜|本機午夜/);
     assert.match(section, /time zone change|切换时区|切換時區/);
@@ -372,6 +503,129 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.match(section, /empty list leaves the clipboard unchanged|空清单不会改变剪贴板内容|空清單不會變更剪貼簿內容/);
   });
 }
+
+test('the alphabet has one Tab stop and keyboard selection includes zero-count letters', async () => {
+  const { id, document, window } = await openDated({
+    lexicon_list: () => [dated('apple', 0), dated('zoo', null)],
+  });
+  const group = id('mastered-initials'), all = initial(id, 'all'), a = initial(id, 'A'), z = initial(id, 'Z');
+  const press = (key, flags = {}) => {
+    let prevented = false;
+    group.onkeydown({ target: document.activeElement, key, preventDefault() { prevented = true; }, ...flags });
+    return prevented;
+  };
+  all.focus();
+  assert.equal(press('Tab'), false);
+  assert.equal(press('ArrowRight', { metaKey: true }), false);
+  assert.equal(press('ArrowLeft', { isComposing: true }), false);
+  assert.equal(document.activeElement, all);
+  assert.equal(press('ArrowRight'), true);
+  assert.equal(document.activeElement, a);
+  assert.deepEqual(words(id), ['apple']);
+  checkInitials(id, { all: 2, A: 1, Z: 1 }, 'A');
+  assert.equal(press('End'), true);
+  assert.equal(document.activeElement, z);
+  assert.deepEqual(words(id), ['zoo']);
+  assert.equal(press('ArrowRight'), true);
+  assert.equal(document.activeElement, all);
+  assert.deepEqual(words(id), ['apple', 'zoo']);
+  id('mastered-range-week').click();
+  all.focus();
+  assert.equal(press('ArrowLeft'), true);
+  assert.equal(document.activeElement, z);
+  assert.deepEqual(words(id), []);
+  window.applyLanguage('zh-CN');
+  checkInitials(id, { all: 1, A: 1 }, 'Z', 1);
+  assert.equal(id('mastered-status').textContent, messages.masteredInitialEmpty[1].replace('{letter}', 'Z'));
+  assert.equal(press('Home'), true);
+  assert.equal(document.activeElement, all);
+  assert.deepEqual(words(id), ['apple']);
+  assert.equal(id('mastered-status').hidden, true);
+});
+
+test('clearing a period with no matches restores the whole book even when the letter also has no matches', async () => {
+  const { id } = await openDated({ lexicon_list: () => [dated('apple', null), dated('berry', -9, 'other')] });
+  const clear = id('mastered-clear-filters');
+  initial(id, 'Q').click();
+  id('mastered-range-week').click();
+  search(id, 'match');
+  checkInitials(id, { all: 0 }, 'Q');
+  checkRanges(id, { all: 0, week: 0, month: 0 }, 'week');
+  assert.equal(id('mastered-status').textContent, messages.masteredRangeEmpty[0]);
+  assert.ok(id('mastered-status').textContent.includes(clear.textContent));
+  clear.click();
+  assert.deepEqual(words(id), ['berry', 'apple']);
+  assert.equal(id('mastered-search').value, '');
+  assert.equal(id('mastered-status').hidden, true);
+  assert.equal(clear.disabled, true);
+});
+
+test('switching initials and clearing filters invalidate late copy success and failure across languages', async () => {
+  const pending = [];
+  const { id, window } = await openDated({
+    lexicon_list: () => [dated('apple', 0), dated('berry', -1)],
+    copy: ({ text }) => new Promise((resolve, reject) => pending.push({ text, resolve, reject })),
+  });
+  const a = initial(id, 'A'), b = initial(id, 'B'), status = id('mastered-status');
+  const anki = id('mastered-anki-copy'), markdown = id('mastered-copy');
+  a.click();
+  const first = anki.click();
+  a.click();
+  assert.equal(status.textContent, messages.masteredAnkiCopying[0]);
+  assert.match(pending[0].text, /apple/);
+  assert.doesNotMatch(pending[0].text, /berry/);
+  b.click();
+  await markdown.click();
+  await anki.click();
+  assert.equal(pending.length, 1);
+  a.click();
+  window.applyLanguage('zh-TW');
+  checkInitials(id, { all: 2, A: 1, B: 1 }, 'A', 2);
+  assert.deepEqual(words(id), ['apple']);
+  pending[0].resolve();
+  await first;
+  assert.equal(status.hidden, true);
+  assert.equal(markdown.disabled, false);
+  const second = markdown.click();
+  id('mastered-clear-filters').click();
+  assert.deepEqual(words(id), ['apple', 'berry']);
+  assert.equal(anki.disabled, true);
+  pending[1].reject(new Error('old clipboard failure'));
+  await second;
+  assert.equal(status.hidden, true);
+  assert.equal(status.classList.contains('error'), false);
+  assert.equal(anki.disabled, false);
+});
+
+test('an expired letter selection refreshes on repeat or copy before a delayed timer can run', async () => {
+  let writes = 0;
+  const { id, clock, timers } = await openDated({
+    lexicon_list: () => [dated('apple', -6), dated('berry', 0)], copy: () => writes++,
+  });
+  const a = initial(id, 'A'), week = id('mastered-range-week');
+  const oldTimer = [...timers].find(t => t.delay === (day(1) - day(0)) * 1000);
+  a.click();
+  week.click();
+  clock.now = day(1) * 1000;
+  a.click();
+  checkInitials(id, { all: 1, B: 1 }, 'A');
+  checkRanges(id, { all: 1, week: 0, month: 1 }, 'week');
+  assert.equal(id('mastered-status').textContent, messages.masteredInitialEmpty[0].replace('{letter}', 'A'));
+  assert.deepEqual(words(id), []);
+  assert.equal(id('mastered-copy').disabled, true);
+  clock.now = day(0) * 1000;
+  a.click();
+  assert.deepEqual(words(id), ['apple']);
+  clock.now = day(1) * 1000;
+  await id('mastered-anki-copy').click();
+  assert.equal(writes, 0);
+  assert.deepEqual(words(id), []);
+  assert.equal(id('mastered-anki-copy').disabled, true);
+  id('mastered-clear-filters').click();
+  oldTimer.run();
+  checkInitials(id, { all: 2, A: 1, B: 1 });
+  assert.deepEqual(words(id), ['berry', 'apple']);
+});
 
 test('range changes invalidate late clipboard replies even after returning to the original range', async () => {
   const pending = [];
@@ -442,6 +696,39 @@ test('refresh retains the filter, blocks stale interactions and ignores older re
   oldTimer.run();
   assert.equal(id('mastered-scroll').scrollTop, 15);
   checkRanges(id, { all: 3, week: 2, month: 2 });
+});
+
+test('refresh preserves a zero-count initial, ignores stale reads and resets on reentry', async () => {
+  let reads = 0, resolveOld;
+  const { id } = await openDated({
+    lexicon_list: () => {
+      if (++reads === 2) return new Promise(resolve => { resolveOld = resolve; });
+      return [dated(reads === 1 ? 'apple' : 'berry', 0)];
+    },
+  });
+  const refresh = id('mastered-refresh'), clear = id('mastered-clear-filters');
+  search(id, 'match');
+  id('mastered-range-week').click();
+  initial(id, 'A').click();
+  const pending = refresh.click();
+  assert.equal(initial(id, 'B').disabled, true);
+  assert.equal(clear.disabled, true);
+  initial(id, 'B').click();
+  clear.click();
+  checkInitials(id, null, 'A');
+  await refresh.click();
+  resolveOld([dated('apple', 0)]);
+  await pending;
+  checkInitials(id, { all: 1, B: 1 }, 'A');
+  checkRanges(id, { all: 0, week: 0, month: 0 }, 'week');
+  assert.deepEqual(words(id), []);
+  assert.equal(id('mastered-search').value, 'match');
+  assert.equal(id('mastered-copy').disabled, true);
+  assert.equal(clear.disabled, false);
+  await id('mastered-back').click();
+  await id('lex-mastered').click();
+  checkInitials(id, { all: 1, B: 1 });
+  assert.deepEqual(words(id), ['berry']);
 });
 
 test('local midnight, delayed timers and resume update both counts and rows without a second read', async () => {
@@ -721,6 +1008,8 @@ test('default English and all 85 words are available without pagination, grading
   await id('lex-mastered').click();
   assert.equal(locale(), 'en');
   assert.equal(id('mastered-title').textContent, 'Mastered words');
+  assert.equal(id('mastered-initial-label').textContent, 'First letter');
+  checkInitials(id, { all: 85, W: 85 });
   assert.deepEqual(words(id), entries.map(e => e.word).reverse());
   await id('mastered-copy').click();
   assert.equal(output.split('\n').filter(line => line.startsWith('- **')).length, 85);

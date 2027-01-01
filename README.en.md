@@ -180,13 +180,16 @@ Open **Wordbook → Due tomorrow** to preview the whole book for tomorrow on you
 
 **Wordbook → Mastered** lists unarchived words at stage 8 or higher. The total matches **Stats**. Search by word or meaning to narrow the list.
 
-Under **Mastery date**, choose **All** (default), **Last 7 days** or **Last 30 days**. Both periods include today and use local calendar days. Each count follows your search, even when it’s 0. If a period has no matches, select **All** to include older words and words with unknown dates.
+- Under **Mastery date**, choose **All** (default), **Last 7 days** or **Last 30 days**. Both periods include today and use local calendar days. **All** includes older words and words with unknown dates.
+- Under **First letter**, choose **All** (default) or **A–Z** (case-insensitive). Words starting with a number, symbol or other character outside A–Z appear only under **All**. Press Tab to reach the group, then ← or → to switch letters.
+
+Each count follows your search and the other filter, even when it’s 0. **All** resets just its own group. **Clear filters** clears the search and resets both groups in one click.
 
 Groups use the first recorded local mastery date, newest first, then A–Z within a day. **Today** and **Yesterday** include YYYY-MM-DD. Entries without a date appear last under **Unknown mastery date**.
 
-The ranges update at local midnight. **Refresh** reloads the list and keeps the selected period. After a time zone change or an overnight sleep, check the updated list and copy again when prompted.
+The ranges update at local midnight. **Refresh** reloads the list and keeps the selected period and first letter. After a time zone change or an overnight sleep, check the updated list and copy again when prompted.
 
-The summary shows the visible count. Both copy buttons use only the words shown after filtering and searching. **Copy Markdown** keeps the date groups, meanings and examples. **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes. Select **All** and clear the search to copy everything. An empty list leaves the clipboard unchanged.
+The summary shows the visible count. Both copy buttons use only the words shown after filtering and searching. **Copy Markdown** keeps the date groups, meanings and examples. **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes. An empty list leaves the clipboard unchanged.
 
 ## Mistakes and dictation
 

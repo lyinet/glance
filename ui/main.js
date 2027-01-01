@@ -9,7 +9,7 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
-  masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
+  MASTERED_INITIALS, masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -3398,32 +3398,57 @@ tomorrowCopy.onclick = async () => {
 
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
 const masteredSearch = $('#mastered-search'), masteredCopy = $('#mastered-copy'), masteredAnkiCopy = $('#mastered-anki-copy');
+const masteredClearFilters = $('#mastered-clear-filters');
 const masteredRanges = Object.entries({
   all: $('#mastered-range-all'), week: $('#mastered-range-week'), month: $('#mastered-range-month'),
 });
+const masteredInitialGroup = $('#mastered-initials');
+const masteredInitials = [['all', $('#mastered-initial-all')]];
+for (const letter of MASTERED_INITIALS) {
+  const button = elem('button', 'fpill', letter);
+  button.setAttribute('aria-controls', 'mastered-table');
+  button.setAttribute('aria-pressed', 'false');
+  button.disabled = true;
+  masteredInitialGroup.append(button);
+  masteredInitials.push([letter, button]);
+}
 let masteredBook = null;
 
-function renderMasteredLabels() {
-  const { entries, range, counts, count, failed, copying, copied, copyFormat, rangeUpdated } = masteredBook;
-  const total = entries?.length;
-  for (const [key, button] of masteredRanges) {
-    const label = msg(button.dataset.i18n);
-    button.textContent = entries ? msg('lexDueCount', { label, count: counts[key] }) : label;
+function renderMasteredFilter(buttons, selected, counts, total) {
+  for (const [key, button] of buttons) {
+    const label = button.dataset.i18n ? msg(button.dataset.i18n) : key;
+    button.textContent = total == null ? label : msg('lexDueCount', { label, count: counts[key] });
     button.disabled = !total;
-    button.classList.toggle('on', key === range);
-    button.setAttribute('aria-pressed', String(key === range));
+    button.classList.toggle('on', key === selected);
+    button.setAttribute('aria-pressed', String(key === selected));
+    if (buttons === masteredInitials) {
+      button.tabIndex = key === selected ? 0 : -1;
+      button.classList.toggle('zero', !!total && !counts[key]);
+    }
   }
+}
+
+function renderMasteredLabels() {
+  const { entries, range, counts, initial, initialCounts, searchCount, count,
+    failed, copying, copied, copyFormat, rangeUpdated } = masteredBook;
+  const total = entries?.length;
+  renderMasteredFilter(masteredRanges, range, counts, total);
+  renderMasteredFilter(masteredInitials, initial, initialCounts, total);
+  const hasFilter = range !== 'all' || initial !== 'all';
   masteredSearch.disabled = !total;
+  masteredClearFilters.disabled = !total || (!hasFilter && !masteredSearch.value);
   masteredCopy.disabled = !count || copying;
   masteredAnkiCopy.disabled = !count || copying;
-  const filtered = total && (range !== 'all' || masteredSearch.value.trim());
+  const filtered = total && (hasFilter || masteredSearch.value.trim());
   $('#mastered-summary').textContent = !entries ? '' : filtered
     ? msg('masteredMatches', { count, total }) : msg('masteredSummary', { total });
   const status = $('#mastered-status');
   if (failed) status.textContent = msg('masteredLoadFailed');
   else if (!entries) status.textContent = msg('masteredLoading');
   else if (!total) status.textContent = msg('masteredEmpty');
-  else if (!count) status.textContent = msg(counts.all ? 'masteredRangeEmpty' : 'noMatches');
+  else if (!searchCount) status.textContent = msg('noMatches');
+  else if (!initialCounts.all) status.textContent = msg('masteredRangeEmpty');
+  else if (!count) status.textContent = msg('masteredInitialEmpty', { letter: initial });
   else if (rangeUpdated) status.textContent = msg('masteredRangeUpdated');
   else if (copying && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopying');
   else if (copied === null) status.textContent = '';
@@ -3466,11 +3491,13 @@ function renderMastered() {
   if (!book) return;
   const now = Date.now();
   const results = searchMastered(book.entries || [], masteredSearch.value);
-  const { matches, counts, endMs } = masteredRangeMatches(results, book.range, now);
+  const { matches, counts, initialCounts, endMs } = masteredRangeMatches(results, book.range, now, book.initial);
   book.rangeUpdated = false;
   book.copied = null;
   book.copyFormat = null;
+  book.searchCount = results.length;
   book.counts = counts;
+  book.initialCounts = initialCounts;
   book.count = matches.length;
   book.groups = groupMasteredByDay(matches, now);
   book.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -3508,7 +3535,10 @@ window.addEventListener('focus', refreshMasteredDay);
 async function openMastered() {
   if (curView !== 'mastered') masteredSearch.value = '';
   clearTimeout(masteredBook?.timer);
-  const book = { entries: null, range: masteredBook?.range ?? 'all', failed: false, copying: false };
+  const book = {
+    entries: null, range: masteredBook?.range ?? 'all', initial: masteredBook?.initial ?? 'all',
+    failed: false, copying: false,
+  };
   masteredBook = book;
   showView('mastered');
   renderMastered();
@@ -3529,17 +3559,45 @@ async function openMastered() {
 $('#lex-mastered').onclick = $('#mastered-refresh').onclick = openMastered;
 $('#mastered-back').onclick = () => openLexicon();
 masteredSearch.oninput = renderMastered;
-for (const [range, button] of masteredRanges) {
-  button.onclick = () => {
-    if (!masteredBook?.entries?.length) return;
-    if (masteredBook.range === range) {
-      refreshMasteredDay();
-      return;
-    }
-    masteredBook.range = range;
-    renderMastered();
-  };
+for (const [field, buttons] of Object.entries({ range: masteredRanges, initial: masteredInitials })) {
+  for (const [key, button] of buttons) {
+    button.onclick = () => {
+      if (!masteredBook?.entries?.length) return;
+      if (masteredBook[field] === key) {
+        refreshMasteredDay();
+        return;
+      }
+      masteredBook[field] = key;
+      renderMastered();
+    };
+  }
 }
+// Keep the alphabet to one Tab stop, with the same navigation as the Wordbook tabs.
+masteredInitialGroup.onkeydown = event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || !masteredBook?.entries?.length) return;
+  const index = masteredInitials.findIndex(([, button]) => button === event.target);
+  if (index < 0) return;
+  const length = masteredInitials.length;
+  let next;
+  switch (event.key) {
+    case 'ArrowLeft': next = (index + length - 1) % length; break;
+    case 'ArrowRight': next = (index + 1) % length; break;
+    case 'Home': next = 0; break;
+    case 'End': next = length - 1; break;
+    default: return;
+  }
+  event.preventDefault();
+  const button = masteredInitials[next][1];
+  button.focus();
+  button.click();
+};
+masteredClearFilters.onclick = () => {
+  if (!masteredBook || masteredClearFilters.disabled) return;
+  masteredSearch.value = '';
+  masteredBook.range = masteredBook.initial = 'all';
+  renderMastered();
+  masteredSearch.focus();
+};
 async function copyMastered(format) {
   const book = masteredBook;
   if (!book?.count || book.copying) return;
