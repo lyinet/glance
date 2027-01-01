@@ -150,6 +150,16 @@ impl Entry {
         self.due <= t && !self.archived && !self.mastered()
     }
 
+    fn matches_queue_tag(&self, tag: Option<&str>) -> bool {
+        let Some(tag) = tag else { return true };
+        let labels = normalize_tags(&self.tags);
+        if tag == " " {
+            labels.is_empty()
+        } else {
+            labels.iter().any(|label| label == tag)
+        }
+    }
+
     /// 旧数据入场修正：ease 缺失补 2.5、收敛范围；
     /// interval_days 为 0 且旧版 stage>0 时按旧间隔表播种
     fn migrate_schedule(&mut self) {
@@ -273,6 +283,15 @@ pub struct QueueItem {
     pub word: String,
     pub due: u64,
     pub interval_days: f32,
+}
+
+/// The webview supplies the local calendar boundary. The schedule and tag
+/// membership must still match the live entry under the lexicon lock.
+#[derive(Debug, Deserialize)]
+pub struct OverdueCheck {
+    pub before: u64,
+    pub due: u64,
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1792,6 +1811,38 @@ impl Lexicon {
         self.queue_at(now(), Some(tag))
     }
 
+    fn overdue_entry(
+        &self, word: &str, due: u64, before: u64, tag: Option<&str>, t: u64,
+    ) -> Result<&Entry, GradeError> {
+        self.entries
+            .get(&key(word))
+            .filter(|e| {
+                e.word == word && e.due == due && due < before && before <= t
+                    && e.is_due_at(t) && e.matches_queue_tag(tag)
+            })
+            .ok_or(GradeError::Stale)
+    }
+
+    /// Resolve only the requested batch. The oldest local dates can be far
+    /// outside the first 30 cards of the risk-ranked queue.
+    pub fn overdue_round(
+        &self, items: &[(String, u64)], before: u64, tag: Option<&str>,
+    ) -> Result<ReviewRound, GradeError> {
+        if items.is_empty() || items.len() > ROUND_LIMIT {
+            return Err(GradeError::Stale);
+        }
+        let t = now();
+        let mut seen = HashSet::new();
+        let mut entries = Vec::with_capacity(items.len());
+        for (word, due) in items {
+            if !seen.insert(word) {
+                return Err(GradeError::Stale);
+            }
+            entries.push(self.overdue_entry(word, *due, before, tag, t)?);
+        }
+        Ok(self.round_from(entries.into_iter(), t))
+    }
+
     /// Resolve the exact queue shown at click time, including later words and every page.
     /// Reject partial, reordered or differently filtered exports.
     pub(crate) fn queue_export_entries(
@@ -1847,16 +1898,8 @@ impl Lexicon {
                 continue;
             }
             // Filter before computing wake-ups, risk order and the 30-card limit.
-            if let Some(tag) = tag {
-                let labels = normalize_tags(&e.tags);
-                let matches = if tag == " " {
-                    labels.is_empty()
-                } else {
-                    labels.iter().any(|label| label == tag)
-                };
-                if !matches {
-                    continue;
-                }
+            if !e.matches_queue_tag(tag) {
+                continue;
             }
             if e.due > t {
                 next_due = Some(next_due.map_or(e.due, |next| next.min(e.due)));
@@ -1943,6 +1986,13 @@ impl Lexicon {
     /// Interactive cards can become stale, e.g. after an automatic screen encounter.
     pub fn grade_due(&mut self, word: &str, grade: ReviewGrade) -> Result<EchoStats, GradeError> {
         self.apply_grade(word, grade, true)
+    }
+
+    pub fn grade_overdue(
+        &mut self, word: &str, grade: ReviewGrade, check: &OverdueCheck,
+    ) -> Result<EchoStats, GradeError> {
+        self.overdue_entry(word, check.due, check.before, check.tag.as_deref(), now())?;
+        self.grade_due(word, grade)
     }
 
     /// Focused reviews allow early ratings, but recheck membership before saving.
@@ -3688,6 +3738,54 @@ mod tests {
             assert_eq!(stats.tags[tag].mastered, 1);
             assert_eq!(stats.tags[tag].reviews, 4);
         }
+    }
+
+    #[test]
+    fn overdue_round_checks_the_whole_batch_and_preserves_local_date_order() {
+        let mut book = lex();
+        let before = now() - 60;
+        for i in 0..=ROUND_LIMIT {
+            let word = format!("word{i:02}");
+            book.entries.insert(word.clone(), Entry {
+                word, due: before - 1, tags: vec![" Water ".into()], ..Entry::default()
+            });
+        }
+        let items: Vec<_> = (0..=ROUND_LIMIT).rev().map(|i| (format!("word{i:02}"), before - 1)).collect();
+        let tag = Some("water");
+        let batch = &items[..ROUND_LIMIT];
+        let round = book.overdue_round(batch, before, tag).unwrap();
+        assert!(round.cards.iter().map(|c| &c.word).eq(batch.iter().map(|(w, _)| w)));
+        for invalid in [&items[..], &[], &[items[0].clone(), items[0].clone()]] {
+            assert_eq!(book.overdue_round(invalid, before, tag).unwrap_err(), GradeError::Stale);
+        }
+        for scope in [Some(" "), Some("travel")] {
+            assert_eq!(book.overdue_round(batch, before, scope).unwrap_err(), GradeError::Stale);
+        }
+        assert_eq!(book.overdue_round(batch, before - 1, tag).unwrap_err(), GradeError::Stale);
+        book.entries.get_mut("word01").unwrap().archived = true;
+        assert_eq!(book.overdue_round(batch, before, tag).unwrap_err(), GradeError::Stale);
+    }
+
+    #[test]
+    fn overdue_grade_rejects_changed_dates_and_tags_before_scheduling_once() {
+        let mut book = lex();
+        let before = now() - 60;
+        let mut check = OverdueCheck { due: before - DAY, before, tag: Some(" ".into()) };
+        book.entries.insert("river".into(), Entry {
+            word: "river".into(), due: check.due + 1, ..Entry::default()
+        });
+        let grade = ReviewGrade::Good;
+        assert_eq!(book.grade_overdue("river", grade, &check).unwrap_err(), GradeError::Stale);
+        check.due += 1;
+        book.entries.get_mut("river").unwrap().tags.push("water".into());
+        assert_eq!(book.grade_overdue("river", grade, &check).unwrap_err(), GradeError::Stale);
+        check.tag = Some("water".into());
+        let stats = book.grade_overdue("river", grade, &check).unwrap();
+        assert_eq!(stats.today_reviewed, 1);
+        assert_eq!(book.grade_overdue("river", grade, &check).unwrap_err(), GradeError::Stale);
+        let entry = &book.entries["river"];
+        assert_eq!((entry.reviews, entry.interval_days), (1, 1.0));
+        assert!(entry.due > before);
     }
 
     #[test]

@@ -1346,6 +1346,16 @@ fn echo_tag(state: State<AppState>, tag: String) -> lexicon::TodayQueue {
 }
 
 #[tauri::command]
+fn echo_overdue_round(
+    state: State<AppState>,
+    items: Vec<(String, u64)>,
+    before: u64,
+    tag: Option<String>,
+) -> Result<lexicon::ReviewRound, &'static str> {
+    state.lexicon.lock().overdue_round(&items, before, tag.as_deref()).map_err(|_| "reviewChanged")
+}
+
+#[tauri::command]
 fn echo_weak(state: State<AppState>) -> lexicon::WeakQueue {
     state.lexicon.lock().weak_queue()
 }
@@ -1364,9 +1374,22 @@ fn lexicon_review(app: AppHandle, state: State<AppState>, word: String, remember
 
 /// 回响 v2：四档评分（again/hard/good/easy）→ SM-2 排程 → 返回最新学习统计
 #[tauri::command]
-fn echo_review_grade(app: AppHandle, state: State<AppState>, word: String, grade: String) -> Result<lexicon::EchoStats, String> {
+fn echo_review_grade(
+    app: AppHandle,
+    state: State<AppState>,
+    word: String,
+    grade: String,
+    overdue: Option<lexicon::OverdueCheck>,
+) -> Result<lexicon::EchoStats, String> {
     let g = lexicon::ReviewGrade::parse(&grade).ok_or_else(|| format!("无效的回响评分 {grade}"))?;
-    let s = state.lexicon.lock().grade_due(&word, g).map_err(|err| match err {
+    let result = {
+        let mut book = state.lexicon.lock();
+        match overdue {
+            Some(check) => book.grade_overdue(&word, g, &check),
+            None => book.grade_due(&word, g),
+        }
+    };
+    let s = result.map_err(|err| match err {
         lexicon::GradeError::Stale => "reviewChanged",
         lexicon::GradeError::Save => "reviewSaveFailed",
     })?;
@@ -1968,6 +1991,7 @@ fn main() {
             echo_round,
             echo_today,
             echo_tag,
+            echo_overdue_round,
             echo_weak,
             wrong_book,
             wrong_round,

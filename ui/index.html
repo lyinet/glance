@@ -392,6 +392,7 @@
         <b id="queue-summary" role="status"></b>
         <span class="queue-actions">
           <button id="queue-start" class="pill primary" aria-describedby="queue-order" data-i18n="queueStartAction" hidden>Start review</button>
+          <button id="queue-overdue" class="pill" aria-describedby="queue-overdue-note" data-i18n="overdueReviewAction" disabled>Review overdue words only</button>
           <button id="queue-dictation" class="pill" aria-describedby="queue-order" data-i18n="dictationStartAction" hidden>Start dictation</button>
           <button id="queue-copy" class="pill" aria-describedby="queue-summary queue-copy-status" data-i18n="statsCopyMarkdown"
             title="Copy all pages with meanings, UTC due dates and days overdue." data-i18n-title="queueCopyTip" disabled>Copy Markdown</button>
@@ -399,6 +400,7 @@
         </span>
       </div>
       <p id="queue-order" data-i18n="queueOrder">Words most at risk of being forgotten come first. Later words unlock when due.</p>
+      <p id="queue-overdue-note" role="status"></p>
       <div>
         <div id="queue-copy-status" class="rv-status" role="status" aria-atomic="true"></div>
         <div id="queue-flashcards-message" class="rv-status" role="status" aria-atomic="true"></div>

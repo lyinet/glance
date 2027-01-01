@@ -3136,6 +3136,12 @@ function createWordDetails(e) {
 }
 
 async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
+  const fromOverdue = curView === 'review' && rvOverdue;
+  if (fromOverdue && rvGrading) {
+    // Wordbook shortcuts can arrive before the pending rating has committed.
+    rvAfterGrade = () => openLexicon({ retryReturn, statsTag, page });
+    return;
+  }
   const navigation = ++navigationId;
   const tagJump = statsTag !== null;
   if (tagJump) {
@@ -3144,6 +3150,13 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   }
   const from = curView;
   const fromToday = from === 'review' && rvToday;
+  if (fromOverdue) {
+    // Retire the session before waiting for the list. A midnight reload
+    // must not take back navigation, or leave the saved card interactive.
+    clearReview({ keepScope: true });
+    $('#rv-queue').hidden = $('#rv-mode').hidden = $('#rv-stats').hidden = $('#rv-bar').hidden = true;
+    beginReviewRead('overdueReturning');
+  }
   const book = from === 'tomorrow' ? tomorrowBook : null;
   // Back and Escape can always use the previous list after a failed read.
   const useCache = book && (!book.preview || (book.returnFailed && !retryReturn));
@@ -3162,10 +3175,11 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
     if (navigation !== navigationId) return;
     if (mutation !== lexMutationRevision) {
       // Keep the requested destination, even if the invalidated read failed.
-      if (from === 'stats') continue;
+      if (from === 'stats' || fromOverdue) continue;
       return;
     }
     if (failure) {
+      if (fromOverdue) return reviewStatus('overdueReturnFailed', true);
       if (tagJump) {
         tagMasteryError = true;
         $('#stats-mastery-error').hidden = false;
@@ -4243,13 +4257,15 @@ let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
 let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
 let rvToday = false, rvFocus = null, rvDictation = false, rvStartRequested = false, rvPlan = null, rvPage = 0, rvTimer = null;
 let rvTag = null, rvWeak = false, rvScopedRemaining = 0, rvReturnToStats = false;
+let rvOverdue = false, rvOverdueCount = 0, rvLocalTimer = null, rvRefreshId = 0;
 let flashcardsBusy = false, flashcardsNotice = null;
 let queueCopy = null;
-let rvQuitPending = false, rvGrading = false;
+let rvAfterGrade = null, rvGrading = false;
 let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
 let rvAnswers = [], rvStartedAt = 0, rvReceipt = null, rvLastReceipt = null;
 let rvReceiptCopyRequest = 0;
 const QUEUE_PAGE_SIZE = 30;
+const OVERDUE_ROUND_LIMIT = 30; // Match lexicon::ROUND_LIMIT, independently of list pagination.
 const rvActions = document.querySelector('.review .rv-actions');
 const rvGrades = document.querySelectorAll('.rv-grade');
 let rvMode = 'cloze';   // 出题方式：cloze 原句挖空 / recall 看释义想词
@@ -4259,11 +4275,11 @@ let rvEcho = { today_reviewed: 0, daily_goal: 15, current_streak: 0, best_streak
 const GOAL_STEPS = [10, 15, 20, 30];
 const rvGoal = bindGoalEditor('rv', () => rvEcho.daily_goal, saveGoal, open => {
   $('#rv-stats').disabled = rvBusy || open;
-  updateQueueExportButtons();
+  updateQueueButtons();
 });
 let rvDayRefresh = null;
 
-function clearReview() {
+function clearReview({ keepScope = false } = {}) {
   ++rvSession; // Late reads and writes must never replace another round or steal focus.
   clearQueue();
   clearDictationFeedback();
@@ -4274,13 +4290,17 @@ function clearReview() {
   // A dismissed request will ignore its reply. Release shared controls here.
   if (rvBusy) reviewBusy(false);
   rvGoal.toggle(false, false);
-  rvToday = false;
-  rvTag = null;
-  rvWeak = false;
+  // A failed return to Wordbook can still reload the original review scope.
+  if (!keepScope) {
+    rvToday = false;
+    rvTag = null;
+    rvWeak = false;
+    rvOverdue = false;
+    rvReturnToStats = false;
+  }
   rvScopedRemaining = 0;
-  rvReturnToStats = false;
   rvStartRequested = false;
-  rvQuitPending = false;
+  rvAfterGrade = null;
   rvGrading = false;
   $('#rv-tag').hidden = true;
   $('#rv-tag').textContent = '';
@@ -4301,7 +4321,7 @@ function reviewBusy(busy) {
   rvBusy = busy;
   $('#rv-stats').disabled = busy || rvGoal.open;
   $('#rv-queue').disabled = $('#rv-more').disabled = busy;
-  updateQueueExportButtons();
+  updateQueueButtons();
   $('#rv-refresh').disabled = $('#queue-start').disabled = busy;
   $('#queue-dictation').disabled = $('#wrong-start').disabled = $('#wrong-dictation').disabled = busy;
   $('#rv-dictation-check').disabled = busy;
@@ -4315,16 +4335,23 @@ function reviewStatus(key = '', reload = false) {
   const status = $('#rv-status');
   status.dataset.messageKey = key;
   status.hidden = !key;
-  status.classList.toggle('error', !!key && key !== 'reviewLoading');
+  status.classList.toggle('error', !!key && key !== 'reviewLoading' && key !== 'overdueReturning');
   status.textContent = key ? msg(key) : '';
   $('#rv-reload').hidden = !reload;
   // A background refresh can fail while the current queue is still usable.
   if (reload && !rvPlan) $('#rv-reload').focus();
 }
 
-function clearQueue() {
+function clearQueueTimers() {
   clearTimeout(rvTimer);
+  clearTimeout(rvLocalTimer);
+  rvTimer = rvLocalTimer = null;
+}
+
+function clearQueue() {
+  clearQueueTimers();
   rvPlan = null;
+  rvOverdueCount = 0;
   setQueueCopyStatus();
   setFlashcardsNotice(null);
   $('#rv-today').hidden = $('#rv-refresh').hidden = true;
@@ -4371,8 +4398,31 @@ function reviewMidnight(at = Date.now()) {
   return at - at % day + day;
 }
 
+// Only the overdue filter uses local calendar days. Setting the wall clock
+// also handles 23- and 25-hour days. Queue timestamps are in seconds.
+function localMidnight(at = Date.now(), next = false) {
+  return new Date(at).setHours(next ? 24 : 0, 0, 0, 0) / 1000;
+}
+
+function overdueItems(plan, before = localMidnight()) {
+  return plan.items.filter(({ due }) => Number.isSafeInteger(due) && due >= 0 && due < before);
+}
+
+async function overdueRound(plan, before) {
+  // Stable sort by date alone preserves the original risk order within a day.
+  const items = overdueItems(plan, before)
+    .sort((a, b) => localMidnight(a.due * 1000) - localMidnight(b.due * 1000))
+    .slice(0, OVERDUE_ROUND_LIMIT).map(({ word, due }) => [word, due]);
+  if (!items.length) return null;
+  const round = await invoke('echo_overdue_round', { items, before, tag: rvTag });
+  if (round.cards.length !== items.length || round.cards.some((card, i) => card.word !== items[i][0])) {
+    throw 'reviewChanged';
+  }
+  return { ...round, cards: round.cards.map((card, i) => ({ ...card, due: items[i][1] })) };
+}
+
 function hasScopedQueue() {
-  return rvWeak || rvTag !== null;
+  return rvOverdue || rvWeak || rvTag !== null;
 }
 
 function readQueue() {
@@ -4380,8 +4430,9 @@ function readQueue() {
   return rvTag === null ? invoke('echo_today') : invoke('echo_tag', { tag: rvTag });
 }
 
-function updateQueueExportButtons() {
+function updateQueueButtons() {
   const busy = rvBusy || rvGoal.open || flashcardsBusy || queueCopy?.status === 'copying';
+  $('#queue-overdue').disabled = busy || !rvOverdueCount;
   $('#queue-flashcards').disabled = busy || !rvPlan?.items.length;
   $('#queue-copy').disabled = busy || !queueCopy || queueCopy.status === 'stale';
 }
@@ -4397,7 +4448,7 @@ function setQueueCopyStatus(status) {
   // A new object invalidates old reads and receipts, even if a refresh reuses the same plan.
   queueCopy = status ? { status } : null;
   renderQueueCopyStatus();
-  updateQueueExportButtons();
+  updateQueueButtons();
   return queueCopy;
 }
 
@@ -4464,7 +4515,7 @@ $('#queue-copy').onclick = async () => {
 function setFlashcardsNotice(getText, error = false) {
   flashcardsNotice = getText;
   statsExportNotice('#queue-flashcards-message', getText?.(), error);
-  updateQueueExportButtons();
+  updateQueueButtons();
 }
 
 function showFlashcardsHint() {
@@ -4494,7 +4545,7 @@ $('#queue-flashcards').onclick = async () => {
     if (current()) setFlashcardsNotice(() => msg('flashcardsFailed'), true);
   } finally {
     flashcardsBusy = false;
-    if (current()) updateQueueExportButtons();
+    if (current()) updateQueueButtons();
     else showFlashcardsHint();
   }
 };
@@ -4510,6 +4561,11 @@ function renderQueueContent(page, first = false) {
   const start = $('#queue-start');
   start.hidden = !ready;
   start.textContent = msg('queueStart', { count: plan.round.cards.length });
+  const overdue = $('#queue-overdue');
+  rvOverdueCount = overdueItems(plan).length;
+  overdue.textContent = msg('overdueReviewAction') + ' · ' + rvOverdueCount;
+  $('#queue-overdue-note').textContent = msg(rvOverdueCount ? 'overdueReviewOrder' : 'overdueReviewEmpty');
+  updateQueueButtons();
   const dictation = $('#queue-dictation');
   dictation.hidden = !ready;
   dictation.textContent = msg('dictationStartAction') + (plan.round.cards.length ? ` · ${plan.round.cards.length}` : '');
@@ -4521,7 +4577,7 @@ function renderQueueContent(page, first = false) {
   empty.textContent = tagEmpty ? msg('tagReviewNoneDue') : time ? msg('queueNext', { time }) : msg('nothingDue');
   if (tagEmpty && time) empty.textContent += ' · ' + msg('queueNext', { time });
   renderQueuePage(page, !first);
-  if (first || (!ready && (active === start || active === dictation)) || (active === scroll && scroll.hidden)
+  if (first || (active === overdue && overdue.disabled) || (!ready && (active === start || active === dictation)) || (active === scroll && scroll.hidden)
       || ($('#queue-pages').hidden && (active === $('#queue-prev') || active === $('#queue-next')))) {
     (ready ? start : $('#rv-refresh')).focus();
   }
@@ -4536,19 +4592,23 @@ function showQueue(plan, page = 0) {
   $('#rv-today').hidden = $('#rv-refresh').hidden = false;
   renderQueueContent(page, first);
 
-  // Recheck the backend at the next due time or UTC midnight. A late
+  // Recheck the backend at the next due time or either midnight. A late
   // response must not replace a round that started while it was in flight.
   const midnight = reviewMidnight(plan.as_of * 1000);
   const wake = plan.next_due ? Math.min(plan.next_due * 1000, midnight) : midnight;
   const session = rvSession;
-  rvTimer = setTimeout(() => refreshQueue(plan, session), Math.max(0, wake - Date.now()));
+  const refresh = () => refreshQueue(plan, session);
+  rvTimer = setTimeout(refresh, Math.max(0, wake - Date.now()));
+  const local = localMidnight(plan.as_of * 1000, true) * 1000;
+  if (local < wake) rvLocalTimer = setTimeout(refresh, Math.max(0, local - Date.now()));
 }
 
 // Timer and wake-from-sleep reads preserve the current page and any open goal editor.
 async function refreshQueue(plan, session) {
-  const current = () => rvSession === session && rvPlan === plan;
-  if (!current()) return;
-  clearTimeout(rvTimer);
+  if (rvSession !== session || rvPlan !== plan) return;
+  const request = ++rvRefreshId;
+  const current = () => rvSession === session && rvPlan === plan && request === rvRefreshId;
+  clearQueueTimers();
   setQueueCopyStatus(); // Invalidate outstanding lookups and clipboard receipts before reading.
   try {
     const before = rvEcho;
@@ -4574,7 +4634,7 @@ function setViewTitle(view, title, key) {
 }
 
 function setReviewTitle(key) {
-  setViewTitle(el.review, $('#rv-title'), rvWeak ? 'weakReviewTitle' : key);
+  setViewTitle(el.review, $('#rv-title'), rvOverdue ? 'overdueReviewTitle' : rvWeak ? 'weakReviewTitle' : key);
 }
 
 function startRound(round, midnight) {
@@ -4603,16 +4663,31 @@ function startQueueRound(dictation, plan = rvPlan) {
 $('#queue-prev').onclick = () => renderQueuePage(rvPage - 1);
 $('#queue-next').onclick = () => renderQueuePage(rvPage + 1);
 $('#queue-start').onclick = () => startQueueRound(false);
+$('#queue-overdue').onclick = () => {
+  if (!rvPlan || $('#queue-overdue').disabled) return;
+  return openReview({ today: true, overdue: true, tag: rvTag, returnToStats: rvReturnToStats });
+};
 $('#queue-dictation').onclick = () => startQueueRound(true);
 $('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({
   today: true, tag: rvTag, returnToStats: rvReturnToStats,
 });
 
+function beginReviewRead(status) {
+  $('#rv-card').hidden = rvActions.hidden = $('#rv-done').hidden = true;
+  $('#rv-practice-note').hidden = $('#rv-options').hidden = true;
+  $('#rv-progress').textContent = $('#rv-stats').textContent = '';
+  $('#rv-bar').firstElementChild.style.width = '0%';
+  reviewBusy(true);
+  reviewStatus(status);
+  $('#rv-quit').focus();
+}
+
 async function openReview({ tag = null, today = tag !== null, start = false, focus = null, dictation = false,
-  weak = false, returnToStats = weak } = {}) {
+  weak = false, overdue = false, returnToStats = weak } = {}) {
   clearReview();
   rvTag = tag;
   rvWeak = weak;
+  rvOverdue = overdue;
   rvReturnToStats = returnToStats;
   $('#rv-tag').hidden = tag === null;
   $('#rv-tag').textContent = tag === null ? '' : tagLabel(tag);
@@ -4627,23 +4702,28 @@ async function openReview({ tag = null, today = tag !== null, start = false, foc
   $('#rv-queue').hidden = true;
   $('#rv-mode').hidden = dictation || today;
   $('#rv-stats').hidden = $('#rv-bar').hidden = today;
-  $('#rv-card').hidden = rvActions.hidden = $('#rv-done').hidden = true;
-  $('#rv-practice-note').hidden = $('#rv-options').hidden = true;
-  $('#rv-progress').textContent = $('#rv-stats').textContent = '';
-  $('#rv-bar').firstElementChild.style.width = '0%';
   $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
-  reviewBusy(true);
-  reviewStatus('reviewLoading');
-  $('#rv-quit').focus();
-  let data;
+  beginReviewRead('reviewLoading');
+  let data, batch;
   try {
+    const before = overdue && localMidnight();
     data = today || weak ? await readQueue() : await invoke(focus?.round ?? 'echo_round');
     if (session !== rvSession) return;
-  } catch {
-    if (session === rvSession) reviewStatus('reviewLoadFailed', true);
+    if (overdue) {
+      batch = await overdueRound(data, before);
+      if (session !== rvSession) return;
+      if (before !== localMidnight()) return openReview({ today, overdue, tag, returnToStats });
+    }
+  } catch (err) {
+    if (session === rvSession) reviewStatus(overdue && isStaleReview(err) ? err : 'reviewLoadFailed', true);
     return;
   }
   reviewBusy(false);
+  if (overdue) {
+    if (batch) return startRound(batch, midnight);
+    // The last overdue card may have been graded since the list was shown.
+    rvOverdue = rvStartRequested = false;
+  }
   if (focus && !data.cards.length) return openFocusBook(focus);
   if (weak) {
     // A stale Stats entry gets an empty state. An exhausted continuation is complete.
@@ -4825,7 +4905,7 @@ function reviewSummary() {
   }
   done.replaceChildren(big, elem('p', '', title), sub);
   const practice = $('#rv-practice'), more = $('#rv-more');
-  practice.hidden = rvWeak || rvDictation || !!rvFocus || rvPractice || !miss;
+  practice.hidden = rvOverdue || rvWeak || rvDictation || !!rvFocus || rvPractice || !miss;
   practice.textContent = msg('practiceMissed', { count: miss });
   const due = hasScopedQueue() ? rvScopedRemaining : rvEcho.due_count;
   more.hidden = rvDictation || !!rvFocus || !due;
@@ -4913,12 +4993,19 @@ function recordReviewAnswer(correct, skipped = false) {
 }
 
 async function refreshScopedRemaining() {
-  const session = rvSession;
+  const session = rvSession, before = rvOverdue && localMidnight();
   // Grade replies count the whole book. Only a fresh scoped read can enable Continue.
   try {
     const refreshed = await readQueue();
     if (session !== rvSession || rvCur) return;
-    rvScopedRemaining = refreshed.ready_count;
+    if (rvOverdue && before !== localMidnight()) return refreshScopedRemaining();
+    rvScopedRemaining = rvOverdue ? overdueItems(refreshed, before).length : refreshed.ready_count;
+    if (rvOverdue) {
+      const now = Date.now();
+      rvLocalTimer = setTimeout(() => {
+        if (session === rvSession) return refreshScopedRemaining();
+      }, localMidnight(now, true) * 1000 - now);
+    }
   } catch {
     if (session === rvSession && !rvCur) reviewStatus('reviewLoadFailed', true);
     return;
@@ -5003,6 +5090,15 @@ function isStaleReview(err) {
   return err === 'reviewChanged' || err === 'wrongChanged' || err === 'stubbornChanged';
 }
 
+function finishGrade(midnight) {
+  rvGrading = false;
+  reviewBusy(false);
+  scheduleReviewDay(midnight);
+  const navigate = rvAfterGrade;
+  rvAfterGrade = null;
+  return navigate;
+}
+
 async function grade(g) {
   if (!rvCur || !rvRevealed || rvPractice || rvBusy) return;
   const session = rvSession, midnight = reviewMidnight();
@@ -5010,14 +5106,16 @@ async function grade(g) {
   reviewBusy(true);
   reviewStatus();
   try {
-    const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', { word: rvCur.word, grade: g });
+    const args = { word: rvCur.word, grade: g };
+    if (rvOverdue) args.overdue = { due: rvCur.due, before: localMidnight(), tag: rvTag };
+    const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', args);
     refreshVisibleStats();
     if (session !== rvSession) return;
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
     if (session !== rvSession) return;
     rvGrading = false;
-    rvQuitPending = false;
+    rvAfterGrade = null;
     if (isStaleReview(err)) {
       reviewStatus(err, true);
     } else {
@@ -5027,13 +5125,8 @@ async function grade(g) {
     }
     return;
   }
-  rvGrading = false;
-  reviewBusy(false);
-  scheduleReviewDay(midnight);
-  if (rvQuitPending) {
-    rvQuitPending = false;
-    return leaveReview();
-  }
+  const navigate = finishGrade(midnight);
+  if (navigate) return navigate();
   if (g === 'again') rvMissed.push(rvCur);
   recordReviewAnswer(g !== 'again');
   rvIndex++;
@@ -5086,7 +5179,7 @@ async function checkDictation() {
   } catch (err) {
     if (session !== rvSession) return;
     rvGrading = false;
-    rvQuitPending = false;
+    rvAfterGrade = null;
     input.disabled = false;
     reviewBusy(false);
     if (isStaleReview(err)) reviewStatus(err, true);
@@ -5096,13 +5189,8 @@ async function checkDictation() {
     }
     return;
   }
-  rvGrading = false;
-  reviewBusy(false);
-  scheduleReviewDay(midnight);
-  if (rvQuitPending) {
-    rvQuitPending = false;
-    return leaveReview();
-  }
+  const navigate = finishGrade(midnight);
+  if (navigate) return navigate();
   if (correct) rvDictationCorrect++;
   else rvDictationWrong++;
   recordReviewAnswer(correct);
@@ -5120,15 +5208,15 @@ function skipDictation() {
 }
 
 $('#rv-reload').onclick = () => openReview({
-  today: rvToday, tag: rvTag, weak: rvWeak, focus: rvFocus, dictation: rvDictation,
+  today: rvToday, tag: rvTag, weak: rvWeak, overdue: rvOverdue, focus: rvFocus, dictation: rvDictation,
   start: rvStartRequested || (rvWeak && rvIndex > 0),
   returnToStats: rvReturnToStats,
 });
 $('#rv-more').onclick = () => openReview({
-  today: rvToday, tag: rvTag, weak: rvWeak, start: true, returnToStats: rvReturnToStats,
+  today: rvToday, tag: rvTag, weak: rvWeak, overdue: rvOverdue, start: true, returnToStats: rvReturnToStats,
 });
 $('#rv-practice').onclick = () => {
-  if (rvWeak || rvPractice || rvCur || !rvMissed.length || rvBusy) return;
+  if (rvOverdue || rvWeak || rvPractice || rvCur || !rvMissed.length || rvBusy) return;
   rvPractice = true;
   rvQueue = rvMissed;
   rvIndex = 0;
@@ -5191,7 +5279,7 @@ $('#rv-stats').onclick = () => {
 };
 rvGrades.forEach((b) => (b.onclick = () => grade(b.dataset.grade)));
 function leaveReview() {
-  if (hasScopedQueue()) return openStats(rvTag);
+  if (rvWeak || rvTag !== null) return openStats(rvTag);
   return rvFocus ? openFocusBook(rvFocus) : openLexicon();
 }
 $('#rv-export-tag').onclick = () => {
@@ -5214,7 +5302,7 @@ $('#rv-receipt-copy').onclick = async () => {
 };
 $('#rv-quit').onclick = () => {
   if (rvBusy && rvGrading) {
-    rvQuitPending = true;
+    rvAfterGrade = leaveReview;
     return;
   }
   return leaveReview();
@@ -6022,7 +6110,8 @@ function updateKeyHint() {
 
 // Startup preferences may arrive after review has begun. Keep the current
 // card, focus and outstanding reads intact while translating dynamic labels.
-function relabelWeakReview() {
+function relabelScopedReview() {
+  if (rvTag !== null) $('#rv-tag').textContent = tagLabel(rvTag);
   const status = $('#rv-status');
   if (!status.hidden) status.textContent = msg(status.dataset.messageKey);
   $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
@@ -6076,7 +6165,7 @@ function applyLanguage(code) {
     if (statsForecast?.total) renderForecastDays();
     if (statsForecastNotice) $('#stats-forecast-copy-status').textContent = statsForecastNotice();
   }
-  if (curView === 'review' && rvWeak) relabelWeakReview();
+  if (curView === 'review' && (rvWeak || rvOverdue)) relabelScopedReview();
   if (rvPlan) renderQueueContent(rvPage);
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {
