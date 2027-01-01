@@ -182,7 +182,7 @@ Open **Wordbook → Due tomorrow** to preview the whole book for tomorrow on you
 
 Groups use the first recorded local mastery date, newest first, then A–Z within a day. **Today** and **Yesterday** include YYYY-MM-DD. Entries without a date appear last under **Unknown mastery date**.
 
-Choose **Refresh** after midnight. **Copy Markdown** copies the visible groups, meanings and examples. Clear the search to copy everything.
+Choose **Refresh** after midnight. **Copy Markdown** copies the visible groups, meanings and examples. **Copy Anki TSV** copies the visible words, meanings, latest examples and tags as UTF-8 importable notes. The summary shows the visible count. Clear the search to copy everything, and an empty list leaves the clipboard unchanged.
 
 ## Mistakes and dictation
 

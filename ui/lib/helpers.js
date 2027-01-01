@@ -445,6 +445,51 @@
     return lines.length ? lines.join('\n') + '\n' : '';
   }
 
+  // Match the native Anki Basic-note export. Keep the visible word order and
+  // use the latest saved example on the back of each note.
+  function ankiCell(value) {
+    let body = '';
+    const chars = [...String(value || '')];
+    for (let i = 0; i < chars.length; i++) {
+      const c = chars[i];
+      if (c === '&') body += '&amp;';
+      else if (c === '<') body += '&lt;';
+      else if (c === '>') body += '&gt;';
+      else if (c === '"') body += '&quot;';
+      else if (c === '[') body += '&#91;';
+      else if (c === '#' && !body) body += '&#35;';
+      else if (c === '\r' && chars[i + 1] === '\n') continue;
+      else if (c === '\n') body += '<br>';
+      else if (/\p{Cc}/u.test(c)) body += ' ';
+      else body += c;
+    }
+    if (/^[=+\-@]/.test(body.trimStart())) body = "'" + body;
+    return body;
+  }
+
+  function ankiTags(tags) {
+    const text = Array.isArray(tags) ? tags.map(tag => String(tag || '').trim().split(/\s+/).filter(Boolean).join('_'))
+      .filter(Boolean).join(' ') : '';
+    let field = text.replace(/[\p{Cc}<>"]/gu, '_');
+    if (/^[=+\-@]/.test(field)) field = "'" + field;
+    return field;
+  }
+
+  function masteredAnkiTsv(entries) {
+    if (!Array.isArray(entries) || !entries.length) return '';
+    const header = '#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n';
+    const rows = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry.word !== 'string' || !entry.word.trim()) return '';
+      const meaning = entry.gloss?.trim() || entry.definition?.trim() || '';
+      const example = (Array.isArray(entry.sightings) ? [...entry.sightings].reverse() : [])
+        .map(sighting => sighting?.sentence?.trim() || '').find(Boolean) || '';
+      const back = [meaning, example].filter(Boolean).join('\n');
+      rows.push([ankiCell(entry.word), ankiCell(back), ankiTags(entry.tags)].join('\t'));
+    }
+    return header + rows.join('\n') + '\n';
+  }
+
   function lexiconMarkdown(groups, options) {
     const blocks = [];
     for (const group of groups || []) {
@@ -1153,7 +1198,7 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
-    masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
+    masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,

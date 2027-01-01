@@ -313,8 +313,12 @@
     </div>
     <div class="wrong-head">
       <p id="mastered-summary" class="rv-note" role="status"></p>
-      <button id="mastered-copy" class="pill primary" data-i18n="statsCopyMarkdown" disabled
-        aria-describedby="mastered-summary mastered-status" title="Copy the date headings, words, definitions and saved examples in the order shown." data-i18n-title="masteredCopyTip">Copy Markdown</button>
+      <div class="queue-actions">
+        <button id="mastered-copy" class="pill primary" data-i18n="statsCopyMarkdown" disabled
+          aria-describedby="mastered-summary mastered-status" title="Copy the date headings, words, definitions and saved examples in the order shown." data-i18n-title="masteredCopyTip">Copy Markdown</button>
+        <button id="mastered-anki-copy" class="pill" data-i18n="statsCopyAnki" disabled
+          aria-describedby="mastered-summary mastered-status" title="Copy visible words, meanings and latest examples as Anki TSV." data-i18n-title="masteredAnkiCopyTip">Copy Anki TSV</button>
+      </div>
     </div>
     <input id="mastered-search" type="search" aria-keyshortcuts="Meta+F" spellcheck="false" disabled
       aria-label="Search words or definitions" data-i18n-aria-label="masteredSearch"

@@ -9,7 +9,7 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
-  masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
+  masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -3393,14 +3393,15 @@ tomorrowCopy.onclick = async () => {
 };
 
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
-const masteredSearch = $('#mastered-search'), masteredCopy = $('#mastered-copy');
+const masteredSearch = $('#mastered-search'), masteredCopy = $('#mastered-copy'), masteredAnkiCopy = $('#mastered-anki-copy');
 let masteredBook = null;
 
 function renderMasteredLabels() {
-  const { entries, count, failed, copying, copied } = masteredBook;
+  const { entries, count, failed, copying, copied, copyFormat, copyCount } = masteredBook;
   const total = entries?.length;
   masteredSearch.disabled = !total;
   masteredCopy.disabled = !count || copying;
+  masteredAnkiCopy.disabled = !count || copying;
   $('#mastered-summary').textContent = !entries ? '' : masteredSearch.value.trim()
     ? msg('masteredMatches', { count, total }) : msg('masteredSummary', { total });
   const status = $('#mastered-status');
@@ -3408,7 +3409,9 @@ function renderMasteredLabels() {
   else if (!entries) status.textContent = msg('masteredLoading');
   else if (!total) status.textContent = msg('masteredEmpty');
   else if (!count) status.textContent = msg('noMatches');
+  else if (copying && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopying');
   else if (copied === null) status.textContent = '';
+  else if (copied && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopied', { count: copyCount });
   else status.textContent = msg(copied ? 'reviewReceiptCopied' : 'reviewReceiptCopyFailed');
   status.classList.toggle('error', failed || copied === false);
   status.hidden = !status.textContent;
@@ -3446,6 +3449,8 @@ function renderMastered() {
   const book = masteredBook;
   const matches = searchMastered(book.entries || [], masteredSearch.value);
   book.copied = null;
+  book.copyFormat = null;
+  book.copyCount = 0;
   book.count = matches.length;
   book.groups = groupMasteredByDay(matches);
   renderMasteredRows(book.groups);
@@ -3477,19 +3482,25 @@ async function openMastered() {
 $('#lex-mastered').onclick = $('#mastered-refresh').onclick = openMastered;
 $('#mastered-back').onclick = () => openLexicon();
 masteredSearch.oninput = renderMastered;
-masteredCopy.onclick = async () => {
+async function copyMastered(format) {
   const book = masteredBook;
   if (!book?.count || book.copying) return;
   const groups = book.groups;
+  const entries = groups.flatMap(group => group.entries);
   book.copying = true;
   book.copied = null;
+  book.copyFormat = format;
+  book.copyCount = entries.length;
   renderMasteredLabels();
   let copied;
   try {
-    const text = groups.map(group =>
+    const text = format === 'anki' ? masteredAnkiTsv(entries) : groups.map(group =>
       '## ' + masteredGroupTitle(group) + '\n\n' + masteredMarkdown(group.entries)).join('\n');
-    await invoke('copy', { text });
-    copied = true;
+    if (!text) copied = false;
+    else {
+      await invoke('copy', { text });
+      copied = true;
+    }
   } catch {
     copied = false;
   }
@@ -3497,7 +3508,9 @@ masteredCopy.onclick = async () => {
   book.copying = false;
   if (groups === book.groups) book.copied = copied;
   renderMasteredLabels();
-};
+}
+masteredCopy.onclick = () => copyMastered('markdown');
+masteredAnkiCopy.onclick = () => copyMastered('anki');
 
 // ---------- 错题本 / 顽固词 ----------
 const WRONG_BOOK = {

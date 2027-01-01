@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { start, flush, read } = require('./ui-harness.js');
-const { masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown } = require('../ui/lib/helpers.js');
+const { masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv } = require('../ui/lib/helpers.js');
 const messages = require('../ui/lib/messages.js');
 // lexicon.rs checks this same snapshot against vocabulary_stats_at and today_queue_at.
 const sample = require('./fixtures/mastered.json');
@@ -53,6 +53,20 @@ test('Markdown escapes every data field, blocks new list items and leaves out me
   ].join('\n'));
   assert.equal(masteredMarkdown([]), '');
   assert.equal(masteredMarkdown([{ word: 'solo' }]), '- **solo**\n');
+});
+
+test('Anki TSV keeps visible order, uses the latest example, escapes fields and stays empty for no entries', () => {
+  const text = masteredAnkiTsv([{
+    word: '=front', gloss: '<b>meaning</b>', definition: 'fallback',
+    sightings: [{ sentence: 'old' }, { sentence: 'new\nline' }], tags: ['a b', '<c>'],
+  }, { word: 'solo' }]);
+  assert.equal(text, [
+    '#separator:tab', '#html:true', '#tags column:3', '#columns:Front\tBack\tTags',
+    "'=front\t&lt;b&gt;meaning&lt;/b&gt;<br>new<br>line\ta_b _c_",
+    'solo\t\t', '',
+  ].join('\n'));
+  assert.equal(masteredAnkiTsv([]), '');
+  assert.equal(masteredAnkiTsv([{ word: ' ' }]), '');
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
@@ -127,6 +141,65 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(reads, 1);
   });
 
+  test(locale + ' · Anki copy shows the visible count, preserves order and shares the Markdown copy lock', async () => {
+    let output, calls = 0, resolve;
+    const { id } = await app(locale, {
+      copy: ({ text }) => {
+        output = text;
+        calls++;
+        return calls === 1 ? new Promise(done => { resolve = done; }) : undefined;
+      },
+    });
+    await id('lex-mastered').click();
+    const anki = id('mastered-anki-copy'), markdown = id('mastered-copy');
+    assert.equal(anki.textContent, messages.statsCopyAnki[i]);
+    assert.equal(anki.title, messages.masteredAnkiCopyTip[i]);
+    assert.equal(id('mastered-summary').textContent, messages.masteredSummary[i].replace('{total}', 3));
+    const pending = anki.click();
+    assert.equal(calls, 1);
+    assert.equal(anki.disabled, true);
+    assert.equal(markdown.disabled, true);
+    await markdown.click();
+    assert.equal(calls, 1);
+    resolve();
+    await pending;
+    assert.equal(output, [
+      '#separator:tab', '#html:true', '#tags column:3', '#columns:Front\tBack\tTags',
+      'alpha\tFirst\t', 'bridge\t连接\t', 'zebra\tStriped animal<br>A zebra ran.\t', '',
+    ].join('\n'));
+    assert.equal(id('mastered-status').textContent, messages.masteredAnkiCopied[i].replace('{count}', 3));
+    search(id, 'archived');
+    assert.equal(id('mastered-status').textContent, messages.noMatches[i]);
+    assert.equal(anki.disabled, true);
+    await anki.click();
+    assert.equal(calls, 1);
+    search(id, '');
+    assert.equal(id('mastered-status').hidden, true);
+    assert.equal(anki.disabled, false);
+  });
+
+  test(locale + ' · a late Anki copy reply after Refresh cannot relabel the newer book', async () => {
+    let resolve, copyCalls = 0;
+    const { id } = await app(locale, {
+      copy: () => {
+        copyCalls++;
+        return new Promise(done => { resolve = done; });
+      },
+    });
+    await id('lex-mastered').click();
+    const anki = id('mastered-anki-copy'), status = id('mastered-status');
+    const pending = anki.click();
+    assert.equal(copyCalls, 1);
+    await id('mastered-refresh').click();
+    assert.equal(status.hidden, true);
+    assert.equal(anki.disabled, false);
+    resolve();
+    await pending;
+    assert.equal(copyCalls, 1);
+    assert.equal(status.hidden, true);
+    assert.equal(anki.disabled, false);
+  });
+
   test(locale + ' · empty state explains stage 8 and blocks clipboard writes until a fresh read', async () => {
     let calls = 0, entries = sample.entries.filter(e => ['almost', 'archived'].includes(e.word));
     const { id } = await app(locale, { lexicon_list: () => entries, copy: () => calls++ });
@@ -135,7 +208,9 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(id('mastered-status').textContent, messages.masteredEmpty[i]);
     assert.match(id('mastered-status').textContent, /8/);
     assert.equal(id('mastered-copy').disabled, true);
+    assert.equal(id('mastered-anki-copy').disabled, true);
     await id('mastered-copy').click();
+    await id('mastered-anki-copy').click();
     assert.equal(calls, 0);
     entries = sample.entries;
     await id('mastered-refresh').click();
@@ -149,9 +224,12 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       .split('### ' + messages.masteredBook[i] + '\n')[1]?.split('\n##')[0];
     for (const term of [messages.book[i] + ' → ' + messages.mastered[i], '8', 'A–Z', messages.statsButton[i],
       messages.masteredToday[i].split(' · ')[0], messages.masteredYesterday[i].split(' · ')[0],
-      'YYYY-MM-DD', messages.masteredUnknownDate[i], messages.queueRefresh[i], messages.statsCopyMarkdown[i]]) {
+      'YYYY-MM-DD', messages.masteredUnknownDate[i], messages.queueRefresh[i], messages.statsCopyMarkdown[i],
+      messages.statsCopyAnki[i], 'UTF-8']) {
       assert.ok(section?.includes(term), page + ' ' + term);
     }
+    assert.match(section, /visible count|当前条数|目前筆數/);
+    assert.match(section, /empty list leaves the clipboard unchanged|空清单不会改变剪贴板内容|空清單不會變更剪貼簿內容/);
   });
 }
 
