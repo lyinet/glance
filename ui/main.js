@@ -9,6 +9,7 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
   masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
+  tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, isEditableTarget, shouldSuppressShortcut, viewForShortcut,
@@ -32,7 +33,7 @@ const el = {
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
-  mastered: $('#view-mastered'),
+  mastered: $('#view-mastered'), tomorrow: $('#view-tomorrow'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
   diagStats: $('#diag-stats'), diagError: $('#diag-error'), dictionaryStatus: $('#dictionary-status'),
@@ -71,7 +72,9 @@ const ocrNames = new Map([
   ['zh-Hant', 'zhTW'], ['fr-FR', 'french'], ['de-DE', 'german'], ['es-ES', 'spanish'],
 ]);
 let backState = null;     // 点词查询前的整句结果，用于「返回整句」
-let curView = 'main';     // 当前视图：main | settings | lexicon | wrong | mastered | review | report | stats
+let curView = 'main';     // 当前视图：main | settings | lexicon | wrong | mastered | tomorrow | review | report | stats
+// A newer destination supersedes pending reads even before its own view is ready.
+let navigationId = 0;
 let needsSetup = null;    // 读到实际配置之前不显示「已配置」或默认快捷键
 const defaultHotkeys = [1, 2, 3].map(n => 'CommandOrControl+Shift+' + n);
 const speakHotkey = 'CommandOrControl+Shift+S';
@@ -1168,7 +1171,7 @@ function handleViewKey(e, active, activeTag, meta) {
       $('#rv-quit').click();
       return;
     }
-    if (curView === 'wrong' || curView === 'mastered') {
+    if (curView === 'wrong' || curView === 'mastered' || curView === 'tomorrow') {
       openLexicon();
       return;
     }
@@ -1272,6 +1275,7 @@ function handleViewKey(e, active, activeTag, meta) {
 // ---------- 视图 ----------
 let mainReturn = null;
 function showView(v) {
+  navigationId++;
   const previous = curView;
   if (previous === 'main' && v !== 'main') mainReturn = document.activeElement;
   if (curView === 'settings') { stopRecording(); resetTransfer(); clearSettingsSearch(); }
@@ -1280,6 +1284,10 @@ function showView(v) {
     resetHistory();
   }
   if (previous === 'review' && v !== previous) clearReview();
+  if (previous === 'tomorrow' && v !== previous) {
+    tomorrowBook = null;
+    $('#tomorrow-rows').replaceChildren();
+  }
   if (previous === 'mastered' && v !== previous) {
     masteredBook = null;
     renderMasteredRows([]);
@@ -1291,8 +1299,8 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  for (const k of ['main', 'settings', 'lexicon', 'wrong', 'mastered', 'review', 'report', 'stats']) el[k].hidden = v !== k;
-  const inBook = v === 'lexicon' || v === 'wrong' || v === 'mastered';
+  for (const k of ['main', 'settings', 'lexicon', 'wrong', 'mastered', 'tomorrow', 'review', 'report', 'stats']) el[k].hidden = v !== k;
+  const inBook = v === 'lexicon' || v === 'wrong' || v === 'mastered' || v === 'tomorrow';
   $('#btn-book').classList.toggle('on', inBook);
   $('#btn-book').setAttribute('aria-pressed', String(inBook));
   $('#btn-settings').setAttribute('aria-pressed', String(v === 'settings'));
@@ -1812,13 +1820,14 @@ function setHistorySnapshot(snapshot) {
 async function loadHistory() {
   resetHistory();
   syncHistoryKeys();
-  const generation = histGeneration;
+  const generation = histGeneration, navigation = navigationId;
+  const isCurrent = () => generation === histGeneration && navigation === navigationId && lexTab === 'history';
   try {
     const snapshot = await invoke('history_list');
-    if (generation !== histGeneration || lexTab !== 'history') return false;
+    if (!isCurrent()) return false;
     setHistorySnapshot(snapshot);
   } catch {
-    if (generation !== histGeneration || lexTab !== 'history') return false;
+    return isCurrent();
   }
   return true;
 }
@@ -2523,15 +2532,35 @@ function appendWordDetails(item, e) {
   };
 }
 
-async function openLexicon() {
+async function openLexicon({ retryReturn = false } = {}) {
+  const navigation = ++navigationId;
   const from = curView;
   const fromToday = from === 'review' && rvToday;
-  lexEntries = await invoke('lexicon_list');
-  if (lexTab === 'history' && !await loadHistory()) return;
+  const book = from === 'tomorrow' ? tomorrowBook : null;
+  // Back and Escape can always use the previous list after a failed read.
+  const useCache = book && (!book.preview || (book.returnFailed && !retryReturn));
+  let entries;
+  if (!useCache) {
+    try {
+      entries = await invoke('lexicon_list');
+    } catch (error) {
+      if (navigation !== navigationId) return;
+      if (!book) throw error;
+      book.returnFailed = true;
+      book.notice = null;
+      renderTomorrowLabels();
+      tomorrowRetry.focus();
+      return;
+    }
+    if (navigation !== navigationId) return;
+  }
+  if (lexTab === 'history' && (!await loadHistory() || navigation !== navigationId)) return;
+  if (!useCache) lexEntries = entries;
   showView('lexicon');
   renderLexicon();
   if (from === 'report') $('#lex-report').focus();
   else if (from === 'stats') $('#lex-stats-open').focus();
+  else if (from === 'tomorrow') $('#lex-tomorrow').focus();
   else if (from === 'mastered') $('#lex-mastered').focus();
   else if (from === 'wrong') focusBook.button.focus();
   else if (fromToday) $('#lex-today').focus();
@@ -2541,6 +2570,97 @@ async function openLexicon() {
 el.lexSearch.oninput = () => {
   if (lexTab === 'history') resetHistSelection();
   renderLexicon();
+};
+
+// ---------- 明日到期（本机日历日，只读） ----------
+const tomorrowSort = $('#tomorrow-sort'), tomorrowCopy = $('#tomorrow-copy');
+const tomorrowRetry = $('#tomorrow-retry');
+let tomorrowBook = null;
+
+function tomorrowSummary({ date, rows }) {
+  return msg('tomorrowSummary', { date, total: rows.length });
+}
+
+function renderTomorrowLabels() {
+  const { preview, rows, failed, returnFailed, copying, notice } = tomorrowBook;
+  tomorrowRetry.hidden = !returnFailed;
+  tomorrowSort.disabled = !rows.length;
+  tomorrowCopy.disabled = !rows.length || copying;
+  $('#tomorrow-summary').textContent = preview ? tomorrowSummary(preview) : '';
+  const status = $('#tomorrow-status');
+  if (returnFailed) status.textContent = joinStatus(msg('tomorrowReturnFailed'), notice && msg(notice));
+  else if (failed) status.textContent = msg('tomorrowLoadFailed');
+  else if (!preview) status.textContent = msg('tomorrowLoading');
+  else if (!rows.length) status.textContent = msg('tomorrowEmpty');
+  else status.textContent = notice ? msg(notice) : '';
+  status.classList.toggle('error', failed || returnFailed || notice === 'reviewReceiptCopyFailed');
+  status.hidden = !status.textContent;
+}
+
+function renderTomorrow() {
+  const book = tomorrowBook;
+  const byWord = tomorrowSort.value === 'alpha';
+  const rows = book.preview?.rows || [];
+  book.rows = byWord ? lexiconSortEntries(rows, 'alpha') : rows;
+  book.notice = null;
+  $(byWord ? '#tomorrow-time' : '#tomorrow-word').removeAttribute('aria-sort');
+  $(byWord ? '#tomorrow-word' : '#tomorrow-time').setAttribute('aria-sort', 'ascending');
+  const body = document.createDocumentFragment();
+  for (const entry of book.rows) {
+    const row = elem('tr'), word = elem('td');
+    word.append(elem('b', '', entry.word));
+    if (entry.meaning) word.append(elem('small', 'wrong-gloss', entry.meaning));
+    row.append(word, elem('td', '', entry.time));
+    body.append(row);
+  }
+  $('#tomorrow-rows').replaceChildren(body);
+  $('#tomorrow-scroll').hidden = !book.rows.length;
+  $('#tomorrow-scroll').scrollTop = 0;
+  renderTomorrowLabels();
+}
+
+async function openTomorrow() {
+  if (curView !== 'tomorrow') tomorrowSort.value = 'due';
+  const book = { failed: false, returnFailed: false, copying: false };
+  tomorrowBook = book;
+  showView('tomorrow');
+  renderTomorrow();
+  $('#tomorrow-back').focus();
+  try {
+    const entries = await invoke('lexicon_list');
+    if (book !== tomorrowBook) return;
+    book.preview = tomorrowPreview(entries, Date.now());
+  } catch {
+    if (book !== tomorrowBook) return;
+    book.failed = true;
+  }
+  renderTomorrow();
+  if (book.failed) $('#tomorrow-refresh').focus();
+  else if (!tomorrowSort.disabled) tomorrowSort.focus();
+}
+$('#lex-tomorrow').onclick = $('#tomorrow-refresh').onclick = openTomorrow;
+$('#tomorrow-back').onclick = () => openLexicon();
+tomorrowRetry.onclick = () => openLexicon({ retryReturn: true });
+tomorrowSort.onchange = renderTomorrow;
+tomorrowCopy.onclick = async () => {
+  const book = tomorrowBook;
+  if (!book?.rows.length || book.copying) return;
+  const rows = book.rows;
+  book.copying = true;
+  book.notice = null;
+  renderTomorrowLabels();
+  let notice;
+  try {
+    const title = msg('tomorrowTitle') + ' · ' + tomorrowSummary(book.preview);
+    await invoke('copy', { text: '## ' + title + '\n\n' + tomorrowMarkdown(rows) });
+    notice = 'reviewReceiptCopied';
+  } catch {
+    notice = 'reviewReceiptCopyFailed';
+  }
+  if (book !== tomorrowBook) return;
+  book.copying = false;
+  if (rows === book.rows) book.notice = notice;
+  renderTomorrowLabels();
 };
 
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
@@ -5001,6 +5121,7 @@ function applyLanguage(code) {
   renderUpdates();
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
+  if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {
     renderMasteredRows(masteredBook.groups);
     renderMasteredLabels();
@@ -5213,7 +5334,9 @@ $('#settings-clear').onclick = () => clearSettingsSearch(true);
 el.form.addEventListener('invalid', () => clearSettingsSearch(), true);
 
 async function openSettings({ errorId, onboarding = false } = {}) {
+  const navigation = ++navigationId;
   const cfg = await invoke('get_config');
+  if (navigation !== navigationId) return;
   if (onboarding && (curView !== 'main' || !el.result.hidden || !needsSetup)) return;
   if (errorId != null && (current !== errorId || el.err.hidden || curView !== 'main')) return;
   resetTransfer();

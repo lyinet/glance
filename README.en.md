@@ -175,6 +175,14 @@ After a completed round, **Review session summary** shows **Questions**, **Corre
 
 After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
 
+### Due tomorrow
+
+Open **Wordbook → Due tomorrow** to see the date, total and words due on your device’s next calendar day. The preview checks the whole wordbook from the start of tomorrow up to, but excluding, the next local midnight. It leaves out overdue, archived and mastered words. The UTC forecast can show a different count.
+
+**Due time** lists the earliest words first, with ties in A–Z order. Select **A–Z** to sort by word. **Copy Markdown** copies the date and total followed by a checklist of local times, words and available meanings in the order shown. An empty list shows a message and disables copying. Use **Refresh** after midnight or a time zone change. Previewing and copying leave your review schedule unchanged.
+
+If the wordbook can’t reload when you go back, the preview stays open. Choose **Retry** to reload the wordbook. To see the previous list, choose **Back** again or press **Esc**. If you open Settings while waiting, the pending request won’t take you back to the wordbook.
+
 ### Wrong-answer book
 
 Open **Wrong answers** from the Wordbook to see words rated **Again**. The list is ordered by the most recent forgotten time and shows the forgotten count and last rating. **Start focused review** opens only these words. Ratings use the same SRS schedule and count toward the daily review total. Three consecutive **Good** or **Easy** ratings remove a word from the wrong-answer book. An empty book explains how to add the first word.

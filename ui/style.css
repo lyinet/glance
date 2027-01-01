@@ -321,12 +321,14 @@ button.solid:hover { filter: brightness(1.15); }
 .wrong-head .rv-note, #wrong-tip { margin: 0; text-align: left; }
 .queue-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 #wrong-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
-#wrong-content .queue-scroll, #mastered-scroll { flex: 1; }
-#mastered-status { margin: 0; }
+#wrong-content .queue-scroll, #mastered-scroll, #tomorrow-scroll { flex: 1; }
+#mastered-status, #tomorrow-status, #tomorrow-note { margin: 0; }
+#tomorrow-note { text-align: left; font-size: 12px; }
+#tomorrow-sort { width: auto; padding-right: 32px; font-size: 13px; }
 #mastered-table th[scope="rowgroup"] {
   text-align: left; color: var(--fg); background: var(--chip-2); border-top: 1px solid var(--line);
 }
-#mastered-scroll td { user-select: text; }
+#mastered-scroll td, #tomorrow-scroll td { user-select: text; }
 #mastered-scroll .wrong-gloss { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .book-table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
 .book-table th, .book-table td { padding: 9px 10px; text-align: left; }

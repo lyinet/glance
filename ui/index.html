@@ -143,6 +143,7 @@
       </div>
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
+      <button id="lex-tomorrow" class="ghost" data-i18n="tomorrowTitle" aria-controls="view-tomorrow">Due tomorrow</button>
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
       <button id="lex-wrong" class="ghost" data-i18n="wrongBook" aria-controls="view-wrong">Wrong answers</button>
       <button id="lex-stubborn" class="ghost" data-i18n="stubbornBook" aria-controls="view-wrong">Stubborn words</button>
@@ -245,6 +246,37 @@
     <div id="lex-empty" class="empty" hidden>
       <p data-i18n="emptyBook">Your wordbook is empty</p>
       <p class="sub" data-i18n="emptyBookHint">Look up a word to save it here. Glance remembers each time it appears and the sentence you saw it in.</p>
+    </div>
+  </section>
+
+  <section id="view-tomorrow" aria-label="Due tomorrow" data-i18n-aria-label="tomorrowTitle" class="view wrong-book" hidden>
+    <div class="rv-top">
+      <button id="tomorrow-back" class="ghost" data-i18n="back">Back</button>
+      <button id="tomorrow-retry" class="ghost" data-i18n="tomorrowRetry" aria-describedby="tomorrow-status" hidden>Retry</button>
+      <h2 id="tomorrow-title" data-i18n="tomorrowTitle">Due tomorrow</h2>
+      <button id="tomorrow-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div class="wrong-head">
+      <p id="tomorrow-summary" class="rv-note" role="status"></p>
+      <div class="queue-actions">
+        <select id="tomorrow-sort" aria-label="Sort by" data-i18n-aria-label="sortBy" aria-controls="tomorrow-rows" disabled>
+          <option value="due" data-i18n="tomorrowSortDue">Due time</option>
+          <option value="alpha" data-i18n="alphabetical">A–Z</option>
+        </select>
+        <button id="tomorrow-copy" class="pill primary" data-i18n="statsCopyMarkdown" disabled
+          aria-describedby="tomorrow-summary tomorrow-status" title="Copy a checklist with local times, words and meanings in the order shown." data-i18n-title="tomorrowCopyTip">Copy Markdown</button>
+      </div>
+    </div>
+    <p id="tomorrow-note" class="rv-note" data-i18n="tomorrowNote">Times are local. Viewing or copying this list leaves your review schedule unchanged.</p>
+    <p id="tomorrow-status" class="rv-status" role="status" hidden></p>
+    <div id="tomorrow-scroll" class="queue-scroll" tabindex="0" role="region" aria-labelledby="tomorrow-title" hidden>
+      <table class="book-table" aria-labelledby="tomorrow-summary">
+        <thead><tr>
+          <th id="tomorrow-word" scope="col" data-i18n="queueWord">Word</th>
+          <th id="tomorrow-time" scope="col" data-i18n="tomorrowTime">Due (local time)</th>
+        </tr></thead>
+        <tbody id="tomorrow-rows"></tbody>
+      </table>
     </div>
   </section>
 

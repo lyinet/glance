@@ -352,6 +352,32 @@
     return todayStr(new Date(ms));
   }
 
+  // Entry.due is in Unix seconds. A local day may be shorter or longer than 24 hours.
+  function tomorrowPreview(entries, nowMs = Date.now()) {
+    const now = new Date(nowMs);
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+    const from = start.getTime() / 1000, until = end.getTime() / 1000;
+    const rows = [];
+    for (const e of entries) {
+      if (!e?.word || e.archived || e.stage >= SRS_INTERVALS.length ||
+          !Number.isSafeInteger(e.due) || e.due < from || e.due >= until) continue;
+      rows.push({
+        word: e.word, meaning: e.gloss?.trim() || e.definition?.trim() || '',
+        due: e.due, time: new Date(e.due * 1000).toTimeString().slice(0, 8),
+      });
+    }
+    // Compare instants, including when the clock repeats an hour.
+    rows.sort((a, b) => a.due - b.due || a.word.localeCompare(b.word));
+    return { date: todayStr(start), rows };
+  }
+
+  function tomorrowMarkdown(rows) {
+    return rows.map(({ time, word, meaning }) =>
+      '- [ ] ' + time + ' **' + markdownText(word) + '**' +
+      (meaning ? ' — ' + markdownText(meaning) : '') + '\n').join('');
+  }
+
   // Construct both local midnights independently, even where DST skips midnight.
   function localWeekWindow(nowMs = Date.now()) {
     const now = new Date(nowMs);
@@ -1020,6 +1046,7 @@
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
     lexiconFilterEntries, lexiconSortEntries,
     masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
+    tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,
     SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,
