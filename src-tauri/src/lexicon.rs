@@ -1695,6 +1695,29 @@ impl Lexicon {
         self.queue_at(now(), Some(tag))
     }
 
+    /// Resolve the exact queue shown at click time, including later words and every page.
+    /// Reject a changed list rather than printing a partial or differently filtered deck.
+    pub(crate) fn flashcard_entries(
+        &self,
+        words: &[String],
+        as_of: u64,
+        tag: Option<&str>,
+    ) -> Result<Vec<&Entry>, wordbook::Error> {
+        if words.is_empty() {
+            return Err(wordbook::Error::Empty);
+        }
+        if as_of / DAY != now() / DAY {
+            return Err(wordbook::Error::Export);
+        }
+        let queue = self.queue_at(as_of, tag);
+        if !queue.items.iter().map(|item| &item.word).eq(words) {
+            return Err(wordbook::Error::Export);
+        }
+        words.iter()
+            .map(|word| self.entries.get(&key(word)).ok_or(wordbook::Error::Export))
+            .collect()
+    }
+
     fn queue_at(&self, t: u64, tag: Option<&str>) -> TodayQueue {
         let mut ranked = Vec::new();
         let mut next_due: Option<u64> = None;
@@ -3289,6 +3312,35 @@ mod tests {
             assert!(plan.items.is_empty() && plan.round.cards.is_empty());
             assert_eq!(plan.next_due, None);
         }
+    }
+
+    #[test]
+    fn flashcards_resolve_every_page_and_refuse_stale_or_unfiltered_lists() {
+        let mut book = lex();
+        let t = now() / DAY * DAY + 60;
+        for n in 0..34 {
+            let word = format!("word{n:02}");
+            book.entries.insert(word.clone(), Entry {
+                word,
+                tags: vec![if n == 33 { "other" } else { "deck" }.into()],
+                due: if n == 32 { t + 60 } else { t },
+                definition: format!("definition{n}"),
+                ..Entry::default()
+            });
+        }
+        let tag = Some("deck");
+        let plan = book.queue_at(t, tag);
+        assert_eq!((plan.items.len(), plan.ready_count, plan.round.cards.len()), (33, 32, 30));
+        let words: Vec<_> = plan.items.into_iter().map(|item| item.word).collect();
+        let entries = book.flashcard_entries(&words, t, tag).unwrap();
+        assert_eq!(entries.len(), 33);
+        assert_eq!(entries[32].definition, "definition32");
+        assert!(book.flashcard_entries(&[], t, tag).is_err());
+        assert!(book.flashcard_entries(&words, t - DAY, tag).is_err());
+        assert!(book.flashcard_entries(&words, t, None).is_err());
+        assert!(book.flashcard_entries(&words[..30], t, tag).is_err());
+        book.entries.get_mut("word01").unwrap().archived = true;
+        assert!(book.flashcard_entries(&words, t, tag).is_err());
     }
 
     #[test]

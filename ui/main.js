@@ -3209,6 +3209,7 @@ let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
 let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
 let rvToday = false, rvFocus = null, rvDictation = false, rvStartRequested = false, rvPlan = null, rvPage = 0, rvTimer = null;
 let rvTag = null, rvTagRemaining = 0;
+let flashcardsBusy = false, flashcardsNotice = null;
 let rvQuitPending = false, rvGrading = false;
 let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
 let rvAnswers = [], rvStartedAt = 0, rvReceipt = null, rvLastReceipt = null;
@@ -3262,6 +3263,7 @@ function reviewBusy(busy) {
   rvBusy = busy;
   $('#rv-stats').disabled = busy || rvGoal.open;
   $('#rv-queue').disabled = $('#rv-more').disabled = busy;
+  updateFlashcardsButton();
   $('#rv-refresh').disabled = $('#queue-start').disabled = busy;
   $('#queue-dictation').disabled = $('#wrong-start').disabled = $('#wrong-dictation').disabled = busy;
   $('#rv-dictation-check').disabled = busy;
@@ -3284,6 +3286,7 @@ function reviewStatus(key = '', reload = false) {
 function clearQueue() {
   clearTimeout(rvTimer);
   rvPlan = null;
+  setFlashcardsNotice(null);
   $('#rv-today').hidden = $('#rv-refresh').hidden = true;
   $('#queue-rows').replaceChildren();
 }
@@ -3332,10 +3335,53 @@ function readQueue() {
   return rvTag === null ? invoke('echo_today') : invoke('echo_tag', { tag: rvTag });
 }
 
+function updateFlashcardsButton() {
+  $('#queue-flashcards').disabled = rvBusy || flashcardsBusy || !rvPlan?.items.length;
+}
+
+function setFlashcardsNotice(getText, error = false) {
+  flashcardsNotice = getText;
+  statsExportNotice('#queue-flashcards-message', getText?.(), error);
+  updateFlashcardsButton();
+}
+
+function showFlashcardsHint() {
+  if (!rvPlan) return setFlashcardsNotice(null);
+  if (!rvPlan.items.length) return setFlashcardsNotice(() => msg('flashcardsEmpty'));
+  setFlashcardsNotice(() => msg(flashcardsBusy ? 'flashcardsBusy' : 'flashcardsNote'));
+}
+
+$('#queue-flashcards').onclick = async () => {
+  if (curView !== 'review' || rvBusy || flashcardsBusy || !rvPlan?.items.length) return;
+  const plan = rvPlan, session = rvSession;
+  const current = () => rvPlan === plan && rvSession === session;
+  // The app may have slept through the scheduled UTC midnight refresh.
+  if (Date.now() >= reviewMidnight(plan.as_of * 1000)) {
+    return openReview({ today: true, tag: rvTag });
+  }
+  flashcardsBusy = true;
+  showFlashcardsHint();
+  try {
+    // The displayed page and playable batch can both omit words in today's queue.
+    const path = await invoke('export_review_flashcards', {
+      words: plan.items.map(item => item.word), asOf: plan.as_of, tag: rvTag,
+      lang: i18n.locale, labels: [msg('flashcardsTitle'), msg('flashcardsFront'), msg('flashcardsBack')],
+    });
+    if (current()) setFlashcardsNotice(() => msg('exported', { path }));
+  } catch {
+    if (current()) setFlashcardsNotice(() => msg('flashcardsFailed'), true);
+  } finally {
+    flashcardsBusy = false;
+    if (current()) updateFlashcardsButton();
+    else showFlashcardsHint();
+  }
+};
+
 function showQueue(plan, page = 0) {
   // Hiding a focused control can blur it before we can check activeElement.
   const first = !rvPlan, active = document.activeElement;
   rvPlan = plan;
+  showFlashcardsHint();
   rvEcho = plan.round.progress;
   $('#rv-today').hidden = $('#rv-refresh').hidden = false;
   renderDailyGoal();
@@ -4732,6 +4778,7 @@ function applyLanguage(code) {
   if (curView === 'wrong') renderFocusBook();
   if (rvReceipt) renderReviewReceipt(rvReceipt);
   if (statsCalendarNotice) $('#stats-calendar-message').textContent = statsCalendarNotice();
+  if (flashcardsNotice) $('#queue-flashcards-message').textContent = flashcardsNotice();
 }
 
 // Creating a profile also persists settings. Apply a pending language choice only on Save.

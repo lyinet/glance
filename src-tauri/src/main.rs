@@ -11,6 +11,7 @@ mod hotkey_bench;
 mod hotkeys;
 mod config;
 mod dictionary;
+mod flashcards;
 mod ui_language;
 mod history;
 mod lens;
@@ -1394,6 +1395,35 @@ async fn export_review_stats(rows: Vec<[String; 9]>) -> Result<String, wordbook:
 }
 
 #[tauri::command]
+async fn export_review_flashcards(
+    state: State<'_, AppState>,
+    words: Vec<String>,
+    as_of: u64,
+    tag: Option<String>,
+    lang: String,
+    labels: [String; 3],
+) -> Result<String, wordbook::Error> {
+    let date = lexicon::day_key(as_of);
+    let (name, html) = {
+        let book = state.lexicon.lock();
+        let entries = book.flashcard_entries(&words, as_of, tag.as_deref())?;
+        let cards = entries.into_iter().map(|e| flashcards::Card {
+            word: &e.word,
+            gloss: &e.gloss,
+            definition: &e.definition,
+            example: e.sightings.iter().rev()
+                .map(|s| s.sentence.trim())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default(),
+        });
+        flashcards::render(&date, &lang, &labels, cards)
+    };
+    write_download(&name, |path| {
+        storage::atomic_write_unique(path, html.as_bytes(), true).map_err(|_| wordbook::Error::Export)
+    })
+}
+
+#[tauri::command]
 async fn export_review_calendar(ics: String) -> Result<String, wordbook::Error> {
     write_download("Glance-review-calendar.ics", |path| {
         lexicon::export_review_calendar_ics(path, &ics).map_err(|_| wordbook::Error::Export)
@@ -1912,6 +1942,7 @@ fn main() {
             vocabulary_stats,
             export_review_stats,
             export_review_calendar,
+            export_review_flashcards,
             echo_preview,
             echo_set_goal,
             weekly_stats,
