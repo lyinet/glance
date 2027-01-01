@@ -314,8 +314,14 @@
     <div class="wrong-head">
       <p id="mastered-summary" class="rv-note" role="status"></p>
       <div class="queue-actions">
+        <select id="mastered-sort" title="Sort by" data-i18n-title="sortBy" aria-label="Sort by" data-i18n-aria-label="sortBy"
+          aria-controls="mastered-table" disabled>
+          <option value="recent" data-i18n="masteredSortRecent">Recently mastered</option>
+          <option value="earliest" data-i18n="masteredSortEarliest">Earliest mastered</option>
+          <option value="alpha" data-i18n="masteredSortAlpha">Word A–Z</option>
+        </select>
         <button id="mastered-copy" class="pill primary" data-i18n="statsCopyMarkdown" disabled
-          aria-describedby="mastered-summary mastered-status" title="Copy the date headings, words, definitions and saved examples in the order shown." data-i18n-title="masteredCopyTip">Copy Markdown</button>
+          aria-describedby="mastered-summary mastered-status" title="Copy visible words, definitions and saved examples in the order shown. Date headings are included for date sorts." data-i18n-title="masteredCopyTip">Copy Markdown</button>
         <button id="mastered-anki-copy" class="pill" data-i18n="statsCopyAnki" disabled
           aria-describedby="mastered-summary mastered-status" title="Copy visible words, meanings and latest examples as Anki TSV." data-i18n-title="masteredAnkiCopyTip">Copy Anki TSV</button>
       </div>

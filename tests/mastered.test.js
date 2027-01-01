@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { start, flush, read } = require('./ui-harness.js');
-const { masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv } = require('../ui/lib/helpers.js');
+const { masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv } = require('../ui/lib/helpers.js');
 const messages = require('../ui/lib/messages.js');
 // lexicon.rs checks this same snapshot against vocabulary_stats_at and today_queue_at.
 const sample = require('./fixtures/mastered.json');
@@ -122,6 +122,21 @@ test('stage boundary and archive exclusion match Stats without changing source e
   assert.deepEqual(searchMastered(entries, 'hidden'), []);
   assert.deepEqual(searchMastered(entries, ' '), entries);
   assert.deepEqual(sample.entries, original);
+});
+
+test('mastered sorts use mastery time, natural word order and keep unknown dates last', () => {
+  const entries = [
+    { word: 'word10', mastered_at: day(-1) }, { word: 'word2', mastered_at: day(-1) },
+    { word: 'word1', mastered_at: day(-3) }, { word: 'zebra', mastered_at: day(-2) },
+    { word: 'legacy', mastered_at: 0 },
+  ];
+  assert.deepEqual(masteredSortEntries(entries, 'recent').map(e => e.word),
+    ['word2', 'word10', 'zebra', 'word1', 'legacy']);
+  assert.deepEqual(masteredSortEntries(entries, 'earliest').map(e => e.word),
+    ['word1', 'zebra', 'word2', 'word10', 'legacy']);
+  assert.deepEqual(masteredSortEntries(entries, 'alpha').map(e => e.word),
+    ['legacy', 'word1', 'word2', 'word10', 'zebra']);
+  assert.deepEqual(entries.map(e => e.word), ['word10', 'word2', 'word1', 'zebra', 'legacy']);
 });
 
 test('Markdown escapes every data field, blocks new list items and leaves out metadata and empty examples', () => {
@@ -465,6 +480,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(id('mastered-summary').textContent, messages.masteredSummary[i].replace('{total}', 0));
     assert.equal(id('mastered-status').textContent, messages.masteredEmpty[i]);
     assert.match(id('mastered-status').textContent, /8/);
+    assert.equal(id('mastered-sort').disabled, true);
     assert.equal(id('mastered-copy').disabled, true);
     assert.equal(id('mastered-anki-copy').disabled, true);
     await id('mastered-copy').click();
@@ -488,7 +504,8 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       messages.masteredToday[i].split(' · ')[0], messages.masteredYesterday[i].split(' · ')[0],
       'YYYY-MM-DD', messages.masteredUnknownDate[i], messages.queueRefresh[i], messages.statsCopyMarkdown[i],
       messages.statsCopyAnki[i], 'UTF-8', messages.masteredRange[i], messages.all[i], messages.statsWeek[i], messages.statsMonth[i],
-      messages.masteredInitial[i], messages.lexClearFilters[i], 'Tab', '←', '→']) {
+      messages.masteredInitial[i], messages.masteredSortRecent[i], messages.masteredSortEarliest[i], messages.masteredSortAlpha[i],
+      messages.lexClearFilters[i], 'Tab', '←', '→', ['selected sort', '当前排序', '目前排序'][i]]) {
       assert.ok(section?.includes(term), page + ' ' + term);
     }
     assert.match(section, /include today.*local calendar days|本地自然日.*含今天|本機日曆日.*含今天/);
@@ -948,7 +965,7 @@ test('date groups, search and Markdown share the visible snapshot across locale 
   await id('lex-mastered').click();
   assert.equal(locale(), 'en');
   assert.deepEqual(headings(id), ['Today · 2025-01-01', 'Yesterday · 2024-12-31', '2024-12-29', 'Unknown mastery date']);
-  assert.deepEqual(words(id), ['apple', 'zebra', 'beta', 'cherry', 'aardvark']);
+  assert.deepEqual(words(id), ['zebra', 'apple', 'beta', 'cherry', 'aardvark']);
   assert.equal(id('mastered-table').firstElementChild, id('mastered-columns'));
   for (const body of bodies(id)) {
     const th = body.firstElementChild.firstElementChild;
@@ -959,7 +976,7 @@ test('date groups, search and Markdown share the visible snapshot across locale 
   const copy = id('mastered-copy');
   await copy.click();
   assert.equal(copies[0], [
-    '## Today · 2025-01-01', '', '- **apple** — fruit', '- **zebra** — match', '  - A zebra\\!', '',
+    '## Today · 2025-01-01', '', '- **zebra** — match', '  - A zebra\\!', '- **apple** — fruit', '',
     '## Yesterday · 2024-12-31', '', '- **beta** — match', '',
     '## 2024-12-29', '', '- **cherry**', '',
     '## Unknown mastery date', '', '- **aardvark** — match', '',
@@ -986,6 +1003,58 @@ test('date groups, search and Markdown share the visible snapshot across locale 
   assert.deepEqual(headings(id), ['昨天 · 2025-01-01', '2024-12-31', '掌握日期不詳']);
   assert.deepEqual(words(id), ['zebra', 'beta', 'aardvark']);
   assert.deepEqual(entries, original);
+});
+
+test('mastered sort composes with filters, both exports, clear filters and late copy replies', async () => {
+  const entries = [
+    dated('word10', -1), dated('word2', -1), dated('zebra', -2), dated('apple', -3), dated('legacy', null),
+  ];
+  const copies = [];
+  let deferred = null, resolveDeferred;
+  const { id } = await openDated({
+    lexicon_list: () => entries,
+    copy: ({ text }) => { copies.push(text); return deferred; },
+  }, 'en');
+  const sort = id('mastered-sort');
+  const visibleWords = () => id('mastered-table').children.flatMap(body => body.children
+    .filter(row => row.firstElementChild?.tagName === 'TD')
+    .map(row => row.firstElementChild.firstElementChild.textContent));
+  assert.equal(sort.value, 'recent');
+  assert.deepEqual(words(id), ['word2', 'word10', 'zebra', 'apple', 'legacy']);
+  sort.value = 'earliest';
+  sort.onchange();
+  assert.deepEqual(words(id), ['apple', 'zebra', 'word2', 'word10', 'legacy']);
+  sort.value = 'alpha';
+  sort.onchange();
+  assert.deepEqual(visibleWords(), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
+  sort.onchange();
+  search(id, 'word');
+  id('mastered-range-week').click();
+  initial(id, 'W').click();
+  assert.deepEqual(visibleWords(), ['word2', 'word10']);
+  await id('mastered-copy').click();
+  assert.equal(copies[0], '- **word2** — match\n- **word10** — match\n');
+  await id('mastered-anki-copy').click();
+  assert.deepEqual(copies[1].split('\n').filter(line => line && !line.startsWith('#')).map(line => line.split('\t')[0]),
+    ['word2', 'word10']);
+  id('mastered-clear-filters').click();
+  assert.equal(sort.value, 'alpha');
+  assert.equal(id('mastered-search').value, '');
+  assert.deepEqual(visibleWords(), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
+  await id('mastered-refresh').click();
+  assert.equal(sort.value, 'alpha');
+  assert.deepEqual(visibleWords(), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
+
+  deferred = new Promise(resolve => { resolveDeferred = resolve; });
+  const pending = id('mastered-anki-copy').click();
+  sort.value = 'earliest';
+  sort.onchange();
+  assert.equal(sort.disabled, true);
+  resolveDeferred();
+  await pending;
+  assert.equal(sort.value, 'earliest');
+  assert.deepEqual(words(id), ['apple', 'zebra', 'word2', 'word10', 'legacy']);
+  assert.equal(id('mastered-status').hidden, true);
 });
 
 test('default English and all 85 words are available without pagination, grading or queue commands', async () => {

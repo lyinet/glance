@@ -182,12 +182,13 @@ Open **Wordbook → Due tomorrow** to preview the whole book for tomorrow on you
 
 - Under **Mastery date**, choose **All** (default), **Last 7 days** or **Last 30 days**. Both periods include today and use local calendar days. **All** includes older words and words with unknown dates.
 - Under **First letter**, choose **All** (default) or **A–Z** (case-insensitive). Words starting with a number, symbol or other character outside A–Z appear only under **All**. Press Tab to reach the group, then ← or → to switch letters.
+- Under **Sort by**, choose **Recently mastered** (default), **Earliest mastered** or **Word A–Z**. The date sorts put unknown mastery dates last, sort by mastery time and use natural A–Z order for exact-time ties. **Word A–Z** shows one visible list in natural numeric order and leaves out date headings.
 
-Each count follows your search and the other filter, even when it’s 0. **All** resets just its own group. **Clear filters** clears the search and resets both groups in one click.
+Each count follows your search and the other filter, even when it’s 0. **All** resets just its own group. **Clear filters** clears the search and resets both groups in one click while keeping the selected sort.
 
-Groups use the first recorded local mastery date, newest first, then A–Z within a day. **Today** and **Yesterday** include YYYY-MM-DD. Entries without a date appear last under **Unknown mastery date**.
+By default, groups use the first recorded local mastery date, newest first. **Earliest mastered** reverses the dated order. **Today** and **Yesterday** include YYYY-MM-DD. Entries without a date appear last under **Unknown mastery date**. Markdown and Anki TSV follow the visible order.
 
-The ranges update at local midnight. **Refresh** reloads the list and keeps the selected period and first letter. After a time zone change or an overnight sleep, check the updated list and copy again when prompted.
+The ranges update at local midnight. **Refresh** reloads the list and keeps the selected period, first letter and sort. After a time zone change or an overnight sleep, check the updated list and copy again when prompted.
 
 The summary shows the visible count. Both copy buttons use only the words shown after filtering and searching. **Copy Markdown** keeps the date groups, meanings and examples. **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes. An empty list leaves the clipboard unchanged.
 

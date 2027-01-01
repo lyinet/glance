@@ -9,7 +9,8 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
-  MASTERED_INITIALS, masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
+  MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches,
+  groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -3397,7 +3398,8 @@ tomorrowCopy.onclick = async () => {
 };
 
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
-const masteredSearch = $('#mastered-search'), masteredCopy = $('#mastered-copy'), masteredAnkiCopy = $('#mastered-anki-copy');
+const masteredSearch = $('#mastered-search'), masteredSort = $('#mastered-sort');
+const masteredCopy = $('#mastered-copy'), masteredAnkiCopy = $('#mastered-anki-copy');
 const masteredClearFilters = $('#mastered-clear-filters');
 const masteredRanges = Object.entries({
   all: $('#mastered-range-all'), week: $('#mastered-range-week'), month: $('#mastered-range-month'),
@@ -3429,19 +3431,23 @@ function renderMasteredFilter(buttons, selected, counts, total) {
 }
 
 function renderMasteredLabels() {
-  const { entries, range, counts, initial, initialCounts, searchCount, count,
+  const { entries, range, counts, initial, initialCounts, searchCount, count, sort,
     failed, copying, copied, copyFormat, rangeUpdated } = masteredBook;
   const total = entries?.length;
   renderMasteredFilter(masteredRanges, range, counts, total);
   renderMasteredFilter(masteredInitials, initial, initialCounts, total);
+  masteredSort.value = sort;
+  masteredSort.disabled = !total || copying;
   const hasFilter = range !== 'all' || initial !== 'all';
   masteredSearch.disabled = !total;
   masteredClearFilters.disabled = !total || (!hasFilter && !masteredSearch.value);
   masteredCopy.disabled = !count || copying;
   masteredAnkiCopy.disabled = !count || copying;
   const filtered = total && (hasFilter || masteredSearch.value.trim());
-  $('#mastered-summary').textContent = !entries ? '' : filtered
-    ? msg('masteredMatches', { count, total }) : msg('masteredSummary', { total });
+  const summaryKey = sort === 'alpha' ? (filtered ? 'masteredMatchesAlpha' : 'masteredSummaryAlpha')
+    : sort === 'earliest' ? (filtered ? 'masteredMatchesEarliest' : 'masteredSummaryEarliest')
+      : filtered ? 'masteredMatches' : 'masteredSummary';
+  $('#mastered-summary').textContent = !entries ? '' : msg(summaryKey, { count, total });
   const status = $('#mastered-status');
   if (failed) status.textContent = msg('masteredLoadFailed');
   else if (!entries) status.textContent = msg('masteredLoading');
@@ -3469,11 +3475,13 @@ function renderMasteredRows(groups) {
   const rows = document.createDocumentFragment();
   for (const group of groups) {
     const body = elem('tbody'), header = elem('tr');
-    const heading = elem('th', '', masteredGroupTitle(group));
-    heading.setAttribute('scope', 'rowgroup');
-    heading.colSpan = 2;
-    header.append(heading);
-    body.append(header);
+    if (!group.hideTitle) {
+      const heading = elem('th', '', masteredGroupTitle(group));
+      heading.setAttribute('scope', 'rowgroup');
+      heading.colSpan = 2;
+      header.append(heading);
+      body.append(header);
+    }
     for (const entry of group.entries) {
       const row = elem('tr'), word = elem('td');
       word.append(elem('b', '', entry.word));
@@ -3492,6 +3500,7 @@ function renderMastered() {
   const now = Date.now();
   const results = searchMastered(book.entries || [], masteredSearch.value);
   const { matches, counts, initialCounts, endMs } = masteredRangeMatches(results, book.range, now, book.initial);
+  const ordered = masteredSortEntries(matches, book.sort);
   book.rangeUpdated = false;
   book.copied = null;
   book.copyFormat = null;
@@ -3499,7 +3508,9 @@ function renderMastered() {
   book.counts = counts;
   book.initialCounts = initialCounts;
   book.count = matches.length;
-  book.groups = groupMasteredByDay(matches, now);
+  book.groups = book.sort === 'alpha'
+    ? [{ date: null, relative: null, entries: ordered, hideTitle: true }]
+    : groupMasteredByDay(ordered, now, book.sort);
   book.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (book.entries?.length && book.dayEnd !== endMs) scheduleMasteredDay(book, endMs);
   renderMasteredRows(book.groups);
@@ -3537,6 +3548,7 @@ async function openMastered() {
   clearTimeout(masteredBook?.timer);
   const book = {
     entries: null, range: masteredBook?.range ?? 'all', initial: masteredBook?.initial ?? 'all',
+    sort: masteredBook?.sort ?? 'recent',
     failed: false, copying: false,
   };
   masteredBook = book;
@@ -3559,6 +3571,17 @@ async function openMastered() {
 $('#lex-mastered').onclick = $('#mastered-refresh').onclick = openMastered;
 $('#mastered-back').onclick = () => openLexicon();
 masteredSearch.oninput = renderMastered;
+masteredSort.onchange = () => {
+  if (!masteredBook?.entries?.length) return;
+  const sort = masteredSort.value;
+  if (!MASTERED_SORTS.includes(sort)) return;
+  if (masteredBook.sort === sort) {
+    refreshMasteredDay();
+    return;
+  }
+  masteredBook.sort = sort;
+  renderMastered();
+};
 for (const [field, buttons] of Object.entries({ range: masteredRanges, initial: masteredInitials })) {
   for (const [key, button] of buttons) {
     button.onclick = () => {
@@ -3615,9 +3638,11 @@ async function copyMastered(format) {
   renderMasteredLabels();
   let copied;
   try {
+    const visibleEntries = groups.flatMap(group => group.entries);
     const text = format === 'anki'
-      ? masteredAnkiTsv(groups.flatMap(group => group.entries))
-      : groups.map(group => '## ' + masteredGroupTitle(group) + '\n\n' + masteredMarkdown(group.entries)).join('\n');
+      ? masteredAnkiTsv(visibleEntries)
+      : book.sort === 'alpha' ? masteredMarkdown(visibleEntries)
+        : groups.map(group => '## ' + masteredGroupTitle(group) + '\n\n' + masteredMarkdown(group.entries)).join('\n');
     if (!text) copied = false;
     else {
       await invoke('copy', { text });

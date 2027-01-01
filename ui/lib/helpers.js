@@ -402,6 +402,39 @@
 
   const MASTERED_INITIALS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
+  const MASTERED_SORTS = ['recent', 'earliest', 'alpha'];
+  const masteredWordCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+  function masteredWordCompare(a, b) {
+    const left = typeof a?.word === 'string' ? a.word : '';
+    const right = typeof b?.word === 'string' ? b.word : '';
+    return masteredWordCollator.compare(left, right) || left.localeCompare(right);
+  }
+
+  function masteredTimestamp(entry) {
+    const value = entry?.mastered_at;
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+
+  // Keep unknown dates last. The decorated copy makes equal records deterministic
+  // without changing the source array or relying on sort stability.
+  function masteredSortEntries(entries, sort = 'recent') {
+    const mode = MASTERED_SORTS.includes(sort) ? sort : 'recent';
+    return (Array.isArray(entries) ? entries : []).map((entry, index) => ({ entry, index }))
+      .sort((a, b) => {
+        if (mode !== 'alpha') {
+          const left = masteredTimestamp(a.entry), right = masteredTimestamp(b.entry);
+          if (left === null || right === null) {
+            if (left !== right) return left === null ? 1 : -1;
+          } else if (left !== right) {
+            return mode === 'earliest' ? left - right : right - left;
+          }
+        }
+        return masteredWordCompare(a.entry, b.entry) || a.index - b.index;
+      })
+      .map(({ entry }) => entry);
+  }
+
   // Each count applies the search and the other filter, so it predicts the result of a click.
   function masteredRangeMatches(entries, range = 'all', nowMs = Date.now(), initial = 'all') {
     const { startMs, endMs } = localWeekWindow(nowMs);
@@ -430,8 +463,8 @@
     return { matches, counts, initialCounts, endMs };
   }
 
-  // Preserve the A–Z order from masteredEntries inside each local calendar day.
-  function groupMasteredByDay(entries, nowMs = Date.now()) {
+  // Preserve the supplied word order inside each local calendar day.
+  function groupMasteredByDay(entries, nowMs = Date.now(), sort = 'recent') {
     const now = new Date(nowMs);
     const today = now.setHours(0, 0, 0, 0);
     const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime();
@@ -445,7 +478,10 @@
       if (!days.has(day)) days.set(day, []);
       days.get(day).push(entry);
     }
-    return [...days].sort(([a], [b]) => b - a).map(([day, entries]) => ({
+    const compareDays = sort === 'earliest'
+      ? ([a], [b]) => a === -Infinity ? 1 : b === -Infinity ? -1 : a - b
+      : ([a], [b]) => b - a;
+    return [...days].sort(compareDays).map(([day, entries]) => ({
       date: day === -Infinity ? null : localDayKey(day),
       relative: day === today ? 'today' : day === yesterday ? 'yesterday' : null,
       entries,
@@ -1228,7 +1264,8 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
-    MASTERED_INITIALS, masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
+    MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches,
+    groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,

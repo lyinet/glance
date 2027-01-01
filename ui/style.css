@@ -325,7 +325,7 @@ button.solid:hover { filter: brightness(1.15); }
 #mastered-status, #tomorrow-status, #tomorrow-note { margin: 0; }
 #mastered-scroll { min-height: 140px; }
 #tomorrow-note { text-align: left; font-size: 12px; }
-#tomorrow-sort { width: auto; padding-right: 32px; font-size: 13px; }
+#tomorrow-sort, #mastered-sort { width: auto; padding-right: 32px; font-size: 13px; }
 #mastered-table th[scope="rowgroup"] {
   text-align: left; color: var(--fg); background: var(--chip-2); border-top: 1px solid var(--line);
 }
