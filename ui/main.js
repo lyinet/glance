@@ -3825,7 +3825,7 @@ function setForecastNotice(getText, error = false) {
   statsExportNotice('#stats-forecast-copy-status', getText?.(), error);
 }
 
-const statsQueueFormats = ['today', 'overdue', 'tomorrow'];
+const statsQueueFormats = ['today', 'overdue', 'tomorrow', 'tomorrow-anki'];
 
 function statsQueueTable(format, options) {
   return {
@@ -3839,11 +3839,11 @@ function statsQueueTable(format, options) {
 }
 
 function renderStatsQueueCopies(stats, now) {
-  const state = statsQueues = { today: {}, overdue: {}, tomorrow: {} };
+  const state = statsQueues = { today: {}, overdue: {}, tomorrow: {}, 'tomorrow-anki': {} };
   function reset(format, available) {
     const table = statsTableCopies[format];
     state[format].available = available;
-    $(`#stats-${format}`).hidden = false;
+    $(`#stats-${table.section || format}`).hidden = false;
     table.notice(available ? table.hint : table.empty);
   }
   // Today's UTC forecast includes overdue words and those not due yet.
@@ -3853,6 +3853,7 @@ function renderStatsQueueCopies(stats, now) {
   // forecast bucket tells us which words are due tomorrow in local time.
   reset('overdue', stats.total > 0 && stats.due !== 0);
   reset('tomorrow', stats.total > 0);
+  reset('tomorrow-anki', stats.total > 0);
 
   // A local date change can invalidate an empty result before the next UTC
   // refresh. Reopen the action without resetting other exports or a goal draft.
@@ -3864,6 +3865,7 @@ function renderStatsQueueCopies(stats, now) {
       const today = localMidnight();
       if (state.overdue.copyDay !== today) reset('overdue', !statsForecast?.current || statsForecast.week[0].due > 0);
       if (state.tomorrow.copyDay !== today) reset('tomorrow', true);
+      if (state['tomorrow-anki'].copyDay !== today) reset('tomorrow-anki', true);
       updateStatsExportButtons();
     }, Math.max(0, next - Date.now()));
   }
@@ -3885,6 +3887,12 @@ const statsTableCopies = {
     localDay: true, copyQueue: copyTomorrowQueue, hint: () => msg('statsTomorrowHint'),
     empty: () => msg('tomorrowEmpty'), stale: () => msg('tomorrowLoadFailed'),
     copying: () => msg('statsTomorrowCopying'), copied: () => msg('statsTomorrowCopied'),
+  }),
+  'tomorrow-anki': statsQueueTable('tomorrow-anki', {
+    section: 'tomorrow',
+    localDay: true, copyQueue: copyTomorrowAnki, hint: () => msg('statsTomorrowAnkiHint'),
+    empty: () => msg('tomorrowEmpty'), stale: () => msg('queueCopyStale'),
+    copying: () => msg('statsTomorrowAnkiCopying'), copied: () => msg('statsTomorrowAnkiCopied'),
   }),
   mastery: {
     available: () => masteryRows.length > 0, markdown: tagMasteryMarkdown, notice: setMasteryNotice,
@@ -4066,8 +4074,9 @@ function clearStatsGoal(keepEditor) {
   statsReport = statsCalendar = statsForecast = statsQueues = null;
   statsExportBusy = false;
   for (const format of statsQueueFormats) {
-    $(`#stats-${format}`).hidden = true;
-    statsTableCopies[format].notice(null);
+    const table = statsTableCopies[format];
+    $(`#stats-${table.section || format}`).hidden = true;
+    table.notice(null);
   }
   $('#stats-export').hidden = $('#stats-calendar').hidden = true;
   $('#stats-forecast').hidden = true;
@@ -4714,6 +4723,22 @@ async function copyTomorrowQueue(current, before) {
   const title = msg('statsTomorrow') + ' · ' + tomorrowSummary(preview);
   const text = '# ' + title + '\n\n' + markdownTable(headers, rows) + '\n';
   if (localMidnight() !== before || !isCurrentStatsDay()) return 'stale';
+  await invoke('copy', { text });
+  return 'copied';
+}
+
+async function copyTomorrowAnki(current, before) {
+  // Use the same local-calendar preview as the Markdown action, then let the
+  // native side verify every word and due second before formatting the TSV.
+  const entries = await invoke('lexicon_list').catch(() => null);
+  if (!current()) return;
+  if (!Array.isArray(entries) || localMidnight() !== before || !isCurrentStatsDay()) return 'stale';
+  const rows = tomorrowPreview(entries, before * 1000).rows;
+  if (!rows.length) return 'empty';
+  const snapshot = { words: rows.map(row => row.word), due: rows.map(row => row.due) };
+  const text = await invoke('review_tomorrow_anki_tsv', snapshot).catch(() => null);
+  if (!current()) return;
+  if (!completeQueueTsv(text, rows.length) || localMidnight() !== before || !isCurrentStatsDay()) return 'stale';
   await invoke('copy', { text });
   return 'copied';
 }

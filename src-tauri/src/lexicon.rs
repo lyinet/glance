@@ -1906,22 +1906,35 @@ impl Lexicon {
         as_of: u64,
     ) -> Result<String, wordbook::Error> {
         let entries = self.queue_copy_entries(words, due, as_of, None)?;
-        let mut out = String::from(ANKI_HEADER);
-        for e in entries {
-            if e.word.trim().is_empty() {
+        anki_tsv_entries(entries)
+    }
+
+    /// Resolve an exact local-calendar snapshot supplied by the UI. The local
+    /// date itself cannot be checked here because the WebView owns the user's
+    /// time zone, so every word and due second must still match the live book.
+    pub(crate) fn tomorrow_anki_tsv(
+        &self,
+        words: &[String],
+        due: &[u64],
+    ) -> Result<String, wordbook::Error> {
+        if words.is_empty() {
+            return Err(wordbook::Error::Empty);
+        }
+        if words.len() != due.len() {
+            return Err(wordbook::Error::Export);
+        }
+        let mut seen = HashSet::with_capacity(words.len());
+        let mut entries = Vec::with_capacity(words.len());
+        for (word, snapshot_due) in words.iter().zip(due) {
+            if !seen.insert(key(word)) {
                 return Err(wordbook::Error::Export);
             }
-            let example = e.sightings.iter().rev()
-                .map(|s| s.sentence.trim())
-                .find(|s| !s.is_empty())
-                .unwrap_or_default();
-            let back = [e.meaning(), example].into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n");
-            push_anki_row(&mut out, &e.word, &back, &e.tags);
+            let entry = self.entries.get(&key(word)).filter(|entry| {
+                entry.word == *word && entry.due == *snapshot_due && !entry.archived && !entry.mastered()
+            }).ok_or(wordbook::Error::Export)?;
+            entries.push(entry);
         }
-        Ok(out)
+        anki_tsv_entries(entries)
     }
 
     fn queue_at(&self, t: u64, tag: Option<&str>) -> TodayQueue {
@@ -2923,6 +2936,25 @@ fn cloze_blank(sentence: &str, word: &str) -> String {
         }
     }
     fallback.map_or_else(|| sentence.to_string(), |(a, b)| blank(a, b))
+}
+
+fn anki_tsv_entries<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Result<String, wordbook::Error> {
+    let mut out = String::from(ANKI_HEADER);
+    for e in entries {
+        if e.word.trim().is_empty() {
+            return Err(wordbook::Error::Export);
+        }
+        let example = e.sightings.iter().rev()
+            .map(|s| s.sentence.trim())
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+        let back = [e.meaning(), example].into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        push_anki_row(&mut out, &e.word, &back, &e.tags);
+    }
+    Ok(out)
 }
 
 const ANKI_HEADER: &str = "#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n";
