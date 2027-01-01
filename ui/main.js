@@ -3825,7 +3825,9 @@ function setForecastNotice(getText, error = false) {
   statsExportNotice('#stats-forecast-copy-status', getText?.(), error);
 }
 
-const statsQueueFormats = ['today', 'overdue', 'tomorrow', 'tomorrow-anki'];
+const statsOverdueFormats = ['overdue', 'overdue-anki'];
+const statsTomorrowFormats = ['tomorrow', 'tomorrow-anki'];
+const statsQueueFormats = ['today', ...statsOverdueFormats, ...statsTomorrowFormats];
 
 function statsQueueTable(format, options) {
   return {
@@ -3839,8 +3841,10 @@ function statsQueueTable(format, options) {
 }
 
 function renderStatsQueueCopies(stats, now) {
-  const state = statsQueues = { today: {}, overdue: {}, tomorrow: {}, 'tomorrow-anki': {} };
-  function reset(format, available) {
+  const state = statsQueues = Object.fromEntries(statsQueueFormats.map(format => [format, {}]));
+  function reset(format, available, today = null) {
+    // After sleep a click can already have checked the new local day.
+    if (today !== null && state[format].copyDay === today) return;
     const table = statsTableCopies[format];
     state[format].available = available;
     $(`#stats-${table.section || format}`).hidden = false;
@@ -3851,9 +3855,8 @@ function renderStatsQueueCopies(stats, now) {
   reset('today', stats.total > 0 && (!statsForecast?.current || statsForecast.week[0].due > 0));
   // Due now bounds the overdue queue, but neither it nor a single UTC
   // forecast bucket tells us which words are due tomorrow in local time.
-  reset('overdue', stats.total > 0 && stats.due !== 0);
-  reset('tomorrow', stats.total > 0);
-  reset('tomorrow-anki', stats.total > 0);
+  for (const format of statsOverdueFormats) reset(format, stats.total > 0 && stats.due !== 0);
+  for (const format of statsTomorrowFormats) reset(format, stats.total > 0);
 
   // A local date change can invalidate an empty result before the next UTC
   // refresh. Reopen the action without resetting other exports or a goal draft.
@@ -3861,11 +3864,10 @@ function renderStatsQueueCopies(stats, now) {
   if (stats.total && next < reviewMidnight(now)) {
     state.timer = setTimeout(() => {
       if (state !== statsQueues || curView !== 'stats') return;
-      // After sleep a click can already have checked the new local day.
       const today = localMidnight();
-      if (state.overdue.copyDay !== today) reset('overdue', !statsForecast?.current || statsForecast.week[0].due > 0);
-      if (state.tomorrow.copyDay !== today) reset('tomorrow', true);
-      if (state['tomorrow-anki'].copyDay !== today) reset('tomorrow-anki', true);
+      const mayHaveOverdue = !statsForecast?.current || statsForecast.week[0].due > 0;
+      for (const format of statsOverdueFormats) reset(format, mayHaveOverdue, today);
+      for (const format of statsTomorrowFormats) reset(format, true, today);
       updateStatsExportButtons();
     }, Math.max(0, next - Date.now()));
   }
@@ -3874,7 +3876,7 @@ function renderStatsQueueCopies(stats, now) {
 // The table copies are independent of the 30-day report and 14-day calendar.
 const statsTableCopies = {
   today: statsQueueTable('today', {
-    copyQueue: copyTodayAnki, hint: () => msg('statsTodayHint'),
+    copyQueue: copyQueueAnki, hint: () => msg('statsTodayHint'),
     empty: () => msg('statsTodayEmpty'), stale: () => msg('queueCopyStale'),
     copying: () => msg('statsTodayCopying'), copied: () => msg('statsTodayCopied'),
   }),
@@ -3882,6 +3884,12 @@ const statsTableCopies = {
     localDay: true, copyQueue: copyOverdueQueue, hint: () => msg('statsOverdueHint'),
     empty: () => msg('overdueReviewEmpty'), stale: () => msg('queueCopyStale'),
     copying: () => msg('statsOverdueCopying'), copied: () => msg('statsOverdueCopied'),
+  }),
+  'overdue-anki': statsQueueTable('overdue-anki', {
+    section: 'overdue',
+    localDay: true, copyQueue: copyQueueAnki, hint: () => msg('statsOverdueAnkiHint'),
+    empty: () => msg('overdueReviewEmpty'), stale: () => msg('statsOverdueAnkiStale'),
+    copying: () => msg('statsOverdueAnkiCopying'), copied: () => msg('statsOverdueAnkiCopied'),
   }),
   tomorrow: statsQueueTable('tomorrow', {
     localDay: true, copyQueue: copyTomorrowQueue, hint: () => msg('statsTomorrowHint'),
@@ -4662,15 +4670,27 @@ function completeQueueTsv(text, count) {
   });
 }
 
-async function copyTodayAnki(current) {
+function validStatsQueue(plan, before) {
+  return validQueueForCopy(plan) && isCurrentStatsDay() &&
+    (before === null || (localMidnight() === before && localMidnight(plan.as_of * 1000) === before));
+}
+
+async function copyQueueAnki(current, before) {
   const plan = await invoke('echo_today').catch(() => null);
   if (!current()) return;
-  if (!validQueueForCopy(plan) || !isCurrentStatsDay()) return 'stale';
-  if (!plan.items.length) return 'empty';
+  if (!validStatsQueue(plan, before)) return 'stale';
+  const overdue = before !== null;
+  const count = overdue ? overdueItems(plan, before).length : plan.items.length;
+  if (!count) return 'empty';
 
-  const text = await invoke('review_queue_anki_tsv', queueSnapshot(plan)).catch(() => null);
+  // Native validation needs every page in the original risk order, even for a subset.
+  const snapshot = queueSnapshot(plan);
+  const text = await (overdue
+    ? invoke('review_overdue_anki_tsv', { ...snapshot, before })
+    : invoke('review_queue_anki_tsv', snapshot)).catch(() => null);
   if (!current()) return;
-  if (!completeQueueTsv(text, plan.items.length) || !currentQueueTime(plan)) return 'stale';
+  if (!completeQueueTsv(text, count) || !currentQueueTime(plan) ||
+      (overdue && localMidnight() !== before)) return 'stale';
   try {
     await invoke('copy', { text });
   } finally {
@@ -4746,8 +4766,7 @@ async function copyTomorrowAnki(current, before) {
 async function copyOverdueQueue(current, before) {
   const plan = await invoke('echo_today').catch(() => null);
   if (!current()) return;
-  if (!validQueueForCopy(plan) || !isCurrentStatsDay() || localMidnight() !== before ||
-      localMidnight(plan.as_of * 1000) !== before) return 'stale';
+  if (!validStatsQueue(plan, before)) return 'stale';
   if (!overdueItems(plan, before).length) return 'empty';
 
   const queue = await queueWithMeanings(plan, null);

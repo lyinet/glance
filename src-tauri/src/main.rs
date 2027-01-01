@@ -1465,6 +1465,17 @@ fn review_queue_anki_tsv(
 }
 
 #[tauri::command]
+fn review_overdue_anki_tsv(
+    state: State<'_, AppState>,
+    words: Vec<String>,
+    due: Vec<u64>,
+    as_of: u64,
+    before: u64,
+) -> Result<String, wordbook::Error> {
+    state.lexicon.lock().overdue_anki_tsv(&words, &due, as_of, before)
+}
+
+#[tauri::command]
 fn review_tomorrow_anki_tsv(
     state: State<'_, AppState>,
     words: Vec<String>,
@@ -2027,6 +2038,7 @@ fn main() {
             export_review_calendar,
             review_queue_meanings,
             review_queue_anki_tsv,
+            review_overdue_anki_tsv,
             review_tomorrow_anki_tsv,
             export_review_flashcards,
             echo_preview,

@@ -1909,6 +1909,27 @@ impl Lexicon {
         anki_tsv_entries(entries)
     }
 
+    /// Verify the entire risk-ranked queue before selecting overdue notes.
+    /// The WebView supplies the start of today in the user's local time zone.
+    pub(crate) fn overdue_anki_tsv(
+        &self,
+        words: &[String],
+        due: &[u64],
+        as_of: u64,
+        before: u64,
+    ) -> Result<String, wordbook::Error> {
+        if before > as_of {
+            return Err(wordbook::Error::Export);
+        }
+        let mut entries = self.queue_copy_entries(words, due, as_of, None)?;
+        entries.retain(|e| e.due < before);
+        if entries.is_empty() {
+            return Err(wordbook::Error::Empty);
+        }
+        entries.sort_by_key(|e| e.due);
+        anki_tsv_entries(entries)
+    }
+
     /// Resolve an exact local-calendar snapshot supplied by the UI. The local
     /// date itself cannot be checked here because the WebView owns the user's
     /// time zone, so every word and due second must still match the live book.
@@ -3786,6 +3807,98 @@ mod tests {
         assert!(book.queue_anki_tsv(&words, &due, t).unwrap().ends_with("first\t\t\nsecond\t\t\n"));
         book.entries.get_mut("first").unwrap().due -= 1;
         assert!(book.queue_anki_tsv(&words, &due, t).is_err());
+    }
+
+    #[test]
+    fn overdue_anki_tsv_sorts_active_words_by_due_second_after_verification() {
+        let mut book = lex();
+        let before = now() / DAY * DAY + 6 * 3600;
+        let t = before + 3600;
+        // The longer interval puts the earlier word behind both other words in the queue.
+        let words = ["late".to_string(), "midnight".to_string(), "#early".to_string()];
+        let due = [before - 1, before, before - 2];
+        book.entries.insert("late".into(), Entry {
+            word: "late".into(), due: due[0], definition: "fallback".into(), ..Entry::default()
+        });
+        book.entries.insert("midnight".into(), Entry {
+            word: "midnight".into(), due: due[1], ..Entry::default()
+        });
+        book.entries.insert("#early".into(), Entry {
+            word: "#early".into(), due: due[2], interval_days: 30.0,
+            gloss: "a\t<&>\nline".into(),
+            sightings: ["old", "Example.", " "].into_iter()
+                .map(|s| Sighting { sentence: s.into(), app: "Test".into(), ts: t })
+                .collect(),
+            tags: vec!["two words".into(), "茶".into()],
+            ..Entry::default()
+        });
+        for word in ["archived", "mastered"] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(), due: before - DAY, archived: word == "archived",
+                stage: if word == "mastered" { INTERVALS.len() as u8 } else { 0 },
+                ..Entry::default()
+            });
+        }
+        let text = book.overdue_anki_tsv(&words, &due, t, before).unwrap();
+        assert_eq!(text, format!(
+            "{ANKI_HEADER}&#35;early\ta &lt;&amp;&gt;<br>line<br>Example.\ttwo_words 茶\nlate\tfallback\t\n"
+        ));
+    }
+
+    #[test]
+    fn overdue_anki_tsv_includes_words_beyond_the_review_round_and_keeps_ties_stable() {
+        let mut book = lex();
+        let before = now() / DAY * DAY;
+        let t = before + 60;
+        for i in 0..ROUND_LIMIT {
+            let word = format!("word{i}");
+            book.entries.insert(word.clone(), Entry {
+                word, due: before - 1, ..Entry::default()
+            });
+        }
+        // These words share a due second. Both rank below the first round,
+        // with the shorter interval first despite the opposite lexical order.
+        for (word, interval_days) in [("zeta", 30.0), ("alpha", 60.0)] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(), due: before - 2, interval_days, ..Entry::default()
+            });
+        }
+        let plan = book.queue_at(t, None);
+        let words: Vec<_> = plan.items.iter().map(|item| item.word.clone()).collect();
+        let due: Vec<_> = plan.items.iter().map(|item| item.due).collect();
+        assert_eq!(&words[ROUND_LIMIT..], ["zeta", "alpha"]);
+        let text = book.overdue_anki_tsv(&words, &due, t, before).unwrap();
+        let notes = text.strip_prefix(ANKI_HEADER).unwrap();
+        assert!(notes.starts_with("zeta\t\t\nalpha\t\t\n"));
+        assert_eq!(notes.lines().count(), ROUND_LIMIT + 2);
+    }
+
+    #[test]
+    fn overdue_anki_tsv_rejects_empty_subsets_and_stale_full_snapshots() {
+        let mut book = lex();
+        let before = now() / DAY * DAY;
+        let t = before + 60;
+        let words = ["past".to_string(), "today".to_string()];
+        let due = [before - 1, before];
+        for (word, due) in words.iter().zip(due) {
+            book.entries.insert(key(word), Entry {
+                word: word.clone(), due, ..Entry::default()
+            });
+        }
+        assert_eq!(
+            book.overdue_anki_tsv(&words, &due, t, before - 1).unwrap_err(),
+            wordbook::Error::Empty
+        );
+        assert!(book.overdue_anki_tsv(&words, &due, t, t + 1).is_err());
+        assert!(book.overdue_anki_tsv(&words, &due, t - DAY, before - DAY).is_err());
+        assert!(book.overdue_anki_tsv(&words[..1], &due[..1], t, before).is_err());
+        assert!(book.overdue_anki_tsv(&words, &due[..1], t, before).is_err());
+        let mut reversed = words.clone();
+        reversed.reverse();
+        assert!(book.overdue_anki_tsv(&reversed, &[due[1], due[0]], t, before).is_err());
+        // A non-exported word is still part of the snapshot, even if its rank is unchanged.
+        book.entries.get_mut("today").unwrap().due += 1;
+        assert!(book.overdue_anki_tsv(&words, &due, t, before).is_err());
     }
 
     #[test]
