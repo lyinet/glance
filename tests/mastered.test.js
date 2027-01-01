@@ -14,7 +14,7 @@ const app = (ui_lang, handlers = {}) => start('index', { ui_lang }, {
 });
 const bodies = id => id('mastered-table').children.filter(node => node.tagName === 'TBODY');
 const headings = id => bodies(id).map(body => body.firstElementChild.firstElementChild.textContent);
-const wordRows = id => bodies(id).flatMap(body => body.children.slice(1));
+const wordRows = id => bodies(id).flatMap(body => body.children.filter(row => row.firstElementChild?.tagName === 'TD'));
 const words = id => wordRows(id).map(row => row.firstElementChild.firstElementChild.textContent);
 function search(id, value) {
   id('mastered-search').value = value;
@@ -22,17 +22,20 @@ function search(id, value) {
 }
 
 const rangeLabels = { all: 'all', week: 'statsWeek', month: 'statsMonth' };
-function checkRanges(id, counts, selected = 'all', lang = 0) {
-  for (const [range, key] of Object.entries(rangeLabels)) {
-    const button = id('mastered-range-' + range);
+const completenessLabels = { all: 'all', meaning: 'masteredHasMeaning', note: 'masteredHasNote', neither: 'masteredNeither' };
+function checkFilter(id, group, labels, counts, selected = 'all', lang = 0) {
+  for (const [option, key] of Object.entries(labels)) {
+    const button = id('mastered-' + group + '-' + option);
     const label = messages[key][lang];
     assert.equal(button.textContent, counts
-      ? messages.lexDueCount[lang].replace('{label}', label).replace('{count}', counts[range]) : label);
-    assert.equal(button.getAttribute('aria-pressed'), String(selected === range));
-    assert.equal(button.classList.contains('on'), selected === range);
+      ? messages.lexDueCount[lang].replace('{label}', label).replace('{count}', counts[option]) : label);
+    assert.equal(button.getAttribute('aria-pressed'), String(selected === option));
+    assert.equal(button.classList.contains('on'), selected === option);
     assert.equal(button.getAttribute('aria-controls'), 'mastered-table');
   }
 }
+const checkRanges = (id, ...args) => checkFilter(id, 'range', rangeLabels, ...args);
+const checkCompleteness = (id, ...args) => checkFilter(id, 'completeness', completenessLabels, ...args);
 
 const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const letterButtons = id => id('mastered-initials').children.filter(node =>
@@ -108,6 +111,28 @@ test('initial counts use the first trimmed ASCII letter, leaving other starts un
   assert.deepEqual(a.counts, { all: 4, week: 2, month: 3 });
   assert.deepEqual(a.initialCounts, all.initialCounts);
   assert.deepEqual(masteredRangeMatches(entries, 'all', now, 'Z').matches, [entries[2]]);
+});
+
+test('completeness uses trimmed meaning and note independently, with the same fallback as JSON', () => {
+  const entries = [
+    { ...dated('both', 0, ' short '), definition: 'long', note: ' memo ' },
+    { ...dated('fallback', -6, ' \t'), definition: ' full ', note: '\u3000' },
+    { ...dated('note', -7, ''), note: ' memo ' },
+    { ...dated('blank', null, '\n'), definition: '\u00a0', note: ' \t' },
+    { word: 'missing' }, { word: 'invalid', gloss: 1, definition: null, note: false },
+  ];
+  const original = structuredClone(entries);
+  const expected = { all: entries, meaning: entries.slice(0, 2), note: [entries[0], entries[2]], neither: entries.slice(3) };
+  for (const [option, rows] of Object.entries(expected)) {
+    const result = masteredRangeMatches(entries, 'all', day(0) * 1000, 'all', option);
+    assert.deepEqual(result.matches, rows);
+    assert.deepEqual(result.completenessCounts, { all: 6, meaning: 2, note: 2, neither: 3 });
+    assert.equal(result.counts.all, rows.length);
+    assert.equal(result.initialCounts.all, rows.length);
+  }
+  assert.deepEqual(searchMastered(entries, 'memo'), []);
+  assert.deepEqual(searchMastered(entries, 'full'), [entries[1]]);
+  assert.deepEqual(entries, original);
 });
 
 test('stage boundary and archive exclusion match Stats without changing source entries or the schedule', () => {
@@ -267,6 +292,92 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
 }
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · completeness predicts each click, composes with search, date and initial, and limits all copies', async () => {
+    const entries = [
+      { ...dated('a2', -2, 'two'), note: 'both' }, { ...dated('a10', -1, ''), note: 'only' },
+      { ...dated('able', 0, '  '), definition: 'first' }, dated('axis', 0, ''),
+      { ...dated('april', -10, ''), note: 'old' }, dated('amber', null, 'legacy'),
+      { ...dated('banana', 0, ''), note: 'fruit' }, { ...dated('zzz', 0, ''), note: 'a' },
+      { ...dated('archived', 0), archived: true }, { ...dated('almost', 0), stage: 7 },
+    ];
+    const original = structuredClone(entries), copies = [];
+    let reads = 0;
+    const { id } = await openDated({
+      lexicon_list: () => { reads++; return entries; },
+      copy: ({ text }) => copies.push(text),
+    }, locale);
+    const option = key => id('mastered-completeness-' + key);
+    const status = id('mastered-status'), sort = id('mastered-sort'), clear = id('mastered-clear-filters');
+    const actions = [id('mastered-copy'), id('mastered-anki-copy'), id('mastered-json-copy')];
+    const totals = { all: 8, meaning: 3, note: 5, neither: 1 };
+    assert.equal(id('mastered-completeness-label').textContent, messages.masteredCompleteness[i]);
+    assert.equal(id('mastered-completeness-help').textContent, messages.masteredCompletenessHelp[i]);
+    assert.equal(id('mastered-completeness').title, messages.masteredCompletenessHelp[i]);
+    checkCompleteness(id, totals, 'all', i);
+    assert.equal(clear.disabled, true);
+    search(id, ' A ');
+    id('mastered-range-week').click();
+    initial(id, 'A').click();
+    const subset = { all: 4, meaning: 2, note: 2, neither: 1 };
+    checkCompleteness(id, subset, 'all', i);
+    option('meaning').click();
+    assert.deepEqual(words(id), ['able', 'a2']);
+    checkRanges(id, { all: 3, week: 2, month: 2 }, 'week', i);
+    checkInitials(id, { all: 2, A: 2 }, 'A', i);
+    option('neither').click();
+    assert.deepEqual(words(id), ['axis']);
+    checkRanges(id, { all: 1, week: 1, month: 1 }, 'week', i);
+    option('note').click();
+    assert.deepEqual(words(id), ['a10', 'a2']);
+    checkRanges(id, { all: 3, week: 2, month: 3 }, 'week', i);
+    checkInitials(id, { all: 3, A: 2, B: 1 }, 'A', i);
+    sort.value = 'alpha';
+    sort.onchange();
+    checkCompleteness(id, subset, 'note', i);
+    assert.deepEqual(words(id), ['a2', 'a10']);
+    assert.equal(id('mastered-summary').textContent,
+      messages.masteredMatchesAlpha[i].replace('{count}', 2).replace('{total}', 8));
+    for (const button of actions) await button.click();
+    assert.equal(copies[0], '- **a2** — two\n- **a10**\n');
+    assert.deepEqual(copies[1].split('\n').filter(line => line && !line.startsWith('#')), ['a2\ttwo\t', 'a10\t\t']);
+    assert.deepEqual(JSON.parse(copies[2]).map(row => [row.word, row.note]), [['a2', 'both'], ['a10', 'only']]);
+    id('mastered-scroll').scrollTop = 15;
+    option('note').click();
+    assert.equal(id('mastered-scroll').scrollTop, 15);
+    assert.equal(status.textContent, messages.masteredJsonCopied[i].replace('{count}', 2));
+    option('all').click();
+    assert.deepEqual(words(id), ['a2', 'a10', 'able', 'axis']);
+    assert.equal(id('mastered-search').value, ' A ');
+    assert.equal(status.hidden, true);
+
+    initial(id, 'B').click();
+    assert.equal(option('neither').disabled, false);
+    option('neither').click();
+    checkCompleteness(id, { all: 1, meaning: 0, note: 1, neither: 0 }, 'neither', i);
+    checkRanges(id, { all: 0, week: 0, month: 0 }, 'week', i);
+    checkInitials(id, { all: 1, A: 1 }, 'B', i);
+    assert.equal(status.textContent, messages.masteredCompletenessEmpty[i]);
+    assert.equal(id('mastered-scroll').hidden, true);
+    assert.deepEqual(words(id), []);
+    for (const button of actions) {
+      assert.equal(button.disabled, true);
+      await button.click();
+    }
+    assert.equal(copies.length, 3);
+    search(id, 'absent');
+    assert.equal(status.textContent, messages.noMatches[i]);
+    checkCompleteness(id, { all: 0, meaning: 0, note: 0, neither: 0 }, 'neither', i);
+    clear.click();
+    checkCompleteness(id, totals, 'all', i);
+    assert.equal(sort.value, 'alpha');
+    assert.equal(id('mastered-search').value, '');
+    assert.equal(words(id).length, 8);
+    assert.equal(clear.disabled, true);
+    assert.equal(status.hidden, true);
+    assert.equal(reads, 1);
+    assert.deepEqual(entries, original);
+  });
+
   test(locale + ' · first letter, date and search narrow both exports and reset in one click', async () => {
     const entries = [
       dated('acorn', -6), dated('Apple', 0), dated('April', -10), dated('atlas', null), dated('azure', -1, 'other'),
@@ -565,6 +676,12 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       button.click();
     }
     checkRanges(id, { all: 0, week: 0, month: 0 }, 'all', i);
+    for (const key of Object.keys(completenessLabels)) {
+      const button = id('mastered-completeness-' + key);
+      assert.equal(button.disabled, true);
+      button.click();
+    }
+    checkCompleteness(id, { all: 0, meaning: 0, note: 0, neither: 0 }, 'all', i);
     for (const button of [initial(id, 'all'), ...letterButtons(id), id('mastered-clear-filters')]) {
       assert.equal(button.disabled, true);
       button.click();
@@ -601,14 +718,17 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       'YYYY-MM-DD', messages.masteredUnknownDate[i], messages.queueRefresh[i], messages.statsCopyMarkdown[i],
       messages.statsCopyAnki[i], 'UTF-8', messages.masteredRange[i], messages.all[i], messages.statsWeek[i], messages.statsMonth[i],
       messages.masteredInitial[i], messages.masteredSortRecent[i], messages.masteredSortEarliest[i], messages.masteredSortAlpha[i],
+      messages.masteredCompleteness[i], messages.masteredHasMeaning[i], messages.masteredHasNote[i], messages.masteredNeither[i],
       messages.masteredJsonCopy[i], 'UTC', 'ISO 8601', 'word', 'masteredAtUtc', 'meaning', 'note',
       messages.lexClearFilters[i], 'Tab', '←', '→', ['selected sort', '当前排序', '目前排序'][i]]) {
       assert.ok(section?.includes(term), page + ' ' + term);
     }
     assert.match(section, /include today.*local calendar days|本地自然日.*含今天|本機日曆日.*含今天/);
-    assert.match(section, /count follows your search and the other filter.*0|计数随搜索和另一组筛选更新.*0|筆數隨搜尋和另一組篩選更新.*0/);
+    assert.match(section, /including 0.*search and the other two filters|随搜索和另外两组筛选更新.*0|隨搜尋和另外兩組篩選更新.*0/);
+    assert.match(section, /both options.*once.*Whitespace|计入两档.*一次.*空白|計入兩項.*一次.*空白/);
+    assert.match(section, /temporary.*restores the defaults|临时生效.*恢复默认|暫時生效.*恢復預設/);
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
-    assert.match(section, /Clear filters.*search.*both|清除筛选.*搜索.*两组|清除篩選.*搜尋.*兩組/);
+    assert.match(section, /Clear filters.*search.*all three|清除筛选.*搜索.*三组|清除篩選.*搜尋.*三組/);
     assert.match(section, /All three copy buttons.*filtering and searching|三个复制按钮.*筛选和搜索后可见|三個複製按鈕.*篩選和搜尋後可見/);
     assert.match(section, /local midnight|本地午夜|本機午夜/);
     assert.match(section, /time zone change|切换时区|切換時區/);
@@ -672,6 +792,100 @@ test('clearing a period with no matches restores the whole book even when the le
   assert.equal(id('mastered-search').value, '');
   assert.equal(id('mastered-status').hidden, true);
   assert.equal(clear.disabled, true);
+});
+
+test('repeated completeness clicks preserve a pending copy, changes invalidate late success and failure', async () => {
+  const pending = [];
+  const { id, window } = await openDated({
+    lexicon_list: () => [{ ...dated('both', 0), note: 'memo' }, dated('plain', 0, '')],
+    copy: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  });
+  const note = id('mastered-completeness-note'), meaning = id('mastered-completeness-meaning');
+  const json = id('mastered-json-copy'), status = id('mastered-status');
+  note.click();
+  const first = json.click();
+  note.click();
+  assert.equal(status.textContent, messages.masteredJsonCopying[0]);
+  meaning.click(); // Same visible row, different filter.
+  note.click();
+  await json.click();
+  await id('mastered-copy').click();
+  assert.equal(pending.length, 1);
+  window.applyLanguage('zh-TW');
+  checkCompleteness(id, { all: 2, meaning: 1, note: 1, neither: 1 }, 'note', 2);
+  pending[0].resolve();
+  await first;
+  assert.equal(status.hidden, true);
+  assert.equal(json.disabled, false);
+  const second = json.click();
+  id('mastered-completeness-neither').click();
+  pending[1].reject(new Error('late write'));
+  await second;
+  assert.deepEqual(words(id), ['plain']);
+  assert.equal(status.hidden, true);
+  assert.equal(status.classList.contains('error'), false);
+  assert.equal(json.disabled, false);
+});
+
+test('refresh retains completeness through a zero result, discards late reads and resets on reentry', async () => {
+  let reads = 0, resolveOld;
+  const { id } = await openDated({
+    lexicon_list: () => {
+      if (++reads === 2) return new Promise(resolve => { resolveOld = resolve; });
+      return reads === 1 ? [{ ...dated('first', 0), note: 'memo' }] : [dated('next', 0)];
+    },
+  });
+  const refresh = id('mastered-refresh'), meaning = id('mastered-completeness-meaning');
+  id('mastered-completeness-note').click();
+  const pending = refresh.click();
+  assert.equal(meaning.disabled, true);
+  meaning.click();
+  checkCompleteness(id, null, 'note');
+  await refresh.click();
+  resolveOld([{ ...dated('stale', 0), note: 'old' }]);
+  await pending;
+  const counts = { all: 1, meaning: 1, note: 0, neither: 0 };
+  checkCompleteness(id, counts, 'note');
+  assert.equal(id('mastered-status').textContent, messages.masteredCompletenessEmpty[0]);
+  assert.equal(id('mastered-clear-filters').disabled, false);
+  assert.equal(id('mastered-json-copy').disabled, true);
+  assert.deepEqual(words(id), []);
+  await id('mastered-back').click();
+  meaning.click();
+  await id('lex-mastered').click();
+  checkCompleteness(id, counts);
+  assert.deepEqual(words(id), ['next']);
+  assert.equal(id('mastered-status').hidden, true);
+});
+
+test('repeating a completeness choice after midnight updates counts before a late timer or copy reply', async () => {
+  let resolve, writes = 0;
+  const { id, timers, clock } = await openDated({
+    lexicon_list: () => [{ ...dated('expires', -6), note: 'memo' }, dated('stays', 0)],
+    copy: () => { writes++; return new Promise(done => { resolve = done; }); },
+  });
+  const note = id('mastered-completeness-note'), status = id('mastered-status');
+  const oldTimer = [...timers].find(t => t.delay === (day(1) - day(0)) * 1000);
+  id('mastered-range-week').click();
+  note.click();
+  assert.deepEqual(words(id), ['expires']);
+  const pending = id('mastered-anki-copy').click();
+  clock.now = day(1) * 1000;
+  note.click();
+  oldTimer.run();
+  resolve();
+  await pending;
+  checkCompleteness(id, { all: 1, meaning: 1, note: 0, neither: 0 }, 'note');
+  checkInitials(id, { all: 0 });
+  checkRanges(id, { all: 1, week: 0, month: 1 }, 'week');
+  assert.equal(status.textContent, messages.masteredCompletenessEmpty[0]);
+  assert.equal(id('mastered-anki-copy').disabled, true);
+  await id('mastered-json-copy').click();
+  assert.equal(writes, 1);
+  assert.deepEqual(words(id), []);
+  clock.now = day(7) * 1000;
+  note.click();
+  assert.equal(status.textContent, messages.masteredRangeEmpty[0]);
 });
 
 test('switching initials and clearing filters invalidate late copy success and failure across languages', async () => {
@@ -1113,9 +1327,6 @@ test('mastered sort composes with filters, both exports, clear filters and late 
     copy: ({ text }) => { copies.push(text); return deferred; },
   }, 'en');
   const sort = id('mastered-sort');
-  const visibleWords = () => id('mastered-table').children.flatMap(body => body.children
-    .filter(row => row.firstElementChild?.tagName === 'TD')
-    .map(row => row.firstElementChild.firstElementChild.textContent));
   assert.equal(sort.value, 'recent');
   assert.deepEqual(words(id), ['word2', 'word10', 'zebra', 'apple', 'legacy']);
   sort.value = 'earliest';
@@ -1123,12 +1334,12 @@ test('mastered sort composes with filters, both exports, clear filters and late 
   assert.deepEqual(words(id), ['apple', 'zebra', 'word2', 'word10', 'legacy']);
   sort.value = 'alpha';
   sort.onchange();
-  assert.deepEqual(visibleWords(), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
+  assert.deepEqual(words(id), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
   sort.onchange();
   search(id, 'word');
   id('mastered-range-week').click();
   initial(id, 'W').click();
-  assert.deepEqual(visibleWords(), ['word2', 'word10']);
+  assert.deepEqual(words(id), ['word2', 'word10']);
   await id('mastered-copy').click();
   assert.equal(copies[0], '- **word2** — match\n- **word10** — match\n');
   await id('mastered-anki-copy').click();
@@ -1137,10 +1348,10 @@ test('mastered sort composes with filters, both exports, clear filters and late 
   id('mastered-clear-filters').click();
   assert.equal(sort.value, 'alpha');
   assert.equal(id('mastered-search').value, '');
-  assert.deepEqual(visibleWords(), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
+  assert.deepEqual(words(id), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
   await id('mastered-refresh').click();
   assert.equal(sort.value, 'alpha');
-  assert.deepEqual(visibleWords(), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
+  assert.deepEqual(words(id), ['apple', 'legacy', 'word2', 'word10', 'zebra']);
 
   deferred = new Promise(resolve => { resolveDeferred = resolve; });
   const pending = id('mastered-anki-copy').click();
@@ -1175,6 +1386,10 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(locale(), 'en');
   assert.equal(id('mastered-title').textContent, 'Mastered words');
   assert.equal(id('mastered-initial-label').textContent, 'First letter');
+  assert.equal(id('mastered-completeness-label').textContent, 'Completeness');
+  checkCompleteness(id, { all: 85, meaning: 0, note: 0, neither: 85 });
+  id('mastered-completeness-neither').click();
+  assert.equal(id('mastered-clear-filters').disabled, false);
   checkInitials(id, { all: 85, W: 85 });
   assert.deepEqual(words(id), entries.map(e => e.word).reverse());
   await id('mastered-copy').click();

@@ -9,7 +9,7 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
-  MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches,
+  MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
   groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
@@ -3404,6 +3404,10 @@ const masteredClearFilters = $('#mastered-clear-filters');
 const masteredRanges = Object.entries({
   all: $('#mastered-range-all'), week: $('#mastered-range-week'), month: $('#mastered-range-month'),
 });
+const masteredCompleteness = Object.entries({
+  all: $('#mastered-completeness-all'), meaning: $('#mastered-completeness-meaning'),
+  note: $('#mastered-completeness-note'), neither: $('#mastered-completeness-neither'),
+});
 const masteredInitialGroup = $('#mastered-initials');
 const masteredInitials = [['all', $('#mastered-initial-all')]];
 for (const letter of MASTERED_INITIALS) {
@@ -3431,14 +3435,15 @@ function renderMasteredFilter(buttons, selected, counts, total) {
 }
 
 function renderMasteredLabels() {
-  const { entries, range, counts, initial, initialCounts, searchCount, count, sort,
+  const { entries, range, counts, initial, initialCounts, completeness, completenessCounts, searchCount, rangeCount, count, sort,
     failed, copying, copied, copyFormat, rangeUpdated } = masteredBook;
   const total = entries?.length;
   renderMasteredFilter(masteredRanges, range, counts, total);
   renderMasteredFilter(masteredInitials, initial, initialCounts, total);
+  renderMasteredFilter(masteredCompleteness, completeness, completenessCounts, total);
   masteredSort.value = sort;
   masteredSort.disabled = !total || copying;
-  const hasFilter = range !== 'all' || initial !== 'all';
+  const hasFilter = range !== 'all' || initial !== 'all' || completeness !== 'all';
   masteredSearch.disabled = !total;
   masteredClearFilters.disabled = !total || (!hasFilter && !masteredSearch.value);
   masteredCopy.disabled = !count || copying;
@@ -3454,8 +3459,9 @@ function renderMasteredLabels() {
   else if (!entries) status.textContent = msg('masteredLoading');
   else if (!total) status.textContent = msg('masteredEmpty');
   else if (!searchCount) status.textContent = msg('noMatches');
-  else if (!initialCounts.all) status.textContent = msg('masteredRangeEmpty');
-  else if (!count) status.textContent = msg('masteredInitialEmpty', { letter: initial });
+  else if (!rangeCount) status.textContent = msg('masteredRangeEmpty');
+  else if (!completenessCounts.all) status.textContent = msg('masteredInitialEmpty', { letter: initial });
+  else if (!count) status.textContent = msg('masteredCompletenessEmpty');
   else if (rangeUpdated) status.textContent = msg('masteredRangeUpdated');
   else if (copying && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopying');
   else if (copying && copyFormat === 'json') status.textContent = msg('masteredJsonCopying');
@@ -3488,7 +3494,7 @@ function renderMasteredRows(groups) {
     for (const entry of group.entries) {
       const row = elem('tr'), word = elem('td');
       word.append(elem('b', '', entry.word));
-      word.append(elem('small', 'wrong-gloss', entry.gloss?.trim() || entry.definition?.trim() || '—'));
+      word.append(elem('small', 'wrong-gloss', masteredMeaning(entry) || '—'));
       row.append(word, elem('td', '', String(entry.encounters)));
       body.append(row);
     }
@@ -3502,14 +3508,17 @@ function renderMastered() {
   if (!book) return;
   const now = Date.now();
   const results = searchMastered(book.entries || [], masteredSearch.value);
-  const { matches, counts, initialCounts, endMs } = masteredRangeMatches(results, book.range, now, book.initial);
+  const { matches, counts, initialCounts, completenessCounts, rangeCount, endMs } =
+    masteredRangeMatches(results, book.range, now, book.initial, book.completeness);
   const ordered = masteredSortEntries(matches, book.sort);
   book.rangeUpdated = false;
   book.copied = null;
   book.copyFormat = null;
   book.searchCount = results.length;
+  book.rangeCount = rangeCount;
   book.counts = counts;
   book.initialCounts = initialCounts;
+  book.completenessCounts = completenessCounts;
   book.count = matches.length;
   book.groups = book.sort === 'alpha'
     ? [{ date: null, relative: null, entries: ordered, hideTitle: true }]
@@ -3551,6 +3560,7 @@ async function openMastered() {
   clearTimeout(masteredBook?.timer);
   const book = {
     entries: null, range: masteredBook?.range ?? 'all', initial: masteredBook?.initial ?? 'all',
+    completeness: masteredBook?.completeness ?? 'all',
     sort: masteredBook?.sort ?? 'recent',
     failed: false, copying: false,
   };
@@ -3585,7 +3595,9 @@ masteredSort.onchange = () => {
   masteredBook.sort = sort;
   renderMastered();
 };
-for (const [field, buttons] of Object.entries({ range: masteredRanges, initial: masteredInitials })) {
+for (const [field, buttons] of Object.entries({
+  range: masteredRanges, initial: masteredInitials, completeness: masteredCompleteness,
+})) {
   for (const [key, button] of buttons) {
     button.onclick = () => {
       if (!masteredBook?.entries?.length) return;
@@ -3620,7 +3632,7 @@ masteredInitialGroup.onkeydown = event => {
 masteredClearFilters.onclick = () => {
   if (!masteredBook || masteredClearFilters.disabled) return;
   masteredSearch.value = '';
-  masteredBook.range = masteredBook.initial = 'all';
+  masteredBook.range = masteredBook.initial = masteredBook.completeness = 'all';
   renderMastered();
   masteredSearch.focus();
 };

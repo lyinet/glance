@@ -397,7 +397,15 @@
   function searchMastered(entries, query = '') {
     const q = query.trim().toLowerCase();
     return q ? entries.filter(e => [e.word, e.gloss, e.definition]
-      .some(value => value?.toLowerCase().includes(q))) : entries;
+      .some(value => typeof value === 'string' && value.toLowerCase().includes(q))) : entries;
+  }
+
+  function masteredText(value) {
+    return typeof value === 'string' ? value.trim() : '';
+  }
+
+  function masteredMeaning(entry) {
+    return masteredText(entry.gloss) || masteredText(entry.definition);
   }
 
   const MASTERED_INITIALS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
@@ -435,32 +443,48 @@
       .map(({ entry }) => entry);
   }
 
-  // Each count applies the search and the other filter, so it predicts the result of a click.
-  function masteredRangeMatches(entries, range = 'all', nowMs = Date.now(), initial = 'all') {
+  // Entries already match the search. Each group ignores only its own selection.
+  function masteredRangeMatches(entries, range = 'all', nowMs = Date.now(), initial = 'all', completeness = 'all') {
     const { startMs, endMs } = localWeekWindow(nowMs);
     const now = new Date(nowMs);
     const monthStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
     const counts = { all: 0, week: 0, month: 0 };
     const initialCounts = { all: 0 };
+    const completenessCounts = { all: 0, meaning: 0, note: 0, neither: 0 };
+    let rangeCount = 0;
     for (const letter of MASTERED_INITIALS) initialCounts[letter] = 0;
-    const matches = entries.filter(({ word, mastered_at: ts }) => {
+    const matches = entries.filter(entry => {
+      const { word, mastered_at: ts } = entry;
       const letter = word?.trimStart().match(/^[a-z]/i)?.[0].toUpperCase();
       const inInitial = initial === 'all' || initial === letter;
       const inMonth = Number.isSafeInteger(ts) && ts > 0 && ts * 1000 >= monthStart && ts * 1000 < endMs;
       const inWeek = inMonth && ts * 1000 >= startMs;
       const inRange = range === 'all' || (range === 'month' && inMonth) || (range === 'week' && inWeek);
-      if (inInitial) {
+      const hasMeaning = !!masteredMeaning(entry);
+      const hasNote = !!masteredText(entry.note);
+      const neither = !hasMeaning && !hasNote;
+      const inCompleteness = completeness === 'all' || (completeness === 'meaning' && hasMeaning)
+        || (completeness === 'note' && hasNote) || (completeness === 'neither' && neither);
+      // Keep the search → date → initial → completeness empty-state order.
+      if (inRange) rangeCount++;
+      if (inInitial && inCompleteness) {
         counts.all++;
         if (inMonth) counts.month++;
         if (inWeek) counts.week++;
       }
-      if (inRange) {
+      if (inRange && inCompleteness) {
         initialCounts.all++;
         if (letter) initialCounts[letter]++;
       }
-      return inRange && inInitial;
+      if (inRange && inInitial) {
+        completenessCounts.all++;
+        if (hasMeaning) completenessCounts.meaning++;
+        if (hasNote) completenessCounts.note++;
+        if (neither) completenessCounts.neither++;
+      }
+      return inRange && inInitial && inCompleteness;
     });
-    return { matches, counts, initialCounts, endMs };
+    return { matches, counts, initialCounts, completenessCounts, rangeCount, endMs };
   }
 
   // Preserve the supplied word order inside each local calendar day.
@@ -547,7 +571,7 @@
     const rows = [];
     for (const entry of entries) {
       if (!entry || typeof entry.word !== 'string' || !entry.word.trim()) return '';
-      const meaning = entry.gloss?.trim() || entry.definition?.trim() || '';
+      const meaning = masteredMeaning(entry);
       const example = (Array.isArray(entry.sightings) ? [...entry.sightings].reverse() : [])
         .map(sighting => sighting?.sentence?.trim() || '').find(Boolean) || '';
       const back = [meaning, example].filter(Boolean).join('\n');
@@ -570,10 +594,8 @@
         word: entry.word,
         masteredAtUtc: date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
       };
-      const gloss = typeof entry.gloss === 'string' ? entry.gloss.trim() : '';
-      const definition = typeof entry.definition === 'string' ? entry.definition.trim() : '';
-      const meaning = gloss || definition;
-      const note = typeof entry.note === 'string' ? entry.note.trim() : '';
+      const meaning = masteredMeaning(entry);
+      const note = masteredText(entry.note);
       if (meaning) row.meaning = meaning;
       if (note) row.note = note;
       rows.push(row);
@@ -1289,7 +1311,7 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
-    MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches,
+    MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
     groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
