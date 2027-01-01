@@ -260,6 +260,7 @@ pub struct ReviewCard {
     pub definition: String,
     pub encounters: u32,
     pub added: u64,
+    pub stubborn: bool,
     pub sightings: Vec<Sighting>,
     pub preview: IntervalPreview,
 }
@@ -1749,6 +1750,7 @@ impl Lexicon {
                 definition: e.definition.clone(),
                 encounters: e.encounters,
                 added: e.added,
+                stubborn: e.lapses >= STUBBORN_MIN_LAPSES,
                 sightings: e.sightings.clone(),
                 preview: preview_intervals(e),
             })

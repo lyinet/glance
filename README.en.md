@@ -169,6 +169,8 @@ Choose **Start dictation** from Today’s queue or **Wrong answers** to practise
 
 Each saved rating, including **Again**, counts once. Automatic re-encounters and extra practice don’t count. One rating per UTC day keeps the streak going, even if you miss your goal. Until your first rating today, the streak includes consecutive days through yesterday. Glance saves the goal and progress locally in your wordbook. It keeps 120 days of daily counts, and your streak can continue beyond 120 days.
 
+After a completed round, **Review session summary** shows **Questions**, **Correct rate**, **Time**, **Best correct streak** and **Stubborn words conquered**. The **Stubborn words conquered** count covers cards that were stubborn at the start of this round and received a correct rating. Choose **Copy Markdown** to copy the card as text. After another completed round, the card also compares each metric with the previous session. An empty or unfinished round does not show an empty receipt, and the optional practice pass does not replace the formal round.
+
 After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
 
 ### Wrong-answer book

@@ -146,3 +146,17 @@ test('review export guides match the localized actions, CSV layout and incomplet
     assert.ok(detail.includes('**' + messages.queueRefresh[i] + '**'), page);
   }
 });
+
+test('review session receipt guides name every metric, comparison and copy action', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraph = read(page).split('\n\n').find(p => p.includes('**' + messages.reviewReceiptTitle[i] + '**'));
+    assert.ok(paragraph, page);
+    for (const key of [
+      'reviewReceiptQuestions', 'reviewReceiptCorrectRate', 'reviewReceiptDuration',
+      'reviewReceiptBestStreak', 'reviewReceiptStubborn', 'reviewReceiptCopy',
+    ]) assert.ok(paragraph.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    assert.match(paragraph, /previous session|上一轮|上一輪/);
+    assert.match(paragraph, /unfinished|未完成|未完成/);
+  }
+});

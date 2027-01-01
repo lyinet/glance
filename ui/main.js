@@ -83,6 +83,7 @@ let manualCheck = null;
 
 const i18n = window.GlanceI18n;
 const { msg, errorInfo, errorText } = i18n;
+const reviewReceiptTools = window.GlanceReviewSummary;
 const modeLabel = (id) => msg(id === 'subtitle' ? 'lens' : id === 'dict' || id === 'explain' ? id : 'translate');
 // The busy and completed states share the same localized capture time.
 function updateOcrLabel(ms = ocrMs) {
@@ -3162,6 +3163,8 @@ let rvToday = false, rvFocus = null, rvDictation = false, rvStartRequested = fal
 let rvTag = null, rvTagRemaining = 0;
 let rvQuitPending = false, rvGrading = false;
 let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
+let rvAnswers = [], rvStartedAt = 0, rvReceipt = null, rvLastReceipt = null;
+let rvReceiptCopyRequest = 0;
 const QUEUE_PAGE_SIZE = 30;
 const rvActions = document.querySelector('.review .rv-actions');
 const rvGrades = document.querySelectorAll('.rv-grade');
@@ -3203,6 +3206,8 @@ function clearReview() {
   rvQueue = []; rvMissed = []; rvSights = [];
   rvIndex = 0; rvCur = null; rvPractice = false; rvRevealed = false;
   rvDictationCorrect = rvDictationWrong = rvDictationSkipped = 0;
+  rvAnswers = []; rvStartedAt = 0; rvReceipt = null;
+  renderReviewReceipt(null);
 }
 
 function reviewBusy(busy) {
@@ -3351,6 +3356,10 @@ function startRound(round, midnight) {
   $('#rv-queue').hidden = !rvToday;
   rvQueue = round.cards;
   rvEcho = round.progress;
+  rvAnswers = [];
+  rvStartedAt = performance.now();
+  rvReceipt = null;
+  renderReviewReceipt(null);
   scheduleReviewDay(midnight);
   nextCard();
 }
@@ -3585,6 +3594,85 @@ function reviewSummary() {
   $('#rv-options').hidden = practice.hidden && more.hidden;
 }
 
+function formatReviewDuration(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  if (total >= 3600) return msg('reviewReceiptHours', { hours: Math.floor(total / 3600), minutes: Math.floor(total % 3600 / 60) });
+  if (total >= 60) return msg('reviewReceiptMinutes', { minutes: Math.floor(total / 60), seconds: total % 60 });
+  return msg('reviewReceiptSeconds', { count: total });
+}
+
+function signedReceiptDelta(value) {
+  return value > 0 ? '+' + value : String(value);
+}
+
+function signedReceiptDuration(ms) {
+  return (ms > 0 ? '+' : ms < 0 ? '-' : '') + formatReviewDuration(Math.abs(ms));
+}
+
+function receiptCompareItems(delta) {
+  return [
+    msg('reviewReceiptDeltaQuestions', { delta: signedReceiptDelta(delta.questions) }),
+    msg('reviewReceiptDeltaRate', { delta: signedReceiptDelta(delta.correctPercent) }),
+    msg('reviewReceiptDeltaDuration', { delta: signedReceiptDuration(delta.durationMs) }),
+    msg('reviewReceiptDeltaStreak', { delta: signedReceiptDelta(delta.bestStreak) }),
+    msg('reviewReceiptDeltaStubborn', { delta: signedReceiptDelta(delta.stubbornConquered) }),
+  ];
+}
+
+function receiptMarkdown(summary) {
+  return reviewReceiptTools.markdown(summary, {
+    title: msg('reviewReceiptTitle'),
+    questions: msg('reviewReceiptQuestions'),
+    correctRate: msg('reviewReceiptCorrectRate'),
+    duration: msg('reviewReceiptDuration'),
+    durationValue: formatReviewDuration(summary.durationMs),
+    bestStreak: msg('reviewReceiptBestStreak'),
+    stubbornConquered: msg('reviewReceiptStubborn'),
+    compare: msg('reviewReceiptCompare'),
+    compareItems: summary.delta ? receiptCompareItems(summary.delta) : [],
+  });
+}
+
+function renderReviewReceipt(summary) {
+  const receipt = $('#rv-receipt');
+  if (!receipt) return;
+  receipt.hidden = !summary;
+  if (!summary) {
+    $('#rv-receipt-copy-status').textContent = '';
+    $('#rv-receipt-compare').hidden = true;
+    return;
+  }
+  $('#rv-receipt-questions').textContent = String(summary.questions);
+  $('#rv-receipt-correct-rate').textContent = summary.correctPercent + '%';
+  $('#rv-receipt-duration').textContent = formatReviewDuration(summary.durationMs);
+  $('#rv-receipt-best-streak').textContent = String(summary.bestStreak);
+  $('#rv-receipt-stubborn').textContent = String(summary.stubbornConquered);
+  const compare = $('#rv-receipt-compare');
+  compare.hidden = !summary.delta;
+  const items = $('#rv-receipt-compare-items');
+  items.replaceChildren(...(summary.delta ? receiptCompareItems(summary.delta).map(text => elem('li', '', text)) : []));
+  $('#rv-receipt-copy-status').textContent = '';
+}
+
+function finishReviewReceipt() {
+  if (rvPractice || !rvQueue.length || rvAnswers.length !== rvQueue.length) return;
+  const summary = reviewReceiptTools.buildReviewSummary({
+    answers: rvAnswers, complete: true, startedAt: rvStartedAt, endedAt: performance.now(), previous: rvLastReceipt,
+  });
+  if (!summary) return;
+  rvLastReceipt = rvReceipt = summary;
+  renderReviewReceipt(summary);
+}
+
+function recordReviewAnswer(correct, skipped = false) {
+  if (rvPractice || !rvCur) return;
+  rvAnswers.push({
+    correct: !!correct,
+    skipped,
+    stubborn: rvCur.stubborn === true || rvFocus === STUBBORN_BOOK,
+  });
+}
+
 async function refreshTagRemaining() {
   const session = rvSession, tag = rvTag;
   if (tag === null || !rvToday) return;
@@ -3622,6 +3710,7 @@ function nextCard() {
   if (!rvCur) {
     rvSights = [];
     reviewSummary();
+    finishReviewReceipt();
     if (rvTag !== null && rvToday && !rvPractice) refreshTagRemaining();
     done.focus();
     return;
@@ -3703,6 +3792,7 @@ async function grade(g) {
     return leaveReview();
   }
   if (g === 'again') rvMissed.push(rvCur);
+  recordReviewAnswer(g !== 'again');
   rvIndex++;
   nextCard();
 }
@@ -3771,6 +3861,7 @@ async function checkDictation() {
   }
   if (correct) rvDictationCorrect++;
   else rvDictationWrong++;
+  recordReviewAnswer(correct);
   rvIndex++;
   nextCard();
 }
@@ -3779,6 +3870,7 @@ function skipDictation() {
   if (!rvDictation || !rvCur || rvBusy) return;
   clearDictationFeedback();
   rvDictationSkipped++;
+  recordReviewAnswer(false, true);
   rvIndex++;
   nextCard();
 }
@@ -3854,6 +3946,21 @@ function leaveReview() {
 }
 $('#rv-export-tag').onclick = () => {
   if (rvTag !== null) return exportTagTsv(rvTag, $('#rv-export-tag'), true);
+};
+$('#rv-receipt-copy').onclick = async () => {
+  const summary = rvReceipt;
+  if (!summary) return;
+  const request = ++rvReceiptCopyRequest;
+  const status = $('#rv-receipt-copy-status');
+  status.textContent = '';
+  let feedback;
+  try {
+    await invoke('copy', { text: receiptMarkdown(summary) });
+    feedback = msg('reviewReceiptCopied');
+  } catch {
+    feedback = msg('reviewReceiptCopyFailed');
+  }
+  if (request === rvReceiptCopyRequest && summary === rvReceipt) status.textContent = feedback;
 };
 $('#rv-quit').onclick = () => {
   if (rvBusy && rvGrading) {
@@ -4575,6 +4682,7 @@ function applyLanguage(code) {
   renderUpdates();
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
+  if (rvReceipt) renderReviewReceipt(rvReceipt);
 }
 
 // Creating a profile also persists settings. Apply a pending language choice only on Save.

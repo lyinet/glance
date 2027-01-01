@@ -619,6 +619,15 @@ button.solid:hover { filter: brightness(1.15); }
 #rv-done .big small { font-size: 20px; color: var(--fg-3); }
 #rv-done p:nth-child(2) { font-size: 16px; font-weight: 600; color: var(--fg); }
 #rv-done .sub { display: block; line-height: 1.7; }
+.review-receipt { margin: 12px 0 0; padding: 14px; border-radius: 14px; background: var(--chip); box-shadow: inset 0 0 0 1px var(--rim); }
+.review-receipt h3 { margin: 0; font-size: inherit; font-weight: 600; }
+.review-receipt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin: 14px 0 0; }
+.review-receipt-grid div { min-width: 0; }
+.review-receipt-grid dt { color: var(--fg-2); font-size: 12px; }
+.review-receipt-grid dd { margin: 2px 0 0; font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.review-receipt-compare { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.5; }
+.review-receipt-compare ul { margin: 6px 0 0; padding-left: 18px; }
+.review-receipt .stats-note { margin: 10px 0 0; }
 .report img { width: 100%; flex: 1; min-height: 0; object-fit: contain; border-radius: 16px; }
 
 /* 空状态时不显示还用不上的按钮 */

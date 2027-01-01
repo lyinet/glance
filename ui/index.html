@@ -378,6 +378,24 @@
       </div>
     </div>
     <div id="rv-done" tabindex="-1" role="status" class="empty" hidden></div>
+    <section id="rv-receipt" class="review-receipt" aria-labelledby="rv-receipt-title" hidden>
+      <div class="rv-goal-row">
+        <h3 id="rv-receipt-title" data-i18n="reviewReceiptTitle">Review session summary</h3>
+        <button id="rv-receipt-copy" class="ghost" aria-describedby="rv-receipt-copy-status"><span id="rv-receipt-copy-label" data-i18n="reviewReceiptCopy">Copy Markdown</span></button>
+      </div>
+      <dl class="review-receipt-grid">
+        <div><dt data-i18n="reviewReceiptQuestions">Questions</dt><dd id="rv-receipt-questions"></dd></div>
+        <div><dt data-i18n="reviewReceiptCorrectRate">Correct rate</dt><dd id="rv-receipt-correct-rate"></dd></div>
+        <div><dt data-i18n="reviewReceiptDuration">Time</dt><dd id="rv-receipt-duration"></dd></div>
+        <div><dt data-i18n="reviewReceiptBestStreak">Best correct streak</dt><dd id="rv-receipt-best-streak"></dd></div>
+        <div><dt data-i18n="reviewReceiptStubborn">Stubborn words conquered</dt><dd id="rv-receipt-stubborn"></dd></div>
+      </dl>
+      <div id="rv-receipt-compare" class="review-receipt-compare" hidden>
+        <strong data-i18n="reviewReceiptCompare">Compared with previous session</strong>
+        <ul id="rv-receipt-compare-items"></ul>
+      </div>
+      <p id="rv-receipt-copy-status" class="stats-note" role="status" aria-live="polite"></p>
+    </section>
     <div id="rv-options" hidden>
       <button id="rv-practice" class="pill primary" data-i18n="practiceAction" hidden>Practice missed words</button>
       <button id="rv-more" class="pill" data-i18n="reviewContinue" hidden>Continue review</button>
@@ -733,6 +751,7 @@
 <script src="lib/messages.js"></script>
 <script src="lib/i18n.js"></script>
 <script src="lib/helpers.js"></script>
+<script src="lib/review-summary.js"></script>
 <script src="lib/speech.js"></script>
 <script src="lib/settings-search.js"></script>
 <script src="main.js"></script>
