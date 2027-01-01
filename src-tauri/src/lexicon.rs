@@ -1793,8 +1793,8 @@ impl Lexicon {
     }
 
     /// Resolve the exact queue shown at click time, including later words and every page.
-    /// Reject a changed list rather than printing a partial or differently filtered deck.
-    pub(crate) fn flashcard_entries(
+    /// Reject partial, reordered or differently filtered exports.
+    pub(crate) fn queue_export_entries(
         &self,
         words: &[String],
         as_of: u64,
@@ -1813,6 +1813,29 @@ impl Lexicon {
         words.iter()
             .map(|word| self.entries.get(&key(word)).ok_or(wordbook::Error::Export))
             .collect()
+    }
+
+    /// Only fetch answers on explicit copy. Keep notes, examples and other tags out of IPC.
+    pub(crate) fn queue_meanings(
+        &self,
+        words: &[String],
+        due: &[u64],
+        as_of: u64,
+        tag: Option<&str>,
+    ) -> Result<Vec<String>, wordbook::Error> {
+        let entries = self.queue_export_entries(words, as_of, tag)?;
+        // Rescheduling a word need not change its position in the queue.
+        if !entries.iter().map(|e| e.due).eq(due.iter().copied()) {
+            return Err(wordbook::Error::Export);
+        }
+        Ok(entries
+            .into_iter()
+            .map(|e| {
+                let gloss = e.gloss.trim();
+                let meaning = if gloss.is_empty() { e.definition.trim() } else { gloss };
+                meaning.to_owned()
+            })
+            .collect())
     }
 
     fn queue_at(&self, t: u64, tag: Option<&str>) -> TodayQueue {
@@ -3530,16 +3553,53 @@ mod tests {
         let tag = Some("deck");
         let plan = book.queue_at(t, tag);
         assert_eq!((plan.items.len(), plan.ready_count, plan.round.cards.len()), (33, 32, 30));
+        let due: Vec<_> = plan.items.iter().map(|item| item.due).collect();
         let words: Vec<_> = plan.items.into_iter().map(|item| item.word).collect();
-        let entries = book.flashcard_entries(&words, t, tag).unwrap();
+        let meanings = book.queue_meanings(&words, &due, t, tag).unwrap();
+        assert_eq!(meanings.len(), 33);
+        assert_eq!(meanings[32], "definition32");
+        let entries = book.queue_export_entries(&words, t, tag).unwrap();
         assert_eq!(entries.len(), 33);
         assert_eq!(entries[32].definition, "definition32");
-        assert!(book.flashcard_entries(&[], t, tag).is_err());
-        assert!(book.flashcard_entries(&words, t - DAY, tag).is_err());
-        assert!(book.flashcard_entries(&words, t, None).is_err());
-        assert!(book.flashcard_entries(&words[..30], t, tag).is_err());
+        assert!(book.queue_export_entries(&[], t, tag).is_err());
+        assert!(book.queue_export_entries(&words, t - DAY, tag).is_err());
+        assert!(book.queue_export_entries(&words, t, None).is_err());
+        assert!(book.queue_export_entries(&words[..30], t, tag).is_err());
         book.entries.get_mut("word01").unwrap().archived = true;
-        assert!(book.flashcard_entries(&words, t, tag).is_err());
+        assert!(book.queue_export_entries(&words, t, tag).is_err());
+    }
+
+    #[test]
+    fn queue_meanings_match_the_filtered_snapshot_and_reject_rescheduled_words() {
+        let mut book = lex();
+        let today = now() / DAY * DAY;
+        let t = today + 60;
+        for (word, due) in [
+            ("old", today - 1), ("later", today + DAY - 1), ("tomorrow", today + DAY),
+            ("archived", t), ("mastered", t), ("other", t),
+        ] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(),
+                due,
+                tags: vec![if word == "other" { "other" } else { "deck" }.into()],
+                archived: word == "archived",
+                stage: if word == "mastered" { INTERVALS.len() as u8 } else { 0 },
+                gloss: if word == "old" { " short " } else { " " }.into(),
+                definition: format!(" {word} definition "),
+                note: "private note".into(),
+                ..Entry::default()
+            });
+        }
+        let words = ["old".into(), "later".into()];
+        let due = [today - 1, today + DAY - 1];
+        let tag = Some("deck");
+        assert_eq!(book.queue_meanings(&words, &due, t, tag).unwrap(), ["short", "later definition"]);
+        assert!(book.queue_meanings(&[], &[], t, tag).is_err());
+        assert!(book.queue_meanings(&words, &due[..1], t, tag).is_err());
+        assert!(book.queue_meanings(&words, &due, t - DAY, tag).is_err());
+        assert!(book.queue_meanings(&words, &due, t, None).is_err());
+        book.entries.get_mut("old").unwrap().due -= 1;
+        assert!(book.queue_meanings(&words, &due, t, tag).is_err());
     }
 
     #[test]

@@ -601,7 +601,7 @@ button.solid:hover { filter: brightness(1.15); }
 #queue-table .queue-later td { color: var(--fg-3); }
 #queue-table small { display: inline-block; margin-right: 6px; color: var(--hot); }
 #queue-pages { color: var(--fg-2); }
-#queue-flashcards-message { overflow-wrap: anywhere; user-select: text; text-align: left; }
+#queue-copy-status, #queue-flashcards-message { overflow-wrap: anywhere; user-select: text; text-align: left; }
 .rv-progress { flex: 1 1 auto; min-width: 38px; text-align: left; }
 .rv-pill { padding: 3px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; color: var(--fg);
   background: var(--chip); box-shadow: inset 0 0 0 1px var(--rim); white-space: nowrap; }

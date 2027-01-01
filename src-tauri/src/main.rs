@@ -1421,6 +1421,17 @@ async fn export_review_stats(rows: Vec<[String; 9]>) -> Result<String, wordbook:
 }
 
 #[tauri::command]
+fn review_queue_meanings(
+    state: State<'_, AppState>,
+    words: Vec<String>,
+    due: Vec<u64>,
+    as_of: u64,
+    tag: Option<String>,
+) -> Result<Vec<String>, wordbook::Error> {
+    state.lexicon.lock().queue_meanings(&words, &due, as_of, tag.as_deref())
+}
+
+#[tauri::command]
 async fn export_review_flashcards(
     state: State<'_, AppState>,
     words: Vec<String>,
@@ -1432,7 +1443,7 @@ async fn export_review_flashcards(
     let date = lexicon::day_key(as_of);
     let (name, html) = {
         let book = state.lexicon.lock();
-        let entries = book.flashcard_entries(&words, as_of, tag.as_deref())?;
+        let entries = book.queue_export_entries(&words, as_of, tag.as_deref())?;
         let cards = entries.into_iter().map(|e| flashcards::Card {
             word: &e.word,
             gloss: &e.gloss,
@@ -1971,6 +1982,7 @@ fn main() {
             vocabulary_stats,
             export_review_stats,
             export_review_calendar,
+            review_queue_meanings,
             export_review_flashcards,
             echo_preview,
             echo_set_goal,

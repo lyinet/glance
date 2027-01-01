@@ -4244,6 +4244,7 @@ let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
 let rvToday = false, rvFocus = null, rvDictation = false, rvStartRequested = false, rvPlan = null, rvPage = 0, rvTimer = null;
 let rvTag = null, rvWeak = false, rvScopedRemaining = 0, rvReturnToStats = false;
 let flashcardsBusy = false, flashcardsNotice = null;
+let queueCopy = null;
 let rvQuitPending = false, rvGrading = false;
 let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
 let rvAnswers = [], rvStartedAt = 0, rvReceipt = null, rvLastReceipt = null;
@@ -4258,6 +4259,7 @@ let rvEcho = { today_reviewed: 0, daily_goal: 15, current_streak: 0, best_streak
 const GOAL_STEPS = [10, 15, 20, 30];
 const rvGoal = bindGoalEditor('rv', () => rvEcho.daily_goal, saveGoal, open => {
   $('#rv-stats').disabled = rvBusy || open;
+  updateQueueExportButtons();
 });
 let rvDayRefresh = null;
 
@@ -4299,7 +4301,7 @@ function reviewBusy(busy) {
   rvBusy = busy;
   $('#rv-stats').disabled = busy || rvGoal.open;
   $('#rv-queue').disabled = $('#rv-more').disabled = busy;
-  updateFlashcardsButton();
+  updateQueueExportButtons();
   $('#rv-refresh').disabled = $('#queue-start').disabled = busy;
   $('#queue-dictation').disabled = $('#wrong-start').disabled = $('#wrong-dictation').disabled = busy;
   $('#rv-dictation-check').disabled = busy;
@@ -4323,6 +4325,7 @@ function reviewStatus(key = '', reload = false) {
 function clearQueue() {
   clearTimeout(rvTimer);
   rvPlan = null;
+  setQueueCopyStatus();
   setFlashcardsNotice(null);
   $('#rv-today').hidden = $('#rv-refresh').hidden = true;
   $('#queue-rows').replaceChildren();
@@ -4377,14 +4380,91 @@ function readQueue() {
   return rvTag === null ? invoke('echo_today') : invoke('echo_tag', { tag: rvTag });
 }
 
-function updateFlashcardsButton() {
-  $('#queue-flashcards').disabled = rvBusy || flashcardsBusy || !rvPlan?.items.length;
+function updateQueueExportButtons() {
+  const busy = rvBusy || rvGoal.open || flashcardsBusy || queueCopy?.status === 'copying';
+  $('#queue-flashcards').disabled = busy || !rvPlan?.items.length;
+  $('#queue-copy').disabled = busy || !queueCopy || queueCopy.status === 'stale';
 }
+
+function renderQueueCopyStatus() {
+  const status = queueCopy?.status;
+  const text = status === 'copying' ? msg('queueCopying') : status === 'copied' ? msg('queueCopied')
+    : status === 'stale' ? msg('queueCopyStale') : status === 'failed' ? msg('reviewReceiptCopyFailed') : '';
+  statsExportNotice('#queue-copy-status', text, status === 'stale' || status === 'failed');
+}
+
+function setQueueCopyStatus(status) {
+  // A new object invalidates old reads and receipts, even if a refresh reuses the same plan.
+  queueCopy = status ? { status } : null;
+  renderQueueCopyStatus();
+  updateQueueExportButtons();
+  return queueCopy;
+}
+
+function currentQueueTime(plan) {
+  const now = Date.now();
+  return plan.as_of * 1000 <= now && reviewMidnight(plan.as_of * 1000) === reviewMidnight(now) &&
+    (plan.next_due == null || plan.next_due * 1000 > now);
+}
+
+function initialQueueCopyStatus(plan) {
+  if (!plan.items.length) return;
+  const midnight = reviewMidnight(plan.as_of * 1000);
+  const valid = currentQueueTime(plan) && Number.isSafeInteger(plan.as_of) &&
+    plan.items.every(({ word, due }) => typeof word === 'string' && word.trim() &&
+      Number.isSafeInteger(due) && due >= 0 && due * 1000 < midnight);
+  return valid ? 'ready' : 'stale';
+}
+
+function queueMarkdown({ items, as_of }, meanings) {
+  const date = queueTime(as_of).slice(0, 10);
+  const title = [msg('queueTitle'), date + ' (UTC)'];
+  if (rvTag !== null) title.push(tagLabel(rvTag, true));
+  const headers = [msg('queueWord'), msg('gloss'), msg('queueDueDate'), msg('queueOverdueDays')];
+  const today = Math.floor(as_of / 86_400);
+  const rows = items.map(({ word, due }, i) => [
+    markdownText(word), markdownText(meanings[i]), queueTime(due).slice(0, 10), today - Math.floor(due / 86_400),
+  ]);
+  return '# ' + title.join(' · ') + '\n\n' + markdownTable(headers, rows) + '\n';
+}
+
+$('#queue-copy').onclick = async () => {
+  if (curView !== 'review' || $('#queue-copy').disabled) return;
+  // Sleep can delay the next-due or midnight timer. Only continue with our own fresh read.
+  if (!currentQueueTime(rvPlan)) {
+    const refreshed = await refreshQueue(rvPlan, rvSession);
+    if (!refreshed || refreshed !== queueCopy || $('#queue-copy').disabled) return;
+    if (!currentQueueTime(rvPlan)) return setQueueCopyStatus('stale');
+  }
+  const plan = rvPlan, request = setQueueCopyStatus('copying');
+  const current = () => curView === 'review' && request === queueCopy;
+  // The backend rejects a different word order, tag scope or due time.
+  const meanings = await invoke('review_queue_meanings', {
+    words: plan.items.map(item => item.word), due: plan.items.map(item => item.due),
+    asOf: plan.as_of, tag: rvTag,
+  }).catch(() => null);
+  if (!current()) return;
+  const complete = Array.isArray(meanings) && meanings.length === plan.items.length &&
+    meanings.every(value => typeof value === 'string');
+  const text = complete ? queueMarkdown(plan, meanings) : '';
+  if (!currentQueueTime(plan)) return refreshQueue(plan, rvSession);
+  if (!text) return setQueueCopyStatus('stale');
+  let failed = false;
+  try {
+    await invoke('copy', { text });
+  } catch {
+    failed = true;
+  }
+  if (!current()) return;
+  // Never replay a clipboard write, even if it completed after midnight.
+  if (!currentQueueTime(plan)) return refreshQueue(plan, rvSession);
+  setQueueCopyStatus(failed ? 'failed' : 'copied');
+};
 
 function setFlashcardsNotice(getText, error = false) {
   flashcardsNotice = getText;
   statsExportNotice('#queue-flashcards-message', getText?.(), error);
-  updateFlashcardsButton();
+  updateQueueExportButtons();
 }
 
 function showFlashcardsHint() {
@@ -4394,7 +4474,7 @@ function showFlashcardsHint() {
 }
 
 $('#queue-flashcards').onclick = async () => {
-  if (curView !== 'review' || rvBusy || flashcardsBusy || !rvPlan?.items.length) return;
+  if (curView !== 'review' || $('#queue-flashcards').disabled) return;
   const plan = rvPlan, session = rvSession;
   const current = () => rvPlan === plan && rvSession === session;
   // The app may have slept through the scheduled UTC midnight refresh.
@@ -4414,18 +4494,16 @@ $('#queue-flashcards').onclick = async () => {
     if (current()) setFlashcardsNotice(() => msg('flashcardsFailed'), true);
   } finally {
     flashcardsBusy = false;
-    if (current()) updateFlashcardsButton();
+    if (current()) updateQueueExportButtons();
     else showFlashcardsHint();
   }
 };
 
-function showQueue(plan, page = 0) {
+// Language changes must not reset a pending copy or reschedule the queue timer.
+function renderQueueContent(page, first = false) {
   // Hiding a focused control can blur it before we can check activeElement.
-  const first = !rvPlan, active = document.activeElement;
-  rvPlan = plan;
-  showFlashcardsHint();
-  rvEcho = plan.round.progress;
-  $('#rv-today').hidden = $('#rv-refresh').hidden = false;
+  const plan = rvPlan, active = document.activeElement;
+  if (rvTag !== null) $('#rv-tag').textContent = tagLabel(rvTag);
   renderDailyGoal();
   const ready = plan.ready_count, later = plan.items.length - ready;
   $('#queue-summary').textContent = msg('queueSummary', { ready, later });
@@ -4447,29 +4525,45 @@ function showQueue(plan, page = 0) {
       || ($('#queue-pages').hidden && (active === $('#queue-prev') || active === $('#queue-next')))) {
     (ready ? start : $('#rv-refresh')).focus();
   }
+}
+
+function showQueue(plan, page = 0) {
+  const first = !rvPlan;
+  rvPlan = plan;
+  setQueueCopyStatus(initialQueueCopyStatus(plan));
+  showFlashcardsHint();
+  rvEcho = plan.round.progress;
+  $('#rv-today').hidden = $('#rv-refresh').hidden = false;
+  renderQueueContent(page, first);
 
   // Recheck the backend at the next due time or UTC midnight. A late
   // response must not replace a round that started while it was in flight.
   const midnight = reviewMidnight(plan.as_of * 1000);
   const wake = plan.next_due ? Math.min(plan.next_due * 1000, midnight) : midnight;
-  async function refresh() {
-    if (rvPlan !== plan) return;
-    try {
-      const before = rvEcho;
-      const refreshed = await readQueue();
-      if (rvPlan !== plan) return;
-      // A goal saved during this read must survive the older queue response.
-      if (rvEcho !== before) refreshed.round.progress.daily_goal = rvEcho.daily_goal;
-      reviewStatus();
-      showQueue(refreshed, rvPage);
-    } catch {
-      if (rvPlan !== plan) return;
-      reviewStatus('reviewLoadFailed', true);
-      rvTimer = setTimeout(refresh, 60000);
-    }
+  const session = rvSession;
+  rvTimer = setTimeout(() => refreshQueue(plan, session), Math.max(0, wake - Date.now()));
+}
+
+// Timer and wake-from-sleep reads preserve the current page and any open goal editor.
+async function refreshQueue(plan, session) {
+  const current = () => rvSession === session && rvPlan === plan;
+  if (!current()) return;
+  clearTimeout(rvTimer);
+  setQueueCopyStatus(); // Invalidate outstanding lookups and clipboard receipts before reading.
+  try {
+    const before = rvEcho;
+    const refreshed = await readQueue();
+    if (!current()) return;
+    // A goal saved during this read must survive the older queue response.
+    if (rvEcho !== before) refreshed.round.progress.daily_goal = rvEcho.daily_goal;
+    reviewStatus();
+    showQueue(refreshed, rvPage);
+    return queueCopy;
+  } catch {
+    if (!current()) return;
+    reviewStatus('reviewLoadFailed', true);
+    rvTimer = setTimeout(() => refreshQueue(plan, session), 60000);
   }
-  // Account for the time spent waiting for the queue response.
-  rvTimer = setTimeout(refresh, Math.max(0, wake - Date.now()));
 }
 
 function setViewTitle(view, title, key) {
@@ -5983,6 +6077,7 @@ function applyLanguage(code) {
     if (statsForecastNotice) $('#stats-forecast-copy-status').textContent = statsForecastNotice();
   }
   if (curView === 'review' && rvWeak) relabelWeakReview();
+  if (rvPlan) renderQueueContent(rvPage);
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {
     renderMasteredRows(masteredBook.groups);
@@ -5991,6 +6086,7 @@ function applyLanguage(code) {
   if (rvReceipt) renderReviewReceipt(rvReceipt);
   if (statsCalendarNotice) $('#stats-calendar-message').textContent = statsCalendarNotice();
   if (flashcardsNotice) $('#queue-flashcards-message').textContent = flashcardsNotice();
+  if (queueCopy) renderQueueCopyStatus();
   if (weeklyViewData && curView === 'report') renderWeeklyReportView();
 }
 

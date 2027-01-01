@@ -561,6 +561,12 @@
     // Echo review
     dueBanner: ["{count} due for review · ~{minutes} min", "{count} 个词等你回响 · 约 {minutes} 分钟", "{count} 個詞等你回響 · 約 {minutes} 分鐘"],
     queueTitle: ["Today’s queue", "今日队列", "今日佇列"],
+    queueCopyTip: ["Copy all pages with meanings, UTC due dates and days overdue.", "复制所有页的词条、释义、UTC 到期日和逾期天数。", "複製所有頁面的詞條、釋義、UTC 到期日和逾期天數。"],
+    queueDueDate: ["Due date (UTC)", "到期日（UTC）", "到期日（UTC）"],
+    queueOverdueDays: ["Days overdue", "逾期天数", "逾期天數"],
+    queueCopying: ["Copying today’s queue…", "正在复制今日队列…", "正在複製今日佇列…"],
+    queueCopied: ["Today’s queue copied.", "已复制今日队列。", "已複製今日佇列。"],
+    queueCopyStale: ["Couldn’t verify today’s queue. Select Refresh before copying.", "无法核对今日队列，请点击“刷新”后再复制。", "無法核對今日佇列，請按「重新整理」後再複製。"],
     tomorrowTitle: ["Due tomorrow", "明日到期", "明日到期"],
     tomorrowSummary: ["{date} · {total} due", "{date} · 共 {total} 个词", "{date} · 共 {total} 個詞"],
     tomorrowSortDue: ["Due time", "到期时间", "到期時間"],

@@ -161,6 +161,8 @@ Open **Wordbook → Today’s queue** to see words due now and words due later t
 
 Choose **Review first …** to start with up to 30 due words in the displayed order. Each rating updates the interval and the next due time. Return to **Today’s queue** to check your progress or continue with the next batch. New words are due after one day.
 
+In **Today’s queue**, choose **Copy Markdown** to copy every page in queue order with the current tag filter. The table includes overdue words and words due later today. Each row shows the word, its meaning, the UTC due date and the number of calendar days overdue (0 for words due today). Copying leaves the review schedule unchanged. An empty queue disables copying. If the list has changed, choose **Refresh** before copying again.
+
 Choose **Export printable flashcards** in **Today’s queue** to save `Glance-flashcards-YYYY-MM-DD.html` in Downloads (UTC date). The file includes every page in order, including words due later today, and respects the current tag filter. The button is disabled when the queue is empty. Open the file offline in a browser and print it single-sided. Cut along the solid outlines and fold each card along the dashed line. The front shows the word and any pronunciation. The back shows the meaning and available examples, which can include a saved sentence from your screen.
 
 Press ⌘3 to review up to 30 words, earliest due first. Press Space to reveal the answer, then 1–4 for Again, Hard, Good or Easy. Use ← and → to switch between examples. A saved rating advances to the next card. If saving fails, retry on the same card. Reload if the word is no longer due.
