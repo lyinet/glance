@@ -3284,6 +3284,25 @@ mod tests {
     }
 
     #[test]
+    fn mastered_book_matches_vocabulary_stats_and_stays_out_of_the_queue() {
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/mastered.json")).unwrap();
+        let t = sample["as_of"].as_u64().unwrap();
+        let entries: Vec<Entry> = serde_json::from_value(sample["entries"].clone()).unwrap();
+        let mut book = lex();
+        for e in entries {
+            book.entries.insert(key(&e.word), e);
+        }
+
+        let stats = book.vocabulary_stats_at(t);
+        assert_eq!(stats.mastered, sample["stats"]["mastered"].as_u64().unwrap() as usize);
+        assert_eq!(stats.archived, 1);
+        let plan = book.today_queue_at(t);
+        assert_eq!(plan.items.len(), 1);
+        assert_eq!(plan.items[0].word, "almost");
+    }
+
+    #[test]
     fn tag_review_stats_and_cards_match_the_shared_ui_fixture() {
         let sample: serde_json::Value =
             serde_json::from_str(include_str!("../../tests/fixtures/tag-review.json")).unwrap();

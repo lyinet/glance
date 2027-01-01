@@ -1,0 +1,11 @@
+{
+  "as_of": 8683200,
+  "stats": { "total": 5, "mastered": 3, "archived": 1, "due": 1, "learning": 0 },
+  "entries": [
+    { "word": "zebra", "stage": 8, "encounters": 12, "gloss": "Striped animal", "definition": "A wild equine", "sightings": [{ "sentence": "A zebra ran.", "app": "Reader", "ts": 2 }] },
+    { "word": "almost", "stage": 7, "encounters": 3, "gloss": "nearly", "sightings": [] },
+    { "word": "bridge", "stage": 9, "encounters": 4, "definition": "连接", "sightings": [], "due": 8888888 },
+    { "word": "archived", "stage": 8, "archived": true, "gloss": "Hidden", "encounters": 99, "sightings": [] },
+    { "word": "alpha", "stage": 8, "encounters": 1, "gloss": "First", "definition": "First", "sightings": [] }
+  ]
+}

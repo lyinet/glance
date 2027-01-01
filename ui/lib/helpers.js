@@ -294,6 +294,38 @@
     return list;
   }
 
+  // Match Entry::mastered and ReviewCounts::tally, independently of due dates and wordbook filters.
+  function masteredEntries(entries) {
+    return lexiconSortEntries(entries.filter(e => !e.archived && e.stage >= SRS_INTERVALS.length), 'alpha');
+  }
+
+  function searchMastered(entries, query = '') {
+    const q = query.trim().toLowerCase();
+    return q ? entries.filter(e => [e.word, e.gloss, e.definition]
+      .some(value => value?.toLowerCase().includes(q))) : entries;
+  }
+
+  // Keep each field on one line. Escape Markdown punctuation before inserting HTML entities.
+  function markdownText(value) {
+    const line = (value || '').replace(/[\x00-\x1f\x7f\u0085\u2028\u2029]+/g, ' ').trim();
+    return escapeHtml(line.replace(/[\\`*_{}\[\]()#+.!|~^$=:@-]/g, '\\$&'));
+  }
+
+  function masteredMarkdown(entries) {
+    const lines = [];
+    for (const e of entries) {
+      const gloss = markdownText(e.gloss);
+      const definition = markdownText(e.definition);
+      const meaning = gloss || definition;
+      lines.push('- **' + markdownText(e.word) + '**' + (meaning ? ' — ' + meaning : ''));
+      const details = new Set([definition, ...(e.sightings || []).map(s => markdownText(s.sentence))]);
+      for (const detail of details) {
+        if (detail && detail !== meaning) lines.push('  - ' + detail);
+      }
+    }
+    return lines.length ? lines.join('\n') + '\n' : '';
+  }
+
   // ---------- 历史 v2：搜索 / 固定 / 模式筛选（v0.7.3） ----------
   const HISTORY_FILTERS = ['all', 'pinned', 'dict', 'translate'];
   const isHistoryFilter = (f) => HISTORY_FILTERS.includes(f);
@@ -890,6 +922,7 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
     lexiconFilterEntries, lexiconSortEntries,
+    masteredEntries, searchMastered, masteredMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,
     SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,
     previewIntervals, formatIntervalDays,

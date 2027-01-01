@@ -146,6 +146,7 @@
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
       <button id="lex-wrong" class="ghost" data-i18n="wrongBook" aria-controls="view-wrong">Wrong answers</button>
       <button id="lex-stubborn" class="ghost" data-i18n="stubbornBook" aria-controls="view-wrong">Stubborn words</button>
+      <button id="lex-mastered" class="ghost" data-i18n="mastered" aria-controls="view-mastered">Mastered</button>
       <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
       <button id="lex-report" class="ghost" title="Create a shareable weekly report" data-i18n-title="weeklyTip" data-i18n="weekly">Weekly</button>
     </div>
@@ -247,6 +248,33 @@
     </div>
   </section>
 
+  <!-- 只读毕业册 -->
+  <section id="view-mastered" aria-label="Mastered words" data-i18n-aria-label="masteredBook" class="view wrong-book" hidden>
+    <div class="rv-top">
+      <button id="mastered-back" class="ghost" data-i18n="back">Back</button>
+      <h2 id="mastered-title" data-i18n="masteredBook">Mastered words</h2>
+      <button id="mastered-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div class="wrong-head">
+      <p id="mastered-summary" class="rv-note" role="status"></p>
+      <button id="mastered-copy" class="pill primary" data-i18n="statsCopyMarkdown" disabled
+        aria-describedby="mastered-summary mastered-status" title="Copy the words shown, their definitions and saved examples." data-i18n-title="masteredCopyTip">Copy Markdown</button>
+    </div>
+    <input id="mastered-search" type="search" aria-keyshortcuts="Meta+F" spellcheck="false" disabled
+      aria-label="Search words or definitions" data-i18n-aria-label="masteredSearch"
+      placeholder="Search words or definitions" data-i18n-placeholder="masteredSearch" />
+    <p id="mastered-status" class="rv-status" role="status" hidden></p>
+    <div id="mastered-scroll" class="queue-scroll" tabindex="0" role="region" aria-labelledby="mastered-title" hidden>
+      <table class="book-table" aria-labelledby="mastered-title">
+        <thead><tr>
+          <th scope="col" aria-sort="ascending" data-i18n="wrongBookWord">Word</th>
+          <th id="mastered-encounters" scope="col" data-i18n="masteredEncounters">Encounters</th>
+        </tr></thead>
+        <tbody id="mastered-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
   <!-- 错题本与顽固词共用专注复习列表 -->
   <section id="view-wrong" aria-label="Wrong answers" data-i18n-aria-label="wrongBook" class="view wrong-book" hidden>
     <div class="rv-top">
@@ -269,7 +297,7 @@
       </div>
       <p id="wrong-tip" class="rv-note"></p>
       <div class="queue-scroll">
-        <table id="wrong-table" aria-labelledby="wrong-title">
+        <table id="wrong-table" class="book-table" aria-labelledby="wrong-title">
           <thead><tr>
             <th scope="col" data-i18n="wrongBookWord">Word</th>
             <th scope="col" data-i18n="wrongBookForgotten">Forgotten</th>

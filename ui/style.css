@@ -321,14 +321,17 @@ button.solid:hover { filter: brightness(1.15); }
 .wrong-head .rv-note, #wrong-tip { margin: 0; text-align: left; }
 .queue-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 #wrong-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
-#wrong-content .queue-scroll { flex: 1; }
-#wrong-table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
-#wrong-table th, #wrong-table td { padding: 9px 10px; text-align: left; }
-#wrong-table th { font-size: 12px; color: var(--fg-2); }
-#wrong-table td { border-top: 1px solid var(--line); }
-#wrong-table td:first-child { font-weight: 600; overflow-wrap: anywhere; }
-#wrong-table td:not(:first-child) { color: var(--fg-2); white-space: nowrap; }
-#wrong-table td:last-child, #wrong-table th:last-child, #wrong-table th:has(+ th[hidden]) { text-align: right; }
+#wrong-content .queue-scroll, #mastered-scroll { flex: 1; }
+#mastered-status { margin: 0; }
+#mastered-scroll td { user-select: text; }
+#mastered-scroll .wrong-gloss { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.book-table { width: 100%; border-spacing: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.book-table th, .book-table td { padding: 9px 10px; text-align: left; }
+.book-table th { font-size: 12px; color: var(--fg-2); }
+.book-table td { border-top: 1px solid var(--line); }
+.book-table td:first-child { font-weight: 600; overflow-wrap: anywhere; }
+.book-table td:not(:first-child) { color: var(--fg-2); white-space: nowrap; }
+.book-table td:last-child, .book-table th:last-child, .book-table th:has(+ th[hidden]) { text-align: right; }
 .wrong-gloss, .wrong-streak { display: block; font-weight: 400; color: var(--fg-3); font-size: 11.5px; margin-top: 2px; }
 .rv-dictation { display: flex; flex-direction: column; gap: 9px; width: min(100%, 520px); margin: 0 auto; padding: 8px 0 4px; }
 .dictation-meaning { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--fg-3); }

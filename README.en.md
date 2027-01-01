@@ -185,6 +185,12 @@ Open **Wordbook → Stubborn words** to see words you’ve rated **Again** at le
 
 Choose **Start focused review** to practise the first 30 words, or the whole list if it’s shorter. You can review them before they’re due. Each saved rating updates your schedule and daily total. If no words qualify, the empty list explains the threshold.
 
+### Mastered words
+
+Open **Wordbook → Mastered** to see every unarchived word at stage 8 or higher, in alphabetical order (A–Z). The total matches **Stats** regardless of Wordbook filters. Each row shows a short definition and the encounter count. Browsing this list leaves the review schedule and queue unchanged.
+
+Search by word or definition to see the match count alongside the total. **Copy Markdown** copies the matching words, definitions and any saved example sentences, with special characters escaped. Clear the search to copy the whole list. Copy is disabled if nothing is shown. If the list is empty, keep reviewing until a word reaches stage 8.
+
 ### Vocabulary stats
 
 Open **Wordbook → Stats** to see the entire wordbook, regardless of search or filters. Each word counts once as mastered, learning, due now or archived. Learning includes new words that aren’t due yet.

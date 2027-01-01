@@ -8,6 +8,7 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
+  masteredEntries, searchMastered, masteredMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, isEditableTarget, shouldSuppressShortcut, viewForShortcut,
   hotkeyGlyphs, inspectHotkeys, normalizeHotkey, recordedHotkey,
@@ -30,6 +31,7 @@ const el = {
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
+  mastered: $('#view-mastered'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
   diagStats: $('#diag-stats'), diagError: $('#diag-error'), dictionaryStatus: $('#dictionary-status'),
@@ -68,7 +70,7 @@ const ocrNames = new Map([
   ['zh-Hant', 'zhTW'], ['fr-FR', 'french'], ['de-DE', 'german'], ['es-ES', 'spanish'],
 ]);
 let backState = null;     // 点词查询前的整句结果，用于「返回整句」
-let curView = 'main';     // 当前视图：main | settings | lexicon | review | report | stats
+let curView = 'main';     // 当前视图：main | settings | lexicon | wrong | mastered | review | report | stats
 let needsSetup = null;    // 读到实际配置之前不显示「已配置」或默认快捷键
 const defaultHotkeys = [1, 2, 3].map(n => 'CommandOrControl+Shift+' + n);
 const speakHotkey = 'CommandOrControl+Shift+S';
@@ -1165,7 +1167,7 @@ function handleViewKey(e, active, activeTag, meta) {
       $('#rv-quit').click();
       return;
     }
-    if (curView === 'wrong') {
+    if (curView === 'wrong' || curView === 'mastered') {
       openLexicon();
       return;
     }
@@ -1260,7 +1262,10 @@ function handleViewKey(e, active, activeTag, meta) {
     // 没有选中文字时，⌘C 直接复制整段译文
     const sel = window.getSelection()?.toString();
     if (!sel && !el.copy.disabled) { e.preventDefault(); copyText(resultText(), el.copy); }
-  } else if (k === 'f' && curView === 'lexicon') { e.preventDefault(); el.lexSearch.focus(); }
+  } else if (k === 'f' && (curView === 'lexicon' || curView === 'mastered')) {
+    e.preventDefault();
+    (curView === 'lexicon' ? el.lexSearch : masteredSearch).focus();
+  }
 }
 
 // ---------- 视图 ----------
@@ -1274,12 +1279,17 @@ function showView(v) {
     resetHistory();
   }
   if (previous === 'review' && v !== previous) clearReview();
+  if (previous === 'mastered' && v !== previous) {
+    masteredBook = null;
+    $('#mastered-rows').replaceChildren();
+  }
   if (previous === 'stats' && v !== previous) clearTimeout(statsDayTimer);
   if (v !== 'main') speech.stop();
   curView = v;
-  for (const k of ['main', 'settings', 'lexicon', 'wrong', 'review', 'report', 'stats']) el[k].hidden = v !== k;
-  $('#btn-book').classList.toggle('on', v === 'lexicon' || v === 'wrong');
-  $('#btn-book').setAttribute('aria-pressed', String(v === 'lexicon' || v === 'wrong'));
+  for (const k of ['main', 'settings', 'lexicon', 'wrong', 'mastered', 'review', 'report', 'stats']) el[k].hidden = v !== k;
+  const inBook = v === 'lexicon' || v === 'wrong' || v === 'mastered';
+  $('#btn-book').classList.toggle('on', inBook);
+  $('#btn-book').setAttribute('aria-pressed', String(inBook));
   $('#btn-settings').setAttribute('aria-pressed', String(v === 'settings'));
   if (v === 'main' && previous !== v) {
     let target = mainReturn;
@@ -2517,6 +2527,7 @@ async function openLexicon() {
   renderLexicon();
   if (from === 'report') $('#lex-report').focus();
   else if (from === 'stats') $('#lex-stats-open').focus();
+  else if (from === 'mastered') $('#lex-mastered').focus();
   else if (from === 'wrong') focusBook.button.focus();
   else if (fromToday) $('#lex-today').focus();
   else if (from === 'review') el.lexReview.focus();
@@ -2525,6 +2536,89 @@ async function openLexicon() {
 el.lexSearch.oninput = () => {
   if (lexTab === 'history') resetHistSelection();
   renderLexicon();
+};
+
+// ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
+const masteredSearch = $('#mastered-search'), masteredCopy = $('#mastered-copy');
+let masteredBook = null;
+
+function renderMasteredLabels() {
+  const { entries, visible, failed, copying, copied } = masteredBook;
+  const total = entries?.length, count = visible.length;
+  masteredSearch.disabled = !total;
+  masteredCopy.disabled = !count || copying;
+  $('#mastered-summary').textContent = !entries ? '' : masteredSearch.value.trim()
+    ? msg('masteredMatches', { count, total }) : msg('masteredSummary', { total });
+  const status = $('#mastered-status');
+  if (failed) status.textContent = msg('masteredLoadFailed');
+  else if (!entries) status.textContent = msg('masteredLoading');
+  else if (!total) status.textContent = msg('masteredEmpty');
+  else if (!count) status.textContent = msg('noMatches');
+  else if (copied === null) status.textContent = '';
+  else status.textContent = msg(copied ? 'reviewReceiptCopied' : 'reviewReceiptCopyFailed');
+  status.classList.toggle('error', failed || copied === false);
+  status.hidden = !status.textContent;
+}
+
+function renderMastered() {
+  const book = masteredBook;
+  book.copied = null;
+  book.visible = searchMastered(book.entries || [], masteredSearch.value);
+  const rows = document.createDocumentFragment();
+  for (const entry of book.visible) {
+    const row = elem('tr'), word = elem('td');
+    word.append(elem('b', '', entry.word));
+    word.append(elem('small', 'wrong-gloss', entry.gloss?.trim() || entry.definition?.trim() || '—'));
+    row.append(word, elem('td', '', String(entry.encounters)));
+    rows.append(row);
+  }
+  $('#mastered-rows').replaceChildren(rows);
+  $('#mastered-scroll').hidden = !book.visible.length;
+  $('#mastered-scroll').scrollTop = 0;
+  renderMasteredLabels();
+}
+
+async function openMastered() {
+  if (curView !== 'mastered') masteredSearch.value = '';
+  const book = { entries: null, failed: false, copying: false };
+  masteredBook = book;
+  showView('mastered');
+  renderMastered();
+  $('#mastered-back').focus();
+  try {
+    const entries = await invoke('lexicon_list');
+    if (masteredBook !== book) return;
+    book.entries = masteredEntries(entries);
+  } catch {
+    if (masteredBook !== book) return;
+    book.failed = true;
+  }
+  if (!book.entries?.length) masteredSearch.value = '';
+  renderMastered();
+  if (book.failed) $('#mastered-refresh').focus();
+  else if (!masteredSearch.disabled) masteredSearch.focus();
+}
+$('#lex-mastered').onclick = $('#mastered-refresh').onclick = openMastered;
+$('#mastered-back').onclick = () => openLexicon();
+masteredSearch.oninput = renderMastered;
+masteredCopy.onclick = async () => {
+  const book = masteredBook;
+  if (!book?.visible.length || book.copying) return;
+  const visible = book.visible;
+  book.copying = true;
+  book.copied = null;
+  renderMasteredLabels();
+  let copied;
+  try {
+    await invoke('copy', { text: masteredMarkdown(visible) });
+    copied = true;
+  } catch {
+    copied = false;
+  }
+  if (book !== masteredBook) return;
+  book.copying = false;
+  if (visible === book.visible) book.copied = copied;
+  renderMasteredLabels();
 };
 
 // ---------- 错题本 / 顽固词 ----------
@@ -4776,6 +4870,7 @@ function applyLanguage(code) {
   renderUpdates();
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
+  if (curView === 'mastered') renderMasteredLabels();
   if (rvReceipt) renderReviewReceipt(rvReceipt);
   if (statsCalendarNotice) $('#stats-calendar-message').textContent = statsCalendarNotice();
   if (flashcardsNotice) $('#queue-flashcards-message').textContent = flashcardsNotice();
