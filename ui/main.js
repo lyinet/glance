@@ -8,9 +8,9 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
-  groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
+  groupLexiconByTag, lexiconMarkdown, markdownText, markdownTable, normalizeTags, UNTAGGED, tagMasteryRows,
   MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
-  groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
+  groupMasteredByDay, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -3403,6 +3403,8 @@ const masteredRowsForCopy = groups => groups.flatMap(group => group.entries);
 const masteredCopyActions = [
   { button: $('#mastered-copy'), serialize: masteredGroupsMarkdown,
     copied: 'reviewReceiptCopied', failed: 'reviewReceiptCopyFailed' },
+  { button: $('#mastered-markdown-table-copy'), serialize: groups => masteredMarkdownTable(masteredRowsForCopy(groups)),
+    copying: 'masteredMarkdownTableCopying', copied: 'masteredMarkdownTableCopied', failed: 'masteredMarkdownTableCopyFailed' },
   { button: $('#mastered-anki-copy'), serialize: groups => masteredAnkiTsv(masteredRowsForCopy(groups)),
     copying: 'masteredAnkiCopying', copied: 'masteredAnkiCopied' },
   { button: $('#mastered-json-copy'), serialize: groups => masteredJson(masteredRowsForCopy(groups)),
@@ -3949,11 +3951,6 @@ function reviewPeriodValues({ start, reviews, met }) {
 
 function reviewDailyRows({ days, goal }) {
   return days.map(({ date, reviewed }) => [date, String(reviewed), String(goal), reviewGoalStatus(reviewed, goal)]);
-}
-
-function markdownTable(headers, rows) {
-  return [headers, headers.map(() => '---'), ...rows]
-    .map(row => '| ' + row.join(' | ') + ' |').join('\n');
 }
 
 function reviewMarkdown(report) {

@@ -533,6 +533,12 @@
     return escapeHtml(line.replace(/[\\`*_{}\[\]()#+.!|~^$=:@-]/g, '\\$&'));
   }
 
+  // Callers escape free text with markdownText before formatting the table.
+  function markdownTable(headers, rows) {
+    return [headers, headers.map(() => '---'), ...rows]
+      .map(row => '| ' + row.join(' | ') + ' |').join('\n');
+  }
+
   function masteredMarkdown(entries, { includeTags = false, includeDetails = true } = {}) {
     const lines = [];
     for (const e of entries) {
@@ -595,8 +601,10 @@
     return header + rows.join('\n') + '\n';
   }
 
-  // JSON, CSV and TSV share an allowlist. Never include review progress,
+  // JSON, CSV, TSV and Markdown tables share an allowlist. Never include review progress,
   // examples, apps or tags in these exports.
+  const MASTERED_COLUMNS = ['word', 'masteredAtUtc', 'meaning', 'note'];
+
   function masteredExportRows(entries) {
     if (!Array.isArray(entries)) return [];
     const rows = [];
@@ -622,6 +630,15 @@
     return rows.length ? JSON.stringify(rows, null, 2) + '\n' : '';
   }
 
+  function masteredMarkdownTable(entries) {
+    const rows = masteredExportRows(entries);
+    if (!rows.length) return '';
+    // Keep the generated ISO timestamp literal, including its hyphens and colons.
+    const cells = rows.map(row => MASTERED_COLUMNS.map(key =>
+      key === 'masteredAtUtc' ? row[key] : markdownText(row[key])));
+    return markdownTable(MASTERED_COLUMNS, cells) + '\n';
+  }
+
   function masteredSpreadsheetText(text) {
     // As in the native CSV export, preserve existing apostrophes and guard
     // formula-like cells. Also check after whitespace, as in Anki copy.
@@ -631,10 +648,9 @@
   function masteredDelimited(entries, separator, newline, formatCell) {
     const rows = masteredExportRows(entries);
     if (!rows.length) return '';
-    const columns = ['word', 'masteredAtUtc', 'meaning', 'note'];
-    const lines = [columns.join(separator)];
+    const lines = [MASTERED_COLUMNS.join(separator)];
     for (const row of rows) {
-      lines.push(columns.map(key => formatCell(row[key] ?? '')).join(separator));
+      lines.push(MASTERED_COLUMNS.map(key => formatCell(row[key] ?? '')).join(separator));
     }
     return lines.join(newline) + newline;
   }
@@ -1358,9 +1374,9 @@
     LENS_FONT_SIZE, LENS_INTERVAL, LENS_OPACITY, LENS_OPACITY_STEPS,
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
-    lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
+    lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText, markdownTable,
     MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
-    groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
+    groupMasteredByDay, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,

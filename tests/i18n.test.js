@@ -570,6 +570,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'visionFailed', 'providerError', 'captureFailed', 'clipboardFailed',
     'masteredMatches', 'masteredMatchesAlpha', 'masteredMatchesEarliest',
     'masteredSummary', 'masteredSummaryAlpha', 'masteredSummaryEarliest',
+    'masteredMarkdownTableCopying', 'masteredMarkdownTableCopied', 'masteredMarkdownTableCopyFailed',
     'masteredAnkiCopying', 'masteredAnkiCopied', 'masteredJsonCopying', 'masteredJsonCopied',
     'masteredCsvCopying', 'masteredCsvCopied', 'masteredCsvCopyFailed',
     'masteredTsvCopying', 'masteredTsvCopied', 'masteredTsvCopyFailed',
