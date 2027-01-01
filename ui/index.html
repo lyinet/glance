@@ -503,6 +503,13 @@
         <span id="stats-weak-empty" data-i18n="weakReviewNoneDue" hidden>No weak words are due now.</span>
       </div>
     </div>
+    <section id="stats-overdue" class="stats-card stats-download" aria-labelledby="stats-overdue-title" hidden>
+      <div class="rv-goal-row">
+        <h3 id="stats-overdue-title" data-i18n="statsOverdue">Overdue queue (local dates)</h3>
+        <button id="stats-overdue-copy" class="ghost" aria-labelledby="stats-overdue-copy stats-overdue-title" aria-describedby="stats-overdue-copy-status" data-i18n="statsCopyMarkdown" disabled>Copy Markdown</button>
+      </div>
+      <p id="stats-overdue-copy-status" class="stats-note" role="status" aria-atomic="true"></p>
+    </section>
     <section id="stats-export" class="stats-card stats-download" aria-labelledby="stats-export-title" hidden>
       <div class="rv-goal-row">
         <h3 id="stats-export-title" data-i18n="statsExportTitle">30-day review stats (UTC)</h3>

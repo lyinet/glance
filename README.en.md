@@ -265,6 +265,8 @@ Choose **Start review** or **Start dictation** beside a tag. Each round takes up
 
 Each tag row has **Export Anki TSV**, and the same action remains available in a tag review. It exports every word carrying that tag once, using the same Front, Back and Tags columns as the full wordbook export. If no word matches, Glance reports that nothing was exported and creates no empty file. Existing files are preserved with a numbered name.
 
+In **Wordbook → Stats → Overdue queue (local dates)**, choose **Copy Markdown** to copy every word due before today on your device’s calendar, across all tags and pages. The table lists the word, meaning and days overdue, oldest first. Words due on the same date keep their queue order. Words due earlier today are excluded. If nothing is overdue, Glance shows a message and leaves the clipboard unchanged.
+
 The **7-day review forecast (UTC)** shows how many words are due today and on each of the next six days. It counts each word’s next scheduled review once and excludes mastered and archived words. Today’s bar includes overdue words and those due later today, so it can be higher than **Due now**. Choose **Copy Markdown** in the forecast to copy all seven UTC dates, daily counts (including zeros) and the **7-day total**. The button is disabled when no words are due that week or the forecast is out of date.
 
 Stats refresh automatically at midnight UTC. If you’re editing your goal, the refresh waits until you save or cancel. If you copy after midnight before the automatic refresh runs, Glance refreshes the forecast first. Choose **Refresh** to update the stats at any time.

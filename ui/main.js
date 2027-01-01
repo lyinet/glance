@@ -1300,7 +1300,10 @@ function showView(v) {
     masteredBook = null;
     renderMasteredRows([]);
   }
-  if (previous === 'stats' && v !== previous) clearTimeout(statsDayTimer);
+  if (previous === 'stats' && v !== previous) {
+    clearTimeout(statsDayTimer);
+    clearTimeout(statsOverdue?.timer);
+  }
   if (previous === 'report' && v !== previous) {
     weeklyReportRequest++;
     weeklyViewData = weeklyData = null;
@@ -3551,7 +3554,7 @@ function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
 
 // ---------- 词汇统计 ----------
 let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
-let statsReport = null, statsCalendar = null, statsForecast = null, statsExportBusy = false;
+let statsReport = null, statsCalendar = null, statsForecast = null, statsOverdue = null, statsExportBusy = false;
 let statsCalendarNotice = null, statsForecastNotice = null;
 const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, () => {
   scheduleStatsDay();
@@ -3747,8 +3750,39 @@ function setForecastNotice(getText, error = false) {
   statsExportNotice('#stats-forecast-copy-status', getText?.(), error);
 }
 
-// Both tables can be copied independently of the 30-day report and 14-day calendar.
+function setOverdueNotice(getText, error = false) {
+  if (statsOverdue) statsOverdue.notice = getText;
+  statsExportNotice('#stats-overdue-copy-status', getText?.(), error);
+}
+
+function renderOverdueCopy(stats, now) {
+  // Due now is an upper bound. Only fetch the full queue on explicit copy.
+  const state = statsOverdue = { available: stats.total > 0 && stats.due !== 0 };
+  $('#stats-overdue').hidden = false;
+  const hint = () => msg(state.available ? 'statsOverdueHint' : 'overdueReviewEmpty');
+  setOverdueNotice(hint);
+
+  // A local date change can invalidate an empty result before the next UTC
+  // refresh. Reopen the action without resetting other exports or a goal draft.
+  const next = localMidnight(now, true) * 1000;
+  if (stats.total && next < reviewMidnight(now)) {
+    state.timer = setTimeout(() => {
+      if (state !== statsOverdue || curView !== 'stats') return;
+      // After sleep a click can already have checked the new local day.
+      if (state.copyDay === localMidnight()) return;
+      state.available = !statsForecast?.current || statsForecast.week[0].due > 0;
+      setOverdueNotice(hint);
+      updateStatsExportButtons();
+    }, Math.max(0, next - Date.now()));
+  }
+}
+
+// The table copies are independent of the 30-day report and 14-day calendar.
 const statsTableCopies = {
+  overdue: {
+    available: () => statsOverdue?.available, notice: setOverdueNotice,
+    copying: () => msg('statsOverdueCopying'), copied: () => msg('statsOverdueCopied'),
+  },
   mastery: {
     available: () => masteryRows.length > 0, markdown: tagMasteryMarkdown, notice: setMasteryNotice,
     copying: () => msg('tagMasteryCopying'), copied: () => msg('tagMasteryCopied'),
@@ -3764,6 +3798,7 @@ function updateStatsExportButtons() {
   const disabled = !canExportReviewStats('csv');
   $('#stats-copy-markdown').disabled = $('#stats-download-csv').disabled = disabled;
   $('#stats-download-ics').disabled = !canExportReviewStats('ics');
+  $('#stats-overdue-copy').disabled = !canExportReviewStats('overdue');
   $('#stats-mastery-copy').disabled = !canExportReviewStats('mastery');
   $('#stats-forecast-copy').disabled = !canExportReviewStats('forecast');
 }
@@ -3777,7 +3812,7 @@ function canExportReviewStats(format) {
 
 async function exportReviewStats(format) {
   if (!canExportReviewStats(format)) return;
-  // After sleep, a click can arrive before the scheduled UTC midnight refresh.
+  // After sleep, a click can arrive before the scheduled midnight refresh.
   if (!isCurrentStatsDay()) {
     const refresh = loadVocabularyStats();
     const read = statsRead;
@@ -3785,6 +3820,8 @@ async function exportReviewStats(format) {
     if (read !== statsRead || !canExportReviewStats(format) || !isCurrentStatsDay()) return;
   }
   const read = statsRead;
+  const current = () => read === statsRead && curView === 'stats';
+  const before = format === 'overdue' ? localMidnight() : null;
   const calendar = format === 'ics';
   const table = statsTableCopies[format];
   const copy = !!table || format === 'markdown';
@@ -3795,7 +3832,14 @@ async function exportReviewStats(format) {
   setExportNotice(table ? table.copying : () => msg(calendar ? 'statsCalendarBusy' : 'statsExportBusy'));
   let notice, failed = false;
   try {
-    if (copy) {
+    if (format === 'overdue') {
+      statsOverdue.copyDay = before;
+      const result = await copyOverdueQueue(current, before);
+      if (!current()) return;
+      statsOverdue.available = result === 'copied';
+      failed = result === 'stale';
+      notice = failed ? () => msg('queueCopyStale') : result === 'empty' ? () => msg('overdueReviewEmpty') : table.copied;
+    } else if (copy) {
       await invoke('copy', { text: table ? table.markdown() : reviewMarkdown(statsReport) });
       notice = table ? table.copied : () => msg('copied');
     } else {
@@ -3809,16 +3853,19 @@ async function exportReviewStats(format) {
     notice = () => msg(copy ? 'copyFailed' : calendar ? 'statsCalendarFailed' : 'statsExportFailed');
   }
   // A refresh, goal change or midnight rollover invalidates the old reply.
-  if (read !== statsRead || curView !== 'stats') return;
+  if (!current()) return;
   // The clipboard call may have finished while the app was asleep. Refresh
   // the table without replaying the write or dismissing an open goal editor.
-  if (table && !isCurrentStatsDay()) return loadVocabularyStats({ keepEditor: statsGoal.open });
+  if (table && (!isCurrentStatsDay() || (before !== null && before !== localMidnight()))) {
+    return loadVocabularyStats({ keepEditor: statsGoal.open });
+  }
   statsExportBusy = false;
   updateStatsExportButtons();
   if (format === 'mastery' && !masteryCopyNotice) return; // The user changed the sort while copying.
   setExportNotice(notice, failed);
 }
 $('#stats-copy-markdown').onclick = () => exportReviewStats('markdown');
+$('#stats-overdue-copy').onclick = () => exportReviewStats('overdue');
 $('#stats-mastery-copy').onclick = () => exportReviewStats('mastery');
 $('#stats-forecast-copy').onclick = () => exportReviewStats('forecast');
 $('#stats-download-csv').onclick = () => exportReviewStats('csv');
@@ -3907,8 +3954,11 @@ function renderReviewHeatmap({ days, goal, month }) {
 }
 
 function clearStatsGoal(keepEditor) {
-  statsReport = statsCalendar = statsForecast = null;
+  clearTimeout(statsOverdue?.timer);
+  statsReport = statsCalendar = statsForecast = statsOverdue = null;
   statsExportBusy = false;
+  $('#stats-overdue').hidden = true;
+  setOverdueNotice(null);
   $('#stats-export').hidden = $('#stats-calendar').hidden = true;
   $('#stats-forecast').hidden = true;
   $('#stats-forecast-days').replaceChildren();
@@ -4153,7 +4203,7 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
   // Background reads supersede earlier snapshots without cancelling a goal
   // save. List-only changes (e.g. stars) must not cancel the current read.
   if (!keepEditor) statsRequest++;
-  const read = ++statsRead, midnight = reviewMidnight();
+  const read = ++statsRead, now = Date.now(), midnight = reviewMidnight(now);
   const isCurrent = () => read === statsRead;
   statsMidnight = 0;
   if (!keepEditor) {
@@ -4178,6 +4228,7 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
     $('#stats-weak-review').disabled = $('#stats-weak-hint').hidden = !hasDue;
     $('#stats-weak-empty').hidden = hasDue;
     $('#stats-weak').hidden = false;
+    renderOverdueCopy(stats, now);
     for (const name of ['mastered', 'learning', 'due', 'archived']) {
       $(`#stats-${name}`).textContent = String(stats[name]);
       $(`#bar-${name}`).style.flexGrow = String(stats[name]);
@@ -4203,7 +4254,7 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
     $('#stats-export').hidden = false;
     if (!report) statsExportNotice('#stats-export-message', msg('statsExportIncomplete'), true);
     updateStatsExportButtons();
-    if (!$('#stats-daily').hidden || statsCalendar || statsForecast || masteryRows.length) {
+    if (stats.total || !$('#stats-daily').hidden || statsCalendar || statsForecast || masteryRows.length) {
       statsMidnight = midnight;
       scheduleStatsDay();
     }
@@ -4408,11 +4459,14 @@ function overdueItems(plan, before = localMidnight()) {
   return plan.items.filter(({ due }) => Number.isSafeInteger(due) && due >= 0 && due < before);
 }
 
-async function overdueRound(plan, before) {
+function oldestOverdueFirst(plan, before) {
   // Stable sort by date alone preserves the original risk order within a day.
-  const items = overdueItems(plan, before)
-    .sort((a, b) => localMidnight(a.due * 1000) - localMidnight(b.due * 1000))
-    .slice(0, OVERDUE_ROUND_LIMIT).map(({ word, due }) => [word, due]);
+  return overdueItems(plan, before)
+    .sort((a, b) => localMidnight(a.due * 1000) - localMidnight(b.due * 1000));
+}
+
+async function overdueRound(plan, before) {
+  const items = oldestOverdueFirst(plan, before).slice(0, OVERDUE_ROUND_LIMIT).map(({ word, due }) => [word, due]);
   if (!items.length) return null;
   const round = await invoke('echo_overdue_round', { items, before, tag: rvTag });
   if (round.cards.length !== items.length || round.cards.some((card, i) => card.word !== items[i][0])) {
@@ -4458,25 +4512,71 @@ function currentQueueTime(plan) {
     (plan.next_due == null || plan.next_due * 1000 > now);
 }
 
-function initialQueueCopyStatus(plan) {
-  if (!plan.items.length) return;
+function validQueueForCopy(plan) {
+  if (!Array.isArray(plan?.items) || !Number.isSafeInteger(plan.as_of) || !currentQueueTime(plan)) return false;
   const midnight = reviewMidnight(plan.as_of * 1000);
-  const valid = currentQueueTime(plan) && Number.isSafeInteger(plan.as_of) &&
-    plan.items.every(({ word, due }) => typeof word === 'string' && word.trim() &&
-      Number.isSafeInteger(due) && due >= 0 && due * 1000 < midnight);
-  return valid ? 'ready' : 'stale';
+  return plan.items.every(item => typeof item?.word === 'string' && item.word.trim() &&
+    Number.isSafeInteger(item.due) && item.due >= 0 && item.due * 1000 < midnight);
 }
 
-function queueMarkdown({ items, as_of }, meanings) {
+function initialQueueCopyStatus(plan) {
+  if (!plan.items.length) return;
+  return validQueueForCopy(plan) ? 'ready' : 'stale';
+}
+
+// The backend verifies every word and due time in the original order, including
+// today's words. Attach meanings before filtering or reordering any rows.
+async function queueWithMeanings(plan, tag) {
+  const meanings = await invoke('review_queue_meanings', {
+    words: plan.items.map(item => item.word), due: plan.items.map(item => item.due),
+    asOf: plan.as_of, tag,
+  }).catch(() => null);
+  if (!Array.isArray(meanings) || meanings.length !== plan.items.length ||
+      !meanings.every(value => typeof value === 'string')) return null;
+  return {
+    as_of: plan.as_of,
+    items: plan.items.map(({ word, due }, i) => ({ word, due, meaning: meanings[i] })),
+  };
+}
+
+function queueMarkdown({ items, as_of }) {
   const date = queueTime(as_of).slice(0, 10);
   const title = [msg('queueTitle'), date + ' (UTC)'];
   if (rvTag !== null) title.push(tagLabel(rvTag, true));
   const headers = [msg('queueWord'), msg('gloss'), msg('queueDueDate'), msg('queueOverdueDays')];
   const today = Math.floor(as_of / 86_400);
-  const rows = items.map(({ word, due }, i) => [
-    markdownText(word), markdownText(meanings[i]), queueTime(due).slice(0, 10), today - Math.floor(due / 86_400),
+  const rows = items.map(({ word, due, meaning }) => [
+    markdownText(word), markdownText(meaning), queueTime(due).slice(0, 10), today - Math.floor(due / 86_400),
   ]);
   return '# ' + title.join(' · ') + '\n\n' + markdownTable(headers, rows) + '\n';
+}
+
+// Compare calendar dates, not elapsed hours across daylight saving transitions.
+function localDayNumber(seconds) {
+  const date = new Date(seconds * 1000);
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 86_400_000;
+}
+
+async function copyOverdueQueue(current, before) {
+  const plan = await invoke('echo_today').catch(() => null);
+  if (!current()) return;
+  if (!validQueueForCopy(plan) || !isCurrentStatsDay() || localMidnight() !== before ||
+      localMidnight(plan.as_of * 1000) !== before) return 'stale';
+  if (!overdueItems(plan, before).length) return 'empty';
+
+  const queue = await queueWithMeanings(plan, null);
+  if (!current()) return;
+  if (!queue || localMidnight() !== before || !currentQueueTime(plan)) return 'stale';
+  const today = localDayNumber(before);
+  const headers = [msg('queueWord'), msg('gloss'), msg('queueOverdueDays')];
+  const rows = oldestOverdueFirst(queue, before).map(({ word, due, meaning }) => [
+    markdownText(word), markdownText(meaning), today - localDayNumber(due),
+  ]);
+  const title = msg('statsOverdue') + ' · ' + todayStr(new Date(before * 1000));
+  const text = '# ' + title + '\n\n' + markdownTable(headers, rows) + '\n';
+  if (localMidnight() !== before || !currentQueueTime(plan)) return 'stale';
+  await invoke('copy', { text });
+  return 'copied';
 }
 
 $('#queue-copy').onclick = async () => {
@@ -4489,15 +4589,9 @@ $('#queue-copy').onclick = async () => {
   }
   const plan = rvPlan, request = setQueueCopyStatus('copying');
   const current = () => curView === 'review' && request === queueCopy;
-  // The backend rejects a different word order, tag scope or due time.
-  const meanings = await invoke('review_queue_meanings', {
-    words: plan.items.map(item => item.word), due: plan.items.map(item => item.due),
-    asOf: plan.as_of, tag: rvTag,
-  }).catch(() => null);
+  const queue = await queueWithMeanings(plan, rvTag);
   if (!current()) return;
-  const complete = Array.isArray(meanings) && meanings.length === plan.items.length &&
-    meanings.every(value => typeof value === 'string');
-  const text = complete ? queueMarkdown(plan, meanings) : '';
+  const text = queue ? queueMarkdown(queue) : '';
   if (!currentQueueTime(plan)) return refreshQueue(plan, rvSession);
   if (!text) return setQueueCopyStatus('stale');
   let failed = false;
@@ -6162,6 +6256,7 @@ function applyLanguage(code) {
   if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });
   if (curView === 'stats') {
     renderTagMastery({ relabel: true });
+    if (statsOverdue?.notice) $('#stats-overdue-copy-status').textContent = statsOverdue.notice();
     if (statsForecast?.total) renderForecastDays();
     if (statsForecastNotice) $('#stats-forecast-copy-status').textContent = statsForecastNotice();
   }
