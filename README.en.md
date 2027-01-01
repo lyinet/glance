@@ -271,6 +271,8 @@ Choose **Start review** or **Start dictation** beside a tag. Each round takes up
 
 Each tag row has **Export Anki TSV**, and the same action remains available in a tag review. It exports every word carrying that tag once, using the same Front, Back and Tags columns as the full wordbook export. If no word matches, Glance reports that nothing was exported and creates no empty file. Existing files are preserved with a numbered name.
 
+In **Wordbook → Stats → Today’s due queue (UTC)**, choose **Copy Anki TSV** to copy all pages in queue order across all tags, including overdue words and words due later today. Paste the text into a UTF-8 `.tsv` file and import it into Anki as Basic notes. The front contains the word, the back contains the meaning and latest available example, and the third column holds tags. An empty queue leaves the clipboard unchanged. If the queue has changed, choose **Refresh** and try again.
+
 In **Wordbook → Stats → Overdue queue (local dates)**, choose **Copy Markdown** to copy every word due before today on your device’s calendar, across all tags and pages. The table lists the word, meaning and days overdue, oldest first. Words due on the same date keep their queue order. Words due earlier today are excluded. If nothing is overdue, Glance shows a message and leaves the clipboard unchanged.
 
 In **Wordbook → Stats → Due tomorrow (local time)**, choose **Copy Markdown** to copy a table of words, meanings and local due times, earliest first. It covers the same local calendar day as the **Due tomorrow** preview, across all tags and pages. Archived and mastered words are excluded. If nothing is due tomorrow, Glance shows a message and leaves the clipboard unchanged.

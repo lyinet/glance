@@ -514,6 +514,13 @@
         <span id="stats-weak-empty" data-i18n="weakReviewNoneDue" hidden>No weak words are due now.</span>
       </div>
     </div>
+    <section id="stats-today" class="stats-card stats-download" aria-labelledby="stats-today-title" hidden>
+      <div class="rv-goal-row">
+        <h3 id="stats-today-title" data-i18n="statsTodayQueue">Today’s due queue (UTC)</h3>
+        <button id="stats-today-copy" class="ghost" aria-labelledby="stats-today-copy stats-today-title" aria-describedby="stats-today-copy-status" data-i18n="statsCopyAnki" disabled>Copy Anki TSV</button>
+      </div>
+      <p id="stats-today-copy-status" class="stats-note" role="status" aria-atomic="true"></p>
+    </section>
     <section id="stats-overdue" class="stats-card stats-download" aria-labelledby="stats-overdue-title" hidden>
       <div class="rv-goal-row">
         <h3 id="stats-overdue-title" data-i18n="statsOverdue">Overdue queue (local dates)</h3>

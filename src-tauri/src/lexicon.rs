@@ -142,6 +142,11 @@ fn stage_from_interval(days: f32) -> u8 {
 }
 
 impl Entry {
+    fn meaning(&self) -> &str {
+        let gloss = self.gloss.trim();
+        if gloss.is_empty() { self.definition.trim() } else { gloss }
+    }
+
     pub fn mastered(&self) -> bool {
         self.stage as usize >= INTERVALS.len()
     }
@@ -1866,6 +1871,21 @@ impl Lexicon {
             .collect()
     }
 
+    fn queue_copy_entries(
+        &self,
+        words: &[String],
+        due: &[u64],
+        as_of: u64,
+        tag: Option<&str>,
+    ) -> Result<Vec<&Entry>, wordbook::Error> {
+        let entries = self.queue_export_entries(words, as_of, tag)?;
+        // Rescheduling a word need not change its position in the queue.
+        if !entries.iter().map(|e| e.due).eq(due.iter().copied()) {
+            return Err(wordbook::Error::Export);
+        }
+        Ok(entries)
+    }
+
     /// Only fetch answers on explicit copy. Keep notes, examples and other tags out of IPC.
     pub(crate) fn queue_meanings(
         &self,
@@ -1874,19 +1894,34 @@ impl Lexicon {
         as_of: u64,
         tag: Option<&str>,
     ) -> Result<Vec<String>, wordbook::Error> {
-        let entries = self.queue_export_entries(words, as_of, tag)?;
-        // Rescheduling a word need not change its position in the queue.
-        if !entries.iter().map(|e| e.due).eq(due.iter().copied()) {
-            return Err(wordbook::Error::Export);
+        let entries = self.queue_copy_entries(words, due, as_of, tag)?;
+        Ok(entries.into_iter().map(|e| e.meaning().to_owned()).collect())
+    }
+
+    /// Stats covers the full UTC queue. Only the word goes on the front.
+    pub(crate) fn queue_anki_tsv(
+        &self,
+        words: &[String],
+        due: &[u64],
+        as_of: u64,
+    ) -> Result<String, wordbook::Error> {
+        let entries = self.queue_copy_entries(words, due, as_of, None)?;
+        let mut out = String::from(ANKI_HEADER);
+        for e in entries {
+            if e.word.trim().is_empty() {
+                return Err(wordbook::Error::Export);
+            }
+            let example = e.sightings.iter().rev()
+                .map(|s| s.sentence.trim())
+                .find(|s| !s.is_empty())
+                .unwrap_or_default();
+            let back = [e.meaning(), example].into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            push_anki_row(&mut out, &e.word, &back, &e.tags);
         }
-        Ok(entries
-            .into_iter()
-            .map(|e| {
-                let gloss = e.gloss.trim();
-                let meaning = if gloss.is_empty() { e.definition.trim() } else { gloss };
-                meaning.to_owned()
-            })
-            .collect())
+        Ok(out)
     }
 
     fn queue_at(&self, t: u64, tag: Option<&str>) -> TodayQueue {
@@ -2650,8 +2685,7 @@ impl Lexicon {
         path: &std::path::Path,
         entries: impl IntoIterator<Item = &'a Entry>,
     ) -> Result<PathBuf, wordbook::Error> {
-        const HEADER: &str = "#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n";
-        let mut out = String::from(HEADER);
+        let mut out = String::from(ANKI_HEADER);
         for e in entries {
             if e.word.trim().is_empty() {
                 continue;
@@ -2661,28 +2695,18 @@ impl Lexicon {
                 front.push('\n');
                 front.push_str(&cloze_blank(&s.sentence, &e.word));
             }
-            let meaning = if e.gloss.trim().is_empty() {
-                &e.definition
-            } else {
-                &e.gloss
-            };
             let labels = e.tags.iter()
                 .map(|t| format!("#{t}"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let back = [meaning.trim(), e.note.trim(), &labels]
+            let back = [e.meaning(), e.note.trim(), &labels]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-            out.push_str(&tsv_cell(&front));
-            out.push('\t');
-            out.push_str(&tsv_cell(&back));
-            out.push('\t');
-            out.push_str(&anki_tags(&e.tags));
-            out.push('\n');
+            push_anki_row(&mut out, &front, &back, &e.tags);
         }
-        if out.len() == HEADER.len() {
+        if out.len() == ANKI_HEADER.len() {
             return Err(wordbook::Error::Empty);
         }
         crate::storage::atomic_write_unique(path, out.as_bytes(), true)
@@ -2899,6 +2923,17 @@ fn cloze_blank(sentence: &str, word: &str) -> String {
         }
     }
     fallback.map_or_else(|| sentence.to_string(), |(a, b)| blank(a, b))
+}
+
+const ANKI_HEADER: &str = "#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n";
+
+fn push_anki_row(out: &mut String, front: &str, back: &str, tags: &[String]) {
+    out.push_str(&tsv_cell(front));
+    out.push('\t');
+    out.push_str(&tsv_cell(back));
+    out.push('\t');
+    out.push_str(&anki_tags(tags));
+    out.push('\n');
 }
 
 /// Only the line breaks we insert are HTML. A leading '#' would start an Anki
@@ -3650,6 +3685,75 @@ mod tests {
         assert!(book.queue_meanings(&words, &due, t, None).is_err());
         book.entries.get_mut("old").unwrap().due -= 1;
         assert!(book.queue_meanings(&words, &due, t, tag).is_err());
+    }
+
+    #[test]
+    fn queue_anki_tsv_escapes_all_columns_and_keeps_examples_on_the_back() {
+        let mut book = lex();
+        let today = now() / DAY * DAY;
+        let t = today + 60;
+        let words = ["#a\tb\nc".to_string(), "later".to_string()];
+        let due = [today - 1, today + DAY - 1];
+        book.entries.insert(key(&words[0]), Entry {
+            word: words[0].clone(),
+            due: due[0],
+            gloss: " short\t<&>\r\n\"gloss\" ".into(),
+            definition: "unused definition".into(),
+            sightings: ["older example", " A\tline\n[sound:demo.mp3] ", " "].into_iter()
+                .map(|s| Sighting { sentence: s.into(), app: "ExampleApp".into(), ts: t })
+                .collect(),
+            tags: vec!["hot\tdrink".into(), "line\nbreak".into(), "茶".into()],
+            note: "unused note".into(),
+            ..Entry::default()
+        });
+        book.entries.insert(key(&words[1]), Entry {
+            word: words[1].clone(),
+            due: due[1],
+            gloss: " ".into(),
+            definition: " fallback ".into(),
+            ..Entry::default()
+        });
+        for word in ["archived", "mastered", "tomorrow"] {
+            book.entries.insert(key(word), Entry {
+                word: word.into(),
+                due: if word == "tomorrow" { today + DAY } else { t },
+                archived: word == "archived",
+                stage: if word == "mastered" { INTERVALS.len() as u8 } else { 0 },
+                ..Entry::default()
+            });
+        }
+
+        let text = book.queue_anki_tsv(&words, &due, t).unwrap();
+        assert_eq!(text, concat!(
+            "#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n",
+            "&#35;a b<br>c\tshort &lt;&amp;&gt;<br>&quot;gloss&quot;<br>",
+            "A line<br>&#91;sound:demo.mp3]\thot_drink line_break 茶\n",
+            "later\tfallback\t\n",
+        ));
+        assert_eq!(book.queue_meanings(&words, &due, t, None).unwrap()[1], "fallback");
+    }
+
+    #[test]
+    fn queue_anki_tsv_rejects_empty_partial_reordered_and_rescheduled_snapshots() {
+        let mut book = lex();
+        let t = now();
+        assert_eq!(book.queue_anki_tsv(&[], &[], t).unwrap_err(), wordbook::Error::Empty);
+        let words = ["first".to_string(), "second".to_string()];
+        let due = [t - 10, t];
+        for (word, due) in words.iter().zip(due) {
+            book.entries.insert(key(word), Entry {
+                word: word.clone(), due, ..Entry::default()
+            });
+        }
+        assert!(book.queue_anki_tsv(&words[..1], &due[..1], t).is_err());
+        assert!(book.queue_anki_tsv(&words, &due[..1], t).is_err());
+        assert!(book.queue_anki_tsv(&words, &due, t - DAY).is_err());
+        let mut reversed = words.clone();
+        reversed.reverse();
+        assert!(book.queue_anki_tsv(&reversed, &[t, t - 10], t).is_err());
+        assert!(book.queue_anki_tsv(&words, &due, t).unwrap().ends_with("first\t\t\nsecond\t\t\n"));
+        book.entries.get_mut("first").unwrap().due -= 1;
+        assert!(book.queue_anki_tsv(&words, &due, t).is_err());
     }
 
     #[test]
