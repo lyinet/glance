@@ -10,7 +10,7 @@ const {
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
   MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches,
-  groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
+  groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -3399,7 +3399,7 @@ tomorrowCopy.onclick = async () => {
 
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
 const masteredSearch = $('#mastered-search'), masteredSort = $('#mastered-sort');
-const masteredCopy = $('#mastered-copy'), masteredAnkiCopy = $('#mastered-anki-copy');
+const masteredCopy = $('#mastered-copy'), masteredAnkiCopy = $('#mastered-anki-copy'), masteredJsonCopy = $('#mastered-json-copy');
 const masteredClearFilters = $('#mastered-clear-filters');
 const masteredRanges = Object.entries({
   all: $('#mastered-range-all'), week: $('#mastered-range-week'), month: $('#mastered-range-month'),
@@ -3443,6 +3443,7 @@ function renderMasteredLabels() {
   masteredClearFilters.disabled = !total || (!hasFilter && !masteredSearch.value);
   masteredCopy.disabled = !count || copying;
   masteredAnkiCopy.disabled = !count || copying;
+  masteredJsonCopy.disabled = !count || copying;
   const filtered = total && (hasFilter || masteredSearch.value.trim());
   const summaryKey = sort === 'alpha' ? (filtered ? 'masteredMatchesAlpha' : 'masteredSummaryAlpha')
     : sort === 'earliest' ? (filtered ? 'masteredMatchesEarliest' : 'masteredSummaryEarliest')
@@ -3457,8 +3458,10 @@ function renderMasteredLabels() {
   else if (!count) status.textContent = msg('masteredInitialEmpty', { letter: initial });
   else if (rangeUpdated) status.textContent = msg('masteredRangeUpdated');
   else if (copying && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopying');
+  else if (copying && copyFormat === 'json') status.textContent = msg('masteredJsonCopying');
   else if (copied === null) status.textContent = '';
   else if (copied && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopied', { count });
+  else if (copied && copyFormat === 'json') status.textContent = msg('masteredJsonCopied', { count });
   else status.textContent = msg(copied ? 'reviewReceiptCopied' : 'reviewReceiptCopyFailed');
   status.classList.toggle('error', failed || copied === false);
   status.hidden = !status.textContent;
@@ -3641,6 +3644,7 @@ async function copyMastered(format) {
     const visibleEntries = groups.flatMap(group => group.entries);
     const text = format === 'anki'
       ? masteredAnkiTsv(visibleEntries)
+      : format === 'json' ? masteredJson(visibleEntries)
       : book.sort === 'alpha' ? masteredMarkdown(visibleEntries)
         : groups.map(group => '## ' + masteredGroupTitle(group) + '\n\n' + masteredMarkdown(group.entries)).join('\n');
     if (!text) copied = false;
@@ -3659,6 +3663,7 @@ async function copyMastered(format) {
 }
 masteredCopy.onclick = () => copyMastered('markdown');
 masteredAnkiCopy.onclick = () => copyMastered('anki');
+masteredJsonCopy.onclick = () => copyMastered('json');
 
 // ---------- 错题本 / 顽固词 ----------
 const WRONG_BOOK = {

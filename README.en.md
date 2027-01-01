@@ -190,7 +190,7 @@ By default, groups use the first recorded local mastery date, newest first. **Ea
 
 The ranges update at local midnight. **Refresh** reloads the list and keeps the selected period, first letter and sort. After a time zone change or an overnight sleep, check the updated list and copy again when prompted.
 
-The summary shows the visible count. Both copy buttons use only the words shown after filtering and searching. **Copy Markdown** keeps the date groups, meanings and examples. **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes. An empty list leaves the clipboard unchanged.
+The summary shows the visible count. All three copy buttons use only the words shown after filtering and searching. **Copy Markdown** keeps the date groups, meanings and examples. **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes. **Copy JSON** creates an array in visible order with `word` and `masteredAtUtc` as an ISO 8601 UTC date, adding `meaning` and `note` when present. Legacy entries with no mastery date use `null`. An empty list or zero matches leaves the clipboard unchanged.
 
 ## Mistakes and dictation
 

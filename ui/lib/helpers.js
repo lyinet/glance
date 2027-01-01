@@ -556,6 +556,31 @@
     return header + rows.join('\n') + '\n';
   }
 
+  // Keep this export deliberately small. Review progress, examples, apps and
+  // tags can contain local details that are not part of the mastered list.
+  // JSON.stringify provides the escaping contract for every user value.
+  function masteredJson(entries) {
+    if (!Array.isArray(entries) || !entries.length) return '';
+    const rows = [];
+    for (const entry of entries) {
+      if (!entry || typeof entry.word !== 'string' || !entry.word.trim()) return '';
+      const masteredAt = masteredTimestamp(entry);
+      const date = masteredAt === null ? null : new Date(masteredAt * 1000);
+      const row = {
+        word: entry.word,
+        masteredAtUtc: date && Number.isFinite(date.getTime()) ? date.toISOString() : null,
+      };
+      const gloss = typeof entry.gloss === 'string' ? entry.gloss.trim() : '';
+      const definition = typeof entry.definition === 'string' ? entry.definition.trim() : '';
+      const meaning = gloss || definition;
+      const note = typeof entry.note === 'string' ? entry.note.trim() : '';
+      if (meaning) row.meaning = meaning;
+      if (note) row.note = note;
+      rows.push(row);
+    }
+    return JSON.stringify(rows, null, 2) + '\n';
+  }
+
   function lexiconMarkdown(groups, options) {
     const blocks = [];
     for (const group of groups || []) {
@@ -1265,7 +1290,7 @@
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
     MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches,
-    groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
+    groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,

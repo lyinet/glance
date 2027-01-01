@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { start, flush, read } = require('./ui-harness.js');
-const { masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv } = require('../ui/lib/helpers.js');
+const { masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv, masteredJson } = require('../ui/lib/helpers.js');
 const messages = require('../ui/lib/messages.js');
 // lexicon.rs checks this same snapshot against vocabulary_stats_at and today_queue_at.
 const sample = require('./fixtures/mastered.json');
@@ -172,6 +172,99 @@ test('Anki TSV keeps visible order, uses the latest example, escapes fields and 
   assert.equal(masteredAnkiTsv([]), '');
   assert.equal(masteredAnkiTsv([{ word: ' ' }]), '');
 });
+
+test('mastered JSON keeps order, uses UTC dates, includes optional meaning and note, and escapes synthetic text', () => {
+  const entries = [
+    { word: 'a"b\\c\n', mastered_at: Date.UTC(2025, 0, 4, 6, 7, 8) / 1000,
+      gloss: 'meaning\n<&', note: 'note\t"' },
+    { word: 'legacy', mastered_at: 0, definition: 'fallback' },
+  ];
+  const text = masteredJson(entries);
+  assert.equal(text, JSON.stringify([
+    { word: 'a"b\\c\n', masteredAtUtc: '2025-01-04T06:07:08.000Z', meaning: 'meaning\n<&', note: 'note\t"' },
+    { word: 'legacy', masteredAtUtc: null, meaning: 'fallback' },
+  ], null, 2) + '\n');
+  assert.deepEqual(JSON.parse(text), [
+    { word: 'a"b\\c\n', masteredAtUtc: '2025-01-04T06:07:08.000Z', meaning: 'meaning\n<&', note: 'note\t"' },
+    { word: 'legacy', masteredAtUtc: null, meaning: 'fallback' },
+  ]);
+  assert.equal(masteredJson([]), '');
+  assert.equal(masteredJson([{ word: ' ' }]), '');
+});
+
+test('JSON copy follows search, date, initial and sort filters and leaves empty selections untouched', async () => {
+  const copies = [];
+  const entries = [
+    { ...dated('a"b', -2, 'match\n<&'), note: 'note\t"' },
+    dated('apple', -1, 'match'), dated('banana', 0, 'match'), dated('zebra', -10, 'match'),
+  ];
+  const { id } = await openDated({
+    lexicon_list: () => entries,
+    copy: ({ text }) => copies.push(text),
+  });
+  const json = id('mastered-json-copy');
+  assert.equal(json.textContent, messages.masteredJsonCopy[0]);
+  assert.equal(json.title, messages.masteredJsonCopyTip[0]);
+  id('mastered-search').value = 'match';
+  id('mastered-search').oninput();
+  id('mastered-range-month').click();
+  initial(id, 'A').click();
+  id('mastered-sort').value = 'earliest';
+  id('mastered-sort').onchange();
+  assert.deepEqual(words(id), ['a"b', 'apple']);
+  await json.click();
+  assert.deepEqual(JSON.parse(copies[0]).map(({ word }) => word), ['a"b', 'apple']);
+  assert.equal(id('mastered-status').textContent, messages.masteredJsonCopied[0].replace('{count}', 2));
+
+  id('mastered-search').value = 'absent';
+  id('mastered-search').oninput();
+  assert.equal(json.disabled, true);
+  await json.click();
+  assert.equal(copies.length, 1);
+  assert.equal(id('mastered-status').textContent, messages.noMatches[0]);
+});
+
+test('repeated JSON clicks and a late JSON reply after refresh write once and cannot report stale success', async () => {
+  let resolve, calls = 0;
+  const { id } = await app('en', {
+    copy: () => {
+      calls++;
+      return new Promise(done => { resolve = done; });
+    },
+  });
+  await id('lex-mastered').click();
+  const json = id('mastered-json-copy'), status = id('mastered-status');
+  const pending = json.click();
+  assert.equal(calls, 1);
+  assert.equal(json.disabled, true);
+  await json.click();
+  assert.equal(calls, 1);
+  await id('mastered-refresh').click();
+  assert.equal(status.hidden, true);
+  assert.equal(json.disabled, false);
+  resolve();
+  await pending;
+  assert.equal(calls, 1);
+  assert.equal(status.hidden, true);
+  assert.equal(json.disabled, false);
+});
+
+for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · JSON action and receipt use the localized catalog', async () => {
+    const copies = [];
+    const { id } = await openDated({
+      lexicon_list: () => [dated('alpha', 0, 'meaning')],
+      copy: ({ text }) => copies.push(text),
+    }, locale);
+    const json = id('mastered-json-copy');
+    assert.equal(json.textContent, messages.masteredJsonCopy[i]);
+    assert.equal(json.title, messages.masteredJsonCopyTip[i]);
+    await json.click();
+    assert.equal(id('mastered-status').textContent,
+      messages.masteredJsonCopied[i].replace('{count}', 1));
+    assert.equal(JSON.parse(copies[0])[0].masteredAtUtc, new Date(day(0) * 1000).toISOString());
+  });
+}
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
   test(locale + ' · first letter, date and search narrow both exports and reset in one click', async () => {
@@ -483,8 +576,10 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(id('mastered-sort').disabled, true);
     assert.equal(id('mastered-copy').disabled, true);
     assert.equal(id('mastered-anki-copy').disabled, true);
+    assert.equal(id('mastered-json-copy').disabled, true);
     await id('mastered-copy').click();
     await id('mastered-anki-copy').click();
+    await id('mastered-json-copy').click();
     assert.equal(calls, 0);
     entries = [];
     await id('mastered-refresh').click();
@@ -493,10 +588,11 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     entries = sample.entries;
     await id('mastered-refresh').click();
     assert.equal(id('mastered-copy').disabled, false);
+    assert.equal(id('mastered-json-copy').disabled, false);
     assert.equal(id('mastered-status').hidden, true);
   });
 
-  test(locale + ' · README covers dates, search counts and the visible scope of both copy actions', () => {
+  test(locale + ' · README covers dates, search counts and the visible scope of all copy actions', () => {
     const page = ['README.en.md', 'README.md', 'README.zh-TW.md'][i];
     const section = readFileSync(join(__dirname, '..', page), 'utf8')
       .split('### ' + messages.masteredBook[i] + '\n')[1]?.split('\n##')[0];
@@ -505,6 +601,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       'YYYY-MM-DD', messages.masteredUnknownDate[i], messages.queueRefresh[i], messages.statsCopyMarkdown[i],
       messages.statsCopyAnki[i], 'UTF-8', messages.masteredRange[i], messages.all[i], messages.statsWeek[i], messages.statsMonth[i],
       messages.masteredInitial[i], messages.masteredSortRecent[i], messages.masteredSortEarliest[i], messages.masteredSortAlpha[i],
+      messages.masteredJsonCopy[i], 'UTC', 'ISO 8601', 'word', 'masteredAtUtc', 'meaning', 'note',
       messages.lexClearFilters[i], 'Tab', '←', '→', ['selected sort', '当前排序', '目前排序'][i]]) {
       assert.ok(section?.includes(term), page + ' ' + term);
     }
@@ -512,12 +609,12 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.match(section, /count follows your search and the other filter.*0|计数随搜索和另一组筛选更新.*0|筆數隨搜尋和另一組篩選更新.*0/);
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
     assert.match(section, /Clear filters.*search.*both|清除筛选.*搜索.*两组|清除篩選.*搜尋.*兩組/);
-    assert.match(section, /Both copy buttons.*filtering and searching|两个复制按钮.*筛选和搜索后可见|兩個複製按鈕.*篩選和搜尋後可見/);
+    assert.match(section, /All three copy buttons.*filtering and searching|三个复制按钮.*筛选和搜索后可见|三個複製按鈕.*篩選和搜尋後可見/);
     assert.match(section, /local midnight|本地午夜|本機午夜/);
     assert.match(section, /time zone change|切换时区|切換時區/);
     assert.match(section, /copy again when prompted|核对更新后的清单再复制|核對更新後的清單再複製/);
     assert.match(section, /visible count|当前条数|目前筆數/);
-    assert.match(section, /empty list leaves the clipboard unchanged|空清单不会改变剪贴板内容|空清單不會變更剪貼簿內容/);
+    assert.match(section, /empty list or zero matches.*clipboard unchanged|空清单或零匹配不会改变剪贴板内容|空清單或零筆符合不會變更剪貼簿內容/);
   });
 }
 
