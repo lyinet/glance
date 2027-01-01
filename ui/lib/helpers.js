@@ -443,20 +443,29 @@
       .map(({ entry }) => entry);
   }
 
+  function masteredLengthBand(word) {
+    const letters = word.match(/\p{L}/gu)?.length ?? 0;
+    return letters <= 4 ? 'short' : letters <= 8 ? 'medium' : 'long';
+  }
+
   // Entries already match the search. Each group ignores only its own selection.
-  function masteredRangeMatches(entries, range = 'all', nowMs = Date.now(), initial = 'all', completeness = 'all') {
+  function masteredRangeMatches(entries, range = 'all', nowMs = Date.now(), initial = 'all', completeness = 'all', wordLength = 'all') {
     const { startMs, endMs } = localWeekWindow(nowMs);
     const now = new Date(nowMs);
     const monthStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
     const counts = { all: 0, week: 0, month: 0 };
     const initialCounts = { all: 0 };
     const completenessCounts = { all: 0, meaning: 0, note: 0, neither: 0 };
-    let rangeCount = 0;
+    const lengthCounts = { all: 0, short: 0, medium: 0, long: 0 };
+    let rangeCount = 0, initialCount = 0;
     for (const letter of MASTERED_INITIALS) initialCounts[letter] = 0;
     const matches = entries.filter(entry => {
-      const { word, mastered_at: ts } = entry;
-      const letter = word?.trimStart().match(/^[a-z]/i)?.[0].toUpperCase();
+      const ts = entry.mastered_at;
+      const word = masteredText(entry.word);
+      const letter = word.match(/^[a-z]/i)?.[0].toUpperCase();
       const inInitial = initial === 'all' || initial === letter;
+      const band = masteredLengthBand(word);
+      const inLength = wordLength === 'all' || wordLength === band;
       const inMonth = Number.isSafeInteger(ts) && ts > 0 && ts * 1000 >= monthStart && ts * 1000 < endMs;
       const inWeek = inMonth && ts * 1000 >= startMs;
       const inRange = range === 'all' || (range === 'month' && inMonth) || (range === 'week' && inWeek);
@@ -465,26 +474,32 @@
       const neither = !hasMeaning && !hasNote;
       const inCompleteness = completeness === 'all' || (completeness === 'meaning' && hasMeaning)
         || (completeness === 'note' && hasNote) || (completeness === 'neither' && neither);
-      // Keep the search → date → initial → completeness empty-state order.
+      // Empty states follow the controls in order, independent of later choices.
       if (inRange) rangeCount++;
-      if (inInitial && inCompleteness) {
+      if (inRange && inInitial) initialCount++;
+      if (inInitial && inCompleteness && inLength) {
         counts.all++;
         if (inMonth) counts.month++;
         if (inWeek) counts.week++;
       }
-      if (inRange && inCompleteness) {
+      if (inRange && inCompleteness && inLength) {
         initialCounts.all++;
         if (letter) initialCounts[letter]++;
       }
-      if (inRange && inInitial) {
+      if (inRange && inInitial && inLength) {
         completenessCounts.all++;
         if (hasMeaning) completenessCounts.meaning++;
         if (hasNote) completenessCounts.note++;
         if (neither) completenessCounts.neither++;
       }
-      return inRange && inInitial && inCompleteness;
+      if (inRange && inInitial && inCompleteness) {
+        lengthCounts.all++;
+        lengthCounts[band]++;
+        return inLength;
+      }
+      return false;
     });
-    return { matches, counts, initialCounts, completenessCounts, rangeCount, endMs };
+    return { matches, counts, initialCounts, completenessCounts, lengthCounts, rangeCount, initialCount, endMs };
   }
 
   // Preserve the supplied word order inside each local calendar day.

@@ -183,9 +183,10 @@ Open **Wordbook → Due tomorrow** to preview the whole book for tomorrow on you
 - Under **Mastery date**, choose **All** (default), **Last 7 days** or **Last 30 days**. Both periods include today and use local calendar days. **All** includes older words and words with unknown dates.
 - Under **First letter**, choose **All** (default) or **A–Z** (case-insensitive). Words starting with a number, symbol or other character outside A–Z appear only under **All**. Press Tab to reach the group, then ← or → to switch letters.
 - Under **Completeness**, choose **All** (default), **Has meaning**, **Has note** or **Neither**. A word with both a meaning and a note counts toward both options and appears once in the list. Whitespace alone counts as empty. If the short meaning is blank, Glance checks the full definition.
+- Under **Word length**, choose **All** (default), **Short ≤4**, **Medium 5–8** or **Long ≥9**. Glance counts Unicode letters only, ignoring spaces, digits and punctuation. For example, `can't` has four letters and `ice cream` has eight. If no words match the length, choose **All** in this group to keep the other filters.
 - Under **Sort by**, choose **Recently mastered** (default), **Earliest mastered** or **Word A–Z**. The date sorts put unknown mastery dates last, sort by mastery time and use natural A–Z order for exact-time ties. **Word A–Z** shows one visible list in natural numeric order and leaves out date headings.
 
-Each count shows how many words you’ll see if you choose that option, including 0. It reflects your search and the other two filters. **All** resets just its own group. **Clear filters** clears the search and resets all three groups while keeping the selected sort.
+Each count shows how many words you’ll see if you choose that option, including 0. It reflects your search and the other three filters. **All** resets just its own group. **Clear filters** clears the search and resets all four groups while keeping the selected sort.
 
 By default, groups use the first recorded local mastery date, newest first. **Earliest mastered** reverses the dated order. **Today** and **Yesterday** include YYYY-MM-DD. Entries without a date appear last under **Unknown mastery date**. Markdown and Anki TSV follow the visible order.
 

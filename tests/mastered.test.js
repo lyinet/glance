@@ -23,6 +23,7 @@ function search(id, value) {
 
 const rangeLabels = { all: 'all', week: 'statsWeek', month: 'statsMonth' };
 const completenessLabels = { all: 'all', meaning: 'masteredHasMeaning', note: 'masteredHasNote', neither: 'masteredNeither' };
+const lengthLabels = { all: 'all', short: 'masteredLengthShort', medium: 'masteredLengthMedium', long: 'masteredLengthLong' };
 function checkFilter(id, group, labels, counts, selected = 'all', lang = 0) {
   for (const [option, key] of Object.entries(labels)) {
     const button = id('mastered-' + group + '-' + option);
@@ -36,6 +37,7 @@ function checkFilter(id, group, labels, counts, selected = 'all', lang = 0) {
 }
 const checkRanges = (id, ...args) => checkFilter(id, 'range', rangeLabels, ...args);
 const checkCompleteness = (id, ...args) => checkFilter(id, 'completeness', completenessLabels, ...args);
+const checkLengths = (id, ...args) => checkFilter(id, 'length', lengthLabels, ...args);
 
 const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const letterButtons = id => id('mastered-initials').children.filter(node =>
@@ -133,6 +135,47 @@ test('completeness uses trimmed meaning and note independently, with the same fa
   assert.deepEqual(searchMastered(entries, 'memo'), []);
   assert.deepEqual(searchMastered(entries, 'full'), [entries[1]]);
   assert.deepEqual(entries, original);
+});
+
+test('word length counts Unicode letters only and partitions mastered words at 4/5 and 8/9', () => {
+  const short = [" can't ", 'café', 'cafe\u0301', '𐐀abc', '🖊a-1b c.d', '123', ''].map(word => dated(word, 0));
+  const medium = ['apple', 'ice cream', 'école', '𐐀abcd', '一二三四五'].map(word => dated(word, 0));
+  const long = ['pineapple', 'a-b cdefghij'].map(word => dated(word, 0));
+  const all = [...short, ...medium, ...long], original = structuredClone(all);
+  for (const [option, expected] of Object.entries({ all, short, medium, long })) {
+    const result = masteredRangeMatches(all, 'all', day(0) * 1000, 'all', 'all', option);
+    assert.deepEqual(result.matches, expected);
+    assert.deepEqual(result.lengthCounts, { all: 14, short: 7, medium: 5, long: 2 });
+  }
+  assert.deepEqual(all, original);
+});
+
+test('each filter count predicts changing just that selection across all four groups', () => {
+  const entries = [
+    { ...dated('Able', 0), note: 'both' }, dated('apple', -6, ''), dated('adventure', -7),
+    { ...dated('bee', -29, ''), note: 'note only' }, dated('bright', -30), dated('blackbird', null),
+    dated('中文', -1), { ...dated('Éclair', 0, ''), definition: 'match' },
+  ];
+  const now = day(0) * 1000;
+  for (const query of ['', 'match']) {
+    const results = searchMastered(entries, query);
+    const select = (range, letter, completeness, length) =>
+      masteredRangeMatches(results, range, now, letter, completeness, length);
+    // Include a missing initial as well as all initials present in the sample.
+    for (const range of Object.keys(rangeLabels)) for (const letter of ['all', 'A', 'B', 'Z']) {
+      for (const completeness of Object.keys(completenessLabels)) for (const length of Object.keys(lengthLabels)) {
+        const state = [range, letter, completeness, length];
+        const { counts, initialCounts, completenessCounts, lengthCounts } = select(...state);
+        for (const [index, group] of [counts, initialCounts, completenessCounts, lengthCounts].entries()) {
+          for (const [option, count] of Object.entries(group)) {
+            const next = state.slice();
+            next[index] = option;
+            assert.equal(count, select(...next).matches.length, state + ' → ' + next);
+          }
+        }
+      }
+    }
+  }
 });
 
 test('stage boundary and archive exclusion match Stats without changing source entries or the schedule', () => {
@@ -376,6 +419,86 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(status.hidden, true);
     assert.equal(reads, 1);
     assert.deepEqual(entries, original);
+  });
+
+  test(locale + ' · word length limits the sorted list and all copies, with two ways to recover from zero', async () => {
+    const noted = (...args) => ({ ...dated(...args), note: 'memo' });
+    const entries = [
+      noted('atom', -1), noted('almond', -2), noted('absolute', 0), noted('adventure', null),
+      noted('apricot', -10), dated('atlas', 0), noted('archaic', -3, 'other'), noted('banana', 0),
+      { ...noted('archived', 0), archived: true }, { ...noted('almost', 0), stage: 7 },
+    ];
+    const copies = [];
+    let reads = 0;
+    const { id } = await openDated({
+      lexicon_list: () => { reads++; return entries; },
+      copy: ({ text }) => copies.push(text),
+    }, locale);
+    const option = key => id('mastered-length-' + key);
+    const clear = id('mastered-clear-filters'), sort = id('mastered-sort'), status = id('mastered-status');
+    const actions = [id('mastered-copy'), id('mastered-anki-copy'), id('mastered-json-copy')];
+    const totals = { all: 8, short: 1, medium: 6, long: 1 };
+    assert.equal(id('mastered-length-label').textContent, messages.masteredLength[i]);
+    assert.equal(id('mastered-length-help').textContent, messages.masteredLengthHelp[i]);
+    assert.equal(id('mastered-lengths').title, messages.masteredLengthHelp[i]);
+    checkLengths(id, totals, 'all', i);
+    option('long').click();
+    assert.deepEqual(words(id), ['adventure']);
+    assert.equal(clear.disabled, false);
+    assert.equal(id('mastered-summary').textContent,
+      messages.masteredMatches[i].replace('{count}', 1).replace('{total}', 8));
+    search(id, ' MATCH ');
+    id('mastered-range-week').click();
+    initial(id, 'A').click();
+    id('mastered-completeness-note').click();
+    const subset = { all: 3, short: 1, medium: 2, long: 0 };
+    checkLengths(id, subset, 'long', i);
+    checkRanges(id, { all: 1, week: 0, month: 0 }, 'week', i);
+    assert.equal(status.textContent, messages.masteredLengthEmpty[i]);
+    assert.ok(status.textContent.includes(messages.lexClearFilters[i]));
+    assert.equal(id('mastered-scroll').hidden, true);
+    assert.deepEqual(words(id), []);
+    for (const button of actions) {
+      assert.equal(button.disabled, true);
+      await button.click();
+    }
+    assert.deepEqual(copies, []);
+    option('all').click();
+    assert.equal(status.hidden, true);
+    assert.deepEqual(words(id), ['absolute', 'atom', 'almond']);
+    option('short').click();
+    assert.deepEqual(words(id), ['atom']);
+    option('medium').click();
+    checkLengths(id, subset, 'medium', i);
+    checkRanges(id, { all: 3, week: 2, month: 3 }, 'week', i);
+    checkInitials(id, { all: 3, A: 2, B: 1 }, 'A', i);
+    checkCompleteness(id, { all: 3, meaning: 3, note: 2, neither: 0 }, 'note', i);
+    assert.equal(id('mastered-search').value, ' MATCH ');
+    assert.deepEqual(words(id), ['absolute', 'almond']);
+    sort.value = 'earliest';
+    sort.onchange();
+    assert.deepEqual(words(id), ['almond', 'absolute']);
+    await actions[2].click();
+    assert.deepEqual(JSON.parse(copies[0]).map(row => row.word), words(id));
+    sort.value = 'alpha';
+    sort.onchange();
+    assert.deepEqual(words(id), ['absolute', 'almond']);
+    await actions[1].click();
+    assert.deepEqual(copies[1].trimEnd().split('\n').slice(4).map(row => row.split('\t')[0]), words(id));
+    await actions[0].click();
+    assert.equal(copies[2], '- **absolute** — match\n- **almond** — match\n');
+    assert.equal(option('long').disabled, false);
+    option('long').click();
+    assert.equal(status.textContent, messages.masteredLengthEmpty[i]);
+    clear.click();
+    checkLengths(id, totals, 'all', i);
+    assert.equal(id('mastered-search').value, '');
+    assert.equal(sort.value, 'alpha');
+    assert.equal(words(id).length, 8);
+    assert.equal(status.hidden, true);
+    assert.equal(clear.disabled, true);
+    for (const button of actions) assert.equal(button.disabled, false);
+    assert.equal(reads, 1);
   });
 
   test(locale + ' · first letter, date and search narrow both exports and reset in one click', async () => {
@@ -682,6 +805,8 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       button.click();
     }
     checkCompleteness(id, { all: 0, meaning: 0, note: 0, neither: 0 }, 'all', i);
+    for (const key of Object.keys(lengthLabels)) assert.equal(id('mastered-length-' + key).disabled, true);
+    checkLengths(id, { all: 0, short: 0, medium: 0, long: 0 }, 'all', i);
     for (const button of [initial(id, 'all'), ...letterButtons(id), id('mastered-clear-filters')]) {
       assert.equal(button.disabled, true);
       button.click();
@@ -719,16 +844,18 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       messages.statsCopyAnki[i], 'UTF-8', messages.masteredRange[i], messages.all[i], messages.statsWeek[i], messages.statsMonth[i],
       messages.masteredInitial[i], messages.masteredSortRecent[i], messages.masteredSortEarliest[i], messages.masteredSortAlpha[i],
       messages.masteredCompleteness[i], messages.masteredHasMeaning[i], messages.masteredHasNote[i], messages.masteredNeither[i],
+      messages.masteredLength[i], messages.masteredLengthShort[i], messages.masteredLengthMedium[i], messages.masteredLengthLong[i],
+      'Unicode', "can't", 'ice cream',
       messages.masteredJsonCopy[i], 'UTC', 'ISO 8601', 'word', 'masteredAtUtc', 'meaning', 'note',
       messages.lexClearFilters[i], 'Tab', '←', '→', ['selected sort', '当前排序', '目前排序'][i]]) {
       assert.ok(section?.includes(term), page + ' ' + term);
     }
     assert.match(section, /include today.*local calendar days|本地自然日.*含今天|本機日曆日.*含今天/);
-    assert.match(section, /including 0.*search and the other two filters|随搜索和另外两组筛选更新.*0|隨搜尋和另外兩組篩選更新.*0/);
+    assert.match(section, /including 0.*search and the other three filters|随搜索和另外三组筛选更新.*0|隨搜尋和另外三組篩選更新.*0/);
     assert.match(section, /both options.*once.*Whitespace|计入两档.*一次.*空白|計入兩項.*一次.*空白/);
     assert.match(section, /temporary.*restores the defaults|临时生效.*恢复默认|暫時生效.*恢復預設/);
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
-    assert.match(section, /Clear filters.*search.*all three|清除筛选.*搜索.*三组|清除篩選.*搜尋.*三組/);
+    assert.match(section, /Clear filters.*search.*all four|清除筛选.*搜索.*四组|清除篩選.*搜尋.*四組/);
     assert.match(section, /All three copy buttons.*filtering and searching|三个复制按钮.*筛选和搜索后可见|三個複製按鈕.*篩選和搜尋後可見/);
     assert.match(section, /local midnight|本地午夜|本機午夜/);
     assert.match(section, /time zone change|切换时区|切換時區/);
@@ -792,6 +919,46 @@ test('clearing a period with no matches restores the whole book even when the le
   assert.equal(id('mastered-search').value, '');
   assert.equal(id('mastered-status').hidden, true);
   assert.equal(clear.disabled, true);
+});
+
+test('length survives refresh and language changes, drops stale receipts and resets on reentry', async () => {
+  let entries = [dated('atom', 0), dated('adventure', -6)], finishCopy;
+  const { id, window, clock } = await openDated({
+    lexicon_list: () => entries,
+    copy: () => new Promise(resolve => { finishCopy = resolve; }),
+  });
+  const long = id('mastered-length-long'), status = id('mastered-status');
+  const pending = id('mastered-json-copy').click();
+  long.click();
+  finishCopy();
+  await pending;
+  assert.equal(status.hidden, true);
+  assert.deepEqual(words(id), ['adventure']);
+  id('mastered-range-week').click();
+  clock.now = day(1) * 1000;
+  long.click();
+  assert.equal(status.textContent, messages.masteredLengthEmpty[0]);
+  window.applyLanguage('zh-TW');
+  assert.equal(status.textContent, messages.masteredLengthEmpty[2]);
+  entries = [dated('apple', 0)];
+  const refresh = id('mastered-refresh').click();
+  assert.equal(long.disabled, true);
+  checkLengths(id, null, 'long', 2);
+  await refresh;
+  const counts = { all: 1, short: 0, medium: 1, long: 0 };
+  checkLengths(id, counts, 'long', 2);
+  assert.equal(status.textContent, messages.masteredLengthEmpty[2]);
+  id('mastered-completeness-note').click();
+  assert.equal(status.textContent, messages.masteredCompletenessEmpty[2]);
+  initial(id, 'Z').click();
+  assert.equal(status.textContent, messages.masteredInitialEmpty[2].replace('{letter}', 'Z'));
+  search(id, 'missing');
+  assert.equal(status.textContent, messages.noMatches[2]);
+  await id('mastered-back').click();
+  await id('lex-mastered').click();
+  checkLengths(id, counts, 'all', 2);
+  assert.deepEqual(words(id), ['apple']);
+  assert.equal(status.hidden, true);
 });
 
 test('repeated completeness clicks preserve a pending copy, changes invalidate late success and failure', async () => {
@@ -1387,6 +1554,8 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(id('mastered-title').textContent, 'Mastered words');
   assert.equal(id('mastered-initial-label').textContent, 'First letter');
   assert.equal(id('mastered-completeness-label').textContent, 'Completeness');
+  assert.equal(id('mastered-length-label').textContent, 'Word length');
+  checkLengths(id, { all: 85, short: 85, medium: 0, long: 0 });
   checkCompleteness(id, { all: 85, meaning: 0, note: 0, neither: 85 });
   id('mastered-completeness-neither').click();
   assert.equal(id('mastered-clear-filters').disabled, false);
