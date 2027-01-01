@@ -9,7 +9,7 @@ const {
   isValidTranslationStyle, normalizeTranslationStyle,
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
-  masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
+  masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -961,7 +961,10 @@ el.src.oninput = () => {
 };
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { speech.clear(); stopRecording(); }
-  else refreshLexDay();
+  else {
+    refreshLexDay();
+    refreshMasteredDay();
+  }
 });
 window.addEventListener('pagehide', speech.clear);
 
@@ -1299,6 +1302,7 @@ function showView(v) {
     $('#tomorrow-rows').replaceChildren();
   }
   if (previous === 'mastered' && v !== previous) {
+    clearTimeout(masteredBook?.timer);
     masteredBook = null;
     renderMasteredRows([]);
   }
@@ -3394,24 +3398,36 @@ tomorrowCopy.onclick = async () => {
 
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
 const masteredSearch = $('#mastered-search'), masteredCopy = $('#mastered-copy'), masteredAnkiCopy = $('#mastered-anki-copy');
+const masteredRanges = Object.entries({
+  all: $('#mastered-range-all'), week: $('#mastered-range-week'), month: $('#mastered-range-month'),
+});
 let masteredBook = null;
 
 function renderMasteredLabels() {
-  const { entries, count, failed, copying, copied, copyFormat, copyCount } = masteredBook;
+  const { entries, range, counts, count, failed, copying, copied, copyFormat, rangeUpdated } = masteredBook;
   const total = entries?.length;
+  for (const [key, button] of masteredRanges) {
+    const label = msg(button.dataset.i18n);
+    button.textContent = entries ? msg('lexDueCount', { label, count: counts[key] }) : label;
+    button.disabled = !total;
+    button.classList.toggle('on', key === range);
+    button.setAttribute('aria-pressed', String(key === range));
+  }
   masteredSearch.disabled = !total;
   masteredCopy.disabled = !count || copying;
   masteredAnkiCopy.disabled = !count || copying;
-  $('#mastered-summary').textContent = !entries ? '' : masteredSearch.value.trim()
+  const filtered = total && (range !== 'all' || masteredSearch.value.trim());
+  $('#mastered-summary').textContent = !entries ? '' : filtered
     ? msg('masteredMatches', { count, total }) : msg('masteredSummary', { total });
   const status = $('#mastered-status');
   if (failed) status.textContent = msg('masteredLoadFailed');
   else if (!entries) status.textContent = msg('masteredLoading');
   else if (!total) status.textContent = msg('masteredEmpty');
-  else if (!count) status.textContent = msg('noMatches');
+  else if (!count) status.textContent = msg(counts.all ? 'masteredRangeEmpty' : 'noMatches');
+  else if (rangeUpdated) status.textContent = msg('masteredRangeUpdated');
   else if (copying && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopying');
   else if (copied === null) status.textContent = '';
-  else if (copied && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopied', { count: copyCount });
+  else if (copied && copyFormat === 'anki') status.textContent = msg('masteredAnkiCopied', { count });
   else status.textContent = msg(copied ? 'reviewReceiptCopied' : 'reviewReceiptCopyFailed');
   status.classList.toggle('error', failed || copied === false);
   status.hidden = !status.textContent;
@@ -3447,21 +3463,52 @@ function renderMasteredRows(groups) {
 
 function renderMastered() {
   const book = masteredBook;
-  const matches = searchMastered(book.entries || [], masteredSearch.value);
+  if (!book) return;
+  const now = Date.now();
+  const results = searchMastered(book.entries || [], masteredSearch.value);
+  const { matches, counts, endMs } = masteredRangeMatches(results, book.range, now);
+  book.rangeUpdated = false;
   book.copied = null;
   book.copyFormat = null;
-  book.copyCount = 0;
+  book.counts = counts;
   book.count = matches.length;
-  book.groups = groupMasteredByDay(matches);
+  book.groups = groupMasteredByDay(matches, now);
+  book.timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (book.entries?.length && book.dayEnd !== endMs) scheduleMasteredDay(book, endMs);
   renderMasteredRows(book.groups);
   $('#mastered-scroll').hidden = !book.count;
   $('#mastered-scroll').scrollTop = 0;
   renderMasteredLabels();
 }
 
+function scheduleMasteredDay(book, endMs) {
+  clearTimeout(book.timer);
+  book.dayEnd = endMs;
+  const timer = setTimeout(() => {
+    if (book !== masteredBook || book.timer !== timer) return;
+    refreshMasteredDay();
+    // An early timer still needs replacing if a zone change kept the same midnight.
+    if (book.timer === timer) scheduleMasteredDay(book, endMs);
+  }, Math.max(1, endMs - Date.now()));
+  book.timer = timer;
+}
+
+// After sleep, two zones can share the next midnight but have different
+// offsets at the start of the 7- or 30-day range.
+function refreshMasteredDay() {
+  const book = masteredBook;
+  if (!book?.entries?.length) return false;
+  if (book.dayEnd === localMidnight(Date.now(), true) * 1000 &&
+      book.timeZone === Intl.DateTimeFormat().resolvedOptions().timeZone) return false;
+  renderMastered();
+  return true;
+}
+window.addEventListener('focus', refreshMasteredDay);
+
 async function openMastered() {
   if (curView !== 'mastered') masteredSearch.value = '';
-  const book = { entries: null, failed: false, copying: false };
+  clearTimeout(masteredBook?.timer);
+  const book = { entries: null, range: masteredBook?.range ?? 'all', failed: false, copying: false };
   masteredBook = book;
   showView('mastered');
   renderMastered();
@@ -3482,20 +3529,37 @@ async function openMastered() {
 $('#lex-mastered').onclick = $('#mastered-refresh').onclick = openMastered;
 $('#mastered-back').onclick = () => openLexicon();
 masteredSearch.oninput = renderMastered;
+for (const [range, button] of masteredRanges) {
+  button.onclick = () => {
+    if (!masteredBook?.entries?.length) return;
+    if (masteredBook.range === range) {
+      refreshMasteredDay();
+      return;
+    }
+    masteredBook.range = range;
+    renderMastered();
+  };
+}
 async function copyMastered(format) {
   const book = masteredBook;
   if (!book?.count || book.copying) return;
+  // A click can beat the midnight timer. Never silently copy a different set of words.
+  if (book.range !== 'all' && refreshMasteredDay()) {
+    book.rangeUpdated = true;
+    renderMasteredLabels();
+    return;
+  }
   const groups = book.groups;
-  const entries = groups.flatMap(group => group.entries);
   book.copying = true;
+  book.rangeUpdated = false;
   book.copied = null;
   book.copyFormat = format;
-  book.copyCount = entries.length;
   renderMasteredLabels();
   let copied;
   try {
-    const text = format === 'anki' ? masteredAnkiTsv(entries) : groups.map(group =>
-      '## ' + masteredGroupTitle(group) + '\n\n' + masteredMarkdown(group.entries)).join('\n');
+    const text = format === 'anki'
+      ? masteredAnkiTsv(groups.flatMap(group => group.entries))
+      : groups.map(group => '## ' + masteredGroupTitle(group) + '\n\n' + masteredMarkdown(group.entries)).join('\n');
     if (!text) copied = false;
     else {
       await invoke('copy', { text });
@@ -3506,6 +3570,7 @@ async function copyMastered(format) {
   }
   if (book !== masteredBook) return;
   book.copying = false;
+  if (book.range !== 'all' && refreshMasteredDay()) return;
   if (groups === book.groups) book.copied = copied;
   renderMasteredLabels();
 }

@@ -435,8 +435,10 @@ button.solid:hover { filter: brightness(1.15); }
 /* ---------- 遇见本 v2：筛选 / 排序 / 数据操作 ---------- */
 .lex-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 4px 6px; }
 .fpills { display: flex; gap: 4px; flex: 1; min-width: 0; flex-wrap: wrap; }
-#lex-due-filters { flex-basis: 100%; align-items: center; font-size: 12px; color: var(--fg-2); }
-#lex-due-filters button { height: 24px; padding: 0 8px; font-size: inherit; font-variant-numeric: tabular-nums; }
+#lex-due-filters { flex-basis: 100%; }
+#mastered-ranges { flex: none; }
+#lex-due-filters, #mastered-ranges { align-items: center; font-size: 12px; color: var(--fg-2); }
+#lex-due-filters button, #mastered-ranges button { height: 24px; padding: 0 8px; font-size: inherit; font-variant-numeric: tabular-nums; }
 .fpill { height: 24px; padding: 0 10px; border-radius: 12px; font-size: 12px; color: var(--fg-2); background: var(--chip); }
 .fpill:hover { background: var(--chip-2); color: var(--fg); }
 .fpill.on { background: var(--ink); color: var(--on-ink); font-weight: 600; }

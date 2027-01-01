@@ -400,6 +400,22 @@
       .some(value => value?.toLowerCase().includes(q))) : entries;
   }
 
+  // Count all three ranges in the search results, before applying the selected one.
+  function masteredRangeMatches(entries, range = 'all', nowMs = Date.now()) {
+    const { startMs, endMs } = localWeekWindow(nowMs);
+    const now = new Date(nowMs);
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime();
+    const counts = { all: entries.length, week: 0, month: 0 };
+    const matches = entries.filter(({ mastered_at: ts }) => {
+      const inMonth = Number.isSafeInteger(ts) && ts > 0 && ts * 1000 >= monthStart && ts * 1000 < endMs;
+      const inWeek = inMonth && ts * 1000 >= startMs;
+      if (inMonth) counts.month++;
+      if (inWeek) counts.week++;
+      return range === 'all' || (range === 'month' && inMonth) || (range === 'week' && inWeek);
+    });
+    return { matches, counts, endMs };
+  }
+
   // Preserve the A–Z order from masteredEntries inside each local calendar day.
   function groupMasteredByDay(entries, nowMs = Date.now()) {
     const now = new Date(nowMs);
@@ -1198,7 +1214,7 @@
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
-    masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
+    masteredEntries, searchMastered, masteredRangeMatches, groupMasteredByDay, masteredMarkdown, masteredAnkiTsv,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,
