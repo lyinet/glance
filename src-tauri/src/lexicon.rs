@@ -1797,7 +1797,13 @@ impl Lexicon {
             }
             // Filter before computing wake-ups, risk order and the 30-card limit.
             if let Some(tag) = tag {
-                if !normalize_tags(&e.tags).iter().any(|label| label == tag) {
+                let labels = normalize_tags(&e.tags);
+                let matches = if tag == " " {
+                    labels.is_empty()
+                } else {
+                    labels.iter().any(|label| label == tag)
+                };
+                if !matches {
                     continue;
                 }
             }
@@ -3469,6 +3475,9 @@ mod tests {
         assert_eq!(water.items.len(), 2);
         assert_eq!(water.items[1].word, "tide");
         assert_eq!(book.queue_at(t + 60, Some("water")).ready_count, 2);
+        let untagged = book.queue_at(t, Some(" "));
+        assert_eq!(untagged.ready_count, sample["untagged"]["due"].as_u64().unwrap() as usize);
+        assert_eq!(untagged.items.len(), 2);
         for tag in ["", "wat", "missing"] {
             let plan = book.queue_at(t, Some(tag));
             assert!(plan.items.is_empty() && plan.round.cards.is_empty());

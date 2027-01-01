@@ -10,6 +10,7 @@ const snapshot = {
   total: 9, archived: 1, due: 4, mastered: 1, learning: 3,
   tags: sample.tags, untagged: sample.untagged,
 };
+const snapshotWithTags = tags => ({ ...snapshot, tags });
 const entries = () => sample.entries.map(e => ({
   last_seen: 1, encounters: 1, sightings: [], due: 0, stage: 0, tags: [], ...structuredClone(e),
 }));
@@ -22,6 +23,23 @@ const names = id => buttons(id).map(row => row.firstElementChild.textContent);
 const button = (id, name) => buttons(id).find(row => row.firstElementChild.textContent === name);
 const metrics = (id, name) => button(id, name).children.slice(1).map(cell => cell.lastElementChild.textContent);
 const words = id => id('lex-list').children.map(item => item.dataset.word);
+const masteryRow = (id, name) => id('stats-mastery-list').children.find(li => li.querySelector('.tag-mastery-row') === button(id, name));
+const masteryReview = (id, name) => masteryRow(id, name).querySelector('.tag-mastery-review');
+const reviewGrade = (document, name) => document.querySelectorAll('.rv-grade').find(b => b.dataset.grade === name);
+
+function tagPlan(words) {
+  return {
+    as_of: sample.as_of, next_due: null, ready_count: words.length,
+    items: words.map((word, i) => ({ word, due: sample.as_of - i, interval_days: 1 })),
+    round: {
+      progress: { today_reviewed: 0, daily_goal: 15, current_streak: 1, due_count: 0 },
+      cards: words.map(word => ({
+        word, gloss: 'meaning', definition: '', encounters: 1, added: 1, sightings: [],
+        preview: { again: 1, hard: 2, good: 3, easy: 4 },
+      })).slice(0, 30),
+    },
+  };
+}
 
 test('native tag fixture agrees with the Wordbook, mastery and due filters and saved ratings', () => {
   const data = entries();
@@ -94,7 +112,93 @@ for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
     id('lex-tag').onchange();
     assert.equal(words(id).length, 9);
   });
+
+  test((locale || 'default English') + ' · mastery action opens the tagged SRS queue and returns with refreshed counts', async () => {
+    const tags = structuredClone(sample.tags);
+    let statsReads = 0;
+    const { id, document } = await app({
+      vocabulary_stats: () => { statsReads++; return snapshotWithTags(tags); },
+      echo_tag: ({ tag }) => tagPlan(tags[tag]?.due ? sample.cards[tag] : []),
+      echo_review_grade: () => {
+        tags.water.due = 0;
+        tags.water.reviews++;
+        tags.water.correct++;
+        return { today_reviewed: 1, daily_goal: 15, current_streak: 1, due_count: 0 };
+      },
+    }, locale);
+    await id('lex-stats-open').click();
+    const action = masteryReview(id, '#water');
+    assert.equal(action.textContent, messages.tagMasteryReview[i]);
+    assert.equal(action.disabled, false);
+    await action.click();
+    assert.equal(id('rv-tag').textContent, '#water');
+    assert.equal(id('rv-progress').textContent, '1 / 1');
+    await id('rv-show').click();
+    const saved = reviewGrade(document, 'good').click();
+    await saved;
+    await flush();
+    assert.equal(id('view-stats').hidden, false);
+    assert.equal(statsReads, 2);
+    assert.equal(masteryReview(id, '#water').disabled, true);
+    assert.equal(masteryRow(id, '#water').lastElementChild.textContent, messages.tagReviewNoneDue[i]);
+  });
+
+  test((locale || 'default English') + ' · mastery rows show the localized no-due prompt and reject an old due snapshot', async () => {
+    let calls = 0;
+    const { id } = await app({
+      vocabulary_stats: () => snapshotWithTags(structuredClone(sample.tags)),
+      echo_tag: () => { calls++; return tagPlan([]); },
+    }, locale);
+    await id('lex-stats-open').click();
+    const noDue = masteryReview(id, '#done');
+    assert.equal(noDue.textContent, messages.tagMasteryReview[i]);
+    assert.equal(noDue.disabled, true);
+    assert.equal(masteryRow(id, '#done').lastElementChild.textContent, messages.tagReviewNoneDue[i]);
+    await masteryReview(id, '#water').click();
+    assert.equal(calls, 1);
+    assert.equal(id('queue-empty').hidden, false);
+    assert.equal(id('queue-empty').textContent, messages.tagReviewNoneDue[i]);
+  });
+
+  test((locale || 'default English') + ' · untagged mastery review names the localized group', async () => {
+    let selected;
+    const { id } = await app({
+      echo_tag: ({ tag }) => { selected = tag; return tagPlan(['plain']); },
+    }, locale);
+    await id('lex-stats-open').click();
+    await masteryReview(id, messages.untagged[i]).click();
+    assert.equal(selected, ' ');
+    assert.equal(id('rv-tag').textContent, messages.untagged[i]);
+  });
 }
+
+test('mastery review continues through later SRS batches before returning to Stats', async () => {
+  const words = Array.from({ length: 31 }, (_, i) => 'weak-' + i);
+  let rated = 0, queueReads = 0;
+  const { id, document } = await app({
+    vocabulary_stats: () => ({ ...snapshot, tags: { weak: { ...empty, active: 31, due: 31 } } }),
+    echo_tag: () => { queueReads++; return tagPlan(words.slice(rated)); },
+    echo_review_grade: () => { rated++; return { today_reviewed: rated, daily_goal: 15, current_streak: 1, due_count: 0 }; },
+  });
+  await id('lex-stats-open').click();
+  await masteryReview(id, '#weak').click();
+  for (let n = 0; n < 30; n++) {
+    await id('rv-show').click();
+    await reviewGrade(document, 'good').click();
+  }
+  await flush();
+  assert.equal(id('view-review').hidden, false);
+  assert.equal(id('rv-more').hidden, false);
+  assert.equal(id('rv-progress').textContent, '30 / 30');
+  await id('rv-more').click();
+  assert.equal(id('rv-progress').textContent, '1 / 1');
+  await id('rv-show').click();
+  await reviewGrade(document, 'good').click();
+  await flush();
+  assert.equal(id('view-stats').hidden, false);
+  assert.equal(rated, 31);
+  assert.ok(queueReads >= 3);
+});
 
 test('sorts descending by total, due or exact mastery rate, persisting across refresh and visits only', async () => {
   let reads = 0;

@@ -3963,7 +3963,12 @@ function renderTagMastery({ preserveError = false } = {}) {
       button.append(metric);
     }
     button.onclick = () => openLexicon({ statsTag: tag });
-    row.append(button);
+    const review = elem('button', 'ghost tag-mastery-review', msg('tagMasteryReview'));
+    review.disabled = !due;
+    review.setAttribute('aria-label', msg('tagMasteryReview') + ' · ' + tagLabel(tag));
+    if (due) review.onclick = () => openReview({ tag, start: true, returnToStats: true });
+    row.append(button, review);
+    if (!due) row.append(elem('small', 'tag-mastery-review-note', msg('tagReviewNoneDue')));
     list.append(row);
   }
 }
@@ -4145,7 +4150,7 @@ $('#lex-today').onclick = () => openReview({ today: true });
 let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
 let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
 let rvToday = false, rvFocus = null, rvDictation = false, rvStartRequested = false, rvPlan = null, rvPage = 0, rvTimer = null;
-let rvTag = null, rvTagRemaining = 0;
+let rvTag = null, rvTagRemaining = 0, rvReturnToStats = false;
 let flashcardsBusy = false, flashcardsNotice = null;
 let rvQuitPending = false, rvGrading = false;
 let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
@@ -4178,6 +4183,7 @@ function clearReview() {
   rvToday = false;
   rvTag = null;
   rvTagRemaining = 0;
+  rvReturnToStats = false;
   rvStartRequested = false;
   rvQuitPending = false;
   rvGrading = false;
@@ -4407,13 +4413,17 @@ $('#queue-prev').onclick = () => renderQueuePage(rvPage - 1);
 $('#queue-next').onclick = () => renderQueuePage(rvPage + 1);
 $('#queue-start').onclick = () => startQueueRound(false);
 $('#queue-dictation').onclick = () => startQueueRound(true);
-$('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({ today: true, tag: rvTag });
+$('#rv-refresh').onclick = $('#rv-queue').onclick = () => openReview({
+  today: true, tag: rvTag, returnToStats: rvReturnToStats,
+});
 
-async function openReview({ tag = null, today = tag !== null, start = false, focus = null, dictation = false } = {}) {
+async function openReview({ tag = null, today = tag !== null, start = false, focus = null, dictation = false,
+  returnToStats = false } = {}) {
   clearReview();
   rvTag = tag;
+  rvReturnToStats = returnToStats;
   $('#rv-tag').hidden = tag === null;
-  $('#rv-tag').textContent = tag === null ? '' : '#' + tag;
+  $('#rv-tag').textContent = tag === null ? '' : tagLabel(tag);
   $('#rv-export-tag').hidden = tag === null;
   rvToday = today;
   rvFocus = focus;
@@ -4706,17 +4716,19 @@ function recordReviewAnswer(correct, skipped = false) {
 
 async function refreshTagRemaining() {
   const session = rvSession, tag = rvTag;
-  if (tag === null || !rvToday) return;
+  if (tag === null || !rvToday) return false;
   rvTagRemaining = null;
   reviewSummary();
   try {
     const refreshed = await readQueue();
-    if (session !== rvSession || rvTag !== tag || rvCur) return;
+    if (session !== rvSession || rvTag !== tag || rvCur) return false;
     rvTagRemaining = refreshed.ready_count;
     reviewSummary();
+    return true;
   } catch {
     // Keep Continue hidden when the end-of-round refresh cannot establish a
     // current tag count. A later explicit reload starts a fresh read.
+    return false;
   }
 }
 
@@ -4742,7 +4754,14 @@ function nextCard() {
     rvSights = [];
     reviewSummary();
     finishReviewReceipt();
-    if (rvTag !== null && rvToday && !rvPractice) refreshTagRemaining();
+    if (rvTag !== null && rvToday && !rvPractice) {
+      const session = rvSession, tag = rvTag;
+      refreshTagRemaining().then(() => {
+        if (rvReturnToStats && rvTagRemaining === 0 && session === rvSession && rvTag === tag && !rvCur) {
+          leaveReview();
+        }
+      });
+    }
     done.focus();
     return;
   }
@@ -4910,8 +4929,9 @@ function skipDictation() {
 
 $('#rv-reload').onclick = () => openReview({
   today: rvToday, tag: rvTag, focus: rvFocus, dictation: rvDictation, start: rvStartRequested,
+  returnToStats: rvReturnToStats,
 });
-$('#rv-more').onclick = () => openReview({ today: rvToday, tag: rvTag, start: true });
+$('#rv-more').onclick = () => openReview({ today: rvToday, tag: rvTag, start: true, returnToStats: rvReturnToStats });
 $('#rv-practice').onclick = () => {
   if (rvPractice || rvCur || !rvMissed.length || rvBusy) return;
   rvPractice = true;

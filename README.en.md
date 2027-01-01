@@ -225,6 +225,8 @@ Open **Wordbook → Stats** to see the entire wordbook, regardless of search or 
 
 **Wordbook → Stats → Mastery by tag** shows each word once per distinct tag. A word with two tags appears in both rows. Words without a tag appear under **No tags**. Select any row to open that group in the Wordbook with the previous search and filters cleared. If the group disappears, sorting the list still shows **No matches**. Choose **All tags** to see the whole list again. If you select **Save** while a star or archive change is pending, Glance sends your edit once the change is confirmed, even if you return from Stats or open a tag first.
 
+Each row also has **Review due words**. It opens the current SRS queue for that tag, shows the tag and card progress during review, then returns to **Mastery by tag** after the last card and refreshes its counts. A tag with no due words shows **No words due now**. The queue is read again at the time you start, so an older Stats snapshot cannot review a different tag or the full wordbook.
+
 - **Total words** includes archived words. **Due today** counts unarchived, unmastered words due by now, including overdue words. Words due later today enter the count when due.
 - **Mastered** counts unarchived words at SRS `stage >= 8` (the 120-day threshold). **Mastery rate** divides that count by the row’s total, including archived words.
 - **Review accuracy** uses all saved ratings of the words currently in the group, including archived words. **Hard**, **Good** and **Easy** count as correct. **Again** counts as incorrect. A row with no ratings shows **No reviews**. A row with only incorrect ratings shows 0%.

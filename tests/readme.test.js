@@ -83,10 +83,10 @@ test('tag mastery guides match each language’s controls, thresholds and rating
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
     const path = ['book', 'statsButton', 'tagMastery'].map(key => messages[key][i]).join(' → ');
-    const section = read(page).split('**' + path + '**')[1]?.split('\n\n').slice(0, 3).join(' ');
+    const section = read(page).split('**' + path + '**')[1]?.split('\n\n').slice(0, 4).join(' ');
     assert.ok(section, page);
     for (const key of ['untagged', 'tagMasterySort', 'statsTotal', 'tagMasteryDue', 'tagMasteryRate',
-      'mastered', 'tagAccuracy', 'tagNoReviews', 'again', 'hard', 'good', 'easy', 'queueRefresh',
+      'tagMasteryReview', 'tagReviewNoneDue', 'mastered', 'tagAccuracy', 'tagNoReviews', 'again', 'hard', 'good', 'easy', 'queueRefresh',
       'noMatches', 'allTags', 'save']) {
       assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
     }

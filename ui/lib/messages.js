@@ -120,6 +120,7 @@
     tagMasteryRate: ["Mastery rate", "掌握率", "掌握率"],
     tagAccuracy: ["Review accuracy", "复习正确率", "複習正確率"],
     tagNoReviews: ["No reviews", "暂无复习记录", "暫無複習紀錄"],
+    tagMasteryReview: ["Review due words", "复习到期词", "複習到期詞"],
     untagged: ["No tags", "无标签", "無標籤"],
     tagMasteryNote: ["Select a row to see its words. Totals include archived words. Due today includes overdue words and excludes words due later today.", "点击一行查看词条。总词数含已归档词。今日到期包含逾期词，不含今天稍后才到期的词。", "點選一列查看詞條。總詞數含已封存詞。今日到期包含逾期詞，不含今天稍後才到期的詞。"],
     tagOpenError: ["Couldn’t load these words. Select the row to try again.", "无法加载词条，请再次点击该行重试。", "無法載入詞條，請再次點選該列重試。"],
