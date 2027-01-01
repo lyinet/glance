@@ -222,7 +222,7 @@ Choose **Start review** or **Start dictation**. Up to 30 due words follow **Toda
 | Whole book, including archived words | **Wordbook → Export Anki TSV** | TSV file in Downloads |
 | One tag, including words due later | **Export Anki TSV** beside the tag in **Stats** | TSV file |
 | Handpicked words | **Batch tags → Export selected Anki TSV** | TSV file |
-| A dated queue | **Copy Anki TSV** in **Stats** | Clipboard |
+| Weak words or a dated queue | **Copy Anki TSV** in **Stats** | Clipboard |
 
 For a clipboard copy, paste the text into a UTF-8 `.tsv` file and keep the header lines. Import the file into Anki as **Basic** notes with tab separation and HTML enabled. Check the three columns in the preview.
 
@@ -234,10 +234,11 @@ For a clipboard copy, paste the text into a UTF-8 `.tsv` file and keep the heade
 
 ### Copy a due list
 
-**Wordbook → Stats** covers all pages and tags regardless of your Wordbook filters. The four queues below exclude mastered and archived words. Copying leaves the review schedule unchanged.
+**Wordbook → Stats** covers all pages and tags regardless of your Wordbook filters. These queues exclude mastered and archived words. Copying leaves the review schedule unchanged.
 
 | Queue in Stats | Date range | Copy formats |
 | --- | --- | --- |
+| Beside **Review weak words** | All words due now, across all batches. Check the count beside the button. Lowest stage first, then earliest due, then A–Z. | Anki TSV |
 | **Today’s due queue (UTC)** | Overdue and due through the end of today, in queue order | Anki TSV |
 | **Overdue queue (local dates)** | Before the start of today on your Mac | Markdown, Anki TSV |
 | **Due tomorrow (local time)** | The next full local day | Markdown, Anki TSV |

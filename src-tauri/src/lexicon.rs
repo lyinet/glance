@@ -272,6 +272,21 @@ pub struct WeakQueue {
     pub round: ReviewRound,
 }
 
+/// Stats needs the complete ranking, but no answers until an explicit copy.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct WeakSnapshot {
+    as_of: u64,
+    next_due: Option<u64>,
+    items: Vec<WeakItem>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct WeakItem {
+    word: String,
+    due: u64,
+    stage: u8,
+}
+
 /// One snapshot for the list and its first round. Only the first batch needs
 /// definitions and sightings. Later words are never sent as playable cards.
 #[derive(Debug, Serialize)]
@@ -378,6 +393,7 @@ pub struct VocabularyStats {
     pub mastered: usize,
     pub learning: usize,
     pub due: usize,
+    pub weak_queue: WeakSnapshot,
     pub today: ActivityCounts,
     pub last_7: ActivityCounts,
     pub last_30: ActivityCounts,
@@ -1757,11 +1773,16 @@ impl Lexicon {
         self.weak_queue_at(now())
     }
 
-    fn weak_queue_at(&self, t: u64) -> WeakQueue {
+    fn weak_entries_at(&self, t: u64) -> Vec<&Entry> {
         // Rank the whole due set before round_from applies ROUND_LIMIT.
         // Each word has one entry, regardless of how many tags it has.
         let mut due: Vec<_> = self.entries.values().filter(|e| e.is_due_at(t)).collect();
         due.sort_unstable_by_key(|&e| (e.stage, e.due, &e.word));
+        due
+    }
+
+    fn weak_queue_at(&self, t: u64) -> WeakQueue {
+        let due = self.weak_entries_at(t);
         WeakQueue {
             as_of: t,
             ready_count: due.len(),
@@ -1906,6 +1927,39 @@ impl Lexicon {
         as_of: u64,
     ) -> Result<String, wordbook::Error> {
         let entries = self.queue_copy_entries(words, due, as_of, None)?;
+        anki_tsv_entries(entries)
+    }
+
+    pub(crate) fn weak_anki_tsv(
+        &self,
+        snapshot: &WeakSnapshot,
+    ) -> Result<String, wordbook::Error> {
+        self.weak_anki_tsv_at(snapshot, now())
+    }
+
+    fn weak_anki_tsv_at(&self, snapshot: &WeakSnapshot, t: u64) -> Result<String, wordbook::Error> {
+        let next = snapshot.next_due.unwrap_or(u64::MAX);
+        if snapshot.as_of > t
+            || snapshot.as_of / DAY != t / DAY
+            || next <= t
+            // The WebView checks this deadline again before writing. A future
+            // card moved earlier could invalidate the list while TSV is in flight.
+            || self.upcoming_entries(t + 1, next).next().is_some()
+        {
+            return Err(wordbook::Error::Export);
+        }
+        let entries = self.weak_entries_at(t);
+        // Check every rank, including a changed stage that kept the same position.
+        if entries.len() != snapshot.items.len()
+            || entries.iter().zip(&snapshot.items).any(|(e, item)| {
+                e.word != item.word || e.due != item.due || e.stage != item.stage || e.due > snapshot.as_of
+            })
+        {
+            return Err(wordbook::Error::Export);
+        }
+        if entries.is_empty() {
+            return Err(wordbook::Error::Empty);
+        }
         anki_tsv_entries(entries)
     }
 
@@ -2482,6 +2536,13 @@ impl Lexicon {
         }
         stats.mastered = counts.mastered;
         stats.due = counts.due.count;
+        stats.weak_queue = WeakSnapshot {
+            as_of: t,
+            next_due: (counts.due.next != u64::MAX).then_some(counts.due.next),
+            items: self.weak_entries_at(t).into_iter()
+                .map(|e| WeakItem { word: e.word.clone(), due: e.due, stage: e.stage })
+                .collect(),
+        };
         stats.learning = counts.new + counts.learning - stats.due;
 
         // 只读取窗口内的 UTC 日键。多次评分和已删除词的历史仍计入完成量。
@@ -3991,6 +4052,105 @@ mod tests {
         // A non-exported word is still part of the snapshot, even if its rank is unchanged.
         book.entries.get_mut("today").unwrap().due += 1;
         assert!(book.overdue_anki_tsv(&words, &due, t, before).is_err());
+    }
+
+    #[test]
+    fn weak_anki_tsv_matches_review_order_across_batches_and_escapes_all_columns() {
+        let mut book = lex();
+        let t = 100 * DAY + 100;
+        for i in 0..ROUND_LIMIT {
+            let word = format!("older{i:02}");
+            book.entries.insert(word.clone(), Entry {
+                word, stage: 7, due: 1, ..Entry::default()
+            });
+        }
+        for (word, stage, due) in [
+            ("plain", 0, t - 1), ("#shared", 0, t), ("other", 0, t),
+            ("learning", 1, t - DAY), ("later", 0, t + 1), ("archived", 0, 0),
+            ("mastered", INTERVALS.len() as u8, 0),
+        ] {
+            book.entries.insert(key(word), Entry {
+                word: word.into(), stage, due, archived: word == "archived",
+                definition: "fallback".into(), ..Entry::default()
+            });
+        }
+        let shared = book.entries.get_mut("#shared").unwrap();
+        shared.tags = vec!["two words".into(), "茶".into()];
+        shared.gloss = "a\t<&>\r\nline".into();
+        shared.sightings = ["old", "Example.", " "].into_iter()
+            .map(|s| Sighting { sentence: s.into(), app: "Test".into(), ts: t })
+            .collect();
+        let stats = book.vocabulary_stats_at(t);
+        let plan = stats.weak_queue;
+        assert_eq!(plan.next_due, Some(t + 1));
+        assert_eq!(plan.items.len(), stats.due);
+        assert_eq!(stats.due, ROUND_LIMIT + 4);
+        let round = book.weak_queue_at(t).round;
+        assert!(round.cards.iter().map(|c| &c.word).eq(plan.items.iter().take(ROUND_LIMIT).map(|i| &i.word)));
+        let text = book.weak_anki_tsv_at(&plan, t).unwrap();
+        let notes = text.strip_prefix(ANKI_HEADER).unwrap();
+        assert_eq!(notes.lines().count(), ROUND_LIMIT + 4);
+        assert!(notes.starts_with(concat!(
+            "plain\tfallback\t\n&#35;shared\ta &lt;&amp;&gt;<br>line<br>Example.\ttwo_words 茶\n",
+            "other\tfallback\t\nlearning\tfallback\t\nolder00\t\t\n"
+        )));
+        assert!(notes.ends_with("older29\t\t\n"));
+        assert!(book.weak_anki_tsv_at(&plan, t + 1).is_err());
+        book.entries.get_mut("older29").unwrap().due = 2;
+        assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+    }
+
+    #[test]
+    fn weak_anki_tsv_rejects_empty_partial_expired_and_changed_rankings() {
+        let mut book = lex();
+        let t = 100 * DAY + 100;
+        let empty = book.vocabulary_stats_at(t).weak_queue;
+        assert_eq!(book.weak_anki_tsv_at(&empty, t).unwrap_err(), wordbook::Error::Empty);
+        for word in ["first", "last"] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(), due: t - 5, ..Entry::default()
+            });
+        }
+        let mut plan = book.vocabulary_stats_at(t).weak_queue;
+        assert!(book.weak_anki_tsv_at(&plan, t + 1).is_ok());
+        assert!(book.weak_anki_tsv_at(&plan, t - 1).is_err());
+        assert!(book.weak_anki_tsv_at(&plan, t + DAY).is_err());
+        plan.items.swap(0, 1);
+        assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+        plan.items.pop();
+        assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+        let plan = book.vocabulary_stats_at(t).weak_queue;
+        // A stage or schedule change can leave both the count and order intact.
+        book.entries.get_mut("last").unwrap().stage = 1;
+        assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+        book.entries.get_mut("last").unwrap().stage = 0;
+        book.entries.get_mut("last").unwrap().due = t;
+        assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+        book.entries.get_mut("last").unwrap().due = t - 5;
+        book.entries.insert("replacement".into(), Entry {
+            word: "replacement".into(), due: t - 5, ..Entry::default()
+        });
+        assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+        book.entries.get_mut("last").unwrap().archived = true;
+        assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+    }
+
+    #[test]
+    fn weak_anki_tsv_rejects_an_earlier_expiry_even_before_membership_changes() {
+        let mut book = lex();
+        let t = 100 * DAY + 100;
+        for (word, due) in [("ready", t), ("later", t + 60)] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(), due, ..Entry::default()
+            });
+        }
+        let plan = book.vocabulary_stats_at(t).weak_queue;
+        assert_eq!(plan.next_due, Some(t + 60));
+        book.entries.get_mut("later").unwrap().due = t + 1;
+        assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+        let fresh = book.vocabulary_stats_at(t).weak_queue;
+        assert_eq!(fresh.next_due, Some(t + 1));
+        assert!(book.weak_anki_tsv_at(&fresh, t).is_ok());
     }
 
     #[test]

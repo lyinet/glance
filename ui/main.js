@@ -3641,14 +3641,19 @@ function isCurrentStatsDay(now = Date.now()) {
   return reviewMidnight(now) === statsMidnight;
 }
 
-// Pause while editing. If midnight passes, closing the editor schedules an immediate read.
+// A zero count can become actionable before midnight. Defer that refresh
+// during an export or a goal edit, then catch up when the lock is released.
 function scheduleStatsDay() {
   clearTimeout(statsDayTimer);
   if (!statsMidnight || statsGoal.open) return;
-  const request = statsRequest, now = Date.now();
-  statsDayTimer = setTimeout(() => {
-    if (request === statsRequest && curView === 'stats' && !statsGoal.open) return loadVocabularyStats();
-  }, isCurrentStatsDay(now) ? statsMidnight - now : 0);
+  const read = statsRead, now = Date.now();
+  const next = statsQueues?.['weak-anki'].snapshot?.next_due;
+  const wake = !statsExportBusy && next != null ? Math.min(statsMidnight, next * 1000) : statsMidnight;
+  const timer = setTimeout(() => {
+    if (timer !== statsDayTimer || read !== statsRead || curView !== 'stats' || statsGoal.open) return;
+    return loadVocabularyStats({ waitForUpcoming: false });
+  }, isCurrentStatsDay(now) ? Math.max(0, wake - now) : 0);
+  statsDayTimer = timer;
 }
 
 async function saveStatsGoal(goal) {
@@ -3827,7 +3832,7 @@ function setForecastNotice(getText, error = false) {
 
 const statsOverdueFormats = ['overdue', 'overdue-anki'];
 const statsTomorrowFormats = ['tomorrow', 'tomorrow-anki'];
-const statsQueueFormats = ['today', ...statsOverdueFormats, ...statsTomorrowFormats, 'upcoming-anki'];
+const statsQueueFormats = ['weak-anki', 'today', ...statsOverdueFormats, ...statsTomorrowFormats, 'upcoming-anki'];
 
 function statsQueueTable(format, options) {
   return {
@@ -3838,6 +3843,30 @@ function statsQueueTable(format, options) {
       statsExportNotice(`#stats-${format}-copy-status`, getText?.(), error);
     },
   };
+}
+
+function renderWeakCount() {
+  const count = statsQueues?.['weak-anki'].snapshot?.items.length;
+  $('#stats-weak-count').textContent = count == null ? '—' : msg('statsWeakCount', { count });
+}
+
+function renderWeakQueue(stats) {
+  const queue = statsQueues['weak-anki'], table = statsTableCopies['weak-anki'];
+  const plan = stats.weak_queue;
+  // The count and the full ranking come from the same stats read. Keep native
+  // word order even on ties, independent of the current display language.
+  if (validQueueForCopy(plan) && plan.items.length === stats.due &&
+      Number.isSafeInteger(stats.total) && stats.due <= stats.total &&
+      (plan.next_due === null || Number.isSafeInteger(plan.next_due)) &&
+      plan.items.every(item => item.due <= plan.as_of && Number.isSafeInteger(item.stage) && item.stage >= 0) &&
+      new Set(plan.items.map(item => item.word)).size === stats.due) {
+    queue.snapshot = plan;
+    queue.available = stats.due > 0;
+    table.notice(queue.available ? table.hint : table.empty);
+  } else {
+    table.notice(table.stale, true);
+  }
+  renderWeakCount();
 }
 
 // Count local calendar dates, even if a clock change makes the week 167 or 169 hours.
@@ -3901,6 +3930,7 @@ function renderStatsQueueCopies(stats, utcMidnight) {
     $(`#stats-${table.section || format}`).hidden = false;
     table.notice(available ? table.hint : table.empty);
   }
+  renderWeakQueue(stats);
   // Today's UTC forecast includes overdue words and those not due yet.
   // With no current forecast, let echo_today decide on click.
   reset('today', stats.total > 0 && (!statsForecast?.current || statsForecast.week[0].due > 0));
@@ -3931,6 +3961,12 @@ function renderStatsQueueCopies(stats, utcMidnight) {
 
 // The table copies are independent of the 30-day report and 14-day calendar.
 const statsTableCopies = {
+  'weak-anki': statsQueueTable('weak-anki', {
+    section: 'weak',
+    copyQueue: copyWeakAnki, hint: () => msg('statsWeakAnkiHint'),
+    empty: () => msg('statsWeakAnkiEmpty'), stale: () => msg('statsWeakAnkiStale'),
+    copying: () => msg('statsWeakAnkiCopying'), copied: () => msg('statsWeakAnkiCopied'),
+  }),
   today: statsQueueTable('today', {
     copyQueue: copyQueueAnki, hint: () => msg('statsTodayHint'),
     empty: () => msg('statsTodayEmpty'), stale: () => msg('queueCopyStale'),
@@ -3993,6 +4029,12 @@ function canExportReviewStats(format) {
   return curView === 'stats' && available && !statsExportBusy && !statsGoal.open;
 }
 
+function setStatsExportBusy(busy) {
+  statsExportBusy = busy;
+  updateStatsExportButtons();
+  if (statsQueues?.['weak-anki'].snapshot?.next_due != null) scheduleStatsDay();
+}
+
 async function exportReviewStats(format) {
   if (!canExportReviewStats(format)) return;
   const upcoming = format === 'upcoming-anki';
@@ -4004,16 +4046,19 @@ async function exportReviewStats(format) {
     const read = statsRead;
     // Loading clears the previous lock. Keep this click exclusive while its
     // refreshed queue is pending, without unlocking a newer read's export.
-    statsExportBusy = true;
+    setStatsExportBusy(true);
     try {
       await refresh;
     } finally {
-      if (read === statsRead) {
-        statsExportBusy = false;
-        updateStatsExportButtons();
-      }
+      if (read === statsRead) setStatsExportBusy(false);
     }
     if (read !== statsRead || !canExportReviewStats(format) || expired()) return;
+    // Weak words are selected by the displayed ranking. A new day can
+    // replace that entire list before the user has seen its new count.
+    if (format === 'weak-anki') {
+      statsTableCopies[format].notice(() => msg('statsWeakAnkiRefreshed'));
+      return;
+    }
   }
   const read = statsRead;
   const current = () => read === statsRead && curView === 'stats';
@@ -4025,8 +4070,7 @@ async function exportReviewStats(format) {
   const copy = !!table || format === 'markdown';
   const setExportNotice = table ? table.notice : calendar ? setCalendarNotice
     : (getText, error) => statsExportNotice('#stats-export-message', getText(), error);
-  statsExportBusy = true;
-  updateStatsExportButtons();
+  setStatsExportBusy(true);
   setExportNotice(table ? table.copying : () => msg(calendar ? 'statsCalendarBusy' : 'statsExportBusy'));
   let notice, failed = false;
   try {
@@ -4056,10 +4100,9 @@ async function exportReviewStats(format) {
   // the table without replaying the write or dismissing an open goal editor.
   if (table && (!isCurrentStatsDay() || (before !== null && before !== localMidnight()) ||
       (range && !currentUpcomingWindow(range)))) {
-    return loadVocabularyStats({ keepEditor: statsGoal.open });
+    return loadVocabularyStats({ keepEditor: statsGoal.open, waitForUpcoming: upcoming });
   }
-  statsExportBusy = false;
-  updateStatsExportButtons();
+  setStatsExportBusy(false);
   if (format === 'mastery' && !masteryCopyNotice) return; // The user changed the sort while copying.
   setExportNotice(notice, failed);
 }
@@ -4421,7 +4464,6 @@ async function loadVocabularyStats({
   renderTagMastery();
   $('#stats-mastery-empty').hidden = true;
   clearStatsGoal(keepEditor);
-  $('#stats-weak').hidden = true;
   $('#stats-weak-review').disabled = true;
   $('#stats-tags').hidden = true;
   $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
@@ -4765,17 +4807,35 @@ async function copyQueueAnki(current, before) {
 
   // Native validation needs every page in the original risk order, even for a subset.
   const snapshot = queueSnapshot(plan);
-  const text = await (overdue
-    ? invoke('review_overdue_anki_tsv', { ...snapshot, before })
-    : invoke('review_queue_anki_tsv', snapshot)).catch(() => null);
+  return overdue
+    ? copyTimedQueueAnki(current, plan, before, count, 'review_overdue_anki_tsv', { ...snapshot, before })
+    : copyTimedQueueAnki(current, plan, before, count, 'review_queue_anki_tsv', snapshot);
+}
+
+async function copyWeakAnki(current) {
+  const queue = statsQueues['weak-anki'], plan = queue.snapshot;
+  const result = currentQueueTime(plan)
+    ? await copyTimedQueueAnki(current, plan, null, plan.items.length, 'review_weak_anki_tsv', { snapshot: plan })
+    : 'stale';
+  if (current() && result === 'stale') {
+    queue.snapshot = null;
+    renderWeakCount();
+  }
+  return result;
+}
+
+async function copyTimedQueueAnki(current, plan, before, count, command, args) {
+  const text = await invoke(command, args).catch(() => null);
   if (!current()) return;
   if (!completeQueueTsv(text, count) || !currentQueueTime(plan) ||
-      (overdue && localMidnight() !== before)) return 'stale';
+      (before !== null && localMidnight() !== before)) return 'stale';
   try {
     await invoke('copy', { text });
   } finally {
     // A new stats read invalidates either receipt without repeating the write.
-    if (current() && !currentQueueTime(plan)) await loadVocabularyStats({ keepEditor: statsGoal.open });
+    if (current() && !currentQueueTime(plan)) {
+      await loadVocabularyStats({ keepEditor: statsGoal.open, waitForUpcoming: false });
+    }
   }
   return 'copied';
 }
@@ -6560,6 +6620,7 @@ function applyLanguage(code) {
       const notice = statsQueues?.[format].notice;
       if (notice) $(`#stats-${format}-copy-status`).textContent = notice();
     }
+    renderWeakCount();
     renderUpcomingCount();
     if (statsForecast?.total) renderForecastDays();
     if (statsForecastNotice) $('#stats-forecast-copy-status').textContent = statsForecastNotice();

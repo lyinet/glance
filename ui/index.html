@@ -507,12 +507,19 @@
       <p id="stats-empty" data-i18n="statsEmpty" hidden>Your wordbook is empty. Look up a word or import a list to get started.</p>
       <p id="stats-mastery-empty" data-i18n="tagMasteryEmpty" hidden>No tag mastery data to copy.</p>
     </div>
-    <div id="stats-weak" class="stats-card rv-goal-row" hidden>
-      <button id="stats-weak-review" class="ghost primary" aria-controls="view-review" aria-describedby="stats-weak-note" data-i18n="weakReviewStart" disabled>Review weak words</button>
+    <div id="stats-weak" class="stats-card stats-download" hidden>
+      <div class="rv-goal-row">
+        <button id="stats-weak-review" class="ghost primary" aria-controls="view-review" aria-describedby="stats-weak-note" data-i18n="weakReviewStart" disabled>Review weak words</button>
+        <div class="stats-queue-action">
+          <span id="stats-weak-count"></span>
+          <button id="stats-weak-anki-copy" class="ghost" aria-labelledby="stats-weak-anki-copy stats-weak-count" aria-describedby="stats-weak-anki-copy-status" data-i18n="statsCopyAnki" disabled>Copy Anki TSV</button>
+        </div>
+      </div>
       <div id="stats-weak-note" class="stats-note" role="status">
         <span id="stats-weak-hint" data-i18n="weakReviewHint">Review due words across all tags, starting with the lowest Echo stage.</span>
         <span id="stats-weak-empty" data-i18n="weakReviewNoneDue" hidden>No weak words are due now.</span>
       </div>
+      <p id="stats-weak-anki-copy-status" class="stats-note" role="status" aria-atomic="true"></p>
     </div>
     <section id="stats-today" class="stats-card stats-download" aria-labelledby="stats-today-title" hidden>
       <div class="rv-goal-row">
@@ -542,7 +549,7 @@
     <section id="stats-upcoming" class="stats-card stats-download" aria-labelledby="stats-upcoming-title" hidden>
       <div class="rv-goal-row">
         <h3 id="stats-upcoming-title" data-i18n="statsUpcoming">Due in the next 7 days (local time)</h3>
-        <div class="stats-upcoming-action">
+        <div class="stats-queue-action">
           <span id="stats-upcoming-count"></span>
           <button id="stats-upcoming-anki-copy" class="ghost" aria-labelledby="stats-upcoming-anki-copy stats-upcoming-title" aria-describedby="stats-upcoming-count stats-upcoming-anki-copy-status" data-i18n="statsCopyAnki" disabled>Copy Anki TSV</button>
         </div>
