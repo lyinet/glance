@@ -469,7 +469,7 @@ button.solid:hover { filter: brightness(1.15); }
 .vocab-stats p { line-height: 1.5; color: var(--fg-2); margin: 12px 4px 0; }
 #stats-error, .stats-download .error { color: var(--danger); }
 #stats-export-title { flex: 1 0 100%; }
-#stats-calendar-title, #stats-forecast-title, #stats-overdue-title { flex: auto; }
+#stats-calendar-title, #stats-forecast-title, #stats-overdue-title, #stats-tomorrow-title { flex: auto; }
 .stats-download button:disabled { opacity: .5; }
 .stats-download .stats-note { margin: 0; overflow-wrap: anywhere; }
 .stats-download .stats-note:not(:empty) { margin-top: 6px; }
