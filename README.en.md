@@ -223,6 +223,14 @@ Search by word or definition to see the match count alongside the total. Empty g
 
 Open **Wordbook → Stats** to see the entire wordbook, regardless of search or filters. Each word counts once as mastered, learning, due now or archived. Learning includes new words that aren’t due yet.
 
+**Wordbook → Stats → Mastery by tag** shows each word once per distinct tag. A word with two tags appears in both rows. Words without a tag appear under **No tags**. Select any row to open that group in the Wordbook with the previous search and filters cleared. If the group disappears, sorting the list still shows **No matches**. Choose **All tags** to see the whole list again. If you select **Save** while a star or archive change is pending, Glance sends your edit once the change is confirmed, even if you return from Stats or open a tag first.
+
+- **Total words** includes archived words. **Due today** counts unarchived, unmastered words due by now, including overdue words. Words due later today enter the count when due.
+- **Mastered** counts unarchived words at SRS `stage >= 8` (the 120-day threshold). **Mastery rate** divides that count by the row’s total, including archived words.
+- **Review accuracy** uses all saved ratings of the words currently in the group, including archived words. **Hard**, **Good** and **Easy** count as correct. **Again** counts as incorrect. A row with no ratings shows **No reviews**. A row with only incorrect ratings shows 0%.
+
+Use **Sort tags by** to rank rows from highest to lowest by **Total words** (default), **Due today** or **Mastery rate**. Glance remembers the choice for this session. Adding, deleting, retagging, archiving or reviewing a word updates its groups. Use **Refresh** to include words that have just come due.
+
 **Daily review goal (UTC)** shows today’s saved ratings against your goal and your current streak. Choose **Edit goal**, enter a whole number from 5 to 100 (default 15) and choose **Save**. Echo and Today’s queue share this setting.
 
 One saved rating per UTC day keeps your streak going, even below the goal. Until you review today, Glance counts back from yesterday. A full day without a rating breaks the streak. **Last 7 days** includes today and shows each day’s actual count, whether you met the goal and how many days you met it. Changing the goal recalculates all seven days against the current goal. Your ratings, streak and review schedule stay the same.

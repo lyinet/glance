@@ -8,7 +8,7 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
-  groupLexiconByTag, lexiconMarkdown,
+  groupLexiconByTag, lexiconMarkdown, normalizeTags, UNTAGGED, tagMasteryRows,
   masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
@@ -250,6 +250,7 @@ function refreshHighlights(change = fullHighlightRefresh) {
 }
 
 function rememberWord(word) {
+  refreshVisibleStats();
   if (known.has(word)) return;
   known.add(word);
   knownChanged({ added: word });
@@ -1635,13 +1636,64 @@ const histSelect = $('#hist-select'), histDone = $('#hist-done'), histAll = $('#
 const histPin = $('#hist-pin'), histUnpin = $('#hist-unpin'), histDelete = $('#hist-delete');
 const histCsv = $('#hist-csv'), histConfirm = $('#hist-confirm');
 let lexFilter = 'all', lexTag = '', lexSort = 'recent', lexGrouped = false, lexGroups = [], pendingRestore = null;
+// A Stats selection can outlive its last matching word. Only a new tag choice releases it.
+let lexTagFromStats = false;
 const LEX_PAGE_SIZE = 40;
 // 同一批词条翻页或筛选后仍能继续编辑，重新加载后允许旧草稿随词条回收。
 const lexDrafts = new WeakMap();
-const lexSaves = new WeakMap();
-const lexTagWrites = new WeakMap();
+// A late confirmation must not redraw a replacement card. Keep its changes
+// for the next full-entry save, scoped to this particular list snapshot.
+const lexConfirmed = new WeakMap();
+function confirmedChanges(entry) {
+  if (!lexConfirmed.has(entry)) lexConfirmed.set(entry, {});
+  return lexConfirmed.get(entry);
+}
+
+function savedFlags(entry) {
+  const confirmed = lexConfirmed.get(entry);
+  return {
+    starred: confirmed?.starred ?? entry.starred,
+    archived: confirmed?.archived ?? entry.archived,
+  };
+}
+
+function sameTags(a = [], b = []) {
+  return a.length === b.length && a.every((tag, i) => tag === b[i]);
+}
+
+// Carry an edit across a reload only where both the new snapshot and the
+// next draft still have the original value. A batch contributes just its delta.
+function rememberSavedEdit(previous, current, saved) {
+  const confirmed = confirmedChanges(current);
+  for (const field of ['gloss', 'note']) {
+    if (current[field] === previous[field]) confirmed[field] = saved[field];
+  }
+  if (sameTags(current.tags, previous.tags)) confirmed.tags = saved.tags;
+}
+
+function mergeConfirmedEdit(entry, update) {
+  const confirmed = lexConfirmed.get(entry);
+  if (!confirmed) return;
+  const base = confirmed.draftBase || entry;
+  for (const field of ['gloss', 'note']) {
+    if (confirmed[field] != null && update[field] === (base[field] ?? '')) update[field] = confirmed[field];
+  }
+  if (confirmed.tags && sameTags(update.tags, base.tags)) update.tags = confirmed.tags;
+  if (confirmed.batchTags) update.tags = mergeTagChanges(update.tags, entry.tags || [], confirmed.batchTags);
+}
+
+// IPC writes address a word, but a list reload replaces its entry object.
+// Share outstanding writes across reloads and keep drafts and UI replies local.
+const lexSaves = new Map();
+const lexTagWrites = new Map();
 let lexTagWriteSequence = 0;
-const lexFlags = new WeakMap();
+const lexFlags = new Map();
+
+function pendingSave(entry) {
+  const save = lexSaves.get(entry.word);
+  return save?.entry === entry ? save.update : null;
+}
+
 const lexDeleting = new WeakSet();
 // Each rendered entry owns one lazy editor, even when several groups show it.
 const lexWordViews = new Map();
@@ -1795,6 +1847,7 @@ document.querySelectorAll('#lex-filters .fpill').forEach((b) => (b.onclick = () 
 el.lexSort.onchange = () => { lexSort = el.lexSort.value; renderLexicon(); };
 el.lexTag.onchange = () => {
   if (lexBatch && lexTag !== el.lexTag.value) resetTagSelection(true);
+  lexTagFromStats = false;
   lexTag = el.lexTag.value;
   renderLexicon();
 };
@@ -1842,8 +1895,8 @@ function updateTagSelection({ renderFeedback = true } = {}) {
   const count = selected.size, total = lexResults.length;
   const invalid = !batchTagValue();
   const entries = [...selected];
-  const saving = entries.some(e => lexSaves.has(e));
-  const pendingTags = entries.some(e => lexTagWrites.has(e));
+  const saving = entries.some(e => lexSaves.has(e.word));
+  const pendingTags = entries.some(e => lexTagWrites.has(e.word));
   const deleting = entries.some(e => lexDeleting.has(e));
   setActionLabel(lexAll, count && count === total ? 'histNone' : 'histAll');
   lexAll.disabled = busy || !total;
@@ -1933,23 +1986,25 @@ lexTagInput.oninput = () => {
 // A newer report can include earlier batches whose replies are still in
 // flight. Merge the confirmed differences into drafts without replacing
 // labels that the user is editing or reintroducing a locally removed label.
-function applyBatchTags(entry, tags) {
+function mergeTagChanges(labels, previous, tags) {
+  const kept = labels.filter(t => !previous.includes(t) || tags.includes(t));
+  const added = tags.filter(t => !previous.includes(t) && !kept.includes(t));
+  return kept.concat(added).slice(0, TAG_MAX_COUNT);
+}
+
+function applyBatchTags(entry, tags, current) {
   const previous = entry.tags || [];
-  const draft = lexDrafts.get(entry), saving = lexSaves.get(entry);
-  if (draft || saving) {
-    const added = tags.filter(t => !previous.includes(t));
-    const removed = previous.filter(t => !tags.includes(t));
-    const merge = labels => {
-      const kept = labels.filter(t => !removed.includes(t));
-      return kept.concat(added.filter(t => !kept.includes(t))).slice(0, TAG_MAX_COUNT);
-    };
-    if (draft) {
-      const labels = parseTagsInput(draft.tags);
-      const merged = merge(labels);
-      if (merged.join(', ') !== labels.join(', ')) draft.tags = merged.join(', ');
-    }
-    if (saving) saving.tags = merge(saving.tags);
+  if (current && current !== entry) {
+    const confirmed = confirmedChanges(current);
+    confirmed.batchTags = mergeTagChanges(confirmed.batchTags || current.tags || [], previous, tags);
   }
+  const draft = lexDrafts.get(entry), saving = lexSaves.get(entry.word)?.update;
+  if (draft) {
+    const labels = parseTagsInput(draft.tags, entry.tags || []);
+    const merged = mergeTagChanges(labels, previous, tags);
+    if (merged.join(', ') !== labels.join(', ')) draft.tags = merged.join(', ');
+  }
+  if (saving) saving.tags = mergeTagChanges(saving.tags, previous, tags);
   entry.tags = tags;
   const input = lexWordViews.get(entry)?.owner?.querySelector('.e-tags');
   if (input) input.value = draft?.tags ?? tags.join(', ');
@@ -1966,7 +2021,7 @@ async function batchTag(remove) {
     return;
   }
   const entries = selectedLexEntries();
-  if (!entries.length || entries.some(e => lexSaves.has(e))) return;
+  if (!entries.length || entries.some(e => lexSaves.has(e.word))) return;
   lexMutationRevision++;
   batch.busy = true;
   updateTagSelection();
@@ -1976,7 +2031,7 @@ async function batchTag(remove) {
   try {
     request = invoke('lexicon_batch_tag', { words, tag, remove });
     for (const e of entries) {
-      let writes = lexTagWrites.get(e);
+      let writes = lexTagWrites.get(e.word);
       if (!writes) {
         let finish;
         writes = {
@@ -1985,7 +2040,7 @@ async function batchTag(remove) {
           ready: new Promise(resolve => { finish = resolve; }),
           finish,
         };
-        lexTagWrites.set(e, writes);
+        lexTagWrites.set(e.word, writes);
       }
       writes.pending.set(request, sequence);
     }
@@ -2001,25 +2056,31 @@ async function batchTag(remove) {
   // Keep feedback local to this selection. A completed write still belongs
   // to the original entries unless a reload replaced the object. Every
   // overlapping request remains tracked until its own reply is settled.
-  const live = new Set(lexEntries);
+  const live = new Map(lexEntries.map(e => [e.word, e]));
   let applied = false;
   for (const e of entries) {
-    const writes = lexTagWrites.get(e);
+    const writes = lexTagWrites.get(e.word);
     const requestSequence = writes?.pending.get(request);
     if (!writes || requestSequence == null) continue;
     writes.pending.delete(request);
     const key = e.word.trim().replace(/\s+/g, ' ').toLowerCase();
     const tags = report?.tags?.[key];
-    if (report && live.has(e) && Array.isArray(tags) && requestSequence > writes.latestApplied) {
+    const current = live.get(e.word);
+    if (report && (current || lexSaves.has(e.word)) && Array.isArray(tags) && requestSequence > writes.latestApplied) {
       writes.latestApplied = requestSequence;
-      if (tags.length !== e.tags?.length || tags.some((t, i) => t !== e.tags[i])) {
-        applyBatchTags(e, tags);
-        applied = true;
+      if (current === e && lexConfirmed.has(e)) {
+        const confirmed = lexConfirmed.get(e);
+        delete confirmed.tags;
+        delete confirmed.batchTags;
+      }
+      if (!sameTags(tags, e.tags)) {
+        applyBatchTags(e, tags, current);
+        if (current === e) applied = true;
       }
     }
     if (!writes.pending.size) {
       writes.finish();
-      if (lexTagWrites.get(e) === writes) lexTagWrites.delete(e);
+      if (lexTagWrites.get(e.word) === writes) lexTagWrites.delete(e.word);
     }
   }
   if (batch === lexBatch) {
@@ -2028,8 +2089,9 @@ async function batchTag(remove) {
       changed: report.changed, total: words.length,
     });
   }
+  if (report?.changed) refreshVisibleStats();
   if (applied && curView === 'lexicon' && lexTab === 'words') refreshWordCards();
-  else if (lexBatch && (batch === lexBatch || entries.some(e => lexBatch.selected.has(e)))) updateTagSelection();
+  else if (lexBatch) updateTagSelection();
 }
 lexAddTag.onclick = () => batchTag(false);
 lexRemoveTag.onclick = () => batchTag(true);
@@ -2072,11 +2134,14 @@ async function copyLexicon() {
 el.lexCopy.onclick = copyLexicon;
 
 function rebuildTagFilter() {
-  const tags = lexiconAllTags(lexEntries);
+  const tags = lexiconAllTags(lexEntries, { includeUntagged: true });
+  // A group may disappear between the stats snapshot and the click. Show
+  // zero matches for that filter instead of opening the whole wordbook.
+  if (lexTagFromStats && !tags.includes(lexTag)) tags.push(lexTag);
   el.lexTag.hidden = !tags.length;
   el.lexTag.textContent = '';
   el.lexTag.append(new Option(msg('allTags'), ''));
-  for (const t of tags) el.lexTag.append(new Option(`#${t}`, t));
+  for (const tag of tags) el.lexTag.append(new Option(tagLabel(tag), tag));
   if (lexTag && !tags.includes(lexTag)) {
     lexTag = '';
     if (lexBatch) {
@@ -2643,6 +2708,8 @@ async function deleteEntry(entry) {
     lexDeleting.delete(entry);
   }
   if (failure) return showWordFailure(entry, failure);
+  if (pendingSave(entry)) lexSaves.delete(entry.word);
+  refreshVisibleStats();
   // A reload may already have replaced this word with a different entry.
   if (!lexEntries.includes(entry)) return;
   known.delete(entry.word);
@@ -2718,7 +2785,7 @@ function renderLexicon({ page = 0, reopenItem = null } = {}) {
   }
   syncWordKeys();
   renderWordStats();
-  el.lexEmpty.hidden = lexEntries.length > 0;
+  el.lexEmpty.hidden = lexEntries.length > 0 || lexTagFromStats;
   el.lexCopy.disabled = !lexResults.length;
   if (lexGrouped) renderLexGroups(reopenItem);
   else renderLexPage(page, reopen);
@@ -2761,7 +2828,7 @@ function renderWordStats() {
     if (e.last_seen >= weekAgo) week++;
   }
   el.lexStats.textContent = '';
-  if (total && !lexResults.length) {
+  if ((total || lexTagFromStats) && !lexResults.length) {
     el.lexStats.textContent = msg('noMatches');
   } else if (total) {
     el.lexStats.textContent = joinStatus(
@@ -2844,7 +2911,7 @@ function appendWordCard(e, expanded, list) {
   row.append(star, elem('span', 'word', e.word), st, elem('span', 'gloss', e.gloss), count);
   const tagrow = elem('div', 'tagrow');
   const actions = [];
-  for (const t of e.tags || []) {
+  for (const t of normalizeTags(e.tags)) {
     if (lexBatch) {
       tagrow.append(elem('span', 'tagchip', '#' + t));
       continue;
@@ -2854,7 +2921,7 @@ function appendWordCard(e, expanded, list) {
     chip.textContent = `#${t}`;
     chip.title = msg('filterBy');
     chip.setAttribute('aria-label', msg('filterBy') + ' #' + t);
-    chip.onclick = (ev) => { ev.stopPropagation(); lexTag = t; renderLexicon(); };
+    chip.onclick = (ev) => { ev.stopPropagation(); lexTagFromStats = false; lexTag = t; renderLexicon(); };
     tagrow.append(chip);
     actions.push(chip);
   }
@@ -2957,18 +3024,30 @@ function createWordDetails(e) {
   syncFlags();
   const toggleFlag = async (command, field) => {
     // The two fields are independent, even across editor moves and redraws.
-    if (!lexFlags.has(e)) {
+    if (!lexFlags.has(e.word)) {
       const pending = new Map();
       pending.ready = new Promise(resolve => { pending.finish = resolve; });
-      lexFlags.set(e, pending);
+      lexFlags.set(e.word, pending);
     }
-    const pending = lexFlags.get(e);
+    const pending = lexFlags.get(e.word);
     lexMutationRevision++;
     const request = invoke(command, { word: e.word });
     pending.set(field, request);
     try {
       const update = await request;
-      if (pending.get(field) !== request || !lexEntries.includes(e)) return;
+      if (field === 'archived') refreshVisibleStats();
+      else lexMutationRevision++; // A star affects lists but not the counters in Stats.
+      if (pending.get(field) !== request) return;
+      // Confirm only the field being toggled for the waiting save. Its owner
+      // may differ from both the original card and the current list entry.
+      const current = lexEntries.find(entry => entry.word === e.word);
+      const save = lexSaves.get(e.word);
+      if (save && save.entry !== current) confirmedChanges(save.entry)[field] = update[field];
+      if (current !== e) {
+        if (current) confirmedChanges(current)[field] = update[field];
+        return;
+      }
+      if (lexConfirmed.has(e)) delete lexConfirmed.get(e)[field];
       e[field] = update[field];
       if (curView !== 'lexicon' || lexTab !== 'words' || !lexResults.includes(e)) return;
       if ((lexFilter === 'starred' && !e.starred) || (lexFilter === 'archived' && !e.archived)
@@ -2995,7 +3074,7 @@ function createWordDetails(e) {
       if (pending.get(field) === request) {
         pending.delete(field);
         if (!pending.size) {
-          lexFlags.delete(e);
+          lexFlags.delete(e.word);
           pending.finish();
         }
       }
@@ -3006,72 +3085,116 @@ function createWordDetails(e) {
   edit.querySelector('.e-del').onclick = () => deleteEntry(e);
   edit.querySelector('.e-save').onclick = async () => {
     const saving = lexDrafts.get(e);
-    const update = {
-      word: e.word,
+    const draftBase = {
       gloss: eGloss.value,
       note: eNote.value,
-      tags: parseTagsInput(eTags.value),
+      tags: parseTagsInput(eTags.value, e.tags || []),
     };
-    lexSaves.set(e, update);
+    const update = { word: e.word, ...draftBase };
+    mergeConfirmedEdit(e, update);
+    lexSaves.set(e.word, { entry: e, update });
     lexMutationRevision++;
     try {
       // Capture the draft now. Let pending tags merge into this save and
       // recheck both kinds of write before submitting the confirmed flags.
-      while (lexFlags.has(e) || lexTagWrites.has(e)) {
-        if (lexFlags.has(e)) await lexFlags.get(e).ready;
-        else await lexTagWrites.get(e).ready; // batchTag records errors and settles the write
+      while (lexFlags.has(e.word) || lexTagWrites.has(e.word)) {
+        if (lexFlags.has(e.word)) await lexFlags.get(e.word).ready;
+        else await lexTagWrites.get(e.word).ready; // batchTag records errors and settles the write
       }
-      if (lexSaves.get(e) !== update || !lexEntries.includes(e)) return;
-      update.starred = e.starred;
-      update.archived = e.archived;
+      if (pendingSave(e) !== update) return;
+      Object.assign(update, savedFlags(e));
       const saved = await invoke('lexicon_update', update);
-      if (lexSaves.get(e) !== update || !lexEntries.includes(e)) return;
+      refreshVisibleStats();
+      if (pendingSave(e) !== update) return;
+      const current = lexEntries.find(entry => entry.word === e.word);
+      if (current !== e) {
+        if (current) rememberSavedEdit(e, current, saved);
+        return;
+      }
       // The save echoes the submitted flags. Later toggles may already have changed them.
-      Object.assign(e, saved, { starred: e.starred, archived: e.archived });
-      if (lexDrafts.get(e) === saving) lexDrafts.delete(e);
+      Object.assign(e, saved, savedFlags(e));
+      if (lexDrafts.get(e) === saving) {
+        lexDrafts.delete(e);
+        lexConfirmed.delete(e);
+      } else if (lexConfirmed.has(e)) {
+        // Typing kept the old inputs alive. Compare the next edit with what
+        // was in those inputs, even though the stored entry has advanced.
+        lexConfirmed.set(e, { draftBase, gloss: e.gloss, note: e.note, tags: e.tags });
+      }
       if (curView !== 'lexicon' || lexTab !== 'words') return;
       refreshWordCards(e);
     } catch (err) {
-      if (lexSaves.get(e) === update) showWordFailure(e, errorText(err));
+      if (pendingSave(e) === update) showWordFailure(e, errorText(err));
     } finally {
-      if (lexSaves.get(e) === update) {
-        lexSaves.delete(e);
-        if (lexBatch?.selected.has(e)) updateTagSelection();
+      if (pendingSave(e) === update) {
+        lexSaves.delete(e.word);
+        if (lexBatch) updateTagSelection();
       }
     }
   };
   return { nodes: [elem('div', 'def', e.definition), sg, edit], syncFlags };
 }
 
-async function openLexicon({ retryReturn = false } = {}) {
+async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
   const navigation = ++navigationId;
-  const mutation = lexMutationRevision;
+  const tagJump = statsTag !== null;
+  if (tagJump) {
+    tagMasteryError = false;
+    $('#stats-mastery-error').hidden = true;
+  }
   const from = curView;
   const fromToday = from === 'review' && rvToday;
   const book = from === 'tomorrow' ? tomorrowBook : null;
   // Back and Escape can always use the previous list after a failed read.
   const useCache = book && (!book.preview || (book.returnFailed && !retryReturn));
+  // Read history first so a write during that wait cannot leave us with a
+  // stale word list when switching back to the Words tab.
+  if (!tagJump && lexTab === 'history' && (!await loadHistory() || navigation !== navigationId)) return;
   let entries;
-  if (!useCache) {
+  while (!useCache) {
+    const mutation = lexMutationRevision;
+    let failure;
     try {
       entries = await invoke('lexicon_list');
     } catch (error) {
-      if (navigation !== navigationId || mutation !== lexMutationRevision) return;
-      if (!book) throw error;
+      failure = error;
+    }
+    if (navigation !== navigationId) return;
+    if (mutation !== lexMutationRevision) {
+      // Keep the requested destination, even if the invalidated read failed.
+      if (from === 'stats') continue;
+      return;
+    }
+    if (failure) {
+      if (tagJump) {
+        tagMasteryError = true;
+        $('#stats-mastery-error').hidden = false;
+        return;
+      }
+      if (!book) throw failure;
       book.returnFailed = true;
       book.notice = null;
       renderTomorrowLabels();
       tomorrowRetry.focus();
       return;
     }
-    if (navigation !== navigationId || mutation !== lexMutationRevision) return;
+    break;
   }
-  if (lexTab === 'history' && (!await loadHistory() || navigation !== navigationId || mutation !== lexMutationRevision)) return;
   resetTagSelection();
   if (!useCache) lexEntries = entries;
+  if (tagJump) {
+    setLexTab('words');
+    el.lexSearch.value = '';
+    lexFilter = 'all';
+    selectFilter('#lex-filters .fpill', document.querySelectorAll('#lex-filters .fpill')[0]);
+    lexGrouped = false;
+    lexTag = statsTag;
+    lexTagFromStats = true;
+  }
   showView('lexicon');
-  renderLexicon();
-  if (from === 'report') $('#lex-report').focus();
+  renderLexicon({ page: tagJump ? 0 : page ?? 0 });
+  if (tagJump) el.lexTag.focus();
+  else if (from === 'report') $('#lex-report').focus();
   else if (from === 'stats') $('#lex-stats-open').focus();
   else if (from === 'tomorrow') $('#lex-tomorrow').focus();
   else if (from === 'mastered') $('#lex-mastered').focus();
@@ -3413,7 +3536,7 @@ function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
 }
 
 // ---------- 词汇统计 ----------
-let statsRequest = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
+let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
 let statsReport = null, statsCalendar = null, statsExportBusy = false;
 let statsCalendarNotice = null;
 const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, () => {
@@ -3447,7 +3570,7 @@ async function saveStatsGoal(goal) {
     }
   }
   // A save can straddle midnight. Read the counts, streak and dates together again.
-  if (request === statsRequest && curView === 'stats') return loadVocabularyStats(null, true);
+  if (request === statsRequest && curView === 'stats') return loadVocabularyStats({ focusGoal: true });
 }
 
 function renderStatsDays(list, days, counts, goal = null) {
@@ -3731,14 +3854,15 @@ function renderReviewHeatmap({ days, goal, month }) {
   $('#stats-heatmap').hidden = false;
 }
 
-function clearStatsGoal() {
+function clearStatsGoal(keepEditor) {
   statsReport = statsCalendar = null;
   statsExportBusy = false;
   $('#stats-export').hidden = $('#stats-calendar').hidden = true;
   statsExportNotice('#stats-export-message');
   setCalendarNotice(null);
   updateStatsExportButtons();
-  $('#stats-daily').hidden = $('#stats-heatmap').hidden = $('#stats-best').hidden = true;
+  if (!keepEditor) $('#stats-daily').hidden = true;
+  $('#stats-heatmap').hidden = $('#stats-best').hidden = true;
   $('#stats-weekly').hidden = true;
   $('#stats-weekly-rows').replaceChildren();
   $('#stats-goal-days').replaceChildren();
@@ -3806,6 +3930,44 @@ function renderReviewForecast({ total, forecast }) {
   list.hidden = $('#stats-forecast-note').hidden = !hasDue;
   if (hasDue) renderStatsDays(list, week, counts);
 }
+
+const masterySort = $('#stats-mastery-sort');
+masterySort.value = 'total';
+let masterySnapshot = null;
+let tagMasteryError = false;
+
+function tagLabel(tag) {
+  return tag === UNTAGGED ? msg('untagged') : '#' + tag;
+}
+
+function renderTagMastery({ preserveError = false } = {}) {
+  const list = $('#stats-mastery-list');
+  const rows = masterySnapshot ? tagMasteryRows(masterySnapshot, masterySort.value) : [];
+  $('#stats-mastery').hidden = !rows.length;
+  if (!preserveError) tagMasteryError = false;
+  $('#stats-mastery-error').hidden = !tagMasteryError;
+  list.replaceChildren();
+  for (const { tag, total, due, mastered, mastery, accuracy } of rows) {
+    const row = elem('li');
+    const button = elem('button', 'tag-mastery-row');
+    button.setAttribute('aria-controls', 'view-lexicon');
+    button.append(elem('bdi', '', tagLabel(tag)));
+    for (const [label, value] of [
+      [msg('statsTotal'), total],
+      [msg('tagMasteryDue'), due],
+      [msg('mastered'), mastered + ' (' + Math.round(mastery * 100) + '%)'],
+      [msg('tagAccuracy'), accuracy == null ? msg('tagNoReviews') : Math.round(accuracy * 100) + '%'],
+    ]) {
+      const metric = elem('span', '', label + ' ');
+      metric.append(elem('b', '', String(value)));
+      button.append(metric);
+    }
+    button.onclick = () => openLexicon({ statsTag: tag });
+    row.append(button);
+    list.append(row);
+  }
+}
+masterySort.onchange = renderTagMastery;
 
 function tagReviewStatus({ active, due, mastered, archived }) {
   if (due) return msg('tagReviewDue', { count: due });
@@ -3881,19 +4043,33 @@ async function exportTagTsv(tag, sourceButton = null, inReview = false) {
   }
 }
 
-async function loadVocabularyStats(focusTag = null, focusGoal = false) {
-  const request = ++statsRequest, midnight = reviewMidnight();
+// A list can be read between submitting a write and receiving its reply.
+function refreshVisibleStats() {
+  lexMutationRevision++;
+  if (curView === 'stats') loadVocabularyStats({ keepEditor: statsGoal.open });
+}
+
+async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEditor = false } = {}) {
+  // Background reads supersede earlier snapshots without cancelling a goal
+  // save. List-only changes (e.g. stars) must not cancel the current read.
+  if (!keepEditor) statsRequest++;
+  const read = ++statsRead, midnight = reviewMidnight();
+  const isCurrent = () => read === statsRead;
   statsMidnight = 0;
-  statsGoal.setBusy(false);
-  statsGoal.toggle(false, false);
-  $('#stats-refresh').disabled = false;
-  clearStatsGoal();
+  if (!keepEditor) {
+    statsGoal.setBusy(false);
+    statsGoal.toggle(false, false);
+    $('#stats-refresh').disabled = false;
+  }
+  clearStatsGoal(keepEditor);
+  masterySnapshot = null;
+  renderTagMastery();
   $('#stats-tags').hidden = true;
   $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
   $('#stats-loading').hidden = false;
   try {
     const stats = await invoke('vocabulary_stats');
-    if (request !== statsRequest || curView !== 'stats') return;
+    if (!isCurrent() || curView !== 'stats') return;
     $('#stats-total').textContent = String(stats.total);
     for (const name of ['mastered', 'learning', 'due', 'archived']) {
       $(`#stats-${name}`).textContent = String(stats[name]);
@@ -3910,6 +4086,10 @@ async function loadVocabularyStats(focusTag = null, focusGoal = false) {
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
     $('#stats-content').hidden = !stats.total && !stats.last_30?.reviewed;
+    if (stats.total) {
+      masterySnapshot = { tags: stats.tags, untagged: stats.untagged };
+      renderTagMastery();
+    }
     renderReviewTags(stats.tags, focusTag);
     statsReport = report;
     $('#stats-export').hidden = false;
@@ -3920,9 +4100,9 @@ async function loadVocabularyStats(focusTag = null, focusGoal = false) {
       scheduleStatsDay();
     }
   } catch {
-    if (request === statsRequest && curView === 'stats') $('#stats-error').hidden = false;
+    if (isCurrent() && curView === 'stats') $('#stats-error').hidden = false;
   } finally {
-    if (request === statsRequest) {
+    if (isCurrent()) {
       $('#stats-loading').hidden = true;
       if (focusGoal && curView === 'stats') {
         ($('#stats-daily').hidden ? $('#stats-refresh') : statsGoal.edit).focus();
@@ -3934,10 +4114,10 @@ function openStats(focusTag = null) {
   showView('stats');
   el.stats.scrollTop = 0;
   $('#stats-back').focus();
-  return loadVocabularyStats(focusTag);
+  return loadVocabularyStats({ focusTag });
 }
 $('#lex-stats-open').onclick = () => openStats();
-$('#stats-back').onclick = () => openLexicon();
+$('#stats-back').onclick = () => openLexicon({ page: lexPage });
 $('#stats-refresh').onclick = () => { if (!$('#stats-refresh').disabled) return loadVocabularyStats(); };
 
 // ---------- 回响：用你亲眼见过的句子复习 ----------
@@ -4620,6 +4800,7 @@ async function grade(g) {
   reviewStatus();
   try {
     const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', { word: rvCur.word, grade: g });
+    refreshVisibleStats();
     if (session !== rvSession) return;
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
@@ -4688,6 +4869,7 @@ async function checkDictation() {
     const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', {
       word: rvCur.word, grade: gradeId,
     });
+    refreshVisibleStats();
     if (session !== rvSession) return;
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
@@ -5293,10 +5475,18 @@ $('#word-apply').onclick = async () => {
   (pasted ? $('#lex-paste') : $('#lex-import')).focus();
   bookMessage(msg('wordSaving'));
   let saved = false;
+  const navigation = navigationId;
+  lexMutationRevision++;
   try {
     const report = await invoke('import_wordbook', { id });
     saved = true;
+    refreshVisibleStats();
+    const mutation = lexMutationRevision;
     const entries = await invoke('lexicon_list');
+    if (navigation !== navigationId || mutation !== lexMutationRevision) {
+      refreshWindow();
+      return;
+    }
     known = new Set(entries.map(entry => entry.word));
     knownChanged();
     if (curView === 'lexicon') {
@@ -5361,9 +5551,13 @@ const doRestore = async (merge) => {
   setBookWriting(true);
   pendingRestore = null;
   el.restoreBar.hidden = true;
+  const navigation = navigationId;
+  lexMutationRevision++;
   try {
     const r = await invoke('import_backup', { jsonContent: json, merge });
     refreshWindow();
+    refreshVisibleStats();
+    if (navigation !== navigationId) return;
     await openLexicon();
     sayLex(msg('restored', {
       action: msg(merge ? 'merged' : 'replaced'), added: r.lexiconAdded,
@@ -5643,6 +5837,7 @@ function applyLanguage(code) {
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
   if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });
+  if (curView === 'stats') renderTagMastery({ preserveError: true });
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {
     renderMasteredRows(masteredBook.groups);

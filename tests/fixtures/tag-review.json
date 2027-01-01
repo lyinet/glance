@@ -1,24 +1,25 @@
 {
   "as_of": 8683200,
   "entries": [
-    { "word": "river", "tags": ["water", "travel", "water"], "due": 8683199 },
-    { "word": "train", "tags": ["travel"], "due": 8683200 },
+    { "word": "river", "tags": ["water", "travel", "water"], "due": 8683199, "reviews": 3, "lapses": 1 },
+    { "word": "train", "tags": ["travel"], "due": 8683200, "reviews": 2, "lapses": 2 },
     { "word": "tide", "tags": ["water", "later"], "due": 8683260 },
     { "word": "lake", "tags": ["water"], "due": 8769600 },
-    { "word": "port", "tags": ["travel", "old", "mixed"], "archived": true },
-    { "word": "sea", "tags": ["water", "done", "mixed"], "stage": 8 },
+    { "word": "port", "tags": ["travel", "old", "mixed"], "archived": true, "stage": 8, "reviews": 1 },
+    { "word": "sea", "tags": ["water", "done", "mixed"], "stage": 8, "reviews": 2 },
     { "word": "drop", "tags": ["waterfall"], "due": 8683201 },
-    { "word": "plain", "tags": ["", "  "] },
-    { "word": "untagged" }
+    { "word": "plain", "tags": ["", "  "], "reviews": 1, "lapses": 1 },
+    { "word": "untagged", "stage": 7 }
   ],
+  "untagged": { "active": 2, "due": 2, "mastered": 0, "archived": 0, "reviews": 1, "correct": 0 },
   "tags": {
-    "done":      { "active": 0, "due": 0, "mastered": 1, "archived": 0 },
-    "later":     { "active": 1, "due": 0, "mastered": 0, "archived": 0 },
-    "mixed":     { "active": 0, "due": 0, "mastered": 1, "archived": 1 },
-    "old":       { "active": 0, "due": 0, "mastered": 0, "archived": 1 },
-    "travel":    { "active": 2, "due": 2, "mastered": 0, "archived": 1 },
-    "water":     { "active": 3, "due": 1, "mastered": 1, "archived": 0 },
-    "waterfall": { "active": 1, "due": 0, "mastered": 0, "archived": 0 }
+    "done":      { "active": 0, "due": 0, "mastered": 1, "archived": 0, "reviews": 2, "correct": 2 },
+    "later":     { "active": 1, "due": 0, "mastered": 0, "archived": 0, "reviews": 0, "correct": 0 },
+    "mixed":     { "active": 0, "due": 0, "mastered": 1, "archived": 1, "reviews": 3, "correct": 3 },
+    "old":       { "active": 0, "due": 0, "mastered": 0, "archived": 1, "reviews": 1, "correct": 1 },
+    "travel":    { "active": 2, "due": 2, "mastered": 0, "archived": 1, "reviews": 6, "correct": 3 },
+    "water":     { "active": 3, "due": 1, "mastered": 1, "archived": 0, "reviews": 5, "correct": 4 },
+    "waterfall": { "active": 1, "due": 0, "mastered": 0, "archived": 0, "reviews": 0, "correct": 0 }
   },
   "cards": {
     "done": [], "later": [], "mixed": [], "old": [],

@@ -247,10 +247,26 @@
   const TAG_MAX_COUNT = 10;
   const TAG_MAX_LEN = 24;
 
-  // 「逗号分隔」输入 → 规范化标签数组：trim、小写、去重（保序）、≤24 字符、≤10 个
-  function parseTagsInput(s) {
+  // 「逗号分隔」输入 → 规范化标签数组：trim、小写、去重（保序）、≤24 字符、≤10 个。
+  // Existing stored labels can contain a separator. Protect those labels while
+  // serializing an unchanged editor value so a save does not split them.
+  function parseTagsInput(s, preserve = []) {
+    let raw = String(s || '');
+    const protectedTags = normalizeTags(preserve)
+      .filter(tag => /[,，、;；]/.test(tag))
+      .sort((a, b) => b.length - a.length);
+    protectedTags.forEach((tag, index) => {
+      raw = raw.split(tag).join(`\u0000${index}\u0000`);
+    });
+    const parts = raw.split(/[,，、;；]/).map(part => part.replace(/\u0000(\d+)\u0000/g,
+      (_, index) => protectedTags[Number(index)] || ''));
+    return normalizeTags(parts);
+  }
+
+  // Mirror normalize_tags for stored arrays without splitting a tag on punctuation.
+  function normalizeTags(values) {
     const out = [];
-    for (const raw of String(s || '').split(/[,，、;；]/)) {
+    for (const raw of values || []) {
       const t = [...raw.trim().toLowerCase()].slice(0, TAG_MAX_LEN).join('');
       if (t && !out.includes(t)) out.push(t);
       if (out.length >= TAG_MAX_COUNT) break;
@@ -258,11 +274,21 @@
     return out;
   }
 
+  // A normalized tag cannot be whitespace. The empty string already means all tags.
+  const UNTAGGED = ' ';
+
   // 遇见本里出现过的全部标签（排序后的去重清单，喂给标签筛选下拉）
-  function lexiconAllTags(entries) {
+  function lexiconAllTags(entries, { includeUntagged = false } = {}) {
     const tags = new Set();
-    for (const e of entries) for (const tag of e.tags || []) tags.add(tag);
-    return [...tags].sort((a, b) => a.localeCompare(b));
+    let hasUntagged = false;
+    for (const e of entries) {
+      const labels = normalizeTags(e.tags);
+      if (!labels.length) hasUntagged = true;
+      for (const tag of labels) tags.add(tag);
+    }
+    const names = [...tags].sort((a, b) => a.localeCompare(b));
+    if (includeUntagged && hasUntagged) names.push(UNTAGGED);
+    return names;
   }
 
   // 词条过滤：filter = all | starred | due | archived；tag 精确匹配；
@@ -273,7 +299,10 @@
       if (filter === 'starred' && !e.starred) return false;
       if (filter === 'due' && (e.archived || e.stage >= 8 || e.due > now)) return false;
       if (filter === 'archived' && !e.archived) return false;
-      if (tag && !(e.tags || []).includes(tag)) return false;
+      if (tag) {
+        const tags = normalizeTags(e.tags);
+        if (tag === UNTAGGED ? tags.length : !tags.includes(tag)) return false;
+      }
       if (!q) return true;
       return (
         (e.word || '').includes(q) ||
@@ -299,7 +328,7 @@
   function groupLexiconByTag(entries) {
     const groups = new Map();
     for (const entry of entries) {
-      const tags = [...new Set((entry.tags || []).map(tag => String(tag).trim()).filter(Boolean))];
+      const tags = normalizeTags(entry.tags);
       for (const tag of tags.length ? tags : ['']) {
         if (!groups.has(tag)) groups.set(tag, []);
         groups.get(tag).push(entry);
@@ -308,6 +337,24 @@
     return [...groups.entries()]
       .sort(([a], [b]) => !a ? 1 : !b ? -1 : a.localeCompare(b))
       .map(([tag, groupEntries]) => ({ tag, entries: lexiconSortEntries(groupEntries, 'alpha') }));
+  }
+
+  // Due is part of active. A tag's share of mastered words uses the full
+  // filtered list, while accuracy weights each saved rating equally.
+  function tagMasteryRows({ tags, untagged }, sort = 'total') {
+    if (!tags || !untagged) return []; // Older snapshots lack per-tag ratings.
+    const rows = [];
+    for (const [tag, counts] of [...Object.entries(tags), [UNTAGGED, untagged]]) {
+      const { active, due, mastered, archived, reviews, correct } = counts;
+      const total = active + mastered + archived;
+      if (!total) continue;
+      rows.push({
+        tag, total, due, mastered, mastery: mastered / total,
+        accuracy: reviews ? correct / reviews : null,
+      });
+    }
+    return rows.sort((a, b) => b[sort] - a[sort] ||
+      Number(a.tag === UNTAGGED) - Number(b.tag === UNTAGGED) || a.tag.localeCompare(b.tag));
   }
 
   // Match Entry::mastered and ReviewCounts::tally, independently of due dates and wordbook filters.
@@ -1072,7 +1119,7 @@
     isLocalEndpoint, needsApiKey, CUSTOM_PROMPT_MAX, sanitizeCustomPrompt, newProfileId,
     LENS_FONT_SIZE, LENS_INTERVAL, LENS_OPACITY, LENS_OPACITY_STEPS,
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
-    TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
+    TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown,
     masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
     tomorrowPreview, tomorrowMarkdown,

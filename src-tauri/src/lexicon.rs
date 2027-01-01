@@ -357,6 +357,7 @@ pub struct VocabularyStats {
     /// 每个未归档、未掌握的词只计下一次到期。
     pub forecast: [ForecastDay; FORECAST_DAYS],
     pub tags: BTreeMap<String, TagCounts>,
+    pub untagged: TagCounts,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -372,6 +373,24 @@ pub struct TagCounts {
     pub due: usize,
     pub mastered: usize,
     pub archived: usize,
+    pub reviews: u64,
+    pub correct: u64,
+}
+
+impl TagCounts {
+    fn tally(&mut self, entry: &Entry, now: u64) {
+        // Ratings follow the word's current tags, including archived entries.
+        self.reviews += u64::from(entry.reviews);
+        self.correct += u64::from(entry.reviews.saturating_sub(entry.lapses));
+        if entry.archived {
+            self.archived += 1;
+        } else if entry.mastered() {
+            self.mastered += 1;
+        } else {
+            self.active += 1;
+            self.due += usize::from(entry.due <= now);
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -2240,16 +2259,12 @@ impl Lexicon {
         for e in self.entries.values() {
             counts.tally(e, |n| *n += 1);
             stats.archived += usize::from(e.archived);
-            for tag in normalize_tags(&e.tags) {
-                let counts = stats.tags.entry(tag).or_default();
-                if e.archived {
-                    counts.archived += 1;
-                } else if e.mastered() {
-                    counts.mastered += 1;
-                } else {
-                    counts.active += 1;
-                    counts.due += usize::from(e.due <= t);
-                }
+            let tags = normalize_tags(&e.tags);
+            if tags.is_empty() {
+                stats.untagged.tally(e, t);
+            }
+            for tag in tags {
+                stats.tags.entry(tag).or_default().tally(e, t);
             }
             // 与今日队列同口径。先按 UTC 划日，再算偏移，避免把明天零点算进今天。
             if !e.archived && !e.mastered() {
@@ -3439,6 +3454,10 @@ mod tests {
         }
         let stats = book.vocabulary_stats_at(t);
         assert_eq!(serde_json::to_value(&stats.tags).unwrap(), sample["tags"]);
+        assert_eq!(
+            serde_json::to_value(&stats.untagged).unwrap(),
+            sample["untagged"]
+        );
         for (tag, counts) in &stats.tags {
             let plan = book.queue_at(t, Some(tag));
             assert_eq!(plan.ready_count, counts.due);

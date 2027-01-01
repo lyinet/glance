@@ -79,6 +79,22 @@ test('wordbook grouping guides name the localized controls and all-page copy sco
   }
 });
 
+test('tag mastery guides match each language’s controls, thresholds and rating rules', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const path = ['book', 'statsButton', 'tagMastery'].map(key => messages[key][i]).join(' → ');
+    const section = read(page).split('**' + path + '**')[1]?.split('\n\n').slice(0, 3).join(' ');
+    assert.ok(section, page);
+    for (const key of ['untagged', 'tagMasterySort', 'statsTotal', 'tagMasteryDue', 'tagMasteryRate',
+      'mastered', 'tagAccuracy', 'tagNoReviews', 'again', 'hard', 'good', 'easy', 'queueRefresh',
+      'noMatches', 'allTags', 'save']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(section, /stage >= 8.*120.*0%/s, page);
+    assert.match(section, /archived|已归档|已封存/, page);
+  }
+});
+
 test('tag review instructions match the localized controls and round size', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

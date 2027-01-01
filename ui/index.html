@@ -560,6 +560,20 @@
           <div><dt data-i18n="archived">Archived</dt><dd id="stats-archived"></dd></div>
         </dl>
       </div>
+      <section id="stats-mastery" class="stats-card" aria-labelledby="stats-mastery-title" hidden>
+        <div class="rv-goal-row">
+          <h3 id="stats-mastery-title" data-i18n="tagMastery">Mastery by tag</h3>
+          <label for="stats-mastery-sort" data-i18n="tagMasterySort">Sort tags by</label>
+          <select id="stats-mastery-sort" aria-controls="stats-mastery-list">
+            <option value="total" data-i18n="statsTotal">Total words</option>
+            <option value="due" data-i18n="tagMasteryDue">Due today</option>
+            <option value="mastery" data-i18n="tagMasteryRate">Mastery rate</option>
+          </select>
+        </div>
+        <p class="stats-note" data-i18n="tagMasteryNote">Select a row to see its words. Totals include archived words. Due today includes overdue words and excludes words due later today.</p>
+        <p id="stats-mastery-error" role="alert" data-i18n="tagOpenError" hidden>Couldn’t load these words. Select the row to try again.</p>
+        <ul id="stats-mastery-list" role="list"></ul>
+      </section>
       <section id="stats-forecast" class="stats-card" aria-labelledby="stats-forecast-title" hidden>
         <h3 id="stats-forecast-title" data-i18n="statsForecast">7-day review forecast (UTC)</h3>
         <p id="stats-forecast-empty" role="status" data-i18n="statsForecastEmpty" hidden>No words are due today or in the next 6 days.</p>

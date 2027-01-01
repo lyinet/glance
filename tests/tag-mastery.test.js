@@ -1,0 +1,889 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { start, flush } = require('./ui-harness.js');
+const { lexiconFilterEntries, masteredEntries, tagMasteryRows, UNTAGGED } = require('../ui/lib/helpers.js');
+const messages = require('../ui/lib/messages.js');
+const sample = require('./fixtures/tag-review.json');
+
+const empty = { active: 0, due: 0, mastered: 0, archived: 0, reviews: 0, correct: 0 };
+const snapshot = {
+  total: 9, archived: 1, due: 4, mastered: 1, learning: 3,
+  tags: sample.tags, untagged: sample.untagged,
+};
+const entries = () => sample.entries.map(e => ({
+  last_seen: 1, encounters: 1, sightings: [], due: 0, stage: 0, tags: [], ...structuredClone(e),
+}));
+const app = (handlers = {}, ui_lang) => start('index', { ui_lang }, {
+  lexicon_list: entries, vocabulary_stats: () => structuredClone(snapshot),
+  history_list: () => ({ revision: 0, entries: [] }), ...handlers,
+});
+const buttons = id => id('stats-mastery-list').querySelectorAll('.tag-mastery-row');
+const names = id => buttons(id).map(row => row.firstElementChild.textContent);
+const button = (id, name) => buttons(id).find(row => row.firstElementChild.textContent === name);
+const metrics = (id, name) => button(id, name).children.slice(1).map(cell => cell.lastElementChild.textContent);
+const words = id => id('lex-list').children.map(item => item.dataset.word);
+
+test('native tag fixture agrees with the Wordbook, mastery and due filters and saved ratings', () => {
+  const data = entries();
+  const rows = tagMasteryRows(snapshot);
+  assert.equal(rows.length, 8);
+  for (const row of rows) {
+    const options = { tag: row.tag, now: sample.as_of };
+    const matching = lexiconFilterEntries(data, options);
+    const due = lexiconFilterEntries(data, { ...options, filter: 'due' });
+    const archived = matching.filter(e => e.archived);
+    const saved = matching.reduce((n, e) => n + (e.reviews || 0), 0);
+    const missed = matching.reduce((n, e) => n + (e.lapses || 0), 0);
+    const counts = row.tag === UNTAGGED ? sample.untagged : sample.tags[row.tag];
+    assert.equal(row.total, matching.length, row.tag);
+    assert.equal(row.due, due.length, row.tag);
+    assert.equal(row.mastered, masteredEntries(matching).length, row.tag);
+    assert.equal(counts.archived, archived.length, row.tag);
+    assert.equal(counts.reviews, saved, row.tag);
+    assert.equal(counts.correct, saved - missed, row.tag);
+    assert.equal(row.accuracy, saved ? (saved - missed) / saved : null, row.tag);
+  }
+  assert.deepEqual(lexiconFilterEntries(data, { tag: UNTAGGED }).map(e => e.word), ['plain', 'untagged']);
+  assert.deepEqual(lexiconFilterEntries(data, { tag: 'water' }).map(e => e.word), ['river', 'tide', 'lake', 'sea']);
+});
+
+for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+  test((locale || 'default English') + ' · counts, weighted accuracy, no ratings and zero correct', async () => {
+    const { id, locale: language } = await app({}, locale);
+    await id('lex-stats-open').click();
+    assert.equal(language(), locale || 'en');
+    assert.equal(id('stats-mastery').hidden, false);
+    assert.equal(id('stats-mastery-title').textContent, messages.tagMastery[i]);
+    assert.deepEqual(metrics(id, '#water'), ['4', '1', '1 (25%)', '80%']);
+    assert.deepEqual(metrics(id, '#travel'), ['3', '2', '0 (0%)', '50%']);
+    assert.deepEqual(metrics(id, '#old'), ['1', '0', '0 (0%)', '100%']);
+    assert.deepEqual(metrics(id, '#mixed'), ['2', '0', '1 (50%)', '100%']);
+    assert.deepEqual(metrics(id, messages.untagged[i]), ['2', '2', '0 (0%)', '0%']);
+    assert.deepEqual(metrics(id, '#later'), ['1', '0', '0 (0%)', messages.tagNoReviews[i]]);
+    for (const key of ['statsTotal', 'tagMasteryDue', 'mastered', 'tagAccuracy']) {
+      assert.ok(button(id, '#later').textContent.includes(messages[key][i]), key);
+    }
+  });
+
+  test((locale || 'default English') + ' · a row opens the exact group from history and clears conflicting filters', async () => {
+    const { id, document, keydown } = await app({}, locale);
+    await id('btn-book').click();
+    const pills = document.querySelectorAll('#lex-filters .fpill');
+    pills.find(pill => pill.dataset.filter === 'starred').click();
+    id('lex-group').click();
+    id('lex-search').value = 'absent';
+    id('lex-search').oninput();
+    await id('tab-history').click();
+    await id('lex-stats-open').click();
+    await button(id, '#travel').lastElementChild.click();
+    assert.equal(id('view-lexicon').hidden, false);
+    assert.equal(id('tab-words').getAttribute('aria-selected'), 'true');
+    assert.equal(id('lex-search').value, '');
+    assert.equal(pills[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(id('lex-tag').value, 'travel');
+    assert.equal(document.activeElement, id('lex-tag'));
+    assert.deepEqual(words(id), ['river', 'train', 'port']);
+    await id('lex-stats-open').click();
+    button(id, messages.untagged[i]).focus();
+    keydown('Enter');
+    await flush();
+    assert.equal(id('lex-tag').value, UNTAGGED);
+    assert.deepEqual(words(id), ['plain', 'untagged']);
+    assert.equal(id('lex-tag').children.find(o => o.value === UNTAGGED).textContent, messages.untagged[i]);
+    id('lex-tag').value = '';
+    id('lex-tag').onchange();
+    assert.equal(words(id).length, 9);
+  });
+}
+
+test('sorts descending by total, due or exact mastery rate, persisting across refresh and visits only', async () => {
+  let reads = 0;
+  const { id } = await app({ vocabulary_stats: () => { reads++; return snapshot; } });
+  await id('lex-stats-open').click();
+  const select = id('stats-mastery-sort');
+  assert.equal(select.value, 'total');
+  assert.deepEqual(names(id).slice(0, 4), ['#water', '#travel', '#mixed', 'No tags']);
+  select.value = 'due';
+  select.onchange();
+  assert.deepEqual(names(id).slice(0, 3), ['#travel', 'No tags', '#water']);
+  select.value = 'mastery';
+  select.onchange();
+  assert.equal(reads, 1);
+  await id('stats-refresh').click();
+  await button(id, '#done').click();
+  await id('lex-stats-open').click();
+  assert.equal(reads, 3);
+  assert.equal(select.value, 'mastery');
+  assert.deepEqual(names(id).slice(0, 3), ['#done', '#mixed', '#water']);
+  const fresh = await app();
+  assert.equal(fresh.id('stats-mastery-sort').value, 'total');
+  const tags = { a: { ...empty, active: 501, mastered: 499 }, b: { ...empty, active: 1, mastered: 1 } };
+  assert.deepEqual(tagMasteryRows({ tags, untagged: empty }, 'mastery').map(r => r.tag), ['b', 'a']);
+});
+
+test('empty, legacy and failed refreshes clear mastery without inventing a no-tag group', async () => {
+  const results = [snapshot, { ...snapshot, untagged: undefined }, { ...snapshot, total: 0 },
+    { ...snapshot, tags: {} }, { ...snapshot, untagged: empty }];
+  const { id } = await app({ vocabulary_stats: () => results.shift() });
+  await id('lex-stats-open').click();
+  for (let n = 0; n < 2; n++) {
+    await id('stats-refresh').click();
+    assert.equal(id('stats-mastery').hidden, true);
+    assert.deepEqual(names(id), []);
+  }
+  await id('stats-refresh').click();
+  assert.deepEqual(names(id), ['No tags']);
+  await id('stats-refresh').click();
+  assert.ok(!names(id).includes('No tags'));
+  await id('stats-refresh').click();
+  assert.equal(id('stats-error').hidden, false);
+  assert.deepEqual(names(id), []);
+});
+
+test('a newer row wins over both a late list and a failed tag jump', async () => {
+  let resolve, reject;
+  const results = [new Promise(done => { resolve = done; }), new Promise((_, fail) => { reject = fail; }), entries()];
+  const { id } = await app({ lexicon_list: () => results.shift() });
+  await id('lex-stats-open').click();
+  const old = id('stats-back').click();
+  const slow = button(id, '#old').click();
+  await button(id, '#water').click();
+  resolve([]);
+  await old;
+  reject(new Error('late'));
+  await slow;
+  assert.deepEqual(words(id), ['river', 'tide', 'lake', 'sea']);
+  assert.equal(id('lex-tag').value, 'water');
+  assert.equal(id('stats-mastery-error').hidden, true);
+});
+
+test('failed navigation allows retry and a vanished group does not show all words', async () => {
+  let reads = 0;
+  const { id } = await app({ lexicon_list: () => {
+    if (!reads++) throw new Error('offline');
+    return entries().filter(e => !e.tags.includes('water'));
+  } });
+  await id('lex-stats-open').click();
+  await button(id, '#water').click();
+  assert.equal(id('view-stats').hidden, false);
+  assert.equal(id('stats-mastery-error').hidden, false);
+  assert.equal(id('stats-mastery-error').textContent, messages.tagOpenError[0]);
+  await button(id, '#water').click();
+  assert.equal(id('lex-tag').value, 'water');
+  assert.deepEqual(words(id), []);
+});
+
+for (const [label, tag] of [['#water', 'water'], ['No tags', UNTAGGED]]) {
+  test(label + ' remains an empty filter if even the last word disappears before the jump', async () => {
+    const { id } = await app({ lexicon_list: () => [] });
+    await id('lex-stats-open').click();
+    await button(id, label).click();
+    id('lex-sort').value = 'alpha';
+    id('lex-sort').onchange();
+    assert.equal(id('lex-tag').value, tag);
+    assert.equal(id('lex-stats').textContent, messages.noMatches[0]);
+    assert.equal(id('lex-empty').hidden, true);
+    id('lex-tag').value = '';
+    id('lex-tag').onchange();
+    assert.equal(id('lex-empty').hidden, false);
+    assert.equal(id('lex-stats').textContent, '');
+  });
+
+  test(label + ' disappearing before a jump stays empty on sort and redraw until the filter changes', async () => {
+    const remaining = entries().filter(e => ['port', 'train'].includes(e.word));
+    const { id } = await app({ lexicon_list: () => structuredClone(remaining) });
+    await id('lex-stats-open').click();
+    await button(id, label).click();
+    assert.deepEqual(words(id), []);
+    const sort = id('lex-sort');
+    sort.value = 'alpha';
+    sort.onchange();
+    assert.deepEqual(words(id), []);
+    assert.equal(id('lex-tag').value, tag);
+    assert.equal(id('lex-stats').textContent, messages.noMatches[0]);
+    assert.equal(id('lex-copy').disabled, true);
+    assert.equal(id('lex-select').disabled, true);
+    id('lex-group').click();
+    id('lex-group').click();
+    id('lex-search').oninput();
+    await id('lex-stats-open').click();
+    await id('stats-back').click();
+    assert.equal(id('lex-tag').value, tag);
+    assert.deepEqual(words(id), []);
+    id('lex-tag').value = '';
+    id('lex-tag').onchange();
+    assert.equal(words(id).length, remaining.length);
+    assert.ok(!id('lex-tag').children.some(option => option.value === tag));
+  });
+}
+
+const single = { ...empty, active: 1, due: 1 };
+const before = { total: 1, due: 1, mastered: 0, learning: 0, archived: 0, tags: { old: single }, untagged: empty };
+const word = { ...entries()[0], tags: ['old'], reviews: 0, lapses: 0 };
+
+for (const change of ['star', 'archive', 'batch', 'remove', 'retag']) {
+  test('a note saved after a late ' + change + ' confirmation keeps that change without disturbing the new editor', async () => {
+    let finish;
+    const pending = () => new Promise(resolve => { finish = resolve; });
+    const updates = [];
+    const { id, emit, document } = await app({
+      lexicon_list: () => [{ ...structuredClone(word), starred: false, archived: false }],
+      vocabulary_stats: () => before,
+      lexicon_toggle_star: pending, lexicon_toggle_archive: pending, lexicon_batch_tag: pending,
+      lexicon_update: update => {
+        if (change === 'retag' && !finish) return pending().then(() => ({ ...word, ...update }));
+        updates.push(structuredClone(update));
+        return { ...word, ...update };
+      },
+    });
+    await emit('open-lexicon');
+    const list = id('lex-list');
+    let writing;
+    if (change === 'batch' || change === 'remove') {
+      id('lex-select').click();
+      id('lex-all').click();
+      id('lex-tag-input').value = change === 'remove' ? 'old' : 'batch';
+      id('lex-tag-input').oninput();
+      writing = id(change === 'remove' ? 'lex-remove-tag' : 'lex-add-tag').click();
+    } else if (change === 'retag') {
+      list.firstElementChild.click();
+      list.querySelector('.e-tags').value = 'new';
+      list.querySelector('.e-tags').oninput();
+      writing = list.querySelector('.e-save').onclick();
+    } else {
+      list.firstElementChild.click();
+      writing = list.querySelector(change === 'star' ? '.e-star' : '.e-arch').onclick();
+    }
+    await id('lex-stats-open').click();
+    await button(id, '#old').click();
+    list.firstElementChild.click();
+    const note = list.querySelector('.e-note');
+    note.value = 'new note';
+    note.oninput();
+    const tags = list.querySelector('.e-tags');
+    if (change === 'remove') {
+      tags.value = 'old, local';
+      tags.oninput();
+    }
+    note.focus();
+    if (change === 'batch') finish({ changed: 1, tags: { river: ['old', 'batch'] } });
+    else if (change === 'remove') finish({ changed: 1, tags: { river: [] } });
+    else finish({ starred: true, archived: true });
+    await writing;
+    assert.equal(document.activeElement, note);
+    assert.equal(list.querySelector('.e-note'), note);
+    assert.equal(list.querySelector('.star').textContent, '');
+    assert.equal(list.firstElementChild.classList.contains('archived'), false);
+    assert.equal(tags.value, change === 'remove' ? 'old, local' : 'old');
+    await list.querySelector('.e-save').onclick();
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].note, 'new note');
+    assert.equal(updates[0].starred, change === 'star');
+    assert.equal(updates[0].archived, change === 'archive');
+    const expected = { batch: ['old', 'batch'], remove: ['local'], retag: ['new'] };
+    assert.deepEqual(updates[0].tags, expected[change] || ['old']);
+    if (change === 'remove' || change === 'retag') {
+      assert.equal(id('lex-tag').value, 'old');
+      assert.equal(id('lex-stats').textContent, messages.noMatches[0]);
+    }
+  });
+}
+
+for (const source of ['fresh list', 'new draft']) {
+  test('a late edit carries forward only fields left unchanged by the ' + source, async () => {
+    let finish, reads = 0;
+    const updates = [];
+    const latest = { note: 'current note', tags: ['current'] };
+    const { id, emit } = await app({
+      lexicon_list: () => [{
+        ...structuredClone(word), gloss: 'before', note: '',
+        ...(reads++ && source === 'fresh list' ? latest : {}),
+      }],
+      lexicon_update: update => {
+        updates.push(structuredClone(update));
+        const saved = { ...word, ...update };
+        return updates.length === 1 ? new Promise(resolve => { finish = () => resolve(saved); }) : saved;
+      },
+    });
+    await emit('open-lexicon');
+    const list = id('lex-list');
+    const edit = (field, value) => {
+      const input = list.querySelector('.e-' + field);
+      input.value = value;
+      input.oninput();
+    };
+    list.firstElementChild.click();
+    edit('gloss', 'confirmed gloss');
+    edit('note', 'older note');
+    edit('tags', 'older');
+    const saving = list.querySelector('.e-save').onclick();
+    await id('lex-stats-open').click();
+    await id('stats-back').click();
+    list.firstElementChild.click();
+    if (source === 'new draft') {
+      edit('note', latest.note);
+      edit('tags', 'current');
+    }
+    finish();
+    await saving;
+    assert.equal(list.querySelector('.e-gloss').value, 'before');
+    assert.equal(list.querySelector('.e-note').value, latest.note);
+    assert.equal(list.querySelector('.e-tags').value, 'current');
+    const next = list.querySelector('.e-save').onclick();
+    edit('note', 'still typing');
+    await next;
+    assert.equal(updates[1].gloss, 'confirmed gloss');
+    assert.equal(updates[1].note, latest.note);
+    assert.deepEqual(updates[1].tags, latest.tags);
+    assert.equal(list.querySelector('.e-note').value, 'still typing');
+    await list.querySelector('.e-save').onclick();
+    assert.equal(updates[2].note, 'still typing');
+    assert.equal(updates[2].gloss, 'confirmed gloss');
+    assert.deepEqual(updates[2].tags, latest.tags);
+  });
+}
+
+test('a new toggle supersedes the late flag when saving a note on the replacement card', async () => {
+  let finish;
+  const sent = [];
+  const { id, emit } = await app({
+    lexicon_list: () => [{ ...structuredClone(word), starred: false }],
+    lexicon_toggle_star: () => finish ? { starred: false } : new Promise(resolve => { finish = resolve; }),
+    lexicon_update: update => { sent.push(update.starred); return { ...word, ...update }; },
+  });
+  await emit('open-lexicon');
+  const list = id('lex-list');
+  list.firstElementChild.click();
+  const old = list.querySelector('.e-star').onclick();
+  await id('lex-stats-open').click();
+  await id('stats-back').click();
+  list.firstElementChild.click();
+  finish({ starred: true });
+  await old;
+  await list.querySelector('.e-star').onclick();
+  list.querySelector('.e-note').value = 'current';
+  list.querySelector('.e-note').oninput();
+  await list.querySelector('.e-save').onclick();
+  assert.deepEqual(sent, [false]);
+});
+
+for (const route of ['Stats Back', 'tag row']) {
+  test(route + ' keeps a save waiting for a star and ignores replies on the reloaded card', async () => {
+    let confirm, reply, reads = 0;
+    const sent = [];
+    const { id, emit, document } = await app({
+      lexicon_list: () => [{ ...structuredClone(word), gloss: reads++ ? 'current' : 'original', starred: false, archived: false }],
+      vocabulary_stats: () => before,
+      lexicon_toggle_star: () => new Promise(resolve => { confirm = resolve; }),
+      lexicon_update: update => {
+        sent.push(structuredClone(update));
+        return new Promise(resolve => { reply = resolve; });
+      },
+    });
+    await emit('open-lexicon');
+    const list = id('lex-list');
+    list.firstElementChild.click();
+    const star = list.querySelector('.e-star').onclick();
+    const note = list.querySelector('.e-note');
+    note.value = 'captured';
+    note.oninput();
+    const saving = list.querySelector('.e-save').onclick();
+    note.value = 'later typing';
+    note.oninput();
+    assert.equal(sent.length, 0);
+    await id('lex-stats-open').click();
+    await (route === 'Stats Back' ? id('stats-back') : button(id, '#old')).click();
+    assert.equal(id('view-lexicon').hidden, false);
+    id('lex-sort').value = 'alpha';
+    id('lex-sort').onchange();
+    list.firstElementChild.click();
+    const current = list.querySelector('.e-note');
+    current.value = 'new draft';
+    current.oninput();
+    current.focus();
+    confirm({ starred: true, archived: true });
+    await star;
+    await flush();
+    assert.equal(sent.length, 1, 'the captured save must reach lexicon_update exactly once');
+    assert.deepEqual(sent[0], { word: word.word, gloss: 'original', note: 'captured', tags: ['old'], starred: true, archived: false });
+    reply({ ...word, ...sent[0] });
+    await saving;
+    assert.equal(list.querySelector('.gloss').textContent, 'current');
+    assert.equal(list.querySelector('.star').textContent, '');
+    assert.equal(list.querySelector('.e-note'), current);
+    assert.equal(current.value, 'new draft');
+    assert.equal(document.activeElement, current);
+    assert.equal(id('lex-tag').value, route === 'Stats Back' ? '' : 'old');
+  });
+}
+
+test('a star confirmed during a tag jump invalidates the older list even without a save', async () => {
+  let confirm, late, reads = 0;
+  const { id, emit } = await app({
+    lexicon_list: () => ++reads === 2 ? new Promise(resolve => { late = resolve; }) : [{ ...word, starred: reads > 2 }],
+    lexicon_toggle_star: () => new Promise(resolve => { confirm = resolve; }),
+    vocabulary_stats: () => before,
+  });
+  await emit('open-lexicon');
+  id('lex-list').firstElementChild.click();
+  const starring = id('lex-list').querySelector('.e-star').onclick();
+  await id('lex-stats-open').click();
+  const jump = button(id, '#old').click();
+  confirm({ starred: true });
+  await starring;
+  late([{ ...word, starred: false }]);
+  await jump;
+  assert.equal(id('lex-list').querySelector('.star').textContent, '★');
+  assert.equal(id('lex-tag').value, 'old');
+});
+
+test('a batch confirmed after Stats Back still merges into its queued save, never the replacement row', async () => {
+  let finish, reads = 0;
+  const sent = [];
+  const { id, emit } = await app({
+    lexicon_list: () => [{ ...word, tags: [reads++ ? 'current' : 'old'] }],
+    lexicon_batch_tag: () => new Promise(resolve => { finish = resolve; }),
+    lexicon_update: update => { sent.push(structuredClone(update)); return { ...word, ...update }; },
+    vocabulary_stats: () => before,
+  });
+  await emit('open-lexicon');
+  id('lex-select').click();
+  id('lex-all').click();
+  id('lex-tag-input').value = 'batch';
+  id('lex-tag-input').oninput();
+  const batch = id('lex-add-tag').click();
+  id('lex-done').click();
+  const list = id('lex-list');
+  list.firstElementChild.click();
+  list.querySelector('.e-tags').value = 'old, local';
+  list.querySelector('.e-tags').oninput();
+  const saving = list.querySelector('.e-save').onclick();
+  await id('lex-stats-open').click();
+  await id('stats-back').click();
+  const current = list.firstElementChild;
+  finish({ changed: 1, tags: { river: ['old', 'batch'] } });
+  await batch;
+  await saving;
+  assert.deepEqual(sent.map(update => update.tags), [['old', 'local', 'batch']]);
+  assert.equal(list.firstElementChild, current);
+  assert.equal(current.querySelector('.tagchip').textContent, '#current');
+});
+
+test('a list requested after a save started cannot undo that save when it arrives last', async () => {
+  let finish, late, reads = 0;
+  const { id, emit } = await app({
+    lexicon_list: () => reads++ ? new Promise(resolve => { late = resolve; }) : [structuredClone(word)],
+    lexicon_update: update => new Promise(resolve => { finish = () => resolve({ ...word, ...update }); }),
+  });
+  await emit('open-lexicon');
+  const list = id('lex-list');
+  list.firstElementChild.click();
+  list.querySelector('.e-tags').value = 'fresh';
+  list.querySelector('.e-tags').oninput();
+  const saving = list.querySelector('.e-save').onclick();
+  const reload = emit('open-lexicon');
+  finish();
+  await saving;
+  late([structuredClone(word)]);
+  await reload;
+  assert.equal(list.querySelector('.tagchip').textContent, '#fresh');
+});
+
+test('saving the same word again after a jump supersedes the waiting draft and keeps the confirmed flag', async () => {
+  let confirm, reads = 0;
+  const sent = [];
+  const { id, emit } = await app({
+    lexicon_list: () => [{ ...word, starred: false, archived: !!reads++ }],
+    lexicon_toggle_star: () => new Promise(resolve => { confirm = resolve; }),
+    lexicon_update: update => { sent.push(structuredClone(update)); return { ...word, ...update }; },
+    vocabulary_stats: () => before,
+  });
+  await emit('open-lexicon');
+  const list = id('lex-list');
+  const save = text => {
+    const note = list.querySelector('.e-note');
+    note.value = text;
+    note.oninput();
+    return list.querySelector('.e-save').onclick();
+  };
+  list.firstElementChild.click();
+  const starring = list.querySelector('.e-star').onclick();
+  const older = save('older');
+  await id('lex-stats-open').click();
+  await button(id, '#old').click();
+  list.firstElementChild.click();
+  const newer = save('newer');
+  assert.equal(sent.length, 0);
+  confirm({ starred: true, archived: false });
+  await starring;
+  await older;
+  await newer;
+  assert.deepEqual(sent.map(x => [x.note, x.starred, x.archived]), [['newer', true, true]]);
+  assert.equal(list.querySelector('.e-note').value, 'newer');
+  assert.equal(list.querySelector('.star').textContent, '★');
+});
+
+test('a change during the history part of Stats Back still returns with an up-to-date list', async () => {
+  let finish, history, reads = 0, saved = false;
+  const { id, emit } = await app({
+    lexicon_list: () => [{ ...word, tags: [saved ? 'new' : 'old'] }],
+    lexicon_update: () => new Promise(resolve => { finish = resolve; }),
+    history_list: () => ++reads === 2 ? new Promise(resolve => { history = resolve; }) : { revision: 0, entries: [] },
+    vocabulary_stats: () => saved ? { ...before, tags: { new: single } } : before,
+  });
+  await emit('open-lexicon');
+  const list = id('lex-list');
+  list.firstElementChild.click();
+  list.querySelector('.e-tags').value = 'new';
+  list.querySelector('.e-tags').oninput();
+  const saving = list.querySelector('.e-save').onclick();
+  await id('tab-history').click();
+  await id('lex-stats-open').click();
+  const back = id('stats-back').click();
+  await flush();
+  saved = true;
+  finish({ ...word, tags: ['new'] });
+  await saving;
+  history({ revision: 0, entries: [] });
+  await back;
+  assert.equal(id('view-lexicon').hidden, false);
+  assert.equal(id('tab-history').getAttribute('aria-selected'), 'true');
+  await id('tab-words').click();
+  assert.equal(list.querySelector('.tagchip').textContent, '#new');
+});
+
+test('a failed list superseded by an archive still opens the requested tag on a fresh read', async () => {
+  let finish, fail, reads = 0;
+  const { id, emit } = await app({
+    lexicon_list: () => ++reads === 2 ? new Promise((_, reject) => { fail = reject; }) : [{ ...word, archived: reads > 2 }],
+    lexicon_toggle_archive: () => new Promise(resolve => { finish = resolve; }),
+    vocabulary_stats: () => before,
+  });
+  await emit('open-lexicon');
+  id('lex-list').firstElementChild.click();
+  const archiving = id('lex-list').querySelector('.e-arch').onclick();
+  await id('lex-stats-open').click();
+  const jump = button(id, '#old').click();
+  finish({ archived: true });
+  await archiving;
+  fail(new Error('expired list'));
+  await jump;
+  assert.equal(id('view-lexicon').hidden, false);
+  assert.equal(id('lex-tag').value, 'old');
+  assert.ok(id('lex-list').firstElementChild.classList.contains('archived'));
+});
+
+for (const action of ['save', 'batch', 'archive', 'delete']) {
+  test(action + ' settling in Stats supersedes the in-flight snapshot and updates both sections', async () => {
+    let finish, late, updated, reads = 0;
+    const pending = () => new Promise(resolve => { finish = resolve; });
+    const { id, emit } = await app({
+      lexicon_list: () => [structuredClone(word)],
+      lexicon_update: pending, lexicon_batch_tag: pending, lexicon_toggle_archive: pending, lexicon_delete: pending,
+      vocabulary_stats: () => ++reads === 1 ? new Promise(resolve => { late = resolve; }) : updated,
+    });
+    await emit('open-lexicon');
+    const item = id('lex-list').firstElementChild;
+    let writing, result;
+    if (action === 'batch') {
+      id('lex-select').click();
+      id('lex-all').click();
+      id('lex-tag-input').value = 'new';
+      id('lex-tag-input').oninput();
+      writing = id('lex-add-tag').click();
+      result = { changed: 1, tags: { river: ['old', 'new'] } };
+      updated = { ...before, tags: { old: single, new: single } };
+    } else if (action === 'delete') {
+      writing = item.querySelector('.del').click();
+      updated = { ...before, total: 0, due: 0, tags: {} };
+    } else {
+      item.click();
+      if (action === 'archive') {
+        writing = item.querySelector('.e-arch').onclick();
+        result = { archived: true };
+        updated = { ...before, due: 0, archived: 1, tags: { old: { ...empty, archived: 1 } } };
+      } else {
+        item.querySelector('.e-tags').value = 'new';
+        item.querySelector('.e-tags').oninput();
+        writing = item.querySelector('.e-save').onclick();
+        result = { ...word, tags: ['new'] };
+        updated = { ...before, tags: { new: single } };
+      }
+    }
+    const first = id('lex-stats-open').click();
+    finish(result);
+    await writing;
+    await flush();
+    assert.equal(reads, 2);
+    const expected = Object.keys(updated.tags).sort().map(tag => '#' + tag);
+    assert.deepEqual(names(id), expected);
+    late(before);
+    await first;
+    assert.deepEqual(names(id), expected);
+    assert.equal(id('stats-total').textContent, String(updated.total));
+    assert.equal(id('stats-due').textContent, String(updated.due));
+    assert.equal(id('stats-tag-list').children.length, expected.length);
+    assert.equal(id('stats-mastery').hidden, !updated.total);
+    for (const tag of expected) assert.equal(metrics(id, tag)[1], String(updated.due));
+  });
+}
+
+test('a write finishing during a tag jump invalidates the old list and reloads the requested tag', async () => {
+  let save, reply, reads = 0, saved = false;
+  const { id, emit } = await app({
+    lexicon_list: () => ++reads === 2 ? new Promise(resolve => { reply = resolve; }) : [{ ...word, archived: saved }],
+    lexicon_toggle_archive: () => new Promise(resolve => { save = resolve; }),
+    vocabulary_stats: () => saved ? { ...before, due: 0, archived: 1, tags: { old: { ...empty, archived: 1 } } } : before,
+  });
+  await emit('open-lexicon');
+  id('lex-list').firstElementChild.click();
+  const writing = id('lex-list').querySelector('.e-arch').onclick();
+  await id('lex-stats-open').click();
+  const jump = button(id, '#old').click();
+  saved = true;
+  save({ archived: true });
+  await writing;
+  reply([word]);
+  await jump;
+  assert.equal(reads, 3);
+  assert.equal(id('lex-tag').value, 'old');
+  assert.deepEqual(words(id), ['river']);
+  assert.ok(id('lex-list').firstElementChild.classList.contains('archived'));
+});
+
+const withGoal = (stats, goal) => ({
+  ...stats, daily_goal: goal, current_streak: 0, today: { reviewed: 0 },
+  recent_reviews: Array.from({ length: 7 }, (_, i) => ({ date: '2026-01-0' + (i + 1), reviewed: 0 })),
+});
+
+test('refreshing tags after a delayed edit preserves an open daily goal draft and its save', async () => {
+  let finish, changed = false, goal = 15;
+  const { id, emit, document } = await app({
+    lexicon_list: () => [structuredClone(word)],
+    lexicon_update: () => new Promise(resolve => { finish = resolve; }),
+    echo_set_goal: args => { goal = args.goal; },
+    vocabulary_stats: () => withGoal({ ...before, tags: changed ? { new: single } : before.tags }, goal),
+  });
+  await emit('open-lexicon');
+  const item = id('lex-list').firstElementChild;
+  item.click();
+  item.querySelector('.e-tags').value = 'new';
+  item.querySelector('.e-tags').oninput();
+  const writing = item.querySelector('.e-save').onclick();
+  await id('lex-stats-open').click();
+  id('stats-goal-edit').click();
+  id('stats-goal-input').value = '31';
+  changed = true;
+  finish({ ...word, tags: ['new'] });
+  await writing;
+  await flush();
+  assert.deepEqual(names(id), ['#new']);
+  assert.equal(id('stats-goal-editor').hidden, false);
+  assert.equal(document.activeElement, id('stats-goal-input'));
+  assert.equal(id('stats-goal-input').value, '31');
+  await id('stats-goal-save').click();
+  assert.equal(goal, 31);
+  assert.equal(id('stats-goal-editor').hidden, true);
+  assert.deepEqual(names(id), ['#new']);
+});
+
+test('a goal save supersedes the late tag refresh started during that save', async () => {
+  let remove, save, late, reads = 0;
+  const after = { ...before, tags: {}, total: 0, due: 0 };
+  const { id, emit } = await app({
+    lexicon_list: () => [structuredClone(word)],
+    lexicon_delete: () => new Promise(resolve => { remove = resolve; }),
+    echo_set_goal: () => new Promise(resolve => { save = resolve; }),
+    vocabulary_stats: () => {
+      if (++reads === 2) return new Promise(resolve => { late = resolve; });
+      return reads === 1 ? withGoal(before, 15) : withGoal(after, 30);
+    },
+  });
+  await emit('open-lexicon');
+  const deleting = id('lex-list').querySelector('.del').click();
+  await id('lex-stats-open').click();
+  id('stats-goal-edit').click();
+  id('stats-goal-input').value = '30';
+  const saving = id('stats-goal-save').click();
+  remove();
+  await deleting;
+  assert.equal(id('stats-goal-save').disabled, true);
+  save();
+  await saving;
+  assert.equal(reads, 3);
+  late(withGoal(before, 15));
+  await flush();
+  assert.deepEqual(names(id), []);
+  assert.ok(id('stats-goal-progress').textContent.includes('30'));
+  assert.equal(id('stats-loading').hidden, true);
+});
+
+test('a pending history read cannot reopen history over a newer tag jump', async () => {
+  let reads = 0, late;
+  const { id, emit } = await app({
+    history_list: () => ++reads === 1 ? { revision: 0, entries: [] } : new Promise(resolve => { late = resolve; }),
+  });
+  await emit('open-lexicon');
+  await id('tab-history').click();
+  await id('lex-stats-open').click();
+  const back = id('stats-back').click();
+  await flush();
+  assert.equal(reads, 2);
+  await button(id, '#mixed').click();
+  late({ revision: 1, entries: [] });
+  await back;
+  assert.equal(id('tab-words').getAttribute('aria-selected'), 'true');
+  assert.equal(id('lex-tag').value, 'mixed');
+  assert.deepEqual(words(id), ['port', 'sea']);
+});
+
+test('a real tag named no tags stays distinct from the untagged filter', async () => {
+  const data = [
+    { ...word, tags: [' No Tags ', 'no tags'] },
+    { ...word, word: 'second', tags: ['  '] },
+  ];
+  const { id } = await app({
+    lexicon_list: () => structuredClone(data),
+    vocabulary_stats: () => ({ ...before, total: 2, due: 2, tags: { 'no tags': single }, untagged: single }),
+  });
+  await id('lex-stats-open').click();
+  assert.deepEqual(names(id), ['#no tags', 'No tags']);
+  await button(id, '#no tags').click();
+  assert.deepEqual(words(id), ['river']);
+  assert.equal(id('lex-list').querySelectorAll('.tagchip').length, 1);
+  await id('lex-stats-open').click();
+  await button(id, 'No tags').click();
+  assert.deepEqual(words(id), ['second']);
+});
+
+test('Stats Back returns to the wordbook page that was open before the stats visit', async () => {
+  const data = Array.from({ length: 81 }, (_, i) => ({
+    word: 'page-' + i, gloss: 'meaning', note: '', tags: ['study'], sightings: [], encounters: 1,
+    last_seen: i, due: 0, stage: 0,
+  }));
+  const { id, emit } = await start('index', {}, {
+    history_list: () => ({ revision: 0, entries: [] }),
+    lexicon_list: () => structuredClone(data),
+    vocabulary_stats: () => ({ total: 81, due: 81, mastered: 0, learning: 81, archived: 0,
+      tags: { study: { ...empty, active: 81, due: 81 } }, untagged: empty }),
+  });
+  await emit('open-lexicon');
+  await id('lex-next').click();
+  assert.equal(id('lex-range').textContent, '41–80 of 81');
+  await id('lex-stats-open').click();
+  await id('stats-back').click();
+  assert.equal(id('lex-range').textContent, '41–80 of 81');
+  assert.equal(id('lex-list').firstElementChild.dataset.word, 'page-40');
+});
+
+test('a tag row starts its filtered wordbook at page one after a paged list', async () => {
+  const data = Array.from({ length: 81 }, (_, i) => ({
+    word: 'tag-page-' + i, gloss: 'meaning', note: '', tags: ['study'], sightings: [], encounters: 1,
+    last_seen: i, due: 0, stage: 0,
+  }));
+  const { id, emit } = await start('index', {}, {
+    history_list: () => ({ revision: 0, entries: [] }),
+    lexicon_list: () => structuredClone(data),
+    vocabulary_stats: () => ({ total: 81, due: 81, mastered: 0, learning: 81, archived: 0,
+      tags: { study: { ...empty, active: 81, due: 81 } }, untagged: empty }),
+  });
+  await emit('open-lexicon');
+  await id('lex-next').click();
+  await id('lex-stats-open').click();
+  await button(id, '#study').click();
+  assert.equal(id('lex-range').textContent, '1–40 of 81');
+  assert.equal(id('lex-list').firstElementChild.dataset.word, 'tag-page-80');
+});
+
+for (const [locale, index] of [['en', 0], ['zh-CN', 1], ['zh-TW', 2]]) {
+  test(locale + ' tag jump keeps a localized retry prompt after a failed read', async () => {
+    let reads = 0;
+    const { id } = await start('index', { ui_lang: locale }, {
+      history_list: () => ({ revision: 0, entries: [] }),
+      lexicon_list: () => { if (++reads === 1) throw new Error('offline'); return entries(); },
+      vocabulary_stats: () => snapshot,
+    });
+    await id('lex-stats-open').click();
+    await button(id, '#water').click();
+    assert.equal(id('stats-mastery-error').hidden, false);
+    assert.equal(id('stats-mastery-error').textContent, messages.tagOpenError[index]);
+    await button(id, '#water').click();
+    assert.equal(id('view-lexicon').hidden, false);
+    assert.equal(id('lex-tag').value, 'water');
+  });
+}
+
+test('saving an existing tag with separators keeps each stored tag intact', async () => {
+  const original = { ...entries()[0], tags: ['comma,tag', 'semi;tag'] };
+  let sent;
+  const { id, emit } = await start('index', {}, {
+    history_list: () => ({ revision: 0, entries: [] }),
+    lexicon_list: () => [structuredClone(original)],
+    lexicon_update: update => { sent = structuredClone(update); return { ...original, ...update }; },
+  });
+  await emit('open-lexicon');
+  const item = id('lex-list').firstElementChild;
+  item.click();
+  await item.querySelector('.e-save').onclick();
+  assert.deepEqual(sent.tags, original.tags);
+});
+
+test('an older save settling after delete cannot restore the deleted row', async () => {
+  let finishSave, finishDelete;
+  const original = structuredClone(entries()[0]);
+  const { id, emit } = await start('index', {}, {
+    history_list: () => ({ revision: 0, entries: [] }),
+    lexicon_list: () => [structuredClone(original)],
+    lexicon_update: () => new Promise(resolve => { finishSave = () => resolve(original); }),
+    lexicon_delete: () => new Promise(resolve => { finishDelete = resolve; }),
+  });
+  await emit('open-lexicon');
+  const item = id('lex-list').firstElementChild;
+  item.click();
+  const saving = item.querySelector('.e-save').onclick();
+  const deleting = item.querySelector('.del').onclick();
+  finishDelete();
+  await deleting;
+  finishSave();
+  await saving;
+  assert.equal(id('lex-list').children.length, 0);
+});
+
+test('a newer save on a replacement row survives an older delete reply', async () => {
+  let finishOld, finishDelete, finishNew, reads = 0;
+  const original = structuredClone(entries()[0]);
+  const sent = [];
+  const { id, emit } = await start('index', {}, {
+    history_list: () => ({ revision: 0, entries: [] }),
+    lexicon_list: () => [{ ...structuredClone(original), note: reads++ ? 'replacement' : '' }],
+    vocabulary_stats: () => snapshot,
+    lexicon_update: update => {
+      sent.push(structuredClone(update));
+      return new Promise(resolve => {
+        if (sent.length === 1) finishOld = () => resolve({ ...original, ...update });
+        else finishNew = () => resolve({ ...original, ...update });
+      });
+    },
+    lexicon_delete: () => new Promise(resolve => { finishDelete = resolve; }),
+  });
+  await emit('open-lexicon');
+  const first = id('lex-list').firstElementChild;
+  first.click();
+  first.querySelector('.e-note').value = 'old save';
+  first.querySelector('.e-note').oninput();
+  const oldSaving = first.querySelector('.e-save').onclick();
+  const deleting = first.querySelector('.del').onclick();
+  await id('lex-stats-open').click();
+  await id('stats-back').click();
+  const replacement = id('lex-list').firstElementChild;
+  replacement.click();
+  replacement.querySelector('.e-note').value = 'new save';
+  replacement.querySelector('.e-note').oninput();
+  const newSaving = replacement.querySelector('.e-save').onclick();
+  finishDelete();
+  finishOld();
+  finishNew();
+  await Promise.all([oldSaving, deleting, newSaving]);
+  assert.deepEqual(sent.map(update => update.note), ['old save', 'new save']);
+  assert.equal(id('lex-list').querySelector('.e-note').value, 'new save');
+});

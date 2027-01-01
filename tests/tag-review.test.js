@@ -9,7 +9,7 @@ const sample = require('./fixtures/tag-review.json');
 const activity = { added: 0, reviewed: 0 };
 const snapshot = (tags = sample.tags) => ({
   total: sample.entries.length, due: 4, learning: 3, archived: 1, mastered: 1,
-  today: activity, last_7: activity, last_30: activity, tags,
+  today: activity, last_7: activity, last_30: activity, tags, untagged: sample.untagged,
 });
 const stats = (today_reviewed = 0) => ({ today_reviewed, daily_goal: 15, current_streak: 1, due_count: 99 });
 function plan(words, later = []) {
@@ -96,8 +96,11 @@ for (const [i, lang] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
       echo_tag: ({ tag }) => { calls.push(tag); return plan(sample.cards[tag]); },
       echo_review_grade: ({ word, grade }) => {
         ratings.push([word, grade]);
-        tags.water.due--;
-        tags.travel.due--;
+        for (const tag of [tags.water, tags.travel]) {
+          tag.due--;
+          tag.reviews++;
+          tag.correct++;
+        }
         return stats(1);
       },
     }, lang);
@@ -122,6 +125,11 @@ for (const [i, lang] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(document.activeElement, row(id, 'water'));
     assert.equal(actions(id, 'water').length, 0);
     assert.ok(row(id, 'travel').textContent.includes(messages.tagReviewDue[i].replace('{count}', 1)));
+    const groups = id('stats-mastery-list').querySelectorAll('.tag-mastery-row');
+    for (const [tag, rate] of [['water', '83%'], ['travel', '57%']]) {
+      const group = groups.find(button => button.firstElementChild.textContent === '#' + tag);
+      assert.equal(group.lastElementChild.lastElementChild.textContent, rate);
+    }
   });
 }
 

@@ -591,3 +591,36 @@ test('unusable IDs and incomplete previews never offer blind confirmation', asyn
   await id('word-apply').click();
   assert.deepEqual(calls, [['discard', { id: 83 }], ['discard', { id: 84 }]]);
 });
+
+test('an import settling in Stats adds its untagged group and a late import list cannot undo a jump', async () => {
+  const counts = { active: 1, due: 1, mastered: 0, archived: 0, reviews: 0, correct: 0 };
+  const prior = { ...words[0], word: 'prior', tags: ['study'] };
+  let finish, late, added = false, reads = 0;
+  const { id, choose } = await open({
+    import_wordbook: () => new Promise(resolve => { finish = resolve; }),
+    lexicon_list: () => {
+      if (++reads === 2) return new Promise(resolve => { late = resolve; });
+      return added ? [prior, ...words] : [prior];
+    },
+    vocabulary_stats: () => ({
+      total: added ? 2 : 1, due: added ? 2 : 1, mastered: 0, archived: 0, learning: 0,
+      tags: { study: counts }, untagged: added ? counts : { ...counts, active: 0, due: 0 },
+    }),
+  });
+  await choose();
+  const saving = id('word-apply').click();
+  await id('lex-stats-open').click();
+  const list = id('stats-mastery-list');
+  assert.equal(list.children.length, 1);
+  added = true;
+  finish(report);
+  await flush();
+  assert.equal(list.children.length, 2);
+  const untagged = list.lastElementChild.firstElementChild;
+  assert.equal(untagged.firstElementChild.textContent, messages.untagged[0]);
+  await untagged.click();
+  late([prior]);
+  await saving;
+  assert.equal(id('lex-list').firstElementChild.dataset.word, 'sample');
+  assert.equal(id('lex-tag').children.find(o => o.value === id('lex-tag').value).textContent, messages.untagged[0]);
+});
