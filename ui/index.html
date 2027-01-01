@@ -584,8 +584,12 @@
         <p id="stats-mastery-error" role="alert" data-i18n="tagOpenError" hidden>Couldn’t load these words. Select the row to try again.</p>
         <ul id="stats-mastery-list" role="list"></ul>
       </section>
-      <section id="stats-forecast" class="stats-card" aria-labelledby="stats-forecast-title" hidden>
-        <h3 id="stats-forecast-title" data-i18n="statsForecast">7-day review forecast (UTC)</h3>
+      <section id="stats-forecast" class="stats-card stats-download" aria-labelledby="stats-forecast-title" hidden>
+        <div class="rv-goal-row">
+          <h3 id="stats-forecast-title" data-i18n="statsForecast">7-day review forecast (UTC)</h3>
+          <button id="stats-forecast-copy" class="ghost" aria-labelledby="stats-forecast-copy stats-forecast-title" aria-describedby="stats-forecast-copy-status" data-i18n="statsCopyMarkdown" disabled>Copy Markdown</button>
+        </div>
+        <p id="stats-forecast-copy-status" class="stats-note" role="status" aria-atomic="true"></p>
         <p id="stats-forecast-empty" role="status" data-i18n="statsForecastEmpty" hidden>No words are due today or in the next 6 days.</p>
         <ol id="stats-forecast-days" role="list"></ol>
         <p id="stats-forecast-note" class="stats-note" data-i18n="statsForecastNote">Each word counts once. Today includes overdue words and those due later today.</p>

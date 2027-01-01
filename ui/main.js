@@ -3537,21 +3537,26 @@ function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
 
 // ---------- 词汇统计 ----------
 let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
-let statsReport = null, statsCalendar = null, statsExportBusy = false;
-let statsCalendarNotice = null;
+let statsReport = null, statsCalendar = null, statsForecast = null, statsExportBusy = false;
+let statsCalendarNotice = null, statsForecastNotice = null;
 const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, () => {
   scheduleStatsDay();
   updateStatsExportButtons();
 });
 
+// Sleep can skip midnight, and a clock correction can move the UTC date back.
+function isCurrentStatsDay(now = Date.now()) {
+  return reviewMidnight(now) === statsMidnight;
+}
+
 // Pause while editing. If midnight passes, closing the editor schedules an immediate read.
 function scheduleStatsDay() {
   clearTimeout(statsDayTimer);
   if (!statsMidnight || statsGoal.open) return;
-  const request = statsRequest;
+  const request = statsRequest, now = Date.now();
   statsDayTimer = setTimeout(() => {
     if (request === statsRequest && curView === 'stats' && !statsGoal.open) return loadVocabularyStats();
-  }, Math.max(0, statsMidnight - Date.now()));
+  }, isCurrentStatsDay(now) ? statsMidnight - now : 0);
 }
 
 async function saveStatsGoal(goal) {
@@ -3723,15 +3728,35 @@ function setCalendarNotice(getText, error = false) {
   statsExportNotice('#stats-calendar-message', getText?.(), error);
 }
 
+function setForecastNotice(getText, error = false) {
+  statsForecastNotice = getText;
+  statsExportNotice('#stats-forecast-copy-status', getText?.(), error);
+}
+
+// Both tables can be copied independently of the 30-day report and 14-day calendar.
+const statsTableCopies = {
+  mastery: {
+    available: () => masteryRows.length > 0, markdown: tagMasteryMarkdown, notice: setMasteryNotice,
+    copying: () => msg('tagMasteryCopying'), copied: () => msg('tagMasteryCopied'),
+  },
+  forecast: {
+    available: () => statsForecast?.current && statsForecast.total > 0,
+    markdown: reviewForecastMarkdown, notice: setForecastNotice,
+    copying: () => msg('statsForecastCopying'), copied: () => msg('statsForecastCopied'),
+  },
+};
+
 function updateStatsExportButtons() {
   const disabled = !canExportReviewStats('csv');
   $('#stats-copy-markdown').disabled = $('#stats-download-csv').disabled = disabled;
   $('#stats-download-ics').disabled = !canExportReviewStats('ics');
   $('#stats-mastery-copy').disabled = !canExportReviewStats('mastery');
+  $('#stats-forecast-copy').disabled = !canExportReviewStats('forecast');
 }
 
 function canExportReviewStats(format) {
-  const available = format === 'mastery' ? masteryRows.length > 0
+  const table = statsTableCopies[format];
+  const available = table ? table.available()
     : format === 'ics' ? !!statsCalendar?.length : !!statsReport;
   return curView === 'stats' && available && !statsExportBusy && !statsGoal.open;
 }
@@ -3739,26 +3764,26 @@ function canExportReviewStats(format) {
 async function exportReviewStats(format) {
   if (!canExportReviewStats(format)) return;
   // After sleep, a click can arrive before the scheduled UTC midnight refresh.
-  if (Date.now() >= statsMidnight) {
+  if (!isCurrentStatsDay()) {
     const refresh = loadVocabularyStats();
     const read = statsRead;
     await refresh;
-    if (read !== statsRead || !canExportReviewStats(format) || Date.now() >= statsMidnight) return;
+    if (read !== statsRead || !canExportReviewStats(format) || !isCurrentStatsDay()) return;
   }
   const read = statsRead;
   const calendar = format === 'ics';
-  const mastery = format === 'mastery';
-  const copy = mastery || format === 'markdown';
-  const setExportNotice = mastery ? setMasteryNotice : calendar ? setCalendarNotice
+  const table = statsTableCopies[format];
+  const copy = !!table || format === 'markdown';
+  const setExportNotice = table ? table.notice : calendar ? setCalendarNotice
     : (getText, error) => statsExportNotice('#stats-export-message', getText(), error);
   statsExportBusy = true;
   updateStatsExportButtons();
-  setExportNotice(() => msg(mastery ? 'tagMasteryCopying' : calendar ? 'statsCalendarBusy' : 'statsExportBusy'));
+  setExportNotice(table ? table.copying : () => msg(calendar ? 'statsCalendarBusy' : 'statsExportBusy'));
   let notice, failed = false;
   try {
     if (copy) {
-      await invoke('copy', { text: mastery ? tagMasteryMarkdown() : reviewMarkdown(statsReport) });
-      notice = () => msg(mastery ? 'tagMasteryCopied' : 'copied');
+      await invoke('copy', { text: table ? table.markdown() : reviewMarkdown(statsReport) });
+      notice = table ? table.copied : () => msg('copied');
     } else {
       const path = calendar
         ? await invoke('export_review_calendar', { ics: reviewCalendarIcs(statsCalendar) })
@@ -3773,14 +3798,15 @@ async function exportReviewStats(format) {
   if (read !== statsRead || curView !== 'stats') return;
   // The clipboard call may have finished while the app was asleep. Refresh
   // the table without replaying the write or dismissing an open goal editor.
-  if (mastery && Date.now() >= statsMidnight) return loadVocabularyStats({ keepEditor: statsGoal.open });
+  if (table && !isCurrentStatsDay()) return loadVocabularyStats({ keepEditor: statsGoal.open });
   statsExportBusy = false;
   updateStatsExportButtons();
-  if (mastery && !masteryCopyNotice) return; // The user changed the sort while copying.
+  if (format === 'mastery' && !masteryCopyNotice) return; // The user changed the sort while copying.
   setExportNotice(notice, failed);
 }
 $('#stats-copy-markdown').onclick = () => exportReviewStats('markdown');
 $('#stats-mastery-copy').onclick = () => exportReviewStats('mastery');
+$('#stats-forecast-copy').onclick = () => exportReviewStats('forecast');
 $('#stats-download-csv').onclick = () => exportReviewStats('csv');
 $('#stats-download-ics').onclick = () => exportReviewStats('ics');
 
@@ -3867,11 +3893,14 @@ function renderReviewHeatmap({ days, goal, month }) {
 }
 
 function clearStatsGoal(keepEditor) {
-  statsReport = statsCalendar = null;
+  statsReport = statsCalendar = statsForecast = null;
   statsExportBusy = false;
   $('#stats-export').hidden = $('#stats-calendar').hidden = true;
+  $('#stats-forecast').hidden = true;
+  $('#stats-forecast-days').replaceChildren();
   statsExportNotice('#stats-export-message');
   setCalendarNotice(null);
+  setForecastNotice(null);
   updateStatsExportButtons();
   if (!keepEditor) $('#stats-daily').hidden = true;
   $('#stats-heatmap').hidden = $('#stats-best').hidden = true;
@@ -3918,7 +3947,24 @@ function renderStatsGoal(stats) {
   return hasBest ? report : null;
 }
 
-function renderReviewForecast({ total, forecast }) {
+function reviewForecastMarkdown() {
+  const rows = statsForecast.week.map(({ date, due }) => [date, due]);
+  rows.push([msg('statsForecastTotal'), statsForecast.total]);
+  return [
+    '# ' + msg('statsForecast'),
+    markdownTable([msg('statsDate'), msg('statsForecastDue')], rows),
+    msg('statsForecastNote'),
+  ].join('\n\n') + '\n';
+}
+
+function renderForecastDays() {
+  const list = $('#stats-forecast-days');
+  list.replaceChildren();
+  const { week } = statsForecast;
+  renderStatsDays(list, week, week.map(day => day.due));
+}
+
+function renderReviewForecast({ total, forecast }, midnight) {
   // A seven-day snapshot can still draw the chart, but cannot answer for week two.
   const complete = validReviewDays(forecast, 14, 'due') &&
     forecast.reduce((sum, day) => sum + day.due, 0) <= total;
@@ -3928,19 +3974,20 @@ function renderReviewForecast({ total, forecast }) {
     : statsCalendar.length ? () => msg('statsCalendarNote') : () => msg('statsCalendarEmpty');
   setCalendarNotice(hint, !complete);
 
-  const section = $('#stats-forecast');
-  const list = $('#stats-forecast-days');
-  list.replaceChildren();
   // 空词本用原有提示。旧版快照没有预报，不能据此推断未来七天均无到期词。
   const week = Array.isArray(forecast) ? forecast.slice(0, 7) : [];
-  section.hidden = !total || !validReviewDays(week, 7, 'due');
-  if (section.hidden) return;
-
-  const counts = week.map(day => day.due);
-  const hasDue = counts.some(n => n > 0);
+  if (!Number.isSafeInteger(total) || total <= 0 || !validReviewDays(week, 7, 'due')) return;
+  const due = week.reduce((sum, day) => sum + day.due, 0);
+  if (due > total) return;
+  // A refresh can itself return an old week. Check its first UTC date against the read.
+  const current = reviewMidnight(Date.parse(week[0].date)) === midnight;
+  statsForecast = { week, total: due, current };
+  const hasDue = due > 0;
+  $('#stats-forecast').hidden = false;
   $('#stats-forecast-empty').hidden = hasDue;
-  list.hidden = $('#stats-forecast-note').hidden = !hasDue;
-  if (hasDue) renderStatsDays(list, week, counts);
+  $('#stats-forecast-days').hidden = $('#stats-forecast-note').hidden = !hasDue;
+  if (hasDue) renderForecastDays();
+  if (!current) setForecastNotice(() => msg('statsForecastStale'), true);
 }
 
 const masterySort = $('#stats-mastery-sort');
@@ -4128,7 +4175,7 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
       }
     }
     const report = renderStatsGoal(stats);
-    renderReviewForecast(stats);
+    renderReviewForecast(stats, midnight);
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
     $('#stats-content').hidden = !stats.total && !stats.last_30?.reviewed;
@@ -4142,7 +4189,7 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
     $('#stats-export').hidden = false;
     if (!report) statsExportNotice('#stats-export-message', msg('statsExportIncomplete'), true);
     updateStatsExportButtons();
-    if (!$('#stats-daily').hidden || statsCalendar || masteryRows.length) {
+    if (!$('#stats-daily').hidden || statsCalendar || statsForecast || masteryRows.length) {
       statsMidnight = midnight;
       scheduleStatsDay();
     }
@@ -5930,7 +5977,11 @@ function applyLanguage(code) {
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
   if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });
-  if (curView === 'stats') renderTagMastery({ relabel: true });
+  if (curView === 'stats') {
+    renderTagMastery({ relabel: true });
+    if (statsForecast?.total) renderForecastDays();
+    if (statsForecastNotice) $('#stats-forecast-copy-status').textContent = statsForecastNotice();
+  }
   if (curView === 'review' && rvWeak) relabelWeakReview();
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {

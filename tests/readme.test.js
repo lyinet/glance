@@ -38,10 +38,18 @@ test('review forecasts describe the seven UTC days, overdue words and localized 
     /今天.*6 天.*已掌握.*已封存.*逾期詞併入今天/,
   ];
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
-    const paragraph = read(page).split('\n\n').find(p => p.includes(messages.statsForecast[i]));
+    const paragraphs = read(page).split('\n\n');
+    const index = paragraphs.findIndex(p => p.includes(messages.statsForecast[i]));
+    const paragraph = paragraphs[index];
     assert.ok(paragraph, page);
     assert.match(paragraph, rules[i], page);
-    for (const key of ['statsDue', 'queueRefresh']) assert.ok(paragraph.includes('**' + messages[key][i] + '**'), key);
+    for (const key of ['statsDue', 'statsCopyMarkdown', 'statsForecastTotal']) {
+      assert.ok(paragraph.includes('**' + messages[key][i] + '**'), key);
+    }
+    assert.match(paragraph, /(including zeros|含 0).*(disabled|禁用|停用)/, page);
+    const refresh = paragraphs[index + 1];
+    assert.ok(refresh.includes('**' + messages.queueRefresh[i] + '**'), page);
+    assert.match(refresh, /UTC.*(refreshes the forecast first|先刷新预报|先重新整理預報)/, page);
   }
 });
 
