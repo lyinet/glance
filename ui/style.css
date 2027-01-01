@@ -492,7 +492,9 @@ button.solid:hover { filter: brightness(1.15); }
 #stats-mastery-title { flex: 1 0 auto; }
 #stats-mastery label { color: var(--fg-2); font-size: 12px; }
 #stats-mastery-sort { width: auto; padding: 6px 30px 6px 10px; }
-#stats-mastery-error { color: var(--danger); }
+#stats-mastery-copy:disabled { opacity: .5; }
+#stats-mastery-copy-status:empty { margin: 0; }
+#stats-mastery-error, #stats-mastery-copy-status.error { color: var(--danger); }
 #stats-mastery-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 6px 0; }
 #stats-mastery-list li + li { border-top: 1px solid var(--line); }
 .tag-mastery-row { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr));

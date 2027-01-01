@@ -95,6 +95,22 @@ test('tag mastery guides match each language’s controls, thresholds and rating
   }
 });
 
+test('tag mastery copy guides match the six localized columns and empty state', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const text = read(page).split('\n\n').find(p => p.includes('**' + messages.tagMasteryCopy[i] + '**'));
+    assert.ok(text, page);
+    let previous = -1;
+    for (const key of ['untagged', 'tagMasteryTag', 'statsTotal', 'tagMasteryDue', 'mastered',
+      'tagMasteryRate', 'tagAccuracy', 'tagMasteryEmpty']) {
+      const position = text.indexOf('**' + messages[key][i] + '**');
+      assert.ok(position > previous, page + ' ' + key);
+      previous = position;
+    }
+    assert.match(text, /UTC/);
+  }
+});
+
 test('weak review guides name the action, title, SRS limit, ranking and empty state', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

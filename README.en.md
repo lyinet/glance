@@ -235,6 +235,8 @@ Each row also has **Review due words**. It opens the current SRS queue for that 
 
 Use **Sort tags by** to rank rows from highest to lowest by **Total words** (default), **Due today** or **Mastery rate**. Glance remembers the choice for this session. Adding, deleting, retagging, archiving or reviewing a word updates its groups. Use **Refresh** to include words that have just come due.
 
+Select **Copy Markdown table** to copy all rows in the current order, including **No tags** when present. The six columns are **Tag**, **Total words**, **Due today**, **Mastered**, **Mastery rate** and **Review accuracy**. Only the summary goes to the clipboard. After UTC midnight, Glance refreshes the stats before copying. If no rows are available, Glance leaves the clipboard unchanged and displays **No tag mastery data to copy.**
+
 **Daily review goal (UTC)** shows today’s saved ratings against your goal and your current streak. Choose **Edit goal**, enter a whole number from 5 to 100 (default 15) and choose **Save**. Echo and Today’s queue share this setting.
 
 One saved rating per UTC day keeps your streak going, even below the goal. Until you review today, Glance counts back from yesterday. A full day without a rating breaks the streak. **Last 7 days** includes today and shows each day’s actual count, whether you met the goal and how many days you met it. Changing the goal recalculates all seven days against the current goal. Your ratings, streak and review schedule stay the same.

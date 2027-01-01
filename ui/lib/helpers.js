@@ -342,11 +342,15 @@
   // Due is part of active. A tag's share of mastered words uses the full
   // filtered list, while accuracy weights each saved rating equally.
   function tagMasteryRows({ tags, untagged }, sort = 'total') {
-    if (!tags || !untagged) return []; // Older snapshots lack per-tag ratings.
+    if (!tags || typeof tags !== 'object' || Array.isArray(tags) || !untagged) return [];
     const rows = [];
     for (const [tag, counts] of [...Object.entries(tags), [UNTAGGED, untagged]]) {
-      const { active, due, mastered, archived, reviews, correct } = counts;
+      // Never show or copy a partial table from an older or inconsistent snapshot.
+      const { active, due, mastered, archived, reviews, correct } = counts || {};
+      if (![active, due, mastered, archived, reviews, correct].every(n => Number.isSafeInteger(n) && n >= 0) ||
+          due > active || correct > reviews) return [];
       const total = active + mastered + archived;
+      if (!Number.isSafeInteger(total)) return [];
       if (!total) continue;
       rows.push({
         tag, total, due, mastered, mastery: mastered / total,
@@ -1120,7 +1124,7 @@
     LENS_FONT_SIZE, LENS_INTERVAL, LENS_OPACITY, LENS_OPACITY_STEPS,
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
-    lexiconFilterEntries, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown,
+    lexiconFilterEntries, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
     masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,

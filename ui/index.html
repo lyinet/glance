@@ -487,6 +487,7 @@
       <p id="stats-loading" data-i18n="statsLoading" hidden>Loading vocabulary stats…</p>
       <p id="stats-error" data-i18n="statsError" hidden>Couldn’t load vocabulary stats. Select Refresh to try again.</p>
       <p id="stats-empty" data-i18n="statsEmpty" hidden>Your wordbook is empty. Look up a word or import a list to get started.</p>
+      <p id="stats-mastery-empty" data-i18n="tagMasteryEmpty" hidden>No tag mastery data to copy.</p>
     </div>
     <div id="stats-weak" class="stats-card rv-goal-row" hidden>
       <button id="stats-weak-review" class="ghost primary" aria-controls="view-review" aria-describedby="stats-weak-note" data-i18n="weakReviewStart" disabled>Review weak words</button>
@@ -576,7 +577,9 @@
             <option value="due" data-i18n="tagMasteryDue">Due today</option>
             <option value="mastery" data-i18n="tagMasteryRate">Mastery rate</option>
           </select>
+          <button id="stats-mastery-copy" class="ghost" aria-describedby="stats-mastery-copy-status" data-i18n="tagMasteryCopy" disabled>Copy Markdown table</button>
         </div>
+        <p id="stats-mastery-copy-status" class="stats-note" role="status" aria-atomic="true"></p>
         <p class="stats-note" data-i18n="tagMasteryNote">Select a row to see its words. Totals include archived words. Due today includes overdue words and excludes words due later today.</p>
         <p id="stats-mastery-error" role="alert" data-i18n="tagOpenError" hidden>Couldn’t load these words. Select the row to try again.</p>
         <ul id="stats-mastery-list" role="list"></ul>

@@ -8,7 +8,7 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
-  groupLexiconByTag, lexiconMarkdown, normalizeTags, UNTAGGED, tagMasteryRows,
+  groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
   masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
@@ -3653,19 +3653,22 @@ function reviewDailyRows({ days, goal }) {
   return days.map(({ date, reviewed }) => [date, String(reviewed), String(goal), reviewGoalStatus(reviewed, goal)]);
 }
 
+function markdownTable(headers, rows) {
+  return [headers, headers.map(() => '---'), ...rows]
+    .map(row => '| ' + row.join(' | ') + ' |').join('\n');
+}
+
 function reviewMarkdown(report) {
   const { month, weeks, streak, best } = report;
-  const table = (headers, rows) => [headers, headers.map(() => '---'), ...rows]
-    .map(row => '| ' + row.join(' | ') + ' |').join('\n');
   const periods = [month, ...weeks].map(period =>
     [period.label, period.start || '', period.end || '', ...reviewPeriodValues(period)]);
   return [
     '# ' + msg('statsExportTitle'),
     '- ' + msg('statsGoal') + ' ' + report.goal + '\n- ' + msg('statsCurrent') + ' ' + streak +
       '\n- ' + msg('statsBest') + ' ' + best,
-    table([msg('statsPeriod'), msg('statsStartDate'), msg('statsEndDate'), msg('statsReviewed'), msg('statsGoalDays')], periods),
+    markdownTable([msg('statsPeriod'), msg('statsStartDate'), msg('statsEndDate'), msg('statsReviewed'), msg('statsGoalDays')], periods),
     msg('statsWeeklyNote'),
-    table([msg('statsDate'), msg('statsReviewed'), msg('statsGoal'), msg('statsGoalStatus')], reviewDailyRows(report)),
+    markdownTable([msg('statsDate'), msg('statsReviewed'), msg('statsGoal'), msg('statsGoalStatus')], reviewDailyRows(report)),
   ].join('\n\n') + '\n';
 }
 
@@ -3724,10 +3727,12 @@ function updateStatsExportButtons() {
   const disabled = !canExportReviewStats('csv');
   $('#stats-copy-markdown').disabled = $('#stats-download-csv').disabled = disabled;
   $('#stats-download-ics').disabled = !canExportReviewStats('ics');
+  $('#stats-mastery-copy').disabled = !canExportReviewStats('mastery');
 }
 
 function canExportReviewStats(format) {
-  const available = format === 'ics' ? !!statsCalendar?.length : !!statsReport;
+  const available = format === 'mastery' ? masteryRows.length > 0
+    : format === 'ics' ? !!statsCalendar?.length : !!statsReport;
   return curView === 'stats' && available && !statsExportBusy && !statsGoal.open;
 }
 
@@ -3736,22 +3741,24 @@ async function exportReviewStats(format) {
   // After sleep, a click can arrive before the scheduled UTC midnight refresh.
   if (Date.now() >= statsMidnight) {
     const refresh = loadVocabularyStats();
-    const request = statsRequest;
+    const read = statsRead;
     await refresh;
-    if (request !== statsRequest || !canExportReviewStats(format)) return;
+    if (read !== statsRead || !canExportReviewStats(format) || Date.now() >= statsMidnight) return;
   }
-  const request = statsRequest;
+  const read = statsRead;
   const calendar = format === 'ics';
-  const setExportNotice = calendar ? setCalendarNotice
+  const mastery = format === 'mastery';
+  const copy = mastery || format === 'markdown';
+  const setExportNotice = mastery ? setMasteryNotice : calendar ? setCalendarNotice
     : (getText, error) => statsExportNotice('#stats-export-message', getText(), error);
   statsExportBusy = true;
   updateStatsExportButtons();
-  setExportNotice(() => msg(calendar ? 'statsCalendarBusy' : 'statsExportBusy'));
+  setExportNotice(() => msg(mastery ? 'tagMasteryCopying' : calendar ? 'statsCalendarBusy' : 'statsExportBusy'));
   let notice, failed = false;
   try {
-    if (format === 'markdown') {
-      await invoke('copy', { text: reviewMarkdown(statsReport) });
-      notice = () => msg('copied');
+    if (copy) {
+      await invoke('copy', { text: mastery ? tagMasteryMarkdown() : reviewMarkdown(statsReport) });
+      notice = () => msg(mastery ? 'tagMasteryCopied' : 'copied');
     } else {
       const path = calendar
         ? await invoke('export_review_calendar', { ics: reviewCalendarIcs(statsCalendar) })
@@ -3760,15 +3767,20 @@ async function exportReviewStats(format) {
     }
   } catch {
     failed = true;
-    notice = () => msg(format === 'markdown' ? 'copyFailed' : calendar ? 'statsCalendarFailed' : 'statsExportFailed');
+    notice = () => msg(copy ? 'copyFailed' : calendar ? 'statsCalendarFailed' : 'statsExportFailed');
   }
   // A refresh, goal change or midnight rollover invalidates the old reply.
-  if (request !== statsRequest || curView !== 'stats') return;
+  if (read !== statsRead || curView !== 'stats') return;
+  // The clipboard call may have finished while the app was asleep. Refresh
+  // the table without replaying the write or dismissing an open goal editor.
+  if (mastery && Date.now() >= statsMidnight) return loadVocabularyStats({ keepEditor: statsGoal.open });
   statsExportBusy = false;
   updateStatsExportButtons();
+  if (mastery && !masteryCopyNotice) return; // The user changed the sort while copying.
   setExportNotice(notice, failed);
 }
 $('#stats-copy-markdown').onclick = () => exportReviewStats('markdown');
+$('#stats-mastery-copy').onclick = () => exportReviewStats('mastery');
 $('#stats-download-csv').onclick = () => exportReviewStats('csv');
 $('#stats-download-ics').onclick = () => exportReviewStats('ics');
 
@@ -3934,20 +3946,42 @@ function renderReviewForecast({ total, forecast }) {
 const masterySort = $('#stats-mastery-sort');
 masterySort.value = 'total';
 let masterySnapshot = null;
+let masteryRows = [], masteryCopyNotice = null;
 let tagMasteryError = false;
 
-function tagLabel(tag) {
-  return tag === UNTAGGED ? msg('untagged') : '#' + tag;
+function setMasteryNotice(getText, error = false) {
+  masteryCopyNotice = getText;
+  statsExportNotice('#stats-mastery-copy-status', getText?.(), error);
 }
 
-function renderTagMastery({ preserveError = false } = {}) {
+function tagLabel(tag, markdown = false) {
+  return tag === UNTAGGED ? msg('untagged') : '#' + (markdown ? markdownText(tag) : tag);
+}
+
+function tagPercent(value) {
+  return value == null ? msg('tagNoReviews') : Math.round(value * 100) + '%';
+}
+
+function tagMasteryMarkdown() {
+  const headers = [msg('tagMasteryTag'), msg('statsTotal'), msg('tagMasteryDue'),
+    msg('mastered'), msg('tagMasteryRate'), msg('tagAccuracy')];
+  return markdownTable(headers, masteryRows.map(({ tag, total, due, mastered, mastery, accuracy }) =>
+    [tagLabel(tag, true), total, due, mastered, tagPercent(mastery), tagPercent(accuracy)])) + '\n';
+}
+
+function renderTagMastery({ relabel = false } = {}) {
   const list = $('#stats-mastery-list');
-  const rows = masterySnapshot ? tagMasteryRows(masterySnapshot, masterySort.value) : [];
-  $('#stats-mastery').hidden = !rows.length;
-  if (!preserveError) tagMasteryError = false;
+  masteryRows = masterySnapshot ? tagMasteryRows(masterySnapshot, masterySort.value) : [];
+  $('#stats-mastery').hidden = !masteryRows.length;
+  if (!relabel) {
+    tagMasteryError = false;
+    setMasteryNotice(null);
+  } else if (masteryCopyNotice) {
+    $('#stats-mastery-copy-status').textContent = masteryCopyNotice();
+  }
   $('#stats-mastery-error').hidden = !tagMasteryError;
   list.replaceChildren();
-  for (const { tag, total, due, mastered, mastery, accuracy } of rows) {
+  for (const { tag, total, due, mastered, mastery, accuracy } of masteryRows) {
     const row = elem('li');
     const button = elem('button', 'tag-mastery-row');
     button.setAttribute('aria-controls', 'view-lexicon');
@@ -3955,8 +3989,8 @@ function renderTagMastery({ preserveError = false } = {}) {
     for (const [label, value] of [
       [msg('statsTotal'), total],
       [msg('tagMasteryDue'), due],
-      [msg('mastered'), mastered + ' (' + Math.round(mastery * 100) + '%)'],
-      [msg('tagAccuracy'), accuracy == null ? msg('tagNoReviews') : Math.round(accuracy * 100) + '%'],
+      [msg('mastered'), mastered + ' (' + tagPercent(mastery) + ')'],
+      [msg('tagAccuracy'), tagPercent(accuracy)],
     ]) {
       const metric = elem('span', '', label + ' ');
       metric.append(elem('b', '', String(value)));
@@ -4066,9 +4100,10 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
     statsGoal.toggle(false, false);
     $('#stats-refresh').disabled = false;
   }
-  clearStatsGoal(keepEditor);
   masterySnapshot = null;
   renderTagMastery();
+  $('#stats-mastery-empty').hidden = true;
+  clearStatsGoal(keepEditor);
   $('#stats-weak').hidden = true;
   $('#stats-weak-review').disabled = true;
   $('#stats-tags').hidden = true;
@@ -4097,16 +4132,17 @@ async function loadVocabularyStats({ focusTag = null, focusGoal = false, keepEdi
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
     $('#stats-content').hidden = !stats.total && !stats.last_30?.reviewed;
-    if (stats.total) {
+    renderReviewTags(stats.tags, focusTag);
+    if (Number.isSafeInteger(stats.total) && stats.total > 0) {
       masterySnapshot = { tags: stats.tags, untagged: stats.untagged };
       renderTagMastery();
     }
-    renderReviewTags(stats.tags, focusTag);
+    $('#stats-mastery-empty').hidden = masteryRows.length > 0;
     statsReport = report;
     $('#stats-export').hidden = false;
     if (!report) statsExportNotice('#stats-export-message', msg('statsExportIncomplete'), true);
     updateStatsExportButtons();
-    if (!$('#stats-daily').hidden || statsCalendar) {
+    if (!$('#stats-daily').hidden || statsCalendar || masteryRows.length) {
       statsMidnight = midnight;
       scheduleStatsDay();
     }
@@ -5894,7 +5930,7 @@ function applyLanguage(code) {
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
   if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });
-  if (curView === 'stats') renderTagMastery({ preserveError: true });
+  if (curView === 'stats') renderTagMastery({ relabel: true });
   if (curView === 'review' && rvWeak) relabelWeakReview();
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {

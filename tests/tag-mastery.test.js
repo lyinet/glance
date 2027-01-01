@@ -522,6 +522,274 @@ test('mastery review continues through later SRS batches before returning to Sta
   assert.ok(queueReads >= 3);
 });
 
+const copySnapshot = {
+  total: 6, due: 2, mastered: 2, learning: 1, archived: 1,
+  tags: {
+    alpha: { ...empty, active: 1, mastered: 1, archived: 1, reviews: 3, correct: 2 },
+    beta: { ...empty, active: 2, due: 2 },
+  },
+  untagged: { ...empty, mastered: 1, reviews: 1 },
+};
+const tableHeaders = [
+  '| Tag | Total words | Due today | Mastered | Mastery rate | Review accuracy |',
+  '| 标签 | 总词数 | 今日到期 | 已掌握 | 掌握率 | 复习正确率 |',
+  '| 標籤 | 總詞數 | 今日到期 | 已掌握 | 掌握率 | 複習正確率 |',
+];
+
+for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+  test((locale || 'default English') + ' · copies only the six mastery columns in the displayed order', async () => {
+    let reads = 0;
+    const writes = [];
+    const { id } = await app({
+      vocabulary_stats: () => { reads++; return copySnapshot; },
+      copy: ({ text }) => writes.push(text),
+    }, locale);
+    await id('lex-stats-open').click();
+    const copy = id('stats-mastery-copy'), status = id('stats-mastery-copy-status');
+    assert.equal(copy.textContent, messages.tagMasteryCopy[i]);
+    assert.equal(copy.getAttribute('aria-describedby'), 'stats-mastery-copy-status');
+    assert.equal(status.getAttribute('role'), 'status');
+    assert.equal(id('stats-mastery-empty').hidden, true);
+    assert.equal(id('stats-copy-markdown').disabled, true); // No 30-day report required.
+    const alpha = '| #alpha | 3 | 0 | 1 | 33% | 67% |';
+    const beta = '| #beta | 2 | 2 | 0 | 0% | ' + messages.tagNoReviews[i] + ' |';
+    const plain = '| ' + messages.untagged[i] + ' | 1 | 0 | 1 | 100% | 0% |';
+    for (const [sort, rows] of [['total', [alpha, beta, plain]], ['due', [beta, alpha, plain]],
+      ['mastery', [plain, alpha, beta]]]) {
+      const select = id('stats-mastery-sort');
+      select.value = sort;
+      select.onchange();
+      assert.equal(status.textContent, '');
+      assert.deepEqual(names(id), rows.map(row => row.split(' | ')[0].slice(2)));
+      await copy.click();
+      assert.equal(writes.pop(), [tableHeaders[i], '| --- | --- | --- | --- | --- | --- |', ...rows, ''].join('\n'));
+      assert.equal(writes.length, 0);
+      assert.equal(status.textContent, messages.tagMasteryCopied[i]);
+      assert.equal(id('stats-export-message').textContent, messages.statsExportIncomplete[i]);
+    }
+    assert.equal(reads, 1);
+  });
+
+  test((locale || 'default English') + ' · failed copy can retry, then empty and incomplete data retire the table', async () => {
+    let data = copySnapshot, writes = 0;
+    const { id } = await app({
+      vocabulary_stats: () => data,
+      copy: () => { if (++writes === 1) throw Error('synthetic'); },
+    }, locale);
+    await id('lex-stats-open').click();
+    const copy = id('stats-mastery-copy'), status = id('stats-mastery-copy-status');
+    await copy.click();
+    assert.equal(status.textContent, messages.copyFailed[i]);
+    assert.ok(status.classList.contains('error'));
+    await copy.click();
+    assert.equal(status.textContent, messages.tagMasteryCopied[i]);
+    assert.ok(!status.classList.contains('error'));
+    for (const patch of [{ total: 0 }, { total: -1 }, { tags: {}, untagged: empty }, { tags: undefined },
+      { untagged: undefined }, { untagged: { ...empty, reviews: undefined } },
+      { untagged: { ...empty, correct: 1 } }, { untagged: { ...empty, due: 1 } }]) {
+      data = { ...copySnapshot, ...patch };
+      await id('stats-refresh').click();
+      assert.equal(id('stats-mastery-empty').hidden, false);
+      assert.equal(id('stats-mastery-empty').textContent, messages.tagMasteryEmpty[i]);
+      assert.equal(status.textContent, '');
+      assert.equal(copy.disabled, true);
+      await copy.onclick();
+    }
+    assert.equal(writes, 2);
+  });
+}
+
+test('Markdown keeps tag punctuation, HTML and line breaks in one literal cell', async () => {
+  const tag = 'a|b\\c\n[x](y)\u2028<i>&*z*';
+  let output;
+  const { id } = await app({
+    vocabulary_stats: () => ({ ...copySnapshot, tags: { [tag]: copySnapshot.tags.alpha }, untagged: empty }),
+    copy: ({ text }) => { output = text; },
+  });
+  await id('lex-stats-open').click();
+  await id('stats-mastery-copy').click();
+  assert.equal(output.split('\n').length, 4);
+  assert.equal(output.split('\n')[2], '| #a\\|b\\\\c \\[x\\]\\(y\\) &lt;i&gt;&amp;\\*z\\* | 3 | 0 | 1 | 33% | 67% |');
+  assert.deepEqual(names(id), ['#' + tag]);
+});
+
+test('pending mastery copies cannot double-write or publish stale results after sorting, refresh or navigation', async () => {
+  const pending = [];
+  const { id } = await app({
+    vocabulary_stats: () => copySnapshot,
+    copy: () => new Promise((resolve, reject) => pending.push({ resolve, reject })),
+  });
+  await id('lex-stats-open').click();
+  const copy = id('stats-mastery-copy'), status = id('stats-mastery-copy-status');
+  const first = copy.click();
+  assert.ok(copy.disabled);
+  assert.equal(status.textContent, messages.tagMasteryCopying[0]);
+  await copy.onclick();
+  assert.equal(pending.length, 1);
+  id('stats-mastery-sort').value = 'due';
+  id('stats-mastery-sort').onchange();
+  pending[0].resolve();
+  await first;
+  assert.equal(status.textContent, '');
+  assert.equal(copy.disabled, false);
+  const old = copy.click();
+  await id('stats-refresh').click();
+  const current = copy.click();
+  pending[1].reject(Error('synthetic'));
+  await old;
+  assert.ok(copy.disabled);
+  assert.equal(status.textContent, messages.tagMasteryCopying[0]);
+  await id('stats-back').click();
+  await copy.onclick();
+  await id('lex-stats-open').click();
+  pending[2].resolve();
+  await current;
+  assert.equal(status.textContent, '');
+  assert.equal(copy.disabled, false);
+  assert.equal(pending.length, 3);
+});
+
+test('failed or superseded reads never copy the previous snapshot, even if the late read succeeds', async () => {
+  let finish, reads = 0;
+  const writes = [];
+  const { id } = await app({
+    vocabulary_stats: () => {
+      if (++reads === 1) return copySnapshot;
+      if (reads === 2) return new Promise(resolve => { finish = resolve; });
+      if (reads === 3) throw Error('synthetic');
+      return { ...copySnapshot, tags: {} };
+    },
+    copy: ({ text }) => writes.push(text),
+  });
+  await id('lex-stats-open').click();
+  const copy = id('stats-mastery-copy');
+  const slow = id('stats-refresh').click();
+  assert.ok(copy.disabled);
+  await copy.onclick();
+  await id('stats-refresh').click();
+  assert.equal(id('stats-error').hidden, false);
+  assert.equal(id('stats-mastery-empty').hidden, true);
+  await copy.onclick();
+  await id('stats-refresh').click();
+  finish(copySnapshot);
+  await slow;
+  await copy.click();
+  assert.equal(writes.length, 1);
+  assert.match(writes[0], /\| No tags \|/);
+  assert.doesNotMatch(writes[0], /alpha|beta/);
+});
+
+test('a mastery-only snapshot refreshes at UTC rollover before copying and aborts a superseded copy', async () => {
+  let now = Date.UTC(2026, 11, 31, 23, 59, 59), reads = 0, finish;
+  const writes = [];
+  const { id } = await start('index', {}, {
+    vocabulary_stats: () => {
+      if (++reads === 1) return copySnapshot;
+      if (reads === 2) return { ...copySnapshot, tags: {} };
+      if (reads === 3) return new Promise(resolve => { finish = resolve; });
+      if (reads === 4) return copySnapshot;
+      throw Error('synthetic');
+    },
+    copy: ({ text }) => writes.push(text),
+  }, undefined, undefined, { Date: class extends Date { static now() { return now; } } });
+  await id('lex-stats-open').click();
+  const copy = id('stats-mastery-copy');
+  now += 1000;
+  await copy.click();
+  assert.equal(reads, 2);
+  assert.match(writes[0], /\| No tags \|/);
+  assert.doesNotMatch(writes[0], /alpha|beta/);
+  now += 86_400_000;
+  const slow = copy.click();
+  await id('stats-refresh').click();
+  finish(copySnapshot);
+  await slow;
+  now += 86_400_000;
+  await copy.click();
+  assert.equal(reads, 5);
+  assert.equal(writes.length, 1);
+  assert.ok(copy.disabled);
+  assert.equal(id('stats-error').hidden, false);
+});
+
+for (const editing of [false, true]) {
+  test('a clipboard reply after midnight refreshes once without replaying the copy' +
+    (editing ? ' or closing the goal editor' : ''), async () => {
+    let now = Date.UTC(2027, 0, 1, 23, 59, 59), finish, reads = 0;
+    const writes = [];
+    const { id } = await start('index', {}, {
+      vocabulary_stats: () => {
+        const date = offset => new Date(now + offset * 86_400_000).toISOString().slice(0, 10);
+        const history = Array.from({ length: 30 }, (_, i) => ({ date: date(i - 29), reviewed: 0 }));
+        return {
+          ...copySnapshot, tags: ++reads === 1 ? copySnapshot.tags : {},
+          daily_goal: 15, current_streak: 0, best_streak: 0,
+          today: { reviewed: 0 }, last_7: { reviewed: 0 }, last_30: { reviewed: 0 },
+          recent_reviews: history.slice(-7), review_heatmap: history,
+          forecast: Array.from({ length: 14 }, (_, i) => ({ date: date(i), due: i ? 0 : 2 })),
+        };
+      },
+      copy: ({ text }) => {
+        writes.push(text);
+        return new Promise(resolve => { finish = resolve; });
+      },
+    }, undefined, undefined, { Date: class extends Date { static now() { return now; } } });
+    await id('lex-stats-open').click();
+    const copy = id('stats-mastery-copy');
+    const exports = [copy, id('stats-copy-markdown'), id('stats-download-csv'), id('stats-download-ics')];
+    assert.ok(exports.every(button => !button.disabled));
+    const pending = copy.click();
+    assert.ok(exports.every(button => button.disabled));
+    if (editing) {
+      id('stats-goal-edit').click();
+      id('stats-goal-input').value = '27';
+    }
+    now += 1000;
+    finish();
+    await pending;
+    assert.equal(reads, 2);
+    assert.equal(writes.length, 1);
+    assert.match(writes[0], /#alpha/);
+    assert.deepEqual(names(id), ['No tags']);
+    assert.equal(id('stats-mastery-copy-status').textContent, '');
+    if (editing) {
+      assert.equal(id('stats-goal-editor').hidden, false);
+      assert.equal(id('stats-goal-input').value, '27');
+      assert.ok(exports.every(button => button.disabled));
+      await copy.onclick();
+      assert.equal(writes.length, 1);
+      id('stats-goal-cancel').click();
+    }
+    assert.ok(exports.every(button => !button.disabled));
+  });
+}
+
+test('delayed language preference updates mastery copy status and the next table without a second stats read', async () => {
+  let configure, done, reads = 0;
+  const writes = [];
+  const { id } = await app({
+    get_config: () => new Promise(resolve => { configure = resolve; }),
+    vocabulary_stats: () => { reads++; return copySnapshot; },
+    copy: ({ text }) => {
+      writes.push(text);
+      if (writes.length === 1) return new Promise(resolve => { done = resolve; });
+    },
+  });
+  await id('lex-stats-open').click();
+  const copy = id('stats-mastery-copy'), status = id('stats-mastery-copy-status');
+  const pending = copy.click();
+  configure({ ui_lang: 'zh-TW' });
+  await flush();
+  assert.equal(status.textContent, messages.tagMasteryCopying[2]);
+  done();
+  await pending;
+  assert.equal(status.textContent, messages.tagMasteryCopied[2]);
+  await copy.click();
+  assert.deepEqual(writes.map(text => text.split('\n')[0]), [tableHeaders[0], tableHeaders[2]]);
+  assert.ok(writes[1].includes(messages.untagged[2]));
+  assert.equal(reads, 1);
+});
+
 test('sorts descending by total, due or exact mastery rate, persisting across refresh and visits only', async () => {
   let reads = 0;
   const { id } = await app({ vocabulary_stats: () => { reads++; return snapshot; } });
