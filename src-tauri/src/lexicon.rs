@@ -89,6 +89,7 @@ const ROUND_LIMIT: usize = 30;
 const GOAL_MIN: u32 = 5;
 const GOAL_MAX: u32 = 100;
 const WRONG_BOOK_CLEAR_STREAK: u8 = 3;
+const STUBBORN_MIN_LAPSES: u32 = 3;
 /// daily_counts 只保留最近这些天的记录
 const KEEP_DAYS: i64 = 120;
 
@@ -263,9 +264,27 @@ pub struct ReviewCard {
     pub preview: IntervalPreview,
 }
 
-/// A persisted word that still needs focused review after an Again rating.
+/// The wrong-answer book clears after a streak. Lifetime lapses survive it.
+#[derive(Clone, Copy)]
+pub enum ReviewFocus {
+    Wrong,
+    Stubborn,
+}
+
+impl ReviewFocus {
+    fn includes(self, e: &Entry) -> bool {
+        if e.archived || e.mastered() {
+            return false;
+        }
+        match self {
+            Self::Wrong => e.last_forgot > 0,
+            Self::Stubborn => e.lapses >= STUBBORN_MIN_LAPSES,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
-pub struct WrongBookItem {
+pub struct FocusBookItem {
     pub word: String,
     pub gloss: String,
     pub last_forgot: u64,
@@ -1625,13 +1644,23 @@ impl Lexicon {
         self.round_from(self.due_entries_at(ROUND_LIMIT, t).into_iter(), t)
     }
 
-    /// 错题本按最近忘记时间倒序，允许复习尚未再次到期的错题。
-    pub fn wrong_book(&self) -> Vec<WrongBookItem> {
-        let mut items: Vec<_> = self
-            .entries
-            .values()
-            .filter(|e| e.last_forgot > 0 && !e.archived && !e.mastered())
-            .map(|e| WrongBookItem {
+    /// Keep the list and its first round in the same order, even on ties.
+    fn focused_entries(&self, focus: ReviewFocus) -> Vec<&Entry> {
+        let mut entries: Vec<_> = self.entries.values().filter(|e| focus.includes(e)).collect();
+        entries.sort_unstable_by(|a, b| {
+            let order = match focus {
+                ReviewFocus::Wrong => b.last_forgot.cmp(&a.last_forgot),
+                ReviewFocus::Stubborn => b.lapses.cmp(&a.lapses),
+            };
+            order.then_with(|| a.word.cmp(&b.word))
+        });
+        entries
+    }
+
+    pub fn focused_book(&self, focus: ReviewFocus) -> Vec<FocusBookItem> {
+        self.focused_entries(focus)
+            .into_iter()
+            .map(|e| FocusBookItem {
                 word: e.word.clone(),
                 gloss: e.gloss.clone(),
                 last_forgot: e.last_forgot,
@@ -1639,19 +1668,11 @@ impl Lexicon {
                 last_grade: e.last_grade.clone(),
                 correct_streak: e.correct_streak,
             })
-            .collect();
-        items.sort_unstable_by(|a, b| b.last_forgot.cmp(&a.last_forgot).then_with(|| a.word.cmp(&b.word)));
-        items
+            .collect()
     }
 
-    /// 只取错题本里的卡片，评分仍走同一套 SM-2 逻辑。
-    pub fn wrong_round(&self) -> ReviewRound {
-        let t = now();
-        let items = self.wrong_book();
-        self.round_from(
-            items.iter().filter_map(|item| self.entries.get(&key(&item.word))).take(ROUND_LIMIT),
-            t,
-        )
+    pub fn focused_round(&self, focus: ReviewFocus) -> ReviewRound {
+        self.round_from(self.focused_entries(focus).into_iter(), now())
     }
 
     /// Use the same UTC day as progress_at. The ordinary Echo shortcut keeps
@@ -1770,10 +1791,14 @@ impl Lexicon {
         self.apply_grade(word, grade, true)
     }
 
-    /// 错题本复习不要求卡片当前到期，但必须仍在错题本中。
-    pub fn grade_wrong(&mut self, word: &str, grade: ReviewGrade) -> Result<EchoStats, GradeError> {
-        let k = key(word);
-        if !self.entries.get(&k).is_some_and(|e| e.last_forgot > 0 && !e.archived && !e.mastered()) {
+    /// Focused reviews allow early ratings, but recheck membership before saving.
+    pub fn grade_focused(
+        &mut self,
+        focus: ReviewFocus,
+        word: &str,
+        grade: ReviewGrade,
+    ) -> Result<EchoStats, GradeError> {
+        if !self.entries.get(&key(word)).is_some_and(|e| focus.includes(e)) {
             return Err(GradeError::Stale);
         }
         self.apply_grade(word, grade, false)
@@ -2834,18 +2859,19 @@ mod tests {
         book.entries.insert("older".into(), older);
         book.entries.insert("newer".into(), newer);
 
-        let list = book.wrong_book();
+        let list = book.focused_book(ReviewFocus::Wrong);
         assert_eq!(list.iter().map(|item| item.word.as_str()).collect::<Vec<_>>(), ["newer", "older"]);
         assert_eq!(list[0].forgot_count, 1);
         assert_eq!(list[0].last_grade, "again");
-        assert_eq!(book.wrong_round().cards.iter().map(|card| card.word.as_str()).collect::<Vec<_>>(), ["newer", "older"]);
+        let round = book.focused_round(ReviewFocus::Wrong);
+        assert_eq!(round.cards.iter().map(|card| card.word.as_str()).collect::<Vec<_>>(), ["newer", "older"]);
 
-        book.grade_wrong("newer", ReviewGrade::Good).unwrap();
-        assert_eq!(book.wrong_book()[0].correct_streak, 1);
-        book.grade_wrong("newer", ReviewGrade::Easy).unwrap();
-        assert_eq!(book.wrong_book()[0].correct_streak, 2);
-        book.grade_wrong("newer", ReviewGrade::Good).unwrap();
-        assert!(book.wrong_book().iter().all(|item| item.word != "newer"));
+        book.grade_focused(ReviewFocus::Wrong, "newer", ReviewGrade::Good).unwrap();
+        assert_eq!(book.focused_book(ReviewFocus::Wrong)[0].correct_streak, 1);
+        book.grade_focused(ReviewFocus::Wrong, "newer", ReviewGrade::Easy).unwrap();
+        assert_eq!(book.focused_book(ReviewFocus::Wrong)[0].correct_streak, 2);
+        book.grade_focused(ReviewFocus::Wrong, "newer", ReviewGrade::Good).unwrap();
+        assert!(book.focused_book(ReviewFocus::Wrong).iter().all(|item| item.word != "newer"));
         let cleared = book.test_entry("newer").unwrap();
         assert_eq!(cleared.last_forgot, 0);
         assert_eq!(cleared.correct_streak, 0);
@@ -2853,12 +2879,102 @@ mod tests {
         assert_eq!(cleared.lapses, 1);
 
         let before = book.test_entry("older").unwrap().lapses;
-        book.grade_wrong("older", ReviewGrade::Again).unwrap();
+        book.grade_focused(ReviewFocus::Wrong, "older", ReviewGrade::Again).unwrap();
         let retried = book.test_entry("older").unwrap();
         assert_eq!(retried.lapses, before + 1);
         assert_eq!(retried.correct_streak, 0);
         assert_eq!(retried.last_grade, "again");
         assert!(retried.last_forgot >= t);
+    }
+
+    #[test]
+    fn stubborn_book_uses_lifetime_lapses_including_cleared_words_and_excludes_inactive_words() {
+        use ReviewFocus::Stubborn;
+        let mut book = lex();
+        assert!(book.focused_book(Stubborn).is_empty());
+        assert!(book.focused_round(Stubborn).cards.is_empty());
+
+        for (word, lapses, last_forgot) in [
+            ("twice", 2, 500),
+            ("bravo", 3, 400),
+            ("alpha", 3, 0),
+            ("often", 7, 100),
+            ("archived", 9, 600),
+            ("mastered", 8, 700),
+        ] {
+            let mut e = entry(word, "meaning", "definition");
+            e.due = now() + DAY;
+            e.lapses = lapses;
+            e.last_forgot = last_forgot;
+            e.archived = word == "archived";
+            if word == "mastered" {
+                e.stage = INTERVALS.len() as u8;
+            }
+            book.entries.insert(word.into(), e);
+        }
+
+        let list = book.focused_book(Stubborn);
+        assert_eq!(
+            list.iter().map(|e| (e.word.as_str(), e.forgot_count)).collect::<Vec<_>>(),
+            [("often", 7), ("alpha", 3), ("bravo", 3)]
+        );
+        let round = book.focused_round(Stubborn);
+        assert_eq!(round.cards.iter().map(|e| e.word.as_str()).collect::<Vec<_>>(), ["often", "alpha", "bravo"]);
+        for word in ["twice", "archived", "mastered", "missing"] {
+            assert!(matches!(book.grade_focused(Stubborn, word, ReviewGrade::Again), Err(GradeError::Stale)));
+        }
+        assert_eq!(book.entries["twice"].lapses, 2);
+        assert!(matches!(book.grade_due("alpha", ReviewGrade::Good), Err(GradeError::Stale)));
+        assert!(matches!(
+            book.grade_focused(ReviewFocus::Wrong, "alpha", ReviewGrade::Good),
+            Err(GradeError::Stale)
+        ));
+        assert_eq!(book.grade_focused(Stubborn, "alpha", ReviewGrade::Good).unwrap().today_reviewed, 1);
+        assert_eq!(book.entries["alpha"].lapses, 3);
+        book.entries.get_mut("bravo").unwrap().archived = true;
+        assert!(matches!(book.grade_focused(Stubborn, "bravo", ReviewGrade::Again), Err(GradeError::Stale)));
+    }
+
+    #[test]
+    fn stubborn_threshold_counts_only_again_and_survives_three_correct_ratings() {
+        use ReviewFocus::{Stubborn, Wrong};
+        use ReviewGrade::{Again, Good, Hard};
+        let mut book = lex();
+        book.entries.insert("river".into(), entry("river", "", ""));
+        for grade in [Again, Hard, Again] {
+            book.review_grade("river", grade).unwrap();
+        }
+        assert_eq!(book.focused_book(Wrong)[0].forgot_count, 2);
+        assert!(book.focused_book(Stubborn).is_empty());
+        book.grade_focused(Wrong, "river", Again).unwrap();
+        assert_eq!(book.focused_book(Stubborn)[0].forgot_count, 3);
+        for _ in 0..3 {
+            book.grade_focused(Stubborn, "river", Good).unwrap();
+        }
+        assert!(book.focused_book(Wrong).is_empty());
+        assert_eq!(book.focused_book(Stubborn)[0].last_forgot, 0);
+        assert_eq!(book.focused_round(Stubborn).cards[0].word, "river");
+        book.grade_focused(Stubborn, "river", Again).unwrap();
+        assert_eq!(book.focused_book(Stubborn)[0].forgot_count, 4);
+        assert_eq!(book.focused_book(Wrong)[0].forgot_count, 4);
+    }
+
+    #[test]
+    fn stubborn_round_limits_cards_after_ranking_the_full_list() {
+        let mut book = lex();
+        for i in 0..35 {
+            let word = format!("term{i:02}");
+            let mut e = entry(&word, "", "");
+            e.lapses = i + 3;
+            book.entries.insert(word, e);
+        }
+        let list = book.focused_book(ReviewFocus::Stubborn);
+        let round = book.focused_round(ReviewFocus::Stubborn);
+        assert_eq!(list.len(), 35);
+        assert_eq!(round.cards.len(), 30);
+        assert_eq!(round.cards[0].word, "term34");
+        assert_eq!(round.cards[29].word, "term05");
+        assert!(round.cards.iter().zip(&list).all(|(card, item)| card.word == item.word));
     }
 
     #[test]

@@ -1294,13 +1294,23 @@ fn echo_round(state: State<AppState>) -> lexicon::ReviewRound {
 }
 
 #[tauri::command]
-fn wrong_book(state: State<AppState>) -> Vec<lexicon::WrongBookItem> {
-    state.lexicon.lock().wrong_book()
+fn wrong_book(state: State<AppState>) -> Vec<lexicon::FocusBookItem> {
+    state.lexicon.lock().focused_book(lexicon::ReviewFocus::Wrong)
 }
 
 #[tauri::command]
 fn wrong_round(state: State<AppState>) -> lexicon::ReviewRound {
-    state.lexicon.lock().wrong_round()
+    state.lexicon.lock().focused_round(lexicon::ReviewFocus::Wrong)
+}
+
+#[tauri::command]
+fn stubborn_book(state: State<AppState>) -> Vec<lexicon::FocusBookItem> {
+    state.lexicon.lock().focused_book(lexicon::ReviewFocus::Stubborn)
+}
+
+#[tauri::command]
+fn stubborn_round(state: State<AppState>) -> lexicon::ReviewRound {
+    state.lexicon.lock().focused_round(lexicon::ReviewFocus::Stubborn)
 }
 
 #[tauri::command]
@@ -1337,16 +1347,38 @@ fn echo_review_grade(app: AppHandle, state: State<AppState>, word: String, grade
     Ok(s)
 }
 
-/// 错题本专注复习：允许提前复习，但评分和状态更新与普通回响完全相同。
-#[tauri::command]
-fn wrong_review_grade(app: AppHandle, state: State<AppState>, word: String, grade: String) -> Result<lexicon::EchoStats, String> {
-    let g = lexicon::ReviewGrade::parse(&grade).ok_or_else(|| format!("无效的错题评分 {grade}"))?;
-    let s = state.lexicon.lock().grade_wrong(&word, g).map_err(|err| match err {
-        lexicon::GradeError::Stale => "wrongChanged",
+fn grade_focused(
+    app: AppHandle,
+    state: State<AppState>,
+    focus: lexicon::ReviewFocus,
+    word: String,
+    grade: String,
+) -> Result<lexicon::EchoStats, String> {
+    let g = lexicon::ReviewGrade::parse(&grade).ok_or("reviewSaveFailed")?;
+    let s = state.lexicon.lock().grade_focused(focus, &word, g).map_err(|err| match err {
+        lexicon::GradeError::Stale => match focus {
+            lexicon::ReviewFocus::Wrong => "wrongChanged",
+            lexicon::ReviewFocus::Stubborn => "stubbornChanged",
+        },
         lexicon::GradeError::Save => "reviewSaveFailed",
     })?;
     publish_review_badge(&app, s.due_count);
     Ok(s)
+}
+
+#[tauri::command]
+fn wrong_review_grade(app: AppHandle, state: State<AppState>, word: String, grade: String) -> Result<lexicon::EchoStats, String> {
+    grade_focused(app, state, lexicon::ReviewFocus::Wrong, word, grade)
+}
+
+#[tauri::command]
+fn stubborn_review_grade(
+    app: AppHandle,
+    state: State<AppState>,
+    word: String,
+    grade: String,
+) -> Result<lexicon::EchoStats, String> {
+    grade_focused(app, state, lexicon::ReviewFocus::Stubborn, word, grade)
 }
 
 #[tauri::command]
@@ -1862,6 +1894,9 @@ fn main() {
             echo_tag,
             wrong_book,
             wrong_round,
+            stubborn_book,
+            stubborn_round,
+            stubborn_review_grade,
             lexicon_due,
             lexicon_review,
             echo_review_grade,

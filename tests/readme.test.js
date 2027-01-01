@@ -70,6 +70,20 @@ test('tag review instructions match the localized controls and round size', () =
   }
 });
 
+test('stubborn words guides give the threshold, lifetime rule and focused round size in all locales', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const header = '### ' + messages.stubbornBook[i] + '\n';
+    const section = read(page).split(header)[1]?.split('\n##')[0];
+    assert.ok(section, page);
+    for (const key of ['again', 'hard', 'wrongBook', 'wrongBookStart']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(section, /at least 3 times in total|累计选择.*至少 3 次|累計選擇.*至少 3 次/);
+    assert.match(section, /first 30|前 30/);
+  }
+});
+
 test('daily stats explain the shared goal, UTC streak and seven-day comparison in each language', () => {
   const messages = require('../ui/lib/messages.js');
   const rules = [

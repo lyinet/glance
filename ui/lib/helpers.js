@@ -84,16 +84,20 @@
     return text.trim();
   }
 
-  // A short CVC stem doubles its final consonant before -er (big → bigger).
-  // The broad lookup heuristic would otherwise turn cater into cat, even
-  // when the target itself is inflected. Apply this to both sides of a cloze.
+  // Lookup accepts loose stems. For cloze, stripping a bare -d would
+  // hide wind for win (and vice versa). Keep these rules local to Echo.
   function clozeForms(t) {
-    if (/^[b-df-hj-np-tv-z][aeiou][b-dfgklmnprstvz]er$/.test(t)) return [t];
     if (t.endsWith("'s")) return [t, t.slice(0, -2)];
-    if (t.endsWith('er') && t.length >= 6 && t.at(-3) === t.at(-4)) {
-      return [...lemmas(t), t.slice(0, -3)];
-    }
-    return lemmas(t);
+    if (t.endsWith('d') && !t.endsWith('ed')) return [t];
+    // Short CVC stems double the last consonant (big → bigger/biggest).
+    // Reject cater → cat and forest → for on either side of the match.
+    if (/^[b-df-hj-np-tv-z][aeiou][b-dfgklmnprstvz](?:er|est)$/.test(t)) return [t];
+    const forms = lemmas(t);
+    const doubled = t.match(/^([a-z]{2,})([b-df-hj-np-tv-z])\2(?:er|est)$/);
+    if (doubled) forms.push(doubled[1] + doubled[2]);
+    // lemmas requires three letters before the suffix, even when restoring y.
+    if (/^[a-z][b-df-hj-np-tv-z]ie[ds]$/.test(t)) forms.push(t.slice(0, 2) + 'y');
+    return forms;
   }
 
   // 只匹配完整词。先记下首个词形候选，整句都没有原词才使用它。

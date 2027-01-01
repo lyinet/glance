@@ -62,6 +62,162 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
   });
 }
 
+for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · stubborn words keep ranked order, grade only that round and refresh on return', async () => {
+    const submitted = [];
+    const items = [
+      { word: 'river', gloss: 'stream', forgot_count: 6, last_grade: 'again', last_forgot: noon },
+      { word: 'lake', gloss: 'water', forgot_count: 3, last_grade: 'good', last_forgot: 0 },
+    ];
+    let reads = 0, rounds = 0;
+    const page = await app({
+      lexicon_list: () => [],
+      stubborn_book: () => { reads++; return items; },
+      stubborn_round: () => { rounds++; return round('river', 'lake'); },
+      stubborn_review_grade: ({ word, grade }) => {
+        submitted.push([word, grade]);
+        if (grade === 'again') items.find(item => item.word === word).forgot_count++;
+        return stats(submitted.length, 12);
+      },
+    }, locale);
+    const { id, document } = page;
+    assert.equal(id('lex-stubborn').textContent, messages.stubbornBook[i]);
+    await id('lex-stubborn').click();
+    assert.equal(id('wrong-title').textContent, messages.stubbornBook[i]);
+    assert.equal(id('view-wrong').getAttribute('aria-label'), messages.stubbornBook[i]);
+    assert.equal(id('view-wrong').getAttribute('data-i18n-aria-label'), 'stubbornBook');
+    assert.equal(id('wrong-summary').textContent, messages.stubbornBookSummary[i].replace('{count}', 2));
+    assert.equal(id('wrong-tip').textContent, messages.stubbornBookTip[i]);
+    assert.match(id('wrong-tip').textContent, /3.*30/);
+    assert.equal(id('wrong-dictation').hidden, true);
+    assert.equal(id('wrong-last-forgot').hidden, true);
+    const rows = id('wrong-rows').children;
+    assert.deepEqual(rows.map(row => row.firstElementChild.firstElementChild.textContent), ['river', 'lake']);
+    assert.equal(rows[1].children.length, 3);
+    assert.equal(rows[1].children[1].textContent, messages.wrongBookCount[i].replace('{count}', 3));
+    assert.equal(rows[1].children[2].textContent, messages.good[i]);
+    assert.ok(!rows[1].firstElementChild.querySelector('.wrong-streak'));
+    assert.equal(document.activeElement, id('wrong-start'));
+
+    await id('wrong-start').click();
+    assert.equal(id('rv-title').textContent, messages.stubbornBook[i]);
+    assert.equal(id('rv-queue').hidden, true);
+    for (const [word, grade] of [['river', 0], ['lake', 2]]) {
+      keydownReveal(document, id);
+      assert.equal(id('rv-word').textContent, word);
+      await grades(page)[grade].click();
+    }
+    assert.equal(rounds, 1);
+    assert.deepEqual(submitted, [['river', 'again'], ['lake', 'good']]);
+    assert.equal(id('rv-done').children[1].textContent, messages.stubbornReviewDone[i]);
+    assert.ok(id('rv-done').textContent.includes(messages.stubbornReviewSummary[i].replace('{count}', 2)));
+    assert.equal(id('rv-options').hidden, true);
+    await id('rv-quit').click();
+    assert.equal(reads, 2);
+    assert.equal(id('view-wrong').hidden, false);
+    assert.equal(id('wrong-rows').children[0].children[1].textContent, messages.wrongBookCount[i].replace('{count}', 7));
+    await id('wrong-back').click();
+    assert.equal(document.activeElement, id('lex-stubborn'));
+  });
+
+  test(locale + ' · stubborn empty state explains the threshold and blocks a round', async () => {
+    let rounds = 0;
+    const { id, document } = await app({
+      stubborn_book: () => [],
+      stubborn_round: () => { rounds++; return round(); },
+    }, locale);
+    await id('lex-stubborn').click();
+    assert.equal(id('wrong-empty').hidden, false);
+    assert.equal(id('wrong-empty-title').textContent, messages.stubbornBook[i]);
+    assert.equal(id('wrong-empty-text').textContent, messages.stubbornBookEmpty[i]);
+    assert.match(id('wrong-empty-text').textContent, /3/);
+    assert.equal(id('wrong-content').hidden, true);
+    assert.equal(document.activeElement, id('wrong-back'));
+    await id('wrong-start').click();
+    assert.equal(rounds, 0);
+  });
+}
+
+test('a stale stubborn grade reloads only that list and handles a now empty round', async () => {
+  const item = { word: 'lake', forgot_count: 3, last_forgot: 0, last_grade: '' };
+  let rounds = 0;
+  const page = await app({
+    stubborn_book: () => rounds ? [] : [item],
+    stubborn_round: () => ++rounds === 1 ? round('lake') : round(),
+    stubborn_review_grade: () => { throw 'stubbornChanged'; },
+  });
+  const { id, document } = page;
+  await id('lex-stubborn').click();
+  assert.equal(id('wrong-rows').children[0].children[2].textContent, '—');
+  await id('wrong-start').click();
+  keydownReveal(document, id);
+  await grades(page)[2].click();
+  assert.equal(id('rv-status').textContent, messages.stubbornChanged[0]);
+  assert.equal(document.activeElement, id('rv-reload'));
+  await id('rv-reload').click();
+  assert.equal(rounds, 2);
+  assert.equal(id('view-wrong').hidden, false);
+  assert.equal(id('wrong-empty').hidden, false);
+  assert.equal(id('wrong-rows').children.length, 0);
+  assert.equal(id('wrong-title').textContent, messages.stubbornBook[0]);
+});
+
+test('stubborn load retry and late responses cannot overwrite the wrong-answer book', async () => {
+  const wait = deferred();
+  let reads = 0;
+  const { id, document } = await app({
+    lexicon_list: () => [],
+    stubborn_book: () => {
+      if (++reads === 1) throw Error('synthetic load failure');
+      return wait.promise;
+    },
+    wrong_book: () => [{ word: 'pond', forgot_count: 1, last_forgot: noon, last_grade: 'again' }],
+  });
+  await id('lex-stubborn').click();
+  assert.equal(id('wrong-status').textContent, messages.stubbornBookLoadFailed[0]);
+  assert.equal(document.activeElement, id('wrong-refresh'));
+  const loading = id('wrong-refresh').click();
+  assert.equal(id('wrong-status').textContent, messages.stubbornBookLoading[0]);
+  await id('wrong-back').click();
+  await id('lex-wrong').click();
+  wait.resolve([]);
+  await loading;
+  assert.equal(id('wrong-title').textContent, messages.wrongBook[0]);
+  assert.equal(id('view-wrong').getAttribute('aria-label'), messages.wrongBook[0]);
+  assert.equal(id('wrong-dictation').hidden, false);
+  assert.equal(id('wrong-last-forgot').hidden, false);
+  assert.equal(id('wrong-rows').children[0].firstElementChild.firstElementChild.textContent, 'pond');
+  assert.equal(document.activeElement, id('wrong-start'));
+});
+
+test('Escape during a stubborn rating waits for the write and restores the updated list once', async () => {
+  const pending = deferred();
+  let reads = 0, writes = 0;
+  const page = await app({
+    lexicon_list: () => [],
+    stubborn_book: () => [{ word: 'pond', forgot_count: ++reads + 2, last_grade: 'again' }],
+    stubborn_round: () => round('pond'),
+    stubborn_review_grade: () => { writes++; return pending.promise; },
+  });
+  const { id, document, keydown } = page;
+  await id('lex-stubborn').click();
+  await id('wrong-start').click();
+  keydownReveal(document, id);
+  const rating = grades(page)[0].click();
+  keydown('Escape');
+  assert.equal(reads, 1);
+  assert.equal(id('view-review').hidden, false);
+  pending.resolve(stats(1));
+  await rating;
+  assert.equal(writes, 1);
+  assert.equal(reads, 2);
+  assert.equal(id('view-wrong').hidden, false);
+  assert.equal(id('wrong-rows').children[0].children[1].textContent, messages.wrongBookCount[0].replace('{count}', 4));
+  keydown('Escape');
+  await flush();
+  assert.equal(document.activeElement, id('lex-stubborn'));
+});
+
 function keydownReveal(document, id) {
   id('rv-show').click();
   assert.equal(id('rv-answer').hidden, false);

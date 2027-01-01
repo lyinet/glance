@@ -318,7 +318,7 @@ button.solid:hover { filter: brightness(1.15); }
 .wrong-book > * { flex-shrink: 0; }
 .wrong-book h2 { margin: 0; font-size: 15px; color: var(--fg); }
 .wrong-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
-.wrong-head .rv-note { margin: 0; text-align: left; }
+.wrong-head .rv-note, #wrong-tip { margin: 0; text-align: left; }
 .queue-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 #wrong-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 #wrong-content .queue-scroll { flex: 1; }
@@ -326,9 +326,9 @@ button.solid:hover { filter: brightness(1.15); }
 #wrong-table th, #wrong-table td { padding: 9px 10px; text-align: left; }
 #wrong-table th { font-size: 12px; color: var(--fg-2); }
 #wrong-table td { border-top: 1px solid var(--line); }
-#wrong-table td:first-child { font-weight: 600; }
+#wrong-table td:first-child { font-weight: 600; overflow-wrap: anywhere; }
 #wrong-table td:not(:first-child) { color: var(--fg-2); white-space: nowrap; }
-#wrong-table td:last-child, #wrong-table th:last-child { text-align: right; }
+#wrong-table td:last-child, #wrong-table th:last-child, #wrong-table th:has(+ th[hidden]) { text-align: right; }
 .wrong-gloss, .wrong-streak { display: block; font-weight: 400; color: var(--fg-3); font-size: 11.5px; margin-top: 2px; }
 .rv-dictation { display: flex; flex-direction: column; gap: 9px; width: min(100%, 520px); margin: 0 auto; padding: 8px 0 4px; }
 .dictation-meaning { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--fg-3); }

@@ -175,6 +175,12 @@ After the round, choose **Practice missed words** to revisit the words you rated
 
 Open **Wrong answers** from the Wordbook to see words rated **Again**. The list is ordered by the most recent forgotten time and shows the forgotten count and last rating. **Start focused review** opens only these words. Ratings use the same SRS schedule and count toward the daily review total. Three consecutive **Good** or **Easy** ratings remove a word from the wrong-answer book. An empty book explains how to add the first word.
 
+### Stubborn words
+
+Open **Wordbook → Stubborn words** to see words you’ve rated **Again** at least 3 times in total. **Hard** doesn’t count. Glance lists the most frequently forgotten words first, breaking ties alphabetically. Clearing a word from **Wrong answers** keeps its count. Archived and mastered words stay out of this list.
+
+Choose **Start focused review** to practise the first 30 words, or the whole list if it’s shorter. You can review them before they’re due. Each saved rating updates your schedule and daily total. If no words qualify, the empty list explains the threshold.
+
 ### Vocabulary stats
 
 Open **Wordbook → Stats** to see the entire wordbook, regardless of search or filters. Each word counts once as mastered, learning, due now or archived. Learning includes new words that aren’t due yet.
