@@ -1465,6 +1465,14 @@ fn review_queue_anki_tsv(
 }
 
 #[tauri::command]
+fn review_weak_meanings(
+    state: State<'_, AppState>,
+    snapshot: lexicon::WeakSnapshot,
+) -> Result<Vec<String>, wordbook::Error> {
+    state.lexicon.lock().weak_meanings(&snapshot)
+}
+
+#[tauri::command]
 fn review_weak_anki_tsv(
     state: State<'_, AppState>,
     snapshot: lexicon::WeakSnapshot,
@@ -2065,6 +2073,7 @@ fn main() {
             export_review_calendar,
             review_queue_meanings,
             review_queue_anki_tsv,
+            review_weak_meanings,
             review_weak_anki_tsv,
             review_overdue_anki_tsv,
             review_tomorrow_anki_tsv,

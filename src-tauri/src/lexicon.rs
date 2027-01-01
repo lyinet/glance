@@ -1930,6 +1930,22 @@ impl Lexicon {
         anki_tsv_entries(entries)
     }
 
+    pub(crate) fn weak_meanings(
+        &self,
+        snapshot: &WeakSnapshot,
+    ) -> Result<Vec<String>, wordbook::Error> {
+        self.weak_meanings_at(snapshot, now())
+    }
+
+    fn weak_meanings_at(
+        &self,
+        snapshot: &WeakSnapshot,
+        t: u64,
+    ) -> Result<Vec<String>, wordbook::Error> {
+        let entries = self.weak_copy_entries_at(snapshot, t)?;
+        Ok(entries.into_iter().map(|e| e.meaning().to_owned()).collect())
+    }
+
     pub(crate) fn weak_anki_tsv(
         &self,
         snapshot: &WeakSnapshot,
@@ -1938,12 +1954,21 @@ impl Lexicon {
     }
 
     fn weak_anki_tsv_at(&self, snapshot: &WeakSnapshot, t: u64) -> Result<String, wordbook::Error> {
+        anki_tsv_entries(self.weak_copy_entries_at(snapshot, t)?)
+    }
+
+    /// Both formats must resolve the same complete ranking shown in Stats.
+    fn weak_copy_entries_at(
+        &self,
+        snapshot: &WeakSnapshot,
+        t: u64,
+    ) -> Result<Vec<&Entry>, wordbook::Error> {
         let next = snapshot.next_due.unwrap_or(u64::MAX);
         if snapshot.as_of > t
             || snapshot.as_of / DAY != t / DAY
             || next <= t
             // The WebView checks this deadline again before writing. A future
-            // card moved earlier could invalidate the list while TSV is in flight.
+            // card moved earlier could invalidate the list during either export.
             || self.upcoming_entries(t + 1, next).next().is_some()
         {
             return Err(wordbook::Error::Export);
@@ -1952,7 +1977,13 @@ impl Lexicon {
         // Check every rank, including a changed stage that kept the same position.
         if entries.len() != snapshot.items.len()
             || entries.iter().zip(&snapshot.items).any(|(e, item)| {
-                e.word != item.word || e.due != item.due || e.stage != item.stage || e.due > snapshot.as_of
+                e.word != item.word
+                    || e.due != item.due
+                    || e.stage != item.stage
+                    || e.due > snapshot.as_of
+                    // A blank front cannot form a checklist item or an Anki note.
+                    // JavaScript trim also treats a byte order mark as whitespace.
+                    || e.word.chars().all(|c| c.is_whitespace() || c.is_control() || c == '\u{feff}')
             })
         {
             return Err(wordbook::Error::Export);
@@ -1960,7 +1991,7 @@ impl Lexicon {
         if entries.is_empty() {
             return Err(wordbook::Error::Empty);
         }
-        anki_tsv_entries(entries)
+        Ok(entries)
     }
 
     /// Verify the entire risk-ranked queue before selecting overdue notes.
@@ -4055,7 +4086,7 @@ mod tests {
     }
 
     #[test]
-    fn weak_anki_tsv_matches_review_order_across_batches_and_escapes_all_columns() {
+    fn weak_anki_tsv_and_meanings_match_review_order_across_batches() {
         let mut book = lex();
         let t = 100 * DAY + 100;
         for i in 0..ROUND_LIMIT {
@@ -4087,6 +4118,10 @@ mod tests {
         assert_eq!(stats.due, ROUND_LIMIT + 4);
         let round = book.weak_queue_at(t).round;
         assert!(round.cards.iter().map(|c| &c.word).eq(plan.items.iter().take(ROUND_LIMIT).map(|i| &i.word)));
+        let meanings = book.weak_meanings_at(&plan, t).unwrap();
+        assert_eq!(meanings.len(), stats.due);
+        assert_eq!(meanings[..4], ["fallback", "a\t<&>\r\nline", "fallback", "fallback"]);
+        assert!(meanings[4..].iter().all(String::is_empty));
         let text = book.weak_anki_tsv_at(&plan, t).unwrap();
         let notes = text.strip_prefix(ANKI_HEADER).unwrap();
         assert_eq!(notes.lines().count(), ROUND_LIMIT + 4);
@@ -4096,8 +4131,54 @@ mod tests {
         )));
         assert!(notes.ends_with("older29\t\t\n"));
         assert!(book.weak_anki_tsv_at(&plan, t + 1).is_err());
+        assert!(book.weak_meanings_at(&plan, t + 1).is_err());
         book.entries.get_mut("older29").unwrap().due = 2;
         assert!(book.weak_anki_tsv_at(&plan, t).is_err());
+        assert!(book.weak_meanings_at(&plan, t).is_err());
+    }
+
+    #[test]
+    fn weak_copies_reject_blank_words_even_when_the_snapshot_matches() {
+        let t = 100 * DAY + 100;
+        for word in ["", " \t ", "\0\u{7f}\u{85}", "\u{feff}"] {
+            let mut book = lex();
+            book.entries.insert("bad".into(), Entry {
+                word: word.into(), due: t, ..Entry::default()
+            });
+            let plan = book.vocabulary_stats_at(t).weak_queue;
+            assert_eq!(plan.items.len(), 1);
+            assert_eq!(book.weak_meanings_at(&plan, t).unwrap_err(), wordbook::Error::Export);
+            assert_eq!(book.weak_anki_tsv_at(&plan, t).unwrap_err(), wordbook::Error::Export);
+        }
+    }
+
+    #[test]
+    fn weak_meanings_require_the_full_current_ranking_even_when_count_is_unchanged() {
+        let mut book = lex();
+        let t = 100 * DAY + 100;
+        let empty = book.vocabulary_stats_at(t).weak_queue;
+        assert_eq!(book.weak_meanings_at(&empty, t).unwrap_err(), wordbook::Error::Empty);
+        for (word, stage, due) in [("first", 0, t), ("second", 1, t - 10), ("later", 0, t + 60)] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(), stage, due, gloss: format!("  {word} meaning  "),
+                note: "not part of the checklist".into(), ..Entry::default()
+            });
+        }
+        let mut plan = book.vocabulary_stats_at(t).weak_queue;
+        assert_eq!(book.weak_meanings_at(&plan, t + 1).unwrap(), ["first meaning", "second meaning"]);
+        assert!(book.weak_meanings_at(&plan, t - 1).is_err());
+        assert!(book.weak_meanings_at(&plan, t + DAY).is_err());
+        plan.items.swap(0, 1);
+        assert!(book.weak_meanings_at(&plan, t).is_err());
+        plan.items.pop();
+        assert!(book.weak_meanings_at(&plan, t).is_err());
+
+        let plan = book.vocabulary_stats_at(t).weak_queue;
+        book.entries.get_mut("second").unwrap().stage = 2;
+        assert!(book.weak_meanings_at(&plan, t).is_err());
+        let plan = book.vocabulary_stats_at(t).weak_queue;
+        book.entries.get_mut("later").unwrap().due = t + 2;
+        assert!(book.weak_meanings_at(&plan, t).is_err());
     }
 
     #[test]

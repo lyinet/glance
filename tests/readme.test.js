@@ -144,6 +144,24 @@ test('weak review guides name the action, title, SRS limit, ranking and empty st
   }
 });
 
+test('each Stats guide names both copy actions for the same weak word checklist', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const doc = read(page);
+    const weak = '**' + messages.weakReviewStart[i] + '**';
+    const row = doc.split('\n').find(line => line.startsWith('|') && line.includes(weak));
+    assert.match(row, /Markdown.*Anki TSV/, page);
+    const guide = doc.split('\n\n').find(p => p.includes(weak) && p.includes('**' + messages.statsCopyMarkdown[i] + '**'));
+    assert.ok(guide?.includes('**' + messages.statsCopyAnki[i] + '**'), page);
+    assert.match(guide, /checklist|勾选清单|勾選清單/, page);
+    assert.match(guide, /total count|总条数|總筆數/, page);
+    assert.match(guide, /same order|顺序|順序/, page);
+    const warning = doc.split('\n\n').find(p => /outdated weak word list|薄弱词清单已过期|薄弱詞清單已過期/.test(p));
+    assert.ok(warning?.includes('**' + messages.queueRefresh[i] + '**'), page);
+    assert.match(warning, /empty.*clipboard unchanged|为空.*剪贴板内容保持不变|為空.*剪貼簿內容保持不變/, page);
+  }
+});
+
 test('tag review instructions match the localized controls and round size', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

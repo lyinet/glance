@@ -238,17 +238,19 @@ For a clipboard copy, paste the text into a UTF-8 `.tsv` file and keep the heade
 
 | Queue in Stats | Date range | Copy formats |
 | --- | --- | --- |
-| Beside **Review weak words** | All words due now, across all batches. Check the count beside the button. Lowest stage first, then earliest due, then A–Z. | Anki TSV |
+| Beside **Review weak words** | All words due now, across all batches. Check the count beside the button. Lowest stage first, then earliest due, then A–Z. | Markdown, Anki TSV |
 | **Today’s due queue (UTC)** | Overdue and due through the end of today, in queue order | Anki TSV |
 | **Overdue queue (local dates)** | Before the start of today on your Mac | Markdown, Anki TSV |
 | **Due tomorrow (local time)** | The next full local day | Markdown, Anki TSV |
 | **Due in the next 7 days (local time)** | Seven full local days starting tomorrow | Anki TSV |
 
+Choose **Copy Markdown** beside **Review weak words** for a checklist. The heading shows the total count. Each word has a checkbox and its meaning, if available. **Copy Anki TSV** uses the same words in the same order.
+
 For example, on Monday the upcoming queue spans Tuesday through the following Monday. It includes tomorrow’s words. The UTC forecast starts today and reports counts.
 
 The overdue Markdown table lists the oldest dates first, keeps queue order within each day and shows days overdue. Tomorrow’s table shows local due times. The three local Anki lists sort by exact due time, earliest first.
 
-An empty queue leaves the clipboard unchanged. If the list has changed, click **Refresh** and check the count before copying again.
+An empty queue or an outdated weak word list leaves the clipboard unchanged. Click **Refresh**, check the count and copy again.
 
 ### Print or copy today’s queue
 

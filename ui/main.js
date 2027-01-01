@@ -3647,7 +3647,7 @@ function scheduleStatsDay() {
   clearTimeout(statsDayTimer);
   if (!statsMidnight || statsGoal.open) return;
   const read = statsRead, now = Date.now();
-  const next = statsQueues?.['weak-anki'].snapshot?.next_due;
+  const next = statsQueues?.weak.snapshot?.next_due;
   const wake = !statsExportBusy && next != null ? Math.min(statsMidnight, next * 1000) : statsMidnight;
   const timer = setTimeout(() => {
     if (timer !== statsDayTimer || read !== statsRead || curView !== 'stats' || statsGoal.open) return;
@@ -3830,9 +3830,10 @@ function setForecastNotice(getText, error = false) {
   statsExportNotice('#stats-forecast-copy-status', getText?.(), error);
 }
 
+const statsWeakFormats = ['weak', 'weak-anki'];
 const statsOverdueFormats = ['overdue', 'overdue-anki'];
 const statsTomorrowFormats = ['tomorrow', 'tomorrow-anki'];
-const statsQueueFormats = ['weak-anki', 'today', ...statsOverdueFormats, ...statsTomorrowFormats, 'upcoming-anki'];
+const statsQueueFormats = [...statsWeakFormats, 'today', ...statsOverdueFormats, ...statsTomorrowFormats, 'upcoming-anki'];
 
 function statsQueueTable(format, options) {
   return {
@@ -3846,27 +3847,70 @@ function statsQueueTable(format, options) {
 }
 
 function renderWeakCount() {
-  const count = statsQueues?.['weak-anki'].snapshot?.items.length;
+  const count = statsQueues?.weak.snapshot?.items.length;
   $('#stats-weak-count').textContent = count == null ? '—' : msg('statsWeakCount', { count });
 }
 
-function renderWeakQueue(stats) {
-  const queue = statsQueues['weak-anki'], table = statsTableCopies['weak-anki'];
-  const plan = stats.weak_queue;
-  // The count and the full ranking come from the same stats read. Keep native
-  // word order even on ties, independent of the current display language.
-  if (validQueueForCopy(plan) && plan.items.length === stats.due &&
-      Number.isSafeInteger(stats.total) && stats.due <= stats.total &&
-      (plan.next_due === null || Number.isSafeInteger(plan.next_due)) &&
-      plan.items.every(item => item.due <= plan.as_of && Number.isSafeInteger(item.stage) && item.stage >= 0) &&
-      new Set(plan.items.map(item => item.word)).size === stats.due) {
-    queue.snapshot = plan;
-    queue.available = stats.due > 0;
-    table.notice(queue.available ? table.hint : table.empty);
-  } else {
-    table.notice(table.stale, true);
+function statsWeakTable(format, { copyQueue: copy, ...labels }) {
+  return statsQueueTable(format, {
+    ...labels, section: 'weak',
+    empty: () => msg('statsWeakAnkiEmpty'), stale: () => msg('statsWeakAnkiStale'),
+    async copyQueue(current) {
+      const plan = statsQueues.weak.snapshot;
+      const result = currentQueueTime(plan) ? await copy(current, plan) : 'stale';
+      if (!current()) return;
+      if (result === 'stale') {
+        setWeakSnapshot(null, format);
+      } else {
+        // Only the most recent format is still on the clipboard.
+        const other = format === 'weak' ? 'weak-anki' : 'weak';
+        const table = statsTableCopies[other];
+        if (statsQueues[other].notice !== table.hint) table.notice(table.hint);
+      }
+      return result;
+    },
+  });
+}
+
+// One invalidated ranking disables both actions and clears both old receipts.
+function setWeakSnapshot(plan, sharedStatus = 'weak-anki') {
+  statsQueues.weak.snapshot = plan;
+  const available = !!plan?.items.length;
+  for (const format of statsWeakFormats) {
+    const table = statsTableCopies[format];
+    statsQueues[format].available = available;
+    // Both disabled controls describe the one visible empty or stale notice.
+    const status = available ? format : sharedStatus;
+    $(`#stats-${format}-copy`).setAttribute('aria-describedby', `stats-${status}-copy-status`);
+    table.notice(available ? table.hint : null);
   }
   renderWeakCount();
+}
+
+function validWeakQueue({ weak_queue: plan, due, total }) {
+  if (!validQueueForCopy(plan) || plan.items.length !== due ||
+      !Number.isSafeInteger(total) || due > total ||
+      (plan.next_due !== null && !Number.isSafeInteger(plan.next_due))) return false;
+  const words = new Set();
+  // Iterate every slot. A missing row or a control-only word would leave a blank checkbox.
+  for (const item of plan.items) {
+    if (!item || !/[^\s\x00-\x1f\x7f-\x9f]/.test(item.word) || words.has(item.word) ||
+        item.due > plan.as_of || !Number.isSafeInteger(item.stage) || item.stage < 0 || item.stage >= 8) return false;
+    words.add(item.word);
+  }
+  return true;
+}
+
+function renderWeakQueue(stats) {
+  // The count and the full ranking come from the same stats read. Keep native
+  // word order even on ties, independent of the current display language.
+  const valid = validWeakQueue(stats);
+  setWeakSnapshot(valid ? stats.weak_queue : null);
+  // Announce the shared empty or invalid state only once.
+  if (!valid || !stats.due) {
+    const table = statsTableCopies['weak-anki'];
+    table.notice(valid ? table.empty : table.stale, !valid);
+  }
 }
 
 // Count local calendar dates, even if a clock change makes the week 167 or 169 hours.
@@ -3961,10 +4005,12 @@ function renderStatsQueueCopies(stats, utcMidnight) {
 
 // The table copies are independent of the 30-day report and 14-day calendar.
 const statsTableCopies = {
-  'weak-anki': statsQueueTable('weak-anki', {
-    section: 'weak',
+  weak: statsWeakTable('weak', {
+    copyQueue: copyWeakMarkdown, hint: () => msg('statsWeakHint'),
+    copying: () => msg('statsWeakCopying'), copied: () => msg('statsWeakCopied'),
+  }),
+  'weak-anki': statsWeakTable('weak-anki', {
     copyQueue: copyWeakAnki, hint: () => msg('statsWeakAnkiHint'),
-    empty: () => msg('statsWeakAnkiEmpty'), stale: () => msg('statsWeakAnkiStale'),
     copying: () => msg('statsWeakAnkiCopying'), copied: () => msg('statsWeakAnkiCopied'),
   }),
   today: statsQueueTable('today', {
@@ -4032,7 +4078,7 @@ function canExportReviewStats(format) {
 function setStatsExportBusy(busy) {
   statsExportBusy = busy;
   updateStatsExportButtons();
-  if (statsQueues?.['weak-anki'].snapshot?.next_due != null) scheduleStatsDay();
+  if (statsQueues?.weak.snapshot?.next_due != null) scheduleStatsDay();
 }
 
 async function exportReviewStats(format) {
@@ -4055,7 +4101,7 @@ async function exportReviewStats(format) {
     if (read !== statsRead || !canExportReviewStats(format) || expired()) return;
     // Weak words are selected by the displayed ranking. A new day can
     // replace that entire list before the user has seen its new count.
-    if (format === 'weak-anki') {
+    if (statsWeakFormats.includes(format)) {
       statsTableCopies[format].notice(() => msg('statsWeakAnkiRefreshed'));
       return;
     }
@@ -4469,8 +4515,17 @@ async function loadVocabularyStats({
   $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
   $('#stats-loading').hidden = false;
   try {
-    const stats = await invoke('vocabulary_stats');
+    let stats = await invoke('vocabulary_stats');
     if (!isCurrent() || curView !== 'stats') return;
+    // A due second can pass before we even install the wake-up timer.
+    // Catch up once, without replaying a copy or looping on stale replies.
+    const next = stats?.weak_queue?.next_due;
+    if (Number.isSafeInteger(next) && now < next * 1000 &&
+        next * 1000 < midnight && next * 1000 <= Date.now()) {
+      const fresh = await invoke('vocabulary_stats').catch(() => null);
+      if (!isCurrent() || curView !== 'stats') return;
+      if (fresh) stats = fresh;
+    }
     $('#stats-total').textContent = String(stats.total);
     const hasDue = stats.due > 0;
     $('#stats-weak-review').disabled = $('#stats-weak-hint').hidden = !hasDue;
@@ -4812,23 +4867,31 @@ async function copyQueueAnki(current, before) {
     : copyTimedQueueAnki(current, plan, before, count, 'review_queue_anki_tsv', snapshot);
 }
 
-async function copyWeakAnki(current) {
-  const queue = statsQueues['weak-anki'], plan = queue.snapshot;
-  const result = currentQueueTime(plan)
-    ? await copyTimedQueueAnki(current, plan, null, plan.items.length, 'review_weak_anki_tsv', { snapshot: plan })
-    : 'stale';
-  if (current() && result === 'stale') {
-    queue.snapshot = null;
-    renderWeakCount();
-  }
-  return result;
+async function copyWeakMarkdown(current, plan) {
+  const meanings = await invoke('review_weak_meanings', { snapshot: plan }).catch(() => null);
+  if (!current()) return;
+  if (!validQueueMeanings(plan, meanings)) return 'stale';
+  const title = msg('statsWeakCount', { count: plan.items.length });
+  const rows = plan.items.map(({ word }, i) => {
+    const meaning = markdownText(meanings[i]);
+    return '- [ ] **' + markdownText(word) + '**' + (meaning ? ' — ' + meaning : '');
+  });
+  return writeTimedQueue(current, plan, null, '# ' + title + '\n\n' + rows.join('\n') + '\n');
+}
+
+function copyWeakAnki(current, plan) {
+  return copyTimedQueueAnki(current, plan, null, plan.items.length, 'review_weak_anki_tsv', { snapshot: plan });
 }
 
 async function copyTimedQueueAnki(current, plan, before, count, command, args) {
   const text = await invoke(command, args).catch(() => null);
   if (!current()) return;
-  if (!completeQueueTsv(text, count) || !currentQueueTime(plan) ||
-      (before !== null && localMidnight() !== before)) return 'stale';
+  if (!completeQueueTsv(text, count)) return 'stale';
+  return writeTimedQueue(current, plan, before, text);
+}
+
+async function writeTimedQueue(current, plan, before, text) {
+  if (!currentQueueTime(plan) || (before !== null && localMidnight() !== before)) return 'stale';
   try {
     await invoke('copy', { text });
   } finally {
@@ -4840,11 +4903,15 @@ async function copyTimedQueueAnki(current, plan, before, count, command, args) {
   return 'copied';
 }
 
+function validQueueMeanings(plan, meanings) {
+  return Array.isArray(meanings) && meanings.length === plan.items.length &&
+    plan.items.every((_, i) => typeof meanings[i] === 'string');
+}
+
 // Attach meanings before filtering or reordering any rows.
 async function queueWithMeanings(plan, tag) {
   const meanings = await invoke('review_queue_meanings', { ...queueSnapshot(plan), tag }).catch(() => null);
-  if (!Array.isArray(meanings) || meanings.length !== plan.items.length ||
-      !meanings.every(value => typeof value === 'string')) return null;
+  if (!validQueueMeanings(plan, meanings)) return null;
   return {
     as_of: plan.as_of,
     items: plan.items.map(({ word, due }, i) => ({ word, due, meaning: meanings[i] })),
