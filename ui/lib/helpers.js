@@ -291,13 +291,18 @@
     return names;
   }
 
+  function hasReviewDate(e) {
+    return !e.archived && (e.stage ?? 0) < SRS_INTERVALS.length &&
+      Number.isSafeInteger(e.due) && e.due >= 0;
+  }
+
   // 词条过滤：filter = all | starred | due | archived；tag 精确匹配；
   // query 搜 word/gloss/definition/note/tags
   function lexiconFilterEntries(entries, { query = '', filter = 'all', tag = '', now = Date.now() / 1000 } = {}) {
     const q = String(query || '').trim().toLowerCase();
     return entries.filter((e) => {
       if (filter === 'starred' && !e.starred) return false;
-      if (filter === 'due' && (e.archived || e.stage >= 8 || e.due > now)) return false;
+      if (filter === 'due' && (!hasReviewDate(e) || e.due > now)) return false;
       if (filter === 'archived' && !e.archived) return false;
       if (tag) {
         const tags = normalizeTags(e.tags);
@@ -312,6 +317,29 @@
         (e.tags || []).some((t) => t.includes(q))
       );
     });
+  }
+
+  // Count the other date choices before applying the selected one. The rest
+  // of this week overlaps today and, except on Sunday, tomorrow.
+  function lexiconDueMatches(entries, status = 'all', nowMs = Date.now()) {
+    const now = new Date(nowMs);
+    const midnight = offset => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset).getTime() / 1000;
+    const today = midnight(0), tomorrow = midnight(1), afterTomorrow = midnight(2);
+    const nextMonday = midnight(8 - (now.getDay() || 7));
+    const counts = { all: entries.length, overdue: 0, today: 0, tomorrow: 0, week: 0 };
+    const matches = status === 'all' ? entries : [];
+    let hasUpcoming = false;
+    for (const e of entries) {
+      if (!hasReviewDate(e)) continue;
+      if (e.due >= today) hasUpcoming = true;
+      const day = e.due < today ? 'overdue'
+        : e.due < tomorrow ? 'today' : e.due < afterTomorrow ? 'tomorrow' : null;
+      const inWeek = e.due >= today && e.due < nextMonday;
+      if (day) counts[day]++;
+      if (inWeek) counts.week++;
+      if (status === day || (status === 'week' && inWeek)) matches.push(e);
+    }
+    return { matches, counts, hasUpcoming };
   }
 
   // 排序：recent 最近遇见 / frequent 遇见最多 / alpha 字母序（不改原数组）
@@ -1124,7 +1152,7 @@
     LENS_FONT_SIZE, LENS_INTERVAL, LENS_OPACITY, LENS_OPACITY_STEPS,
     normalizeLensFontSize, normalizeLensInterval, normalizeLensOpacity, nextLensOpacity,
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
-    lexiconFilterEntries, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
+    lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText,
     masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,

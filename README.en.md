@@ -179,6 +179,12 @@ After a completed round, **Review session summary** shows **Questions**, **Corre
 
 After the round, choose **Practice missed words** to revisit the words you rated Again in their original order. Reveal each answer, then press Return or Space to advance. Practice leaves your schedule, daily count and streak unchanged. Leaving review or starting another batch clears the practice list. Choose **Continue review** for the next batch if more words are due.
 
+### Filter the wordbook by due date
+
+Open **Wordbook** (⌘B). Under **Due date**, choose **Overdue** for words due before local midnight, **Due today** for the whole day (including later today), or **Due tomorrow** for the next local day. **This week** covers today through Sunday, so its count can overlap the daily counts. The list updates at local midnight.
+
+Each count covers all pages after search, tag and other filters, counting each word once. The **Due** filter limits results to words already due. **All** in the date row removes only the date restriction and can include archived and mastered words. If you see **No matches**, choose **Clear filters** to reset search and all filters while keeping your sort order.
+
 ### Browse the wordbook by tag
 
 Open **Wordbook** with ⌘B and choose **Group by tag** beside the tag filter. Tags and the words in each group appear in A–Z order. Words without tags appear last under **No tags**. A word with several tags appears once in every matching group. Choose **Show as a list** to restore your previous sort order.

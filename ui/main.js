@@ -7,7 +7,7 @@ const {
   isValidOcrLanguage, normalizeOcrLanguages, normalizeTargetLang,
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
-  TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
+  TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, normalizeTags, UNTAGGED, tagMasteryRows,
   masteredEntries, searchMastered, groupMasteredByDay, masteredMarkdown,
   tomorrowPreview, tomorrowMarkdown,
@@ -961,6 +961,7 @@ el.src.oninput = () => {
 };
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { speech.clear(); stopRecording(); }
+  else refreshLexDay();
 });
 window.addEventListener('pagehide', speech.clear);
 
@@ -1286,6 +1287,7 @@ function showView(v) {
   if (previous === 'main' && v !== 'main') mainReturn = document.activeElement;
   if (curView === 'settings') { stopRecording(); resetTransfer(); clearSettingsSearch(); }
   if (previous === 'lexicon' && v !== previous) {
+    setLexDayTimer(0);
     resetTagSelection();
     resetLexCopy();
     clearBookTransfer();
@@ -1639,6 +1641,7 @@ const histSelect = $('#hist-select'), histDone = $('#hist-done'), histAll = $('#
 const histPin = $('#hist-pin'), histUnpin = $('#hist-unpin'), histDelete = $('#hist-delete');
 const histCsv = $('#hist-csv'), histConfirm = $('#hist-confirm');
 let lexFilter = 'all', lexTag = '', lexSort = 'recent', lexGrouped = false, lexGroups = [], pendingRestore = null;
+let lexDue = 'all', lexDayEnd = 0, lexDayTimer = null;
 // A Stats selection can outlive its last matching word. Only a new tag choice releases it.
 let lexTagFromStats = false;
 const LEX_PAGE_SIZE = 40;
@@ -1813,6 +1816,7 @@ function navigateLibrary(e, active) {
 // 切换 遇见本/历史 页签；render=true 时顺带重取历史并重绘（⌘4 直达历史走这里）
 async function setLexTab(tab, { render = false } = {}) {
   if (tab !== lexTab) {
+    setLexDayTimer(0);
     resetTagSelection();
     resetLexCopy();
     clearBookTransfer();
@@ -1858,6 +1862,72 @@ el.lexGroup.onclick = () => {
   lexGrouped = !lexGrouped;
   renderLexicon();
 };
+
+const lexDueButtons = Object.entries({
+  all: $('#lex-due-all'), overdue: $('#lex-due-overdue'), today: $('#lex-due-today'),
+  tomorrow: $('#lex-due-tomorrow'), week: $('#lex-due-week'),
+});
+for (const [status, button] of lexDueButtons) {
+  button.onclick = () => {
+    if (lexBatch && lexDue !== status) resetTagSelection(true);
+    lexDue = status;
+    renderLexicon();
+  };
+}
+
+function clearLexFilters() {
+  el.lexSearch.value = '';
+  lexTag = '';
+  lexTagFromStats = false;
+  lexDue = lexFilter = 'all';
+  selectFilter('#lex-filters .fpill', document.querySelectorAll('#lex-filters .fpill')[0]);
+}
+
+const lexClearFilters = $('#lex-clear-filters');
+lexClearFilters.onclick = () => {
+  if (lexBatch) resetTagSelection(true);
+  clearLexFilters();
+  renderLexicon();
+  el.lexSearch.focus();
+};
+
+function setLexDayTimer(end, schedule = end > 0) {
+  clearTimeout(lexDayTimer);
+  lexDayEnd = end;
+  lexDayTimer = schedule ? setTimeout(refreshLexDay, Math.max(1, end - Date.now())) : null;
+}
+
+// A suspended window can miss midnight. Check the local boundary on resume
+// as well, without rebuilding editors if only the date counts changed.
+function refreshLexDay() {
+  if (!lexDayEnd || curView !== 'lexicon' || lexTab !== 'words') return;
+  const now = Date.now();
+  // Re-arm against wall time if the clock moved back before the timer fired.
+  if (lexDayEnd === localMidnight(now, true) * 1000) {
+    if (lexDayTimer !== null) setLexDayTimer(lexDayEnd);
+    return;
+  }
+  if (lexDue === 'all' && lexFilter !== 'due') renderLexDueFilters(lexResults, now);
+  else refreshWordCards();
+}
+window.addEventListener('focus', refreshLexDay);
+
+function renderLexDueFilters(entries, now) {
+  const { matches, counts, hasUpcoming } = lexiconDueMatches(entries, lexDue, now);
+  for (const [status, button] of lexDueButtons) {
+    button.textContent = msg('lexDueCount', { label: msg(button.dataset.i18n), count: counts[status] });
+    button.classList.toggle('on', status === lexDue);
+    button.setAttribute('aria-pressed', String(status === lexDue));
+  }
+  lexClearFilters.disabled = !el.lexSearch.value && !lexTag && lexFilter === 'all' && lexDue === 'all';
+  // Remember the boundary even when every word is overdue. A time zone
+  // change can move the local date back without a midnight timer firing.
+  const next = lexEntries.length ? localMidnight(now, true) * 1000 : 0;
+  // Due now can hide future entries that will be eligible after midnight.
+  const schedule = hasUpcoming || (lexFilter === 'due' && lexEntries.length > 0);
+  if (lexDayEnd !== next || schedule !== (lexDayTimer !== null)) setLexDayTimer(next, schedule);
+  return matches;
+}
 
 // The result set contains each entry once, even when several group cards
 // reference it. A new selection also invalidates replies for the old scope.
@@ -1916,7 +1986,11 @@ function updateTagSelection({ renderFeedback = true } = {}) {
   else if (deleting && !notice) feedback = msg('lexDeletePending');
   else if (saving || (pendingTags && !notice)) feedback = msg('lexTagSaving');
   else if (invalid && lexTagInput.value && !notice) feedback = msg('lexTagInvalid');
-  if (renderFeedback) sayLex(joinStatus(msg('histCount', { count, total }), feedback));
+  if (renderFeedback) {
+    const summary = total ? msg('histCount', { count, total })
+      : (lexEntries.length || lexTagFromStats) ? msg('noMatches') : '';
+    sayLex(joinStatus(summary, feedback));
+  }
 }
 
 function selectedLexEntries() {
@@ -2766,12 +2840,11 @@ function renderLexicon({ page = 0, reopenItem = null } = {}) {
   el.histBar.hidden = true;
   disarmHistClear();
   rebuildTagFilter();
-  lexResults = lexiconSortEntries(
-    lexiconFilterEntries(lexEntries, {
-      query: el.lexSearch.value, filter: lexFilter, tag: lexTag,
-    }),
-    lexSort,
-  );
+  const now = Date.now();
+  const filtered = lexiconFilterEntries(lexEntries, {
+    query: el.lexSearch.value, filter: lexFilter, tag: lexTag, now: now / 1000,
+  });
+  lexResults = lexiconSortEntries(renderLexDueFilters(filtered, now), lexSort);
   lexSelect.disabled = !lexResults.length;
   if (lexBatch && lexBatch.selected.size) {
     const remaining = selectedLexEntries();
@@ -3052,12 +3125,16 @@ function createWordDetails(e) {
       }
       if (lexConfirmed.has(e)) delete lexConfirmed.get(e)[field];
       e[field] = update[field];
-      if (curView !== 'lexicon' || lexTab !== 'words' || !lexResults.includes(e)) return;
-      if ((lexFilter === 'starred' && !e.starred) || (lexFilter === 'archived' && !e.archived)
-          || (lexFilter === 'due' && e.archived)) {
+      if (curView !== 'lexicon' || lexTab !== 'words') return;
+      // The filter can change while the toggle is pending. The entry may
+      // now enter the results as well as leave them.
+      if ((field === 'starred' && lexFilter === 'starred') ||
+          (field === 'archived' && (lexDue !== 'all' || lexFilter === 'archived' || lexFilter === 'due'))) {
         refreshWordCards();
         return;
       }
+      if (!lexResults.includes(e)) return;
+      if (field === 'archived') renderLexDueFilters(lexResults, Date.now());
       resetLexCopy();
       const view = lexWordViews.get(e);
       view?.editor?.syncFlags();
@@ -3201,9 +3278,7 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   if (!useCache) lexEntries = entries;
   if (tagJump) {
     setLexTab('words');
-    el.lexSearch.value = '';
-    lexFilter = 'all';
-    selectFilter('#lex-filters .fpill', document.querySelectorAll('#lex-filters .fpill')[0]);
+    clearLexFilters();
     lexGrouped = false;
     lexTag = statsTag;
     lexTagFromStats = true;

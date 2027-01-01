@@ -88,6 +88,7 @@ for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
     await id('btn-book').click();
     const pills = document.querySelectorAll('#lex-filters .fpill');
     pills.find(pill => pill.dataset.filter === 'starred').click();
+    id('lex-due-tomorrow').click();
     id('lex-group').click();
     id('lex-search').value = 'absent';
     id('lex-search').oninput();
@@ -98,6 +99,7 @@ for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(id('tab-words').getAttribute('aria-selected'), 'true');
     assert.equal(id('lex-search').value, '');
     assert.equal(pills[0].getAttribute('aria-pressed'), 'true');
+    assert.equal(id('lex-due-all').getAttribute('aria-pressed'), 'true');
     assert.equal(id('lex-tag').value, 'travel');
     assert.equal(document.activeElement, id('lex-tag'));
     assert.deepEqual(words(id), ['river', 'train', 'port']);

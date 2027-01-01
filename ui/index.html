@@ -166,6 +166,17 @@
         <option value="alpha" data-i18n="alphabetical">A–Z</option>
       </select>
       <button id="lex-select" class="ghost" data-i18n="lexTagSelect" aria-controls="lex-batch lex-list" aria-describedby="lex-tag-keys">Batch tags</button>
+      <div id="lex-due-filters" class="fpills" role="group" aria-labelledby="lex-due-label" aria-describedby="lex-due-help"
+        title="Local dates. This week runs from today through Sunday. Archived and mastered words appear only under All." data-i18n-title="lexDueHelp">
+        <span id="lex-due-label" data-i18n="lexDueDate">Due date</span>
+        <span id="lex-due-help" hidden data-i18n="lexDueHelp">Local dates. This week runs from today through Sunday. Archived and mastered words appear only under All.</span>
+        <button id="lex-due-all" class="fpill on" aria-pressed="true" aria-controls="lex-list" data-i18n="all">All</button>
+        <button id="lex-due-overdue" class="fpill" aria-pressed="false" aria-controls="lex-list" data-i18n="lexOverdue">Overdue</button>
+        <button id="lex-due-today" class="fpill" aria-pressed="false" aria-controls="lex-list" data-i18n="lexDueToday">Due today</button>
+        <button id="lex-due-tomorrow" class="fpill" aria-pressed="false" aria-controls="lex-list" data-i18n="tomorrowTitle">Due tomorrow</button>
+        <button id="lex-due-week" class="fpill" aria-pressed="false" aria-controls="lex-list" data-i18n="lexDueWeek">This week</button>
+        <button id="lex-clear-filters" class="ghost" aria-controls="lex-list" data-i18n="lexClearFilters" disabled>Clear filters</button>
+      </div>
       <div id="lex-batch" hidden>
         <span id="lex-tag-keys" hidden data-i18n="lexTagKeys">Use Enter or Space to select a word. Choose “Select all matches” to include every page. Press Esc to finish.</span>
         <button id="lex-all" class="ghost" data-i18n="histAll" aria-controls="lex-list">Select all matches</button>

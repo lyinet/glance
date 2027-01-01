@@ -74,6 +74,18 @@ test('daily review instructions name the localized controls, range, presets and 
   }
 });
 
+test('wordbook date guides name all five options, the week boundary and the reset action', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const guide = read(page).split('\n### ').find(s => s.includes('**' + messages.lexDueDate[i] + '**'));
+    assert.ok(guide, page);
+    for (const key of ['lexOverdue', 'lexDueToday', 'tomorrowTitle', 'lexDueWeek', 'all', 'due', 'noMatches', 'lexClearFilters']) {
+      assert.ok(guide.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(guide, [/today through Sunday/, /今天算到周日/, /今天算到週日/][i]);
+  }
+});
+
 test('wordbook grouping guides name the localized controls and all-page copy scope in every README', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
