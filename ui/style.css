@@ -497,6 +497,20 @@ button.solid:hover { filter: brightness(1.15); }
 #stats-weekly small { display: block; font-size: 12px; }
 #stats-weekly tbody tr:last-child :is(th, td) { font-weight: 650; color: var(--fg); }
 #stats-weekly-note { margin: 4px 0 0; }
+.report { overflow-y: auto; font-size: 13px; font-variant-numeric: tabular-nums; }
+.report > * { flex-shrink: 0; }
+.report .stats-note { color: var(--fg-2); line-height: 1.5; margin: 6px 0; }
+.weekly-report-top h2 { flex: 1; margin: 0; font-size: 15px; color: var(--fg); }
+.weekly-report-metrics { margin: 12px 0 0; padding: 14px; border-radius: 14px; background: var(--chip); box-shadow: inset 0 0 0 1px var(--rim); }
+.weekly-report-metrics dd { font-size: 19px; }
+.weekly-report-mastered { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+.weekly-report-mastered h3 { margin: 0; font-size: inherit; font-weight: 600; }
+#weekly-report-mastered-list { margin: 8px 0 0; padding-left: 22px; }
+#weekly-report-mastered-list li { padding: 4px 0; overflow-wrap: anywhere; }
+#weekly-report-mastered-list small { color: var(--fg-2); }
+.weekly-report-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
+.weekly-report-actions .stats-note { margin: 0; }
+#weekly-report-period, #weekly-report-note { overflow-wrap: anywhere; }
 #stats-heatmap { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .heat-summary, #stats-heat-scale { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; color: var(--fg-2); }
 .heat-summary div, #stats-heat-scale li { display: flex; align-items: baseline; }
@@ -633,7 +647,8 @@ button.solid:hover { filter: brightness(1.15); }
 .review-receipt-compare { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; line-height: 1.5; }
 .review-receipt-compare ul { margin: 6px 0 0; padding-left: 18px; }
 .review-receipt .stats-note { margin: 10px 0 0; }
-.report img { width: 100%; flex: 1; min-height: 0; object-fit: contain; border-radius: 16px; }
+#report-image { display: grid; gap: 12px; border-top: 1px solid var(--line); }
+.report img { width: 100%; max-height: 42vh; object-fit: contain; border-radius: 16px; }
 
 /* 空状态时不显示还用不上的按钮 */
 #view-main:has(#empty:not([hidden])) .foot-actions { visibility: hidden; }

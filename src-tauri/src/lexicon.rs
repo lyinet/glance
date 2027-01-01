@@ -24,6 +24,13 @@ pub struct Sighting {
     pub ts: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewEvent {
+    pub ts: u64,
+    /// Again is the only incorrect rating. Hard, Good and Easy count as correct.
+    pub correct: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Entry {
@@ -37,6 +44,9 @@ pub struct Entry {
     pub added: u64,
     pub last_seen: u64,
     pub sightings: Vec<Sighting>,
+    /// First recorded transition to mastery. Zero means unknown or not yet mastered.
+    #[serde(default)]
+    pub mastered_at: u64,
     /// 回响（间隔复习）阶段，0..=INTERVALS.len()
     pub stage: u8,
     /// 下次该回响的时间（秒）
@@ -419,6 +429,8 @@ pub struct WeeklyReport {
     pub top_apps: Vec<ReportApp>,
     /// 本周最常遇见的词 Top 5（带遇见时的句子）
     pub top_words: Vec<ReportWord>,
+    /// None means this book was created before review events were recorded.
+    pub review_events: Option<Vec<ReviewEvent>>,
 }
 
 /// Unix 秒 → UTC `YYYY-MM-DD`（与 timestamp_utc 同源，不引入 chrono）
@@ -512,6 +524,9 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>> {
     streak_prefix: Option<StreakPrefix>,
     /// 历史最长连续复习天数（高水位线，断了也不降）
     best_streak: u32,
+    /// Optional so pre-event-log books can show a data-insufficient notice.
+    #[serde(default)]
+    review_events: Option<Vec<ReviewEvent>>,
 }
 
 impl<T, Counts: Default> Default for LexiconData<T, Counts> {
@@ -523,6 +538,7 @@ impl<T, Counts: Default> Default for LexiconData<T, Counts> {
             daily_counts: Counts::default(),
             streak_prefix: None,
             best_streak: 0,
+            review_events: None,
         }
     }
 }
@@ -880,6 +896,7 @@ impl ReviewRows {
                 added: write_uint,
                 last_seen: write_uint,
                 sightings: write_sightings,
+                mastered_at: write_uint,
                 stage: write_uint,
                 due: write_uint,
                 reviews: write_uint,
@@ -1039,6 +1056,8 @@ pub struct Lexicon {
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数
     daily_counts: HashMap<String, u32>,
+    /// Exact rating times are retained so a report can use local calendar days.
+    review_events: Option<Vec<ReviewEvent>>,
     streak_prefix: Option<StreakPrefix>,
     /// 历史最长连续复习天数
     best_streak: u32,
@@ -1059,6 +1078,7 @@ impl Default for Lexicon {
             last_flushed: None,
             daily_goal: DEFAULT_GOAL,
             daily_counts: HashMap::new(),
+            review_events: Some(Vec::new()),
             streak_prefix: None,
             best_streak: 0,
         }
@@ -1165,6 +1185,10 @@ impl Lexicon {
         // v0（裸数组 / 裸映射 / 无版本信封）自动升级并立刻重写成 v1 信封
         let (mut data, disk_version) =
             crate::storage::load_versioned_json_or_backup(&p, parse_lexicon_bytes);
+        // A new book has a complete (empty) log. Keep missing history in older books unknown.
+        if disk_version.is_none() {
+            data.review_events = Some(Vec::new());
+        }
         for e in &mut data.entries {
             e.migrate_schedule();
         }
@@ -1182,6 +1206,7 @@ impl Lexicon {
             last_flushed: None,
             daily_goal: if data.daily_goal == 0 { DEFAULT_GOAL } else { data.daily_goal.clamp(GOAL_MIN, GOAL_MAX) },
             daily_counts: data.daily_counts,
+            review_events: data.review_events,
             streak_prefix: data.streak_prefix,
             best_streak: data.best_streak,
         };
@@ -1393,6 +1418,7 @@ impl Lexicon {
             daily_counts: &self.daily_counts,
             streak_prefix: self.streak_prefix,
             best_streak: self.best_streak,
+            review_events: self.review_events.clone(),
         }
     }
 
@@ -1589,6 +1615,9 @@ impl Lexicon {
                     e.due = t + interval(e.stage);
                     // 同步 SM-2 间隔，免得下次手动复习从 0 重排
                     e.interval_days = effective_interval(e);
+                    if e.mastered_at == 0 && e.mastered() {
+                        e.mastered_at = t;
+                    }
                 }
                 let s = sentence_with(text, &surface);
                 if key(&s) != k {
@@ -1850,7 +1879,9 @@ impl Lexicon {
             e.last_forgot,
             e.correct_streak,
             e.last_grade.clone(),
+            e.mastered_at,
         );
+        let was_mastered = e.mastered();
         let (ease, iv) = next_schedule(e, grade);
         // Both contributions use the same observation time. On failure the
         // speculative counts are dropped together with the encoded rows.
@@ -1862,6 +1893,9 @@ impl Lexicon {
         e.interval_days = iv;
         e.due = t.saturating_add((iv * DAY as f32) as u64);
         e.stage = stage_from_interval(iv);
+        if !was_mastered && e.mastered_at == 0 && e.mastered() {
+            e.mastered_at = t;
+        }
         if grade == ReviewGrade::Again {
             e.lapses = e.lapses.saturating_add(1);
             e.last_forgot = t;
@@ -1878,6 +1912,11 @@ impl Lexicon {
             }
         }
         e.last_grade = grade.as_str().to_string();
+        let had_event_log = self.review_events.is_some();
+        self.review_events.get_or_insert_with(Vec::new).push(ReviewEvent {
+            ts: t,
+            correct: grade != ReviewGrade::Again,
+        });
         if let ReviewCache::Ready(rows) = &mut self.review_cache {
             rows.counts.tally(e, |n| *n += 1);
         }
@@ -1894,7 +1933,14 @@ impl Lexicon {
                     e.last_forgot,
                     e.correct_streak,
                     e.last_grade,
+                    e.mastered_at,
                 ) = previous;
+            }
+            if let Some(events) = self.review_events.as_mut() {
+                events.pop();
+            }
+            if !had_event_log {
+                self.review_events = None;
             }
             self.undo_review_day(undo);
             return Err(GradeError::Save);
@@ -2235,6 +2281,7 @@ impl Lexicon {
             mastered: stats.mastered_count,
             learning: stats.learning_count,
             new_count: stats.new_count,
+            review_events: self.review_events.clone(),
             ..Default::default()
         };
         let mut apps: HashMap<&str, u32> = HashMap::new();
@@ -2566,6 +2613,9 @@ fn merge_entry(local: &mut Entry, inc: Entry) {
     local.echoes = local.echoes.max(inc.echoes);
     local.lapses = local.lapses.max(inc.lapses);
     local.stage = local.stage.max(inc.stage);
+    if inc.mastered_at != 0 && (local.mastered_at == 0 || inc.mastered_at < local.mastered_at) {
+        local.mastered_at = inc.mastered_at;
+    }
     local.due = local.due.max(inc.due);
     if inc_newer && inc.interval_days > 0.0 {
         local.interval_days = inc.interval_days;
@@ -3649,6 +3699,7 @@ mod tests {
                 app: "Reader".into(),
                 ts: 42,
             }],
+            mastered_at: u64::MAX,
             stage: u8::MAX,
             due: u64::MAX,
             reviews: 37,
@@ -4123,6 +4174,7 @@ mod tests {
         let stats = l.echo_stats();
         l.path = path.join("impossible.json");
         assert_eq!(l.grade_due("beta", ReviewGrade::Easy).unwrap_err(), GradeError::Save);
+        assert_eq!(l.review_events.as_ref().unwrap().len(), 1);
         assert!(matches!(l.review_cache, ReviewCache::Cold));
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert_eq!(l.due_count(), stats.due_count);
@@ -4192,6 +4244,7 @@ mod tests {
     #[test]
     fn failed_review_write_preserves_pending_encounters_and_allows_retry() {
         let (mut l, path) = persisted_lex("retry");
+        l.review_events = None;
         l.add("alpha", "alpha\nword", None, "Reader").unwrap();
         l.entries.get_mut("alpha").unwrap().due = 0;
         l.entries.get_mut("alpha").unwrap().encounters = 8;
@@ -4202,6 +4255,7 @@ mod tests {
         // A real file cannot act as the parent directory, even for a privileged test user.
         l.path = path.join("impossible.json");
         assert_eq!(l.grade_due("alpha", ReviewGrade::Again).unwrap_err(), GradeError::Save);
+        assert!(l.review_events.is_none());
         assert!(l.set_goal(30).is_err());
         assert_eq!(l.daily_goal, DEFAULT_GOAL);
         assert_eq!(l.best_streak, 0);
@@ -4218,6 +4272,7 @@ mod tests {
         let loaded = Lexicon::load_at(path.clone());
         assert_eq!(loaded.entries["alpha"].reviews, 1);
         assert_eq!(loaded.entries["alpha"].lapses, 1);
+        assert!(!loaded.review_events.as_ref().unwrap()[0].correct);
         assert_eq!(loaded.entries["alpha"].encounters, 8);
         assert_eq!(loaded.echo_stats().today_reviewed, 1);
         assert_eq!(loaded.best_streak, 1);
@@ -5396,6 +5451,52 @@ mod tests {
         let e = &l2.entries["gamma"];
         assert!(e.interval_days > 0.0 && e.ease > 0.0);
         let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn weekly_report_tracks_saved_ratings_and_first_mastery() {
+        let old = parse_lexicon_bytes(br#"[{"word":"older","stage":8}]"#).unwrap();
+        assert!(old.review_events.is_none());
+        assert_eq!(old.entries[0].mastered_at, 0);
+        let (mut book, path) = persisted_lex("weekly");
+        assert!(Lexicon::load_at(path.clone()).review_events.unwrap().is_empty());
+        for (word, grade) in [
+            ("alpha", ReviewGrade::Again), ("bravo", ReviewGrade::Hard),
+            ("charlie", ReviewGrade::Good), ("delta", ReviewGrade::Easy),
+        ] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(), stage: 7, interval_days: 60.0, reviews: 3,
+                ..Entry::default()
+            });
+            book.mark_dirty();
+            book.grade_due(word, grade).unwrap();
+            assert_eq!(book.grade_due(word, grade).unwrap_err(), GradeError::Stale);
+        }
+        assert_full_save(&book);
+        let loaded = Lexicon::load_at(path.clone());
+        let events = loaded.weekly_stats().review_events.unwrap();
+        assert_eq!(events.iter().map(|event| event.correct).collect::<Vec<_>>(),
+            [false, true, true, true]);
+        assert_eq!(loaded.daily_counts.values().sum::<u32>(), 4);
+        assert_eq!(loaded.entries["alpha"].mastered_at, 0);
+        assert_eq!(loaded.entries["bravo"].mastered_at, 0);
+        assert_eq!(loaded.entries["charlie"].mastered_at, events[2].ts);
+        assert_eq!(loaded.entries["delta"].mastered_at, events[3].ts);
+        assert_eq!(loaded.echo_stats().mastered_count, 2);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn weekly_report_automatic_mastery_is_not_a_saved_rating() {
+        let mut book = lex();
+        book.entries.insert("alpha".into(), Entry {
+            word: "alpha".into(), stage: 7, ..Entry::default()
+        });
+        book.scan("alpha appears again", "Reader");
+        assert!(book.entries["alpha"].mastered());
+        assert!(book.entries["alpha"].mastered_at > 0);
+        assert!(book.weekly_stats().review_events.unwrap().is_empty());
+        assert!(book.daily_counts.is_empty());
     }
 
     #[test]

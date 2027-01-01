@@ -326,6 +326,81 @@
     return lines.length ? lines.join('\n') + '\n' : '';
   }
 
+  function localDayKey(ms) {
+    return todayStr(new Date(ms));
+  }
+
+  // Construct both local midnights independently, even where DST skips midnight.
+  function localWeekWindow(nowMs = Date.now()) {
+    const now = new Date(nowMs);
+    const midnight = offset => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    const start = midnight(-6), today = midnight(0), end = midnight(1);
+    return {
+      startMs: start.getTime(), endMs: end.getTime(), todayMs: today.getTime(),
+      start: todayStr(start), end: todayStr(today),
+    };
+  }
+
+  function weeklyReport(entries, events, nowMs = Date.now()) {
+    const list = Array.isArray(entries) ? entries : [];
+    const window = localWeekWindow(nowMs);
+    const inWindow = value => Number.isFinite(value) && value * 1000 >= window.startMs && value * 1000 < window.endMs;
+    const newWords = list.filter(e => inWindow(Number(e?.added)));
+    const masteredWords = list.filter(e => inWindow(Number(e?.mastered_at)) && !e.archived &&
+      (e.stage == null || e.stage >= SRS_INTERVALS.length))
+      .sort((a, b) => Number(a.mastered_at) - Number(b.mastered_at) || (a.word || '').localeCompare(b.word || ''));
+    const available = Array.isArray(events) && events.every(e =>
+      Number.isFinite(e?.ts) && typeof e.correct === 'boolean');
+    const ratings = available ? events.filter(e => inWindow(Number(e?.ts))) : [];
+    const correct = ratings.reduce((sum, event) => sum + (event.correct === true ? 1 : 0), 0);
+    const dayKeys = new Set((available ? events : []).map(e => localDayKey(e.ts * 1000)));
+    const cursor = new Date(window.todayMs);
+    if (!dayKeys.has(todayStr(cursor))) cursor.setDate(cursor.getDate() - 1);
+    let currentStreak = 0;
+    while (dayKeys.has(todayStr(cursor))) {
+      currentStreak++;
+      cursor.setDate(cursor.getDate() - 1);
+    }
+    return {
+      start: window.start,
+      end: window.end,
+      newWords: newWords.length,
+      reviews: ratings.length,
+      correct,
+      correctRate: ratings.length ? correct / ratings.length : null,
+      masteredCount: masteredWords.length,
+      masteredWords,
+      currentStreak,
+      dataAvailable: available,
+    };
+  }
+
+  function weeklyReportMarkdown(report, labels) {
+    const safe = value => markdownText(String(value ?? ''));
+    const lines = [
+      '# ' + safe(labels.title),
+      safe(labels.period) + ': ' + safe(report.start) + ' → ' + safe(report.end),
+      '',
+      '- ' + safe(labels.newWords) + ': ' + safe(report.newWords),
+      '- ' + safe(labels.reviews) + ': ' + safe(report.reviews),
+      '- ' + safe(labels.correctRate) + ': ' + safe(report.correctRate == null ? labels.noRate : Math.round(report.correctRate * 100) + '%'),
+      '- ' + safe(labels.masteredCount) + ': ' + safe(report.masteredCount),
+      '- ' + safe(labels.streak) + ': ' + safe(report.currentStreak),
+      '',
+      '## ' + safe(labels.masteredTitle),
+    ];
+    if (report.masteredWords.length) {
+      for (const entry of report.masteredWords) {
+        const gloss = safe(entry.gloss) || safe(entry.definition);
+        lines.push('- **' + safe(entry.word) + '**' + (gloss ? ' — ' + gloss : ''));
+      }
+    } else {
+      lines.push('- ' + safe(labels.masteredEmpty));
+    }
+    if (labels.note) lines.push('', safe(labels.note));
+    return lines.join('\n') + '\n';
+  }
+
   // ---------- 历史 v2：搜索 / 固定 / 模式筛选（v0.7.3） ----------
   const HISTORY_FILTERS = ['all', 'pinned', 'dict', 'translate'];
   const isHistoryFilter = (f) => HISTORY_FILTERS.includes(f);
@@ -923,6 +998,7 @@
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, lexiconAllTags,
     lexiconFilterEntries, lexiconSortEntries,
     masteredEntries, searchMastered, masteredMarkdown,
+    localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,
     SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,
     previewIntervals, formatIntervalDays,

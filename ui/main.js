@@ -8,7 +8,7 @@ const {
   PROFILE_PRESETS, isLocalEndpoint, sanitizeCustomPrompt, newProfileId,
   isValidTranslationStyle, normalizeTranslationStyle,
   parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconSortEntries,
-  masteredEntries, searchMastered, masteredMarkdown,
+  masteredEntries, searchMastered, masteredMarkdown, weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, isEditableTarget, shouldSuppressShortcut, viewForShortcut,
   hotkeyGlyphs, inspectHotkeys, normalizeHotkey, recordedHotkey,
@@ -1284,6 +1284,10 @@ function showView(v) {
     $('#mastered-rows').replaceChildren();
   }
   if (previous === 'stats' && v !== previous) clearTimeout(statsDayTimer);
+  if (previous === 'report' && v !== previous) {
+    weeklyReportRequest++;
+    weeklyViewData = weeklyData = null;
+  }
   if (v !== 'main') speech.stop();
   curView = v;
   for (const k of ['main', 'settings', 'lexicon', 'wrong', 'mastered', 'review', 'report', 'stats']) el[k].hidden = v !== k;
@@ -4160,6 +4164,7 @@ $('#rv-quit').onclick = () => {
 
 // ---------- 遇见周报 v2：连续天数 / 掌握分布 / 来源应用 · 浅深双主题 ----------
 let reportData = '', reportTheme = 'dark', weeklyData = null;
+let weeklyViewData = null, weeklyReportRequest = 0;
 const today = todayStr;
 const REPORT_THEMES = {
   dark: {
@@ -4197,7 +4202,7 @@ function buildReport(w, themeName) {
   const font = (wt, s) => `${wt} ${s}px -apple-system, "PingFang SC", sans-serif`;
 
   const g = x.createLinearGradient(0, 0, W, H);
-  t.stops.forEach((col, i) => g.addColorStop(i * 0.55, col));
+  t.stops.forEach((col, i) => g.addColorStop(i / (t.stops.length - 1), col));
   x.fillStyle = g; x.fillRect(0, 0, W, H);
   const glow = (cx, cy, r, col) => { const rg = x.createRadialGradient(cx, cy, 0, cx, cy, r); rg.addColorStop(0, col); rg.addColorStop(1, 'transparent'); x.fillStyle = rg; x.fillRect(0, 0, W, H); };
   glow(920, 140, 560, t.glow[0]); glow(100, 1320, 620, t.glow[1]);
@@ -4277,12 +4282,113 @@ function renderReport() {
   reportData = buildReport(weeklyData, reportTheme);
   $('#report-img').src = reportData;
 }
-$('#lex-report').onclick = async () => {
-  try { weeklyData = await invoke('weekly_stats'); }
-  catch (err) { sayLex(msg('reportFailed', { error: errorText(err) })); return; }
-  renderReport();
-  $('#report-msg').textContent = '';
+
+function weeklyMarkdownLabels() {
+  return {
+    title: msg('weeklyReportTitle'), period: msg('weeklyReportPeriod'),
+    newWords: msg('weeklyReportNew'), reviews: msg('weeklyReportReviews'),
+    correctRate: msg('weeklyReportCorrectRate'), noRate: msg('weeklyReportRateEmpty'),
+    masteredCount: msg('weeklyReportMastered'), streak: msg('weeklyReportStreak'),
+    masteredTitle: msg('weeklyReportMasteredTitle'), masteredEmpty: msg('weeklyReportMasteredEmpty'),
+    note: msg('weeklyReportNote'),
+  };
+}
+
+function renderWeeklyReportView() {
+  const view = weeklyViewData;
+  if (!view) return;
+  const { report } = view;
+  const insufficient = $('#weekly-report-insufficient');
+  $('#weekly-report-content').hidden = false;
+  const unavailable = msg('weeklyReportRateEmpty');
+  $('#weekly-report-period').textContent = msg('weeklyReportPeriod') + ': ' + report.start + ' – ' + report.end;
+  $('#weekly-report-new').textContent = String(report.newWords);
+  $('#weekly-report-reviews').textContent = report.dataAvailable ? String(report.reviews) : unavailable;
+  $('#weekly-report-rate').textContent = report.correctRate == null
+    ? unavailable : Math.round(report.correctRate * 100) + '%';
+  $('#weekly-report-no-reviews').hidden = !report.dataAvailable || report.reviews > 0;
+  $('#weekly-report-mastered').textContent = report.dataAvailable || report.masteredCount
+    ? String(report.masteredCount) : unavailable;
+  $('#weekly-report-streak').textContent = report.dataAvailable ? String(report.currentStreak) : unavailable;
+  const list = $('#weekly-report-mastered-list');
+  const rows = document.createDocumentFragment();
+  for (const entry of report.masteredWords) {
+    const row = elem('li');
+    row.append(elem('b', '', entry.word));
+    const meaning = entry.gloss?.trim() || entry.definition;
+    if (meaning) row.append(elem('small', '', ' — ' + meaning));
+    rows.append(row);
+  }
+  list.replaceChildren(rows);
+  $('#weekly-report-mastered-empty').hidden = !report.dataAvailable || !!report.masteredWords.length;
+  insufficient.hidden = report.dataAvailable;
+  if (!report.dataAvailable) insufficient.textContent = msg('weeklyReportNoData');
+  $('#weekly-report-copy').disabled = !report.dataAvailable || view.copying;
+  $('#weekly-report-copy-status').textContent = view.notice ? view.notice() : '';
+}
+
+async function loadWeeklyReport() {
+  const request = ++weeklyReportRequest;
+  weeklyViewData = weeklyData = null;
+  reportData = '';
   showView('report');
+  $('#report-image').hidden = true;
+  $('#report-msg').textContent = '';
+  $('#weekly-report-copy-status').textContent = '';
+  $('#weekly-report-loading').hidden = false;
+  $('#weekly-report-empty').hidden = true;
+  $('#weekly-report-content').hidden = true;
+  $('#weekly-report-insufficient').hidden = true;
+  $('#weekly-report-copy').disabled = true;
+  try {
+    const entries = await invoke('lexicon_list');
+    if (request !== weeklyReportRequest || curView !== 'report') return;
+    if (!entries.length) {
+      $('#weekly-report-empty').hidden = false;
+      return;
+    }
+    const snapshot = await invoke('weekly_stats');
+    if (request !== weeklyReportRequest || curView !== 'report') return;
+    weeklyViewData = { report: buildWeeklyReport(entries, snapshot?.review_events), copying: false };
+    weeklyData = snapshot;
+    renderWeeklyReportView();
+    // The optional image must not turn a usable text report into a load error.
+    try {
+      renderReport();
+      $('#report-image').hidden = !reportData;
+    } catch (err) {
+      $('#report-msg').textContent = msg('reportFailed', { error: errorText(err) });
+    }
+  } catch (err) {
+    if (request === weeklyReportRequest && curView === 'report') {
+      $('#weekly-report-insufficient').hidden = false;
+      $('#weekly-report-insufficient').textContent = msg('reportFailed', { error: errorText(err) });
+    }
+  } finally {
+    if (request === weeklyReportRequest) $('#weekly-report-loading').hidden = true;
+  }
+}
+
+$('#lex-report').onclick = loadWeeklyReport;
+$('#weekly-report-refresh').onclick = loadWeeklyReport;
+$('#weekly-report-copy').onclick = async () => {
+  const view = weeklyViewData;
+  if (!view?.report.dataAvailable || view.copying) return;
+  const button = $('#weekly-report-copy');
+  button.disabled = view.copying = true;
+  $('#weekly-report-copy-status').textContent = '';
+  try {
+    await invoke('copy', { text: weeklyReportMarkdown(view.report, weeklyMarkdownLabels()) });
+    view.notice = () => msg('weeklyReportCopied');
+  } catch {
+    view.notice = () => msg('copyFailed');
+  } finally {
+    view.copying = false;
+    if (view === weeklyViewData) {
+      $('#weekly-report-copy-status').textContent = view.notice();
+      button.disabled = false;
+    }
+  }
 };
 // 浅色 / 深色：立即重绘画布，保存/复制的就是当前配色
 $('#report-theme').onclick = () => {
@@ -4874,6 +4980,7 @@ function applyLanguage(code) {
   if (rvReceipt) renderReviewReceipt(rvReceipt);
   if (statsCalendarNotice) $('#stats-calendar-message').textContent = statsCalendarNotice();
   if (flashcardsNotice) $('#queue-flashcards-message').textContent = flashcardsNotice();
+  if (weeklyViewData && curView === 'report') renderWeeklyReportView();
 }
 
 // Creating a profile also persists settings. Apply a pending language choice only on Save.

@@ -546,12 +546,45 @@
   </section>
 
   <!-- 遇见周报 -->
-  <section id="view-report" aria-label="Weekly report" data-i18n-aria-label="report" class="view report" hidden>
-    <img id="report-img" alt="Weekly report" data-i18n-alt="report" />
-    <div class="rv-actions">
+  <section id="view-report" aria-label="Weekly report" data-i18n-aria-label="weeklyReportTitle" class="view report" hidden>
+    <div class="rv-top weekly-report-top">
       <button id="report-back" class="ghost" data-i18n="back">Back</button>
-      <button id="report-theme" class="ghost" title="Change report colors" data-i18n-title="theme" data-i18n="light">Light</button>
-      <button id="report-save" class="pill wide primary" data-i18n="saveImage">Save and copy image</button>
+      <h2 id="weekly-report-title" data-i18n="weeklyReportTitle">Weekly report</h2>
+      <button id="weekly-report-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div id="weekly-report-loading" class="rv-status" role="status" data-i18n="statsLoading" hidden>Loading vocabulary stats…</div>
+    <div id="weekly-report-empty" class="empty" role="status" hidden>
+      <p id="weekly-report-empty-text" class="big" data-i18n="weeklyReportEmpty">Your wordbook is empty. Look up a word or import a list to start a report.</p>
+    </div>
+    <div id="weekly-report-insufficient" class="rv-status error" role="status" hidden></div>
+    <div id="weekly-report-content" hidden>
+      <p id="weekly-report-period" class="stats-note" role="status"></p>
+      <p id="weekly-report-note" class="stats-note" data-i18n="weeklyReportNote">Covers the last 7 local calendar days, including today. A saved rating counts as one review. Hard, Good and Easy count as correct. If today has no rating, the streak counts back from yesterday.</p>
+      <dl class="stats-counts weekly-report-metrics">
+        <div><dt data-i18n="weeklyReportNew">New words encountered</dt><dd id="weekly-report-new"></dd></div>
+        <div><dt data-i18n="weeklyReportReviews">Reviews</dt><dd id="weekly-report-reviews"></dd></div>
+        <div><dt data-i18n="weeklyReportCorrectRate">Correct rate</dt><dd id="weekly-report-rate"></dd></div>
+        <div><dt data-i18n="weeklyReportMastered">Newly mastered</dt><dd id="weekly-report-mastered"></dd></div>
+        <div><dt data-i18n="weeklyReportStreak">Current streak (days)</dt><dd id="weekly-report-streak"></dd></div>
+      </dl>
+      <p id="weekly-report-no-reviews" class="stats-note" data-i18n="weeklyReportNoReviews" hidden>No saved ratings in this period.</p>
+      <section class="weekly-report-mastered" aria-labelledby="weekly-report-mastered-title">
+        <h3 id="weekly-report-mastered-title" data-i18n="weeklyReportMasteredTitle">Words newly mastered this week</h3>
+        <ul id="weekly-report-mastered-list" role="list"></ul>
+        <p id="weekly-report-mastered-empty" class="stats-note" data-i18n="weeklyReportMasteredEmpty" hidden>No words reached the mastered stage in this period.</p>
+      </section>
+      <div class="weekly-report-actions">
+        <button id="weekly-report-copy" class="pill primary" data-i18n="weeklyReportCopy" disabled>Copy Markdown</button>
+        <p id="weekly-report-copy-status" class="stats-note" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+    <div id="report-image" hidden>
+      <p class="stats-note" data-i18n="weeklyReportImageNote">The share image uses the last 168 hours for encounters and UTC days for reviews and streaks.</p>
+      <img id="report-img" alt="Weekly report" data-i18n-alt="report" />
+      <div class="rv-actions">
+        <button id="report-theme" class="ghost" title="Change report colors" data-i18n-title="theme" data-i18n="light">Light</button>
+        <button id="report-save" class="pill wide primary" data-i18n="saveImage">Save and copy image</button>
+      </div>
     </div>
     <div id="report-msg" role="status" class="lex-stats"></div>
   </section>
