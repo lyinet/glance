@@ -501,3 +501,33 @@ test('merge wordbooks guides link both input modes, independent policies and und
     assert.match(section, /20 MiB.*20,000/);
   }
 });
+
+test('review deck guides cover the real entry, filters, schedule, management and controls', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(file).split('### ' + messages.deckTitle[i] + '\n')[1]?.split('\n### ')[0];
+    const path = ['book', 'deckTitle'].map(key => messages[key][i]).join(' → ');
+    assert.ok(section?.includes('**' + path + '**'), file);
+    for (const key of ['deckNew', 'untagged', 'allTags', 'deckAnyBand', 'deckNow', 'deckToday', 'deckOverdue', 'deckWeekLate',
+      'deckSave', 'deckStart', 'reviewUndo', 'queueRefresh', 'deckDelete']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), file + ' ' + key);
+    }
+    assert.match(section, /48.*UTC.*7[\s\S]*30/);
+  }
+});
+
+test('sentence practice guides match the entry, typed answer, grading and return to today’s queue', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(file).split('### ' + messages.sentenceTitle[i] + '\n')[1]?.split('\n### ')[0];
+    const path = ['book', 'sentenceTitle'].map(key => messages[key][i]).join(' → ');
+    assert.ok(section?.includes('**' + path + '**'), file);
+    for (const key of ['sentenceCheck', 'dictationSkip', 'good', 'again', 'reviewUndo',
+      'practiceNext', 'practiceFinish', 'queueTitle', 'queueRefresh']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), file + ' ' + key);
+    }
+    assert.match(section, /30/);
+    assert.ok(section.includes('`run`') && section.includes('`running`'), file);
+    assert.match(section, /Enter/);
+  }
+});

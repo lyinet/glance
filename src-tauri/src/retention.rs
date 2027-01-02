@@ -21,6 +21,16 @@ pub struct Snapshot {
     days: [RiskDay; 30],
 }
 
+pub(super) fn mastery_band(stage: u8) -> usize {
+    match stage {
+        0 => 0,
+        1..=2 => 1,
+        3..=5 => 2,
+        6..=7 => 3,
+        _ => 4,
+    }
+}
+
 impl Snapshot {
     pub(super) fn new(today: u64) -> Self {
         Self {
@@ -36,14 +46,7 @@ impl Snapshot {
         if e.archived {
             return;
         }
-        let band = match e.stage {
-            0 => 0,
-            1..=2 => 1,
-            3..=5 => 2,
-            6..=7 => 3,
-            _ => 4,
-        };
-        self.bands[band] += 1;
+        self.bands[mastery_band(e.stage)] += 1;
         if e.mastered() {
             return;
         }

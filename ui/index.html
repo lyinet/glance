@@ -174,6 +174,8 @@
       </div>
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
+      <button id="lex-decks" class="ghost" data-i18n="deckTitle" aria-expanded="false" aria-controls="review-decks">Review decks</button>
+      <button id="lex-sentence" class="ghost" data-i18n="sentenceTitle" aria-controls="view-sentence">Sentence practice</button>
       <button id="lex-tomorrow" class="ghost" data-i18n="tomorrowTitle" aria-controls="view-tomorrow">Due tomorrow</button>
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
       <button id="lex-wrong" class="ghost" data-i18n="wrongBook" aria-controls="view-wrong">Wrong answers</button>
@@ -183,6 +185,48 @@
       <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
       <button id="lex-report" class="ghost" title="See weekly progress, dictation and suggested goals" data-i18n-title="weeklyTip" data-i18n="weekly" aria-controls="view-report">Weekly</button>
     </div>
+    <section id="review-decks" aria-labelledby="deck-heading" hidden>
+      <div class="plan-heading">
+        <h3 id="deck-heading" data-i18n="deckTitle">Review decks</h3>
+        <button id="deck-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+      </div>
+      <p id="deck-hint" data-i18n="deckHint">Save a filter and start with up to 30 due cards. Archived and mastered words stay out. Daily tag limits apply.</p>
+      <div id="deck-editor" hidden>
+        <div class="plan-fields">
+          <label><span data-i18n="deckSavedList">Saved decks</span><select id="deck-choice"></select></label>
+          <label><span data-i18n="deckName">Deck name</span><input id="deck-name" type="text" spellcheck="false" aria-describedby="deck-status" /></label>
+        </div>
+        <div class="plan-fields">
+          <label><span data-i18n="filterTag">Filter by tag</span><select id="deck-tag"></select></label>
+          <label><span data-i18n="deckBand">Mastery</span>
+            <select id="deck-band">
+              <option value="" data-i18n="deckAnyBand">All active stages</option>
+              <option value="0" data-i18n="bandZero">Stage 0</option>
+              <option value="1" data-i18n="bandEarly">Stages 1–2</option>
+              <option value="2" data-i18n="bandMiddle">Stages 3–5</option>
+              <option value="3" data-i18n="bandLate">Stages 6–7</option>
+            </select>
+          </label>
+          <label><span data-i18n="deckDue">Due date (UTC)</span>
+            <select id="deck-due">
+              <option value="now" data-i18n="deckNow">All due now</option>
+              <option value="today" data-i18n="deckToday">Today so far</option>
+              <option value="overdue" data-i18n="deckOverdue">Before today</option>
+              <option value="week_late" data-i18n="deckWeekLate">At least 7 days late</option>
+            </select>
+          </label>
+        </div>
+        <p id="deck-count" role="status"></p>
+        <div class="deck-actions">
+          <button id="deck-save" class="ghost" data-i18n="deckSave">Save deck</button>
+          <button id="deck-remove" class="ghost" data-i18n="deckDelete" hidden>Delete deck</button>
+          <button id="deck-confirm" class="ghost" data-i18n="delete" hidden>Delete</button>
+          <button id="deck-cancel" class="ghost" data-i18n="cancel" hidden>Cancel</button>
+          <button id="deck-start" class="ghost primary" aria-describedby="deck-count" data-i18n="deckStart" disabled>Review deck</button>
+        </div>
+      </div>
+      <p id="deck-status" role="status" aria-atomic="true"></p>
+    </section>
     <div class="lex-bar" id="lex-bar">
       <div class="fpills" id="lex-filters">
         <button class="fpill on" aria-pressed="true" data-filter="all" data-i18n="all">All</button>
@@ -403,6 +447,37 @@
     <div id="lex-empty" class="empty" hidden>
       <p data-i18n="emptyBook">Your wordbook is empty</p>
       <p class="sub" data-i18n="emptyBookHint">Look up a word to save it here. Glance remembers each time it appears and the sentence you saw it in.</p>
+    </div>
+  </section>
+
+  <section id="view-sentence" class="view wrong-book" aria-label="Sentence practice" data-i18n-aria-label="sentenceTitle" hidden>
+    <div class="rv-top">
+      <button id="sentence-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="sentenceTitle">Sentence practice</h2>
+      <span id="sentence-progress" class="rv-progress"></span>
+    </div>
+    <p class="rv-note" id="sentence-rules" data-i18n="sentenceRules">Use the word form from the original sentence. One answer fills every blank. Missed words go to today’s queue.</p>
+    <div id="sentence-card" class="rv-dictation" hidden>
+      <div id="sentence-prompt" class="rv-prompt" dir="auto"></div>
+      <label for="sentence-input" data-i18n="sentenceInput">Missing word or phrase</label>
+      <input id="sentence-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+        aria-describedby="sentence-progress sentence-prompt sentence-rules sentence-status" />
+      <div class="sentence-actions">
+        <button id="sentence-check" class="pill primary" data-i18n="sentenceCheck">Check answer</button>
+        <button id="sentence-skip" class="pill" data-i18n="dictationSkip">Skip</button>
+        <button id="sentence-next" class="pill primary" hidden></button>
+        <button id="sentence-undo" class="ghost" data-i18n="reviewUndo" hidden>Undo last rating</button>
+      </div>
+    </div>
+    <div id="sentence-done" tabindex="-1" hidden>
+      <h2 data-i18n="sentenceDone">Practice complete</h2>
+      <p id="sentence-score"></p>
+      <p id="sentence-misses"></p>
+    </div>
+    <p id="sentence-status" class="rv-status" role="status" aria-atomic="true"></p>
+    <div class="sentence-actions">
+      <button id="sentence-queue" class="pill primary" data-i18n="queueTitle" aria-controls="view-review" hidden>Today’s queue</button>
+      <button id="sentence-reload" class="pill" data-i18n="queueRefresh" hidden>Refresh</button>
     </div>
   </section>
 
@@ -1386,6 +1461,8 @@
 <script src="lib/helpers.js"></script>
 <script src="lib/review-summary.js"></script>
 <script src="lib/review-focus.js"></script>
+<script src="lib/review-decks.js"></script>
+<script src="lib/sentence-practice.js"></script>
 <script src="lib/review-load.js"></script>
 <script src="lib/retention.js"></script>
 <script src="lib/backlog.js"></script>

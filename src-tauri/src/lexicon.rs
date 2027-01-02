@@ -10,8 +10,12 @@ use std::time::{Duration, Instant};
 pub mod wordbook;
 #[path = "review_load.rs"]
 pub mod review_load;
+#[path = "review_decks.rs"]
+pub mod review_decks;
 #[path = "review_focus.rs"]
 pub mod review_focus;
+#[path = "sentence_practice.rs"]
+pub mod sentence_practice;
 #[path = "backlog.rs"]
 pub mod backlog;
 #[path = "retention.rs"]
@@ -386,7 +390,38 @@ impl RepeatCheck {
     }
 }
 
+/// One scheduled occurrence, shared by focus carry-over and custom deck ratings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReviewMarker {
+    word: String,
+    added: u64,
+    due: u64,
+    reviews: u32,
+}
+
+impl ReviewMarker {
+    fn from_entry(entry: &Entry) -> Self {
+        Self {
+            word: entry.word.clone(),
+            added: entry.added,
+            due: entry.due,
+            reviews: entry.reviews,
+        }
+    }
+
+    fn matches(&self, entry: &Entry) -> bool {
+        !entry.archived
+            && !entry.mastered()
+            && entry.word == self.word
+            && entry.added == self.added
+            && entry.due == self.due
+            && entry.reviews == self.reviews
+    }
+}
+
 enum GradeMode {
+    Deck(review_decks::Deck, ReviewMarker),
+    Sentence,
     Due,
     Any,
     Repeat(RepeatCheck),
@@ -760,7 +795,9 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数（只留最近 120 天）
     daily_counts: Counts,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    focus_pending: Vec<review_focus::Pending>,
+    review_decks: Vec<review_decks::Deck>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    focus_pending: Vec<ReviewMarker>,
     #[serde(skip_serializing_if = "StudyPlans::is_empty")]
     study_plans: StudyPlans,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -785,6 +822,7 @@ impl<T, Counts: Default, Batches, Sessions, Undo> Default for LexiconData<T, Cou
             entries: vec![],
             daily_goal: DEFAULT_GOAL,
             daily_counts: Counts::default(),
+            review_decks: Vec::new(),
             focus_pending: Vec::new(),
             study_plans: StudyPlans::default(),
             import_batches: None,
@@ -1376,7 +1414,8 @@ pub struct Lexicon {
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数
     daily_counts: HashMap<String, u32>,
-    focus_pending: Vec<review_focus::Pending>,
+    review_decks: Vec<review_decks::Deck>,
+    focus_pending: Vec<ReviewMarker>,
     /// Exact rating times are retained so a report can use local calendar days.
     review_events: Option<Vec<ReviewEvent>>,
     streak_prefix: Option<StreakPrefix>,
@@ -1406,6 +1445,7 @@ impl Default for Lexicon {
             last_flushed: None,
             daily_goal: DEFAULT_GOAL,
             daily_counts: HashMap::new(),
+            review_decks: Vec::new(),
             focus_pending: Vec::new(),
             review_events: Some(Vec::new()),
             streak_prefix: None,
@@ -1549,6 +1589,7 @@ impl Lexicon {
             last_flushed: None,
             daily_goal: if data.daily_goal == 0 { DEFAULT_GOAL } else { data.daily_goal.clamp(GOAL_MIN, GOAL_MAX) },
             daily_counts: data.daily_counts,
+            review_decks: data.review_decks,
             focus_pending: data.focus_pending,
             review_events: data.review_events,
             streak_prefix: data.streak_prefix,
@@ -1768,6 +1809,7 @@ impl Lexicon {
             entries,
             daily_goal: self.daily_goal,
             daily_counts: &self.daily_counts,
+            review_decks: self.review_decks.clone(),
             focus_pending: self.pending_focus_words(),
             study_plans: self.study_plans.clone(),
             import_batches: (!self.import_batches.is_empty()).then_some(&self.import_batches),
@@ -2363,6 +2405,10 @@ impl Lexicon {
     }
 
     fn ranked_queue_at(&self, t: u64, tag: Option<&str>) -> RankedQueue<'_> {
+        self.ranked_queue_where(t, |e| e.matches_queue_tag(tag))
+    }
+
+    fn ranked_queue_where(&self, t: u64, include: impl Fn(&Entry) -> bool) -> RankedQueue<'_> {
         let mut ranked = Vec::new();
         let mut next_due: Option<u64> = None;
         let mut ready_count = 0;
@@ -2371,7 +2417,7 @@ impl Lexicon {
                 continue;
             }
             // Filter before computing wake-ups, risk order and the 30-card limit.
-            if !e.matches_queue_tag(tag) {
+            if !include(e) {
                 continue;
             }
             if e.due > t {
@@ -2417,7 +2463,9 @@ impl Lexicon {
         TodayQueue { as_of: t, next_due, ready_count, items, round }
     }
 
-    fn round_from<'a>(&self, entries: impl Iterator<Item = &'a Entry>, t: u64) -> ReviewRound {
+    fn select_batch<'a>(
+        &self, entries: impl Iterator<Item = &'a Entry>, t: u64,
+    ) -> (Vec<&'a Entry>, Option<RoundPlan>) {
         let mut plan = None;
         let batch: Vec<_> = if self.study_plans.limits.is_empty() {
             entries.take(ROUND_LIMIT).collect()
@@ -2444,6 +2492,15 @@ impl Lexicon {
             plan = Some(info);
             selected
         };
+        (batch, plan)
+    }
+
+    fn round_from<'a>(&self, entries: impl Iterator<Item = &'a Entry>, t: u64) -> ReviewRound {
+        let (batch, plan) = self.select_batch(entries, t);
+        self.make_round(batch, plan, t)
+    }
+
+    fn make_round(&self, batch: Vec<&Entry>, plan: Option<RoundPlan>, t: u64) -> ReviewRound {
         let cards = batch.into_iter()
             .map(|e| ReviewCard {
                 word: e.word.clone(),
@@ -2563,7 +2620,15 @@ impl Lexicon {
         let t = now();
         let k = key(word);
         let e = self.entries.get_mut(&k).ok_or(GradeError::Stale)?;
+        let requeue = matches!(mode, GradeMode::Sentence) && grade == ReviewGrade::Again;
         let keep_schedule = match mode {
+            GradeMode::Sentence => grade == ReviewGrade::Good && e.due > t,
+            GradeMode::Deck(deck, marker) => {
+                if !self.review_decks.contains(&deck) || !marker.matches(e) || !deck.filter.matches(e, t) {
+                    return Err(GradeError::Stale);
+                }
+                false
+            }
             GradeMode::Due if !e.is_due_at(t) => return Err(GradeError::Stale),
             GradeMode::Repeat(check) => {
                 if !ReviewFocus::Repeat.includes(e) || check != RepeatCheck::at(e, t) {
@@ -2588,6 +2653,11 @@ impl Lexicon {
             rows.counts.tally(e, |n| *n -= 1);
         }
         let event = Self::rate_entry(e, grade, t, keep_schedule);
+        // A missed blank is due in Echo immediately. Include the new due time
+        // in the same cache update, atomic write and undo as the Again rating.
+        if requeue {
+            e.due = t;
+        }
         let had_event_log = self.review_events.is_some();
         self.review_events.get_or_insert_with(Vec::new).push(event);
         if let ReviewCache::Ready(rows) = &mut self.review_cache {
@@ -3713,26 +3783,40 @@ fn merge_entry(local: &mut Entry, inc: Entry) {
 // Keep the broader lookup heuristic out of short CVC + er matches.
 // As in helpers.js, big → bigger, but cater is not a form of cat.
 fn cloze_forms(t: &str) -> Vec<String> {
-    if let [first, vowel, last, b'e', b'r'] = t.as_bytes() {
-        if first.is_ascii_lowercase() && !b"aeiou".contains(first)
-            && b"aeiou".contains(vowel) && b"bcdfgklmnprstvz".contains(last)
-        {
-            return vec![t.to_string()];
+    if t.ends_with('d') && !t.ends_with("ed") {
+        return vec![t.to_string()];
+    }
+    if let Some(stem) = t.strip_suffix("er").or_else(|| t.strip_suffix("est")) {
+        if let [first, vowel, last] = stem.as_bytes() {
+            if first.is_ascii_lowercase() && !b"aeiou".contains(first)
+                && b"aeiou".contains(vowel) && b"bcdfgklmnprstvz".contains(last)
+            {
+                return vec![t.to_string()];
+            }
         }
     }
     if let Some(stem) = t.strip_suffix("'s") {
         return vec![t.to_string(), stem.to_string()];
     }
-    candidates(t)
+    let mut forms = candidates(t);
+    if let Some(stem) = t.strip_suffix("ied").or_else(|| t.strip_suffix("ies")) {
+        if stem.len() == 2 && stem.bytes().all(|c| c.is_ascii_alphabetic()) && !b"aeiou".contains(&stem.as_bytes()[1]) {
+            forms.push(format!("{stem}y"));
+        }
+    }
+    forms
 }
 
-/// Anki 正面与回响一样，优先完整原词，单词的屈折形式仅作兜底。
-fn cloze_blank(sentence: &str, word: &str) -> String {
-    let normalize = |s: &str| key(s).replace('’', "'");
-    let target = normalize(word);
+fn cloze_key(s: &str) -> String {
+    key(s).replace('’', "'")
+}
+
+/// UTF-8 byte ranges and whether each is an exact match, in sentence order.
+fn cloze_matches(sentence: &str, word: &str) -> Vec<(usize, usize, bool)> {
+    let target = cloze_key(word);
     let size = target.split_whitespace().count();
     if size == 0 {
-        return sentence.to_string();
+        return Vec::new();
     }
     let is_letter = |c: char| c.is_alphanumeric() || c == '_';
     let mut spans = Vec::new();
@@ -3750,20 +3834,26 @@ fn cloze_blank(sentence: &str, word: &str) -> String {
     if let Some(begin) = start {
         spans.push((begin, sentence.len()));
     }
-    let blank = |a, b| format!("{}______{}", &sentence[..a], &sentence[b..]);
     let roots = cloze_forms(&target);
-    let mut fallback = None;
+    let mut matches = Vec::new();
     for window in spans.windows(size) {
         let (a, b) = (window[0].0, window[size - 1].1);
-        let surface = normalize(&sentence[a..b]);
-        if surface == target {
-            return blank(a, b);
-        }
-        if size == 1 && fallback.is_none() && cloze_forms(&surface).iter().any(|form| roots.contains(form)) {
-            fallback = Some((a, b));
+        let surface = cloze_key(&sentence[a..b]);
+        let exact = surface == target;
+        if exact || (size == 1 && cloze_forms(&surface).iter().any(|form| roots.contains(form))) {
+            matches.push((a, b, exact));
         }
     }
-    fallback.map_or_else(|| sentence.to_string(), |(a, b)| blank(a, b))
+    matches
+}
+
+/// Anki 正面与回响一样，优先完整原词，单词的屈折形式仅作兜底。
+fn cloze_blank(sentence: &str, word: &str) -> String {
+    let matches = cloze_matches(sentence, word);
+    match matches.iter().find(|m| m.2).or_else(|| matches.first()) {
+        Some(&(a, b, _)) => format!("{}______{}", &sentence[..a], &sentence[b..]),
+        None => sentence.to_string(),
+    }
 }
 
 fn anki_tsv_entries<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Result<String, wordbook::Error> {
@@ -7824,6 +7914,7 @@ mod tests {
             entries: vec![],
             daily_goal: l.daily_goal,
             daily_counts: l.daily_counts.clone(),
+            review_decks: Vec::new(),
             focus_pending: Vec::new(),
             study_plans: l.study_plans.clone(),
             import_batches: None,

@@ -1,36 +1,8 @@
 //! Focus sessions reuse the due queue and its simulated tag allowances.
 //! Only the unfinished order survives a restart. Timers belong to the view.
-use super::{key, now, Entry, Lexicon, ReviewRound, ROUND_LIMIT};
-use serde::{Deserialize, Serialize};
+use super::{key, now, Lexicon, ReviewMarker, ReviewRound, ROUND_LIMIT};
+use serde::Serialize;
 use std::collections::HashSet;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(super) struct Pending {
-    word: String,
-    added: u64,
-    due: u64,
-    reviews: u32,
-}
-
-impl Pending {
-    fn from_entry(entry: &Entry) -> Self {
-        Self {
-            word: entry.word.clone(),
-            added: entry.added,
-            due: entry.due,
-            reviews: entry.reviews,
-        }
-    }
-
-    fn matches(&self, entry: &Entry) -> bool {
-        !entry.archived
-            && !entry.mastered()
-            && entry.word == self.word
-            && entry.added == self.added
-            && entry.due == self.due
-            && entry.reviews == self.reviews
-    }
-}
 
 #[derive(Debug, Serialize)]
 pub struct Session {
@@ -42,7 +14,7 @@ pub struct Session {
 impl Lexicon {
     // Filter against the same entries used in the atomic grade/undo snapshot.
     // Keeping the original markers in memory lets undo restore priority too.
-    pub(super) fn pending_focus_words(&self) -> Vec<Pending> {
+    pub(super) fn pending_focus_words(&self) -> Vec<ReviewMarker> {
         let mut seen = HashSet::new();
         self.focus_pending
             .iter()
@@ -96,7 +68,7 @@ impl Lexicon {
             let next: Vec<_> = round
                 .cards
                 .iter()
-                .map(|c| Pending::from_entry(&self.entries[&key(&c.word)]))
+                .map(|c| ReviewMarker::from_entry(&self.entries[&key(&c.word)]))
                 .chain(
                     pending
                         .into_iter()
@@ -123,7 +95,7 @@ impl Lexicon {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lexicon::{day_key, ReviewGrade, TagLimits, DAY};
+    use crate::lexicon::{day_key, Entry, ReviewGrade, TagLimits, DAY};
 
     fn add(book: &mut Lexicon, word: &str, due: u64) {
         book.entries.insert(

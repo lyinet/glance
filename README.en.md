@@ -179,6 +179,24 @@ Glance uses spaced repetition (SRS). A word you save for the first time is due o
 
 The start button shows the batch size. For example, **Review first 10** starts a round of 10 words. Each batch takes up to 30 words due now. Overdue-only review keeps the current tag scope and includes only words due before local midnight at the start of today.
 
+### Review decks
+
+Open **Wordbook → Review decks**. Choose **New deck**, enter a unique name (1–48 characters), then combine a tag (including **No tags**), a mastery stage and a due date. Choose **All tags** or **All active stages** to leave that filter open. **All due now** includes every active word already due, including overdue words. **Today so far** starts at midnight UTC, **Before today** covers earlier dates, and **At least 7 days late** means seven full days.
+
+The preview shows matches and how many fit today’s tag limits. Choose **Save deck**, then **Review deck**. Each round takes up to 30 matching words in the usual risk order. **Undo last rating** restores the schedule and allowance. Continuing stays in this deck. Use **Refresh** if no words are available yet.
+
+Saved filters survive restarts and pick up changes to the wordbook. Select a deck to edit or rename it and save again. Names ignore case and surrounding spaces. **Delete deck** asks for confirmation and keeps the words and ratings.
+
+### Sentence practice
+
+Open **Wordbook → Sentence practice**. Each round uses up to 30 active words with usable examples, starting with due words and respecting daily tag limits. Glance picks the latest example with a single clear answer. If none qualify, add a sentence containing the word to an active entry and choose **Refresh**.
+
+Type the form that appeared in the sentence. For the entry `run` and the example “We were ___ fast.”, enter `running`. One answer fills all repeated blanks. Grading ignores case and extra spaces and treats straight and curly apostrophes as equivalent. Press Enter or choose **Check answer**. **Skip** leaves the word ungraded.
+
+A correct answer counts as **Good** and keeps the original due date when you practise early. A miss counts as **Again** and puts the word back in **Today’s queue** immediately. Use **Undo last rating** before **Next word** or **Finish practice**. The summary shows correct, missed and skipped counts. If you missed any words, open the queue from the summary to review them.
+
+If saving fails, your input stays in place for another try. If the entry or example changes, choose **Refresh** to start a new round.
+
 ### Focus session
 
 Open **Wordbook → Today’s queue → Focus session**. Preview the number of words planned and carried over. Glance fills the remaining daily goal (UTC) with up to 30 words due now, respecting tag limits. After you meet the goal, you can review up to 5 more per session. If no cards are available, use **Refresh** when more are due.

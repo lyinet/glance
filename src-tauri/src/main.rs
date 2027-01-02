@@ -1472,6 +1472,58 @@ fn echo_today(state: State<AppState>) -> lexicon::TodayQueue {
 }
 
 #[tauri::command]
+fn review_decks(state: State<AppState>) -> Vec<lexicon::review_decks::Deck> {
+    state.lexicon.lock().review_decks()
+}
+
+#[tauri::command]
+fn save_review_deck(
+    state: State<AppState>, previous: Option<lexicon::review_decks::Deck>, deck: Option<lexicon::review_decks::Deck>,
+) -> Result<Vec<lexicon::review_decks::Deck>, &'static str> {
+    state.lexicon.lock().save_review_deck(previous, deck)
+}
+
+#[tauri::command]
+fn preview_review_deck(
+    state: State<AppState>, filter: lexicon::review_decks::Filter,
+) -> Result<lexicon::review_decks::Counts, &'static str> {
+    state.lexicon.lock().preview_review_deck(filter)
+}
+
+#[tauri::command]
+fn echo_deck(
+    state: State<AppState>, deck: lexicon::review_decks::Deck,
+) -> Result<lexicon::review_decks::Session, &'static str> {
+    state.lexicon.lock().deck_session(&deck)
+}
+
+#[tauri::command]
+fn echo_deck_grade(
+    app: AppHandle, state: State<AppState>, word: String, grade: String,
+    deck: lexicon::review_decks::Deck, check: lexicon::ReviewMarker,
+) -> Result<lexicon::EchoStats, &'static str> {
+    let grade = lexicon::ReviewGrade::parse(&grade).ok_or("reviewSaveFailed")?;
+    let stats = state.lexicon.lock().grade_deck(&word, grade, deck, check)
+        .map_err(|err| grade_error(err, "deckCardChanged"))?;
+    publish_review_badge(&app, stats.due_count);
+    Ok(stats)
+}
+
+#[tauri::command]
+fn sentence_round(state: State<AppState>) -> lexicon::sentence_practice::Round {
+    state.lexicon.lock().sentence_round()
+}
+
+#[tauri::command]
+fn answer_sentence(
+    app: AppHandle, state: State<AppState>, check: lexicon::sentence_practice::Check, answer: String,
+) -> Result<lexicon::sentence_practice::Receipt, &'static str> {
+    let receipt = state.lexicon.lock().answer_sentence(check, &answer)?;
+    publish_review_badge(&app, receipt.stats.due_count);
+    Ok(receipt)
+}
+
+#[tauri::command]
 fn echo_focus_session(
     state: State<AppState>, start: bool,
 ) -> Result<lexicon::review_focus::Session, &'static str> {
@@ -2377,6 +2429,13 @@ fn main() {
             lens_lookup,
             echo_round,
             echo_today,
+            review_decks,
+            save_review_deck,
+            preview_review_deck,
+            echo_deck,
+            echo_deck_grade,
+            sentence_round,
+            answer_sentence,
             echo_focus_session,
             echo_tag,
             echo_overdue_round,

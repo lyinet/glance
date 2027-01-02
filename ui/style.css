@@ -386,6 +386,18 @@ button.solid:hover { filter: brightness(1.15); }
 .dictation-clues:empty { display: none; }
 .rv-prompt.dictation-hidden { display: none; }
 .rv-dictation input { font-size: 18px; height: 42px; box-sizing: border-box; }
+#view-sentence .rv-note, #sentence-status { margin: 0 auto; max-width: 520px; }
+#sentence-prompt, #sentence-done { padding: 16px; border-radius: 14px; background: var(--chip); overflow-wrap: anywhere; }
+#sentence-prompt { white-space: pre-wrap; user-select: text; }
+#sentence-prompt .blank { max-width: 100%; }
+#sentence-input { min-width: 0; }
+#sentence-card label { color: var(--fg-2); font-size: 13px; }
+#sentence-done { text-align: center; }
+#sentence-done p { margin: 8px 0 0; }
+#sentence-misses { font-size: 13px; color: var(--fg-2); user-select: text; }
+#sentence-status { overflow-wrap: anywhere; }
+#sentence-status.correct { color: var(--ink); font-weight: 600; }
+.sentence-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; }
 .dictation-feedback { min-height: 1.5em; color: var(--fg-2); font-weight: 600; }
 .dictation-feedback.bad { color: var(--danger); }
 .dictation-feedback.good { color: var(--ok); }
@@ -443,6 +455,14 @@ button.solid:hover { filter: brightness(1.15); }
 .seg button { height: 26px; font-size: 13px; padding: 0 12px; border-radius: 13px; color: var(--fg-2); }
 .seg button.on { background: var(--chip-2); color: var(--fg); font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,.10); }
 .lex-tabs button.ghost.primary { background: var(--ink); color: var(--on-ink); }
+#lex-decks[aria-expanded="true"] { background: var(--chip); color: var(--ink); }
+#review-decks { padding: 10px 12px; margin: 0 4px 10px; border-radius: 12px; border: 1px solid var(--line); }
+#review-decks p { margin: 6px 0 0; font-size: 12px; color: var(--fg-2); overflow-wrap: anywhere; }
+#review-decks p:empty { margin: 0; }
+#review-decks .error, #deck-confirm { color: var(--danger); }
+#deck-count { font-variant-numeric: tabular-nums; }
+.deck-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+#deck-start { margin-inline-start: auto; }
 .lex-head { display: flex; gap: 8px; align-items: center; padding: 0 4px 6px; }
 .lex-head input { flex: 1; height: 34px; border-radius: 17px; padding: 0 14px; }
 .lex-stats { font-size: 12px; color: var(--fg-3); padding: 2px 8px 6px; }
