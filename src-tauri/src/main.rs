@@ -2245,6 +2245,16 @@ async fn reading_quiz_glosses(
 }
 
 #[tauri::command]
+fn queue_confusion_miss(
+    handle: AppHandle, state: State<AppState>,
+    target: lexicon::confusion::Word, other: lexicon::confusion::Word,
+) -> Result<[lexicon::ReviewMarker; 2], &'static str> {
+    let result = state.lexicon.lock().queue_confusion_miss(target, other)?;
+    refresh_review_badge(&handle);
+    Ok(result)
+}
+
+#[tauri::command]
 fn queue_writing_miss(
     handle: AppHandle, state: State<AppState>, marker: lexicon::ReviewMarker,
 ) -> Result<lexicon::ReviewMarker, &'static str> {
@@ -2803,6 +2813,7 @@ fn main() {
             reading_quiz_glosses,
             queue_reading_miss,
             queue_writing_miss,
+            queue_confusion_miss,
             add_reading_word,
             save_report,
             get_diagnostics,

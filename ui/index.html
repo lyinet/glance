@@ -192,6 +192,8 @@
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
       <button id="lex-reader" class="ghost" data-i18n="readerTitle" aria-controls="view-reader">Article reader</button>
+      <button id="lex-vocab" class="ghost" data-i18n="vocabTitle" aria-controls="view-vocab">Vocabulary level</button>
+      <button id="lex-confusion" class="ghost" data-i18n="confusionTitle" aria-controls="view-confusion">Confusing words</button>
       <button id="lex-exam" class="ghost" data-i18n="examTitle" aria-controls="view-exam">Exam countdown</button>
       <button id="lex-planner" class="ghost" data-i18n="plannerTitle" aria-controls="view-planner">Review planner</button>
       <button id="lex-decks" class="ghost" data-i18n="deckTitle" aria-expanded="false" aria-controls="review-decks">Review decks</button>
@@ -619,6 +621,73 @@
           </table>
         </div>
         <p id="planner-rules" data-i18n="plannerRules">Each active word counts once at its next due date. Today includes overdue words. At-risk words have repeated misses or a high lapse rate. Estimates assume you reach the goal when enough words are due.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-confusion" class="view wrong-book" aria-label="Confusing words" data-i18n-aria-label="confusionTitle" hidden>
+    <div class="rv-top">
+      <button id="confusion-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="confusionTitle">Confusing words</h2>
+      <button id="confusion-queue" class="ghost" data-i18n="queueTitle">Today’s queue</button>
+    </div>
+    <div class="confusion-body">
+      <p id="confusion-info" role="status" tabindex="-1"></p>
+      <ul id="confusion-pairs"></ul>
+      <div id="confusion-card" hidden>
+        <p id="confusion-kind"></p>
+        <strong id="confusion-prompt" aria-live="polite"></strong>
+        <blockquote id="confusion-blank"></blockquote>
+        <div id="confusion-options" class="sentence-actions" role="group" aria-labelledby="confusion-prompt confusion-blank"></div>
+        <p id="confusion-answer" aria-live="polite"></p>
+        <div id="confusion-compare" class="confusion-grid"></div>
+      </div>
+      <p id="confusion-status" role="status" aria-atomic="true"></p>
+      <div class="sentence-actions">
+        <button id="confusion-start" class="pill primary" data-i18n="confusionStart">Practice pairs</button>
+        <button id="confusion-retry" class="pill" data-i18n="quizRetry" hidden>Retry saving</button>
+        <button id="confusion-next" class="pill primary" hidden></button>
+        <button id="confusion-again" class="pill" data-i18n="confusionAgain" hidden>Practice again</button>
+      </div>
+      <p id="confusion-notice" role="status"></p>
+      <div id="confusion-weak">
+        <h3 data-i18n="confusionWeak">Pairs to review</h3>
+        <p id="confusion-clean" data-i18n="confusionClean">No missed pairs to review.</p>
+        <ul id="confusion-list"></ul>
+      </div>
+      <p class="confusion-note" data-i18n="confusionRule">Expand a pair to compare meanings and examples. Fill one blank at a time. A miss brings both cards into today’s queue without a grade and resets the pair’s streak. Three correct answers in a row across rounds remove the pair from the list.</p>
+      <p class="confusion-note" data-i18n="confusionHint">Up to eight pairs per round, with missed pairs first. Sound matches use saved pronunciations and approximate spelling rules. If no example fits, use the definition to fill the blank.</p>
+    </div>
+  </section>
+
+  <section id="view-vocab" class="view wrong-book" aria-label="Vocabulary level" data-i18n-aria-label="vocabTitle" hidden>
+    <div class="rv-top">
+      <button id="vocab-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="vocabTitle">Vocabulary level</h2>
+    </div>
+    <div class="vocab-body">
+      <p data-i18n="vocabIntro">Try 20 words across five approximate frequency bands. The questions adapt to your answers. If you know a word, choose one of four meanings. Leaving early discards the round.</p>
+      <div id="vocab-card" hidden>
+        <div class="vocab-panel" aria-live="polite" aria-atomic="true">
+          <span id="vocab-progress"></span>
+          <strong id="vocab-word" lang="en"></strong>
+        </div>
+        <div id="vocab-assess" class="sentence-actions">
+          <button id="vocab-know" class="pill primary" data-i18n="vocabKnow">I know it</button>
+          <button id="vocab-skip" class="pill" data-i18n="vocabSkip">I don’t know</button>
+        </div>
+        <div id="vocab-verify" hidden>
+          <p id="vocab-choose" data-i18n="vocabChoose">Which meaning fits this word?</p>
+          <div id="vocab-choices" role="group" aria-labelledby="vocab-choose"></div>
+        </div>
+      </div>
+      <div id="vocab-result" class="vocab-panel" tabindex="-1" hidden></div>
+      <p id="vocab-status" role="status" aria-atomic="true"></p>
+      <button id="vocab-start" class="pill primary" data-i18n="vocabStart">Start assessment</button>
+      <p class="vocab-note" data-i18n="vocabNote">Rough estimate up to 8,000 words. A correct choice earns 1 point, a wrong choice costs 1/3 point and an unknown word scores zero. Each band has a minimum score of zero. Your review goal stays the same.</p>
+      <div id="vocab-past">
+        <h3 data-i18n="vocabHistory">Assessment history</h3>
+        <div id="vocab-history"></div>
       </div>
     </div>
   </section>
@@ -2015,6 +2084,11 @@
 <script src="lib/review-load.js"></script>
 <script src="lib/review-reminder.js"></script>
 <script src="lib/exam-plan.js"></script>
+<script src="lib/vocabulary-bank.js"></script>
+<script src="lib/vocabulary-test.js"></script>
+<script src="lib/vocabulary.js"></script>
+<script src="lib/confusion-pairs.js"></script>
+<script src="lib/confusion.js"></script>
 <script src="lib/review-planner.js"></script>
 <script src="lib/retention.js"></script>
 <script src="lib/backlog.js"></script>

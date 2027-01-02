@@ -20,6 +20,8 @@ pub mod review_reminder;
 pub mod achievements;
 #[path = "writing.rs"]
 mod writing;
+#[path = "confusion.rs"]
+pub mod confusion;
 #[path = "review_decks.rs"]
 pub mod review_decks;
 #[path = "review_focus.rs"]

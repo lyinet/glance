@@ -856,3 +856,62 @@ test('writing and exam developer notes link each translation to persisted data a
     assert.ok(read('ui/lib/' + script + '.js').includes("invoke('" + name + "'"), name);
   }
 });
+
+test('vocabulary and confusion guides match localized controls and playable examples', () => {
+  const labels = require('../ui/lib/messages.js');
+  const { total, bands, daily } = require('../ui/lib/vocabulary-test.js');
+  const { context, findPairs } = require('../ui/lib/confusion-pairs.js');
+  const examples = ['form / from', 'adapt / adopt', 'flour / flower'];
+  const pairs = examples.map(example => {
+    const cards = example.split(' / ').map((word, i) => ({
+      word, gloss: 'sample ' + i, stage: 0, added: 1, due: 10, reviews: 0,
+    }));
+    return findPairs(cards, () => 0.9)[0];
+  });
+  assert.deepEqual(pairs.map(p => p.kind), ['shape', 'shape', 'sound']);
+  const blank = context(pairs[0].a, pairs[0].b).blank;
+  const load = { goal: 15, done: 4, due: 9 };
+  const example = [load.goal, load.done, load.due].join(' − ') + ' = ' + daily(0, load);
+  for (const [i, file] of practiceGuides.entries()) {
+    const assessment = practiceSection(file, i, 'vocabTitle', 'lex-vocab', 'view-vocab');
+    const practice = practiceSection(file, i, 'confusionTitle', 'lex-confusion', 'view-confusion');
+    for (const key of ['vocabStart', 'vocabKnow', 'vocabSkip', 'back', 'vocabHistory']) {
+      assert.ok(assessment.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const value of [String(total), bands.at(-1).end.toLocaleString('en-US'), '1/3', 'SRS', 'UTC', example, '50']) {
+      assert.ok(assessment.includes(value), file + ' ' + value);
+    }
+    for (const key of ['confusionShape', 'confusionSound', 'confusionStart', 'collocationNext', 'quizRetry',
+      'queueTitle', 'confusionWeak', 'quizResults', 'confusionAgain']) {
+      assert.ok(practice.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const text of [...examples, blank, '8', ['Three correct', '连续答对 3 次', '連續答對 3 次'][i]]) {
+      assert.ok(practice.includes(text), file + ' ' + text);
+    }
+  }
+});
+
+test('vocabulary and confusion architecture links match the model, local storage and native commands', () => {
+  const { bands, daily } = require('../ui/lib/vocabulary-test.js');
+  const path = 'docs/ARCHITECTURE.md';
+  const notes = read(path).split('<a id="vocabulary-and-confusion"></a>')[1].split('<a id="writing-and-exams"></a>')[0];
+  const sections = notes.split('\n#### ').slice(1);
+  assert.equal(sections.length, 3);
+  const caps = bands.map((_, i) => daily(i, { goal: 100, done: 0, due: 0 })).join(' / ');
+  const native = read('src-tauri/src/main.rs');
+  for (const [command, script, key] of [['review_goal_forecast', 'vocabulary', 'glance.vocabulary.v1'],
+    ['queue_confusion_miss', 'confusion', 'glance.confusion.v1']]) {
+    const source = read('ui/lib/' + script + '.js');
+    assert.ok(notes.includes('| `' + command + '` |'), command);
+    assert.ok(native.includes('\n            ' + command + ','), command);
+    assert.ok(source.includes("invoke('" + command + "'"), command);
+    assert.ok(source.includes("'" + key + "'"), key);
+    for (const [i, file] of practiceGuides.entries()) {
+      assert.ok(read(file).includes('](' + path + '#vocabulary-and-confusion)'), file);
+      for (const value of ['#lex-vocab', '#lex-confusion', key, caps, 'UTC', 'min(due, now)',
+        'max(0, (4 × hits − checked) / (3 × seen))', ...bands.map(b => b.end.toLocaleString('en-US'))]) {
+        assert.ok(sections[i].includes(value), file + ' ' + value);
+      }
+    }
+  }
+});

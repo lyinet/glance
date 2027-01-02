@@ -639,6 +639,47 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+<a id="vocabulary-and-confusion"></a>
+
+### Vocabulary level and confusing words · 词汇量分级测评与混淆词辨析 · 詞彙量分級測評與混淆詞辨析
+
+| Tauri command / 命令 / 指令 | Input / 输入 / 輸入 | Output / 输出 / 輸出 |
+| --- | --- | --- |
+| `review_goal_forecast` | `{minutes: 10}` | `Forecast` |
+| `queue_confusion_miss` | `{target, other}`, each / 每项 / 每項 `{marker, meaning}` | `[ReviewMarker; 2]` |
+
+`ReviewMarker = {word, added, due, reviews}`
+
+#### English
+
+**Assessment.** `#lex-vocab` opens `ui/lib/vocabulary.js`. The 75 words in `vocabulary-bank.js` represent illustrative bands ending at 1,000, 2,000, 3,000, 5,000 and 8,000. In `vocabulary-test.js`, the first 15 answers steer the next band while ensuring three samples per band. Five more probes favor uncertain bands near the provisional estimate. For each band, `seen` includes unknowns and `checked` counts four-choice answers. The adjusted rate is `max(0, (4 × hits − checked) / (3 × seen))`. Multiply each rate by its band width, add the results and round once. The first band whose upper bound covers the estimate determines the level.
+
+The SRS forecast supplies the current UTC day’s goal, completed reviews and due count including overdue cards. The 10-minute planner input does not change the goal. The suggestion is `min(cap, max(0, goal − done − due))`, with caps of 4 / 6 / 8 / 10 / 12 in band order. Missing or stale load data gives a labeled fallback of 3. Only completed rounds enter `glance.vocabulary.v1` as `{at, scores, load}`. The last 50 records retain the original load for historical comparisons.
+
+**Pairs.** `#lex-confusion` uses `ui/lib/confusion-pairs.js` to prioritize unresolved pairs and match active cards by pronunciation, spelling groups or one edit including a transposition. Common inflections and regional variants are excluded heuristically. Each pair contributes two questions. `context` requires one exact target token and excludes sentences containing the other option. The fallback is a built-in English example or a definition with a blank.
+
+On a miss, `src-tauri/src/confusion.rs` validates both markers and meanings and persists both dates as `min(due, now)` in one write. Failed writes roll back both dates. A retry with the same two cards already due returns their markers without grading. After confirming both receipts, `ui/lib/confusion.js` stores `{words, added, kind, streak}` in `glance.confusion.v1`. The sorted pair shares a streak across directions. A miss resets it, and three consecutive hits remove the local entry without rescheduling either card. Webview storage and native scheduling can fail independently.
+
+#### 简体中文
+
+**测评。** `#lex-vocab` 打开 `ui/lib/vocabulary.js`。`vocabulary-bank.js` 的 75 个词分属五个示意频段，上限依次为 1,000、2,000、3,000、5,000、8,000。`vocabulary-test.js` 根据作答调整下一题频段，前 15 题覆盖每段 3 词，后 5 题优先补测接近初步水平且判断不确定的频段。每段的 `seen` 包含不认识的词，`checked` 只统计完成四选一的词。校正命中率为 `max(0, (4 × hits − checked) / (3 × seen))`。各段命中率分别乘频段宽度，求和后取整，按第一个覆盖估算值的频段上限确定水平。
+
+SRS 预测提供 UTC 当日目标、已复习数和到期数（含逾期）。传入的 10 分钟预算不会改变目标。建议量为 `min(cap, max(0, goal − done − due))`，分段上限依次为 4 / 6 / 8 / 10 / 12。负载缺失或过期时提示暂用 3 词。仅完整测评以 `{at, scores, load}` 形式存入 `glance.vocabulary.v1`，保留最近 50 次记录和当时的负载。
+
+**辨析。** `#lex-confusion` 通过 `ui/lib/confusion-pairs.js` 优先选取易混清单中的词对，再按发音、常见拼写组合或一次编辑（含相邻换位）匹配在学词。通过启发式规则排除常见词形和地区拼写变体。每对出两题。`context` 要求目标词以完整原形出现一次，且句中没有另一选项。无合适原句时使用内置英文例句或释义填空。
+
+答错后，`src-tauri/src/confusion.rs` 核对两张词卡的标记和释义，一次写入两个 `min(due, now)`，失败时一起回滚。相同两词已到期时，重试直接返回标记，不评分。`ui/lib/confusion.js` 确认两项回执后将 `{words, added, kind, streak}` 写入 `glance.confusion.v1`。排序后的词对双向共享连对数，答错清零，连续答对 3 次移出本机清单，不重排复习日期。网页存储和原生排期可能各自失败。
+
+#### 繁體中文
+
+**測評。** `#lex-vocab` 開啟 `ui/lib/vocabulary.js`。`vocabulary-bank.js` 的 75 個詞分屬五個示意頻段，上限依序為 1,000、2,000、3,000、5,000、8,000。`vocabulary-test.js` 根據作答調整下一題頻段，前 15 題涵蓋每段 3 詞，後 5 題優先補測接近初步程度且判斷不確定的頻段。每段的 `seen` 包含不認識的詞，`checked` 只統計完成四選一的詞。校正命中率為 `max(0, (4 × hits − checked) / (3 × seen))`。各段命中率分別乘頻段寬度，合計後四捨五入，按第一個涵蓋估算值的頻段上限定出程度。
+
+SRS 預測提供 UTC 當日目標、已複習數和到期數（含逾期）。傳入的 10 分鐘預算不會變更目標。建議量為 `min(cap, max(0, goal − done − due))`，各段上限依序為 4 / 6 / 8 / 10 / 12。負載缺失或過期時提示暫用 3 詞。僅完整測評以 `{at, scores, load}` 形式存入 `glance.vocabulary.v1`，保留最近 50 次紀錄和當時的負載。
+
+**辨析。** `#lex-confusion` 透過 `ui/lib/confusion-pairs.js` 優先選取易混清單中的詞對，再按發音、常見拼字組合或一次編輯（含相鄰換位）配對學習中的詞。透過啟發式規則排除常見詞形和地區拼字變體。每對出兩題。`context` 要求目標詞以完整原形出現一次，且句中沒有另一選項。沒有合適原句時使用內建英文例句或釋義填空。
+
+答錯後，`src-tauri/src/confusion.rs` 核對兩張詞卡的標記和釋義，一次寫入兩個 `min(due, now)`，失敗時一併還原。相同兩詞已到期時，重試直接傳回標記，不評分。`ui/lib/confusion.js` 確認兩項回傳資料後將 `{words, added, kind, streak}` 寫入 `glance.confusion.v1`。排序後的詞對雙向共用連對次數，答錯歸零，連續答對 3 次移出本機清單，不重排複習日期。網頁儲存和原生排程可能各自失敗。
+
 <a id="writing-and-exams"></a>
 
 ### Sentence writing and exam countdown · 造句写作练习与考试倒计时 · 造句寫作練習與考試倒數

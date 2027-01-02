@@ -195,6 +195,24 @@ Open **Wordbook → Roots and affixes**. Glance uses a built-in word list and sp
 
 Choose **Practice this group** for up to 30 unmastered words, due words first, within daily tag limits. Recall the highlighted part and the whole word, then choose **Show answer**. **Good** keeps the original due date for early practice. **Again** makes the word due immediately in **Today’s queue**. **Skip** leaves progress unchanged. Use **Undo last rating** before moving on. If a save fails, retry the rating. If a word or group changed, choose **Refresh**.
 
+### Vocabulary level
+
+Open **Wordbook → Vocabulary level** and choose **Start assessment**. You can start with an empty wordbook. Glance samples 20 words across five approximate frequency bands and adjusts the difficulty as you answer. Choose **I know it** to check your answer against four meanings, or **I don’t know** to score zero for that word. **Back** or Esc discards an unfinished round.
+
+The result shows an estimated vocabulary size from 0 to 8,000 words and the band containing that estimate. A correct choice earns 1 point and a wrong choice costs 1/3 point. Each band has a minimum score of zero. The adjusted percentages account for guessing. Treat small changes between samples cautiously.
+
+Glance reserves room for SRS reviews before suggesting new words. With a goal of 15, 4 reviews completed and 9 due today (including overdue cards), the suggestion is **2** new words (`15 − 4 − 9 = 2`). The count uses the UTC day. A full schedule gives zero. If the load is unavailable, Glance suggests 3 as a starting point. Your goal and schedule stay unchanged.
+
+Open **Assessment history** and expand a result to see its band scores, review load and suggestion. This device keeps the last 50 completed rounds and shows how each estimate changed from the previous one.
+
+### Confusing words
+
+Open **Wordbook → Confusing words**. Glance picks up to 8 pairs of active English words with distinct meanings. Expand a pair to see the highlighted spelling differences, definitions, available pronunciations and examples. Try `form / from` or `adapt / adopt` for **Similar spelling**, and `flour / flower` for **Similar sound**. Matching is approximate. If the list is empty, save both words with separate meanings and check that neither is archived or mastered.
+
+Choose **Practice pairs**. In `Please fill in this ____.`, pick `form`. Check the comparison, then choose **Next question**. Each word gets one turn. Glance uses a saved sentence when possible, then a built-in example or a definition with a blank.
+
+A miss brings both words into **Today’s queue** without a grade. If the update is unconfirmed, choose **Retry saving**. If a card changed, reopen the exercise. Confirmed misses appear in **Pairs to review** on this device and take priority next time. Choose **See results**, then **Practice again** to keep going. Three correct answers in a row for the pair, in either direction and across rounds, remove it from the list. Another miss resets the count. Removing a pair leaves its scheduled reviews intact.
+
 ### Sentence writing
 
 Open **Wordbook → Sentence writing**. Choose **From today’s queue** or **Wordbook** to practice active English words. If the queue has no targets, Glance uses the wordbook. **Next word** skips the current target without saving a sentence.
@@ -618,6 +636,8 @@ In **Shortcuts**, record or clear the three global shortcuts. Click **Save** to 
 - **Wordbook import** accepts up to 20 MiB and 20,000 entries per file. Anki TSV is export-only. Use **Restore** for a full backup.
 
 ## Development and license
+
+See [vocabulary level and confusing words](docs/ARCHITECTURE.md#vocabulary-and-confusion) for the estimation formula, pair matching and queue updates.
 
 See [sentence writing and exam countdown](docs/ARCHITECTURE.md#writing-and-exams) for the local checks, quota calculation and focused tests.
 
