@@ -573,6 +573,12 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   // Give status callbacks, native error identifiers and other indirect
   // choices a name so deleting a row also fails.
   const indirect = [
+    ...new Set(require('../ui/lib/timed-passages.js').flatMap(passage => [
+      passage.title, ...passage.parts, ...passage.terms.map(term => term.meaning),
+      ...passage.questions.flatMap(q => [q.prompt, ...q.options]),
+    ])),
+    ...require('../ui/lib/minimal-pairs.js').flatMap(group =>
+      group.pairs.flat().flatMap(term => [term.meaning, term.example])),
     ...require('../ui/lib/roleplay-scenes.js').flatMap(scene => [
       ...scene.endings,
       ...scene.turns.flatMap(turn => [turn.meaning, ...turn.prompts, ...turn.choices.map(choice => choice.line)]),

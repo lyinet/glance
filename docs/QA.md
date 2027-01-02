@@ -4,6 +4,23 @@
 
 Use an isolated profile with synthetic cards and a local dictionary. Start without a language preference and verify English. Save Simplified Chinese, then Traditional Chinese, reopening after each save to check persistence. Cancel a language change and confirm the previous choice remains.
 
+<a id="minimal-pairs-en"></a>
+
+### Minimal pairs
+
+1. Use the fixed first question in `tests/pair-training.test.js` with an empty Wordbook. Open **Wordbook → Minimal pairs**. Select **Play word**. Pressing **1** during playback must have no effect. After hearing `sheep`, choose `ship`. Expect the meanings, the example for `sheep`, 0/1 for this group and only `sheep` in **Today’s queue**.
+2. Simulate a lost queue reply and choose **Retry saving**. Expect one answer and one card. Reopen and verify the same feedback. With speech unavailable, check that `/ʃiːp/` allows a choice without audio. Check that history distinguishes phonetics from audio.
+3. Complete 12 questions. All 8 groups must appear in the first 8. Use the fixed draws in the weighting test to compare groups with 9 misses and 9 hits respectively. The first gets more than four times as many draws. After 52 answers, expect 50 history entries and 52 attempts in the group totals.
+
+<a id="timed-reading-en"></a>
+
+### Timed reading
+
+1. Use the simulated clock in `tests/timed-reading.test.js`. Open **Wordbook → Timed reading → The last bus home**. Confirm each paragraph after 10 seconds. Expect 21/63 words and 126 wpm after the first confirmation, then 63/63 and 126 wpm after 30 seconds.
+2. Wait 90 seconds in the quiz. Choose **Bread**, **Ten minutes**, **False**. The correct verdict is **True**. Choose **See results** and expect 2/3, 67/100 and 126 wpm. Repeat at the same speed with all answers correct. Expect a best of 100 and a change of +33.
+3. Reopen the first result from history. Save `loaf`, then choose **Add all new words**. Expect `queue` and `shared` with their original sentences, one card per word and no extra attempt. Simulate a failed save and retry only the missing word.
+4. In a fresh attempt, confirm only the first paragraph and leave. Reopen at 50 seconds. Expect the quiz, 21/63 words and 25 wpm. Reopen after answering the first question. Confirm that the answer is locked and feedback remains visible.
+
 <a id="shadowing-en"></a>
 
 ### Shadowing
@@ -40,6 +57,23 @@ Use an isolated profile with synthetic cards and a local dictionary. Start witho
 
 使用隔离的测试配置、合成词卡和本地词典。无语言偏好时首次启动应为英文。依次保存简体中文、繁体中文，每次重开核对语言。取消更改后应保留上次选择。
 
+<a id="minimal-pairs-zh-cn"></a>
+
+### 最小对立对听辨
+
+1. 用 `tests/pair-training.test.js` 的固定首题和空词本，打开**遇见本 → 最小对立对听辨**。点**播放单词**，播放中按 **1** 应无效。听完 `sheep` 后选 `ship`，应显示两词释义、`sheep` 的例句和本组 0/1，**今日队列**里应只有 `sheep`。
+2. 模拟入队回执丢失，点**重试保存**，应只有一次答题、一张词卡。重开后反馈应保留。停用语音时应能根据 `/ʃiːp/` 直接选词。检查历史能区分音标和听音。
+3. 完成 12 题，前 8 题应覆盖全部 8 组。用权重测试的固定抽样，比较答错 9 次和答对 9 次的两组，前者抽中次数应超过后者的四倍。答满 52 题后，历史应保留 50 条，各组总题数相加仍为 52。
+
+<a id="timed-reading-zh-cn"></a>
+
+### 限时阅读
+
+1. 使用 `tests/timed-reading.test.js` 的模拟时钟。打开**遇见本 → 限时阅读 → 回家的末班车**，每隔 10 秒确认一段。首次确认应显示已读 21/63 词、126 词/分钟，30 秒后应为 63/63 词、126 词/分钟。
+2. 进入理解题后等待 90 秒，依次选**面包**、**十分钟**、**错误**。判断题正解应为**正确**。点**查看结果**，应答对 2/3，得 67/100，词速仍为 126 词/分钟。同速重练并全部答对，应显示最佳 100 分，分差 +33。
+3. 从历史回看第一次成绩，核对英文原文和简体译文。先收录 `loaf`，再点**全部生词入本**，应补收 `queue` 和 `shared` 及英文原句。每词一张卡，成绩条数不变。模拟保存失败时，只重试未收录的词。
+4. 新一轮只确认首段就离开，满 50 秒后重开，应进入理解题，已读 21/63 词，词速为 25 词/分钟。答完第一题再重开，应保留反馈且不能改答。
+
 <a id="shadowing-zh-cn"></a>
 
 ### 影子跟读
@@ -75,6 +109,23 @@ Use an isolated profile with synthetic cards and a local dictionary. Start witho
 ## 繁體中文
 
 使用隔離的測試設定、合成詞卡與本機辭典。無語言偏好時首次啟動應為英文。依序儲存簡體中文、繁體中文，每次重開核對語言。取消變更後應保留上次選擇。
+
+<a id="minimal-pairs-zh-tw"></a>
+
+### 最小對立對聽辨
+
+1. 用 `tests/pair-training.test.js` 的固定首題和空詞本，開啟**遇見本 → 最小對立對聽辨**。按**播放單字**，播放中按 **1** 應無效。聽完 `sheep` 後選 `ship`，應顯示兩字釋義、`sheep` 的例句和本組 0/1，**今日佇列**裡應只有 `sheep`。
+2. 模擬加入佇列後未收到回覆，按**重試儲存**，應只有一次答題、一張詞卡。重新開啟後應保留回饋。停用語音時應能根據 `/ʃiːp/` 直接選字。檢查歷史紀錄能區分音標和聽音。
+3. 完成 12 題，前 8 題應涵蓋全部 8 組。用權重測試的固定抽樣，比較答錯 9 次和答對 9 次的兩組，前者抽中次數應超過後者的四倍。答滿 52 題後，歷史應保留 50 筆，各組總題數相加仍為 52。
+
+<a id="timed-reading-zh-tw"></a>
+
+### 限時閱讀
+
+1. 使用 `tests/timed-reading.test.js` 的模擬時鐘。開啟**遇見本 → 限時閱讀 → 回家的末班車**，每隔 10 秒確認一段。首次確認應顯示已讀 21/63 詞、126 詞/分鐘，30 秒後應為 63/63 詞、126 詞/分鐘。
+2. 進入理解題後等待 90 秒，依序選**麵包**、**十分鐘**、**錯誤**。判斷題正解應為**正確**。按**檢視結果**，應答對 2/3，得 67/100，詞速仍為 126 詞/分鐘。同速重練並全部答對，應顯示最佳 100 分，分差 +33。
+3. 從歷史紀錄回顧第一次成績，核對英文原文和繁體譯文。先收錄 `loaf`，再按**加入所有生詞**，應補收 `queue` 和 `shared` 及英文原句。每個詞一張卡，成績筆數不變。模擬儲存失敗時，只重試未收錄的詞。
+4. 新一輪只確認首段就離開，滿 50 秒後重新開啟，應進入理解題，已讀 21/63 詞，詞速為 25 詞/分鐘。答完第一題再開啟，應保留回饋且不能改答。
 
 <a id="shadowing-zh-tw"></a>
 

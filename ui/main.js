@@ -37,8 +37,8 @@ const el = {
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   causes: $('#view-causes'), review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
   sentence: $('#view-sentence'), guess: $('#view-guess'), leech: $('#view-leech'), parts: $('#view-parts'), race: $('#view-race'),
-  collocation: $('#view-collocation'), listening: $('#view-listening'), shadow: $('#view-shadow'), role: $('#view-role'), checkIn: $('#view-check-in'),
-  confusion: $('#view-confusion'), vocab: $('#view-vocab'), exam: $('#view-exam'), writing: $('#view-writing'), planner: $('#view-planner'), reader: $('#view-reader'), article: $('#view-article'), achievements: $('#view-achievements'),
+  collocation: $('#view-collocation'), listening: $('#view-listening'), pairs: $('#view-pairs'), shadow: $('#view-shadow'), role: $('#view-role'), checkIn: $('#view-check-in'),
+  confusion: $('#view-confusion'), vocab: $('#view-vocab'), exam: $('#view-exam'), writing: $('#view-writing'), planner: $('#view-planner'), reader: $('#view-reader'), timed: $('#view-timed'), article: $('#view-article'), achievements: $('#view-achievements'),
   mastered: $('#view-mastered'), tomorrow: $('#view-tomorrow'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
@@ -927,7 +927,7 @@ function showNotice(key) {
 }
 // Playback only changes one button at a time. Locale and shortcut changes refresh both.
 function syncSpeakBtn(changed) {
-  if (changed === 'listening' || changed === 'shadow') return;
+  if (changed === 'listening' || changed === 'pairs' || changed === 'shadow') return;
   if (changed !== 'translation') {
     const speaking = speech.channel === 'source';
     el.speak.classList.toggle('on', speaking);
@@ -1157,12 +1157,17 @@ shortcutDocument.addEventListener('keydown', (e) => {
 
 function handleViewKey(e, active, activeTag, meta) {
   const k = e.key.toLowerCase();
+  if (curView === 'pairs' && !meta && !e.shiftKey && !e.isComposing && /^[12]$/.test(k)) {
+    e.preventDefault();
+    if (!e.repeat) pairs.choose(Number(k) - 1);
+    return;
+  }
   if ((curView === 'collocation' || curView === 'listening') && !meta && !e.shiftKey && !e.isComposing && /^[123]$/.test(k)) {
     e.preventDefault();
     if (!e.repeat) (curView === 'listening' ? listening : collocations).choose(Number(k) - 1);
     return;
   }
-  if (['parts', 'race', 'collocation', 'listening', 'shadow', 'role', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'guess', 'leech', 'causes', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
+  if (['parts', 'race', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'reader', 'timed', 'article', 'achievements', 'writing', 'guess', 'leech', 'causes', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
     e.preventDefault();
     return;
   }
@@ -1197,7 +1202,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (curView === 'parts') return wordParts.back();
     if (curView === 'race') return spellingRace.back();
     if (curView === 'reader') return reader.back();
-    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'collocation', 'listening', 'shadow', 'role', 'checkIn', 'planner', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
+    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'timed', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
       openLexicon();
       return;
     }
@@ -1336,8 +1341,10 @@ function showView(v) {
   if (previous === 'race' && v !== previous) spellingRace.leave();
   if (previous === 'collocation' && v !== previous) collocations.leave();
   if (previous === 'role' && v !== previous) role.leave();
+  if (previous === 'pairs' && v !== previous) pairs.leave();
   if (previous === 'shadow' && v !== previous) shadow.leave();
   if (previous === 'listening' && v !== previous) listening.leave();
+  if (previous === 'timed' && v !== previous) timed.leave();
   if (previous === 'reader' && v !== previous) reader.leave();
   if (previous === 'article' && v !== previous) article.leave();
   if (previous === 'checkIn' && v !== previous) checkIns.leave();
@@ -1365,7 +1372,7 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'parts', 'race', 'collocation', 'listening', 'shadow', 'role', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
+  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'parts', 'race', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'reader', 'timed', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
   for (const k of ['main', 'settings', ...bookViews, 'review', 'report', 'stats']) el[k].hidden = v !== k;
   const inBook = bookViews.includes(v);
   $('#btn-book').classList.toggle('on', inBook);
@@ -3274,7 +3281,7 @@ function createWordDetails(e) {
 
 async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
   const lesson = { causes: mistakes, race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations,
-    listening, shadow, role, checkIn: checkIns, planner: reviewPlanner, reader, article, achievements, writing, guess, leech, exam, vocab, confusion }[curView];
+    listening, pairs, shadow, role, checkIn: checkIns, planner: reviewPlanner, reader, timed, article, achievements, writing, guess, leech, exam, vocab, confusion }[curView];
   if (lesson && !lesson.beginReturn()) return;
   const fromOverdue = curView === 'review' && rvOverdue;
   const fromDeck = curView === 'review' && rvDeck;
@@ -3354,8 +3361,10 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   else if (from === 'race') $('#lex-race').focus();
   else if (from === 'collocation') $('#lex-collocation').focus();
   else if (from === 'role') $('#lex-role').focus();
+  else if (from === 'pairs') $('#lex-pairs').focus();
   else if (from === 'shadow') $('#lex-shadow').focus();
   else if (from === 'listening') $('#lex-listening').focus();
+  else if (from === 'timed') $('#lex-timed').focus();
   else if (from === 'reader') $('#lex-reader').focus();
   else if (from === 'article') $('#lex-article').focus();
   else if (from === 'checkIn') $('#lex-check-in').focus();
@@ -5042,6 +5051,10 @@ const listening = window.GlanceListening({
   mistakes, $, elem, msg, invoke, speech, show: () => showView('listening'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
 });
+const pairs = window.GlancePairTraining.create({
+  $, elem, msg, invoke, speech, show: () => showView('pairs'), back: openLexicon, rememberWord,
+  entries: () => lexEntries, locale: () => i18n.locale, queue: () => openReview({ today: true }),
+});
 const shadow = window.GlanceShadowing.create({
   $, elem, msg, invoke, speech, show: () => showView('shadow'), back: openLexicon,
   entries: () => lexEntries, locale: () => i18n.locale, queue: () => openReview({ today: true }),
@@ -5052,6 +5065,10 @@ const role = window.GlanceRoleplay.create({
 });
 const achievements = window.GlanceAchievements({
   $, elem, msg, invoke, show: () => showView('achievements'), back: openLexicon,
+});
+const timed = window.GlanceTimedReader({
+  $, elem, msg, invoke, show: () => showView('timed'), back: openLexicon, rememberWord,
+  entries: () => lexEntries, locale: () => i18n.locale,
 });
 const reader = window.GlanceReader({
   mistakes, $, elem, msg, invoke, show: () => showView('reader'), back: openLexicon,
@@ -8012,8 +8029,10 @@ function applyLanguage(code) {
   if (curView === 'race') spellingRace.relabel();
   if (curView === 'collocation') collocations.relabel();
   if (curView === 'listening') listening.relabel();
+  if (curView === 'pairs') pairs.relabel();
   if (curView === 'shadow') shadow.relabel();
   if (curView === 'role') role.relabel();
+  if (curView === 'timed') timed.relabel();
   if (curView === 'reader') reader.relabel();
   if (curView === 'article') article.relabel();
   if (curView === 'checkIn') checkIns.relabel();

@@ -639,6 +639,70 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+### Minimal pairs · 最小对立对听辨 · 最小對立對聽辨
+
+<a id="minimal-pairs-en"></a>
+
+#### English
+
+`#lex-pairs` opens `#view-pairs`. The 8 groups in `ui/lib/minimal-pairs.js` each contain two word pairs with phonetic transcriptions, meaning keys and example keys. In `ui/lib/pair-training.js`, `draw` selects each group once in the first 8 questions of a 12-question round. For the remaining 4 it excludes the preceding group. Each eligible group has weight `1 + 4 × misses / (attempts + 1)` based on cumulative answers. The pair and target side are drawn independently.
+
+`GlanceListening.playClip` uses the shared speech queue. Successful playback enables the two choices. A missing, failed or stalled voice switches to a phonetic prompt. Both modes update the same counters. Local storage key `glance.minimalPairs.v1` holds cumulative hits and totals, round progress, the pending question and the last 50 answers with mode, time and queue status. Word and pair indices refer to the built-in bank.
+
+A wrong answer is counted once before any Wordbook write. For a new target, `add_reading_word` saves a localized definition and the English example. For an active target, `queue_writing_miss` checks the word, creation time, due time and review count before bringing it due without grading. Retrying a failed write leaves the answer count unchanged. Archived and mastered cards keep their schedules.
+
+<a id="minimal-pairs-zh-cn"></a>
+
+#### 简体中文
+
+`#lex-pairs` 打开 `#view-pairs`。`ui/lib/minimal-pairs.js` 内置 8 组音素，每组两对单词，附音标、释义键和例句键。`ui/lib/pair-training.js` 的 `draw` 每轮抽 12 题，前 8 题各组一次，后 4 题排除上一题的组。每个候选组按累计答题数据赋权，权重为 `1 + 4 × 错题数 / (答题数 + 1)`。词对和目标词所在位置分别随机抽取。
+
+`GlanceListening.playClip` 复用语音队列，播放成功后开放两个选项。语音缺失、失败或超时会切换到音标提示。两种模式共用计数。本机存储键 `glance.minimalPairs.v1` 保存各组累计答对数和总数、本轮进度、待答题及最近 50 次答题的模式、时间与入队状态。词对和单词通过索引指向内置题库。
+
+错答先计分一次，再写遇见本。新目标词由 `add_reading_word` 保存本地化释义和英文例句。对于在学词，`queue_writing_miss` 核对单词、建卡时间、到期时间和复习次数后提前到期，不计复习评分。失败重试不重复计分，已归档、已掌握词卡保留原计划。
+
+<a id="minimal-pairs-zh-tw"></a>
+
+#### 繁體中文
+
+`#lex-pairs` 開啟 `#view-pairs`。`ui/lib/minimal-pairs.js` 內建 8 組音素，每組兩對單字，附音標、釋義鍵和例句鍵。`ui/lib/pair-training.js` 的 `draw` 每輪抽 12 題，前 8 題各組一次，後 4 題排除上一題的組別。每個候選組依累計答題資料設定權重，公式為 `1 + 4 × 錯題數 / (答題數 + 1)`。詞對和目標字所在位置分別隨機抽取。
+
+`GlanceListening.playClip` 共用語音佇列，播放成功後開放兩個選項。語音缺失、失敗或逾時會切換到音標提示。兩種模式共用計數。本機儲存鍵 `glance.minimalPairs.v1` 保存各組累計答對數和總數、本輪進度、待答題及最近 50 次答題的模式、時間與加入佇列狀態。詞對和單字透過索引指向內建題庫。
+
+答錯先計分一次，再寫入遇見本。新目標字由 `add_reading_word` 儲存本地化釋義和英文例句。對於學習中的詞彙，`queue_writing_miss` 核對單字、建卡時間、到期時間和複習次數後提前到期，不計複習評分。失敗重試不重複計分，已封存、已掌握詞卡保留原計畫。
+
+### Timed reading · 限时阅读 · 限時閱讀
+
+<a id="timed-reading-en"></a>
+
+#### English
+
+`#lex-timed` opens `#view-timed`. Each of the six entries in `ui/lib/timed-passages.js` supplies three English paragraphs, two multiple-choice questions, a true-or-false statement and three vocabulary items. The A2, B1 and B2 limits are 50, 55 and 60 seconds, with targets of 100, 150 and 200 wpm. `ui/lib/timed-reading.js` uses `GlanceArticle.create` and `GlanceArticle.context` for word counts and original sentences. All locales time the same English text. The quiz uses the interface language and translations appear in the Chinese result views.
+
+`ui/lib/timed-reader.js` uses `performance.now()` during a session and the saved start time across page loads. Each confirmation must arrive before the deadline. A late click ends reading without crediting the current paragraph. Wpm is `round(confirmed words × 60000 / max(1000, elapsed ms))`. The quiz takes no reading time. The score is `round(100 × completion × accuracy × (0.7 + 0.3 × min(1, wpm / target)))`. Completion is the fraction of words confirmed and accuracy is the fraction of answers correct.
+
+`checkpoint` stores per-passage progress and feedback in `glance.timedReading.v1`. The final choice removes the draft and saves the result in the same write. The newest 50 attempts determine the comparison with the preceding attempt on the same passage. Each passage retains its best score even after that attempt leaves history. Reviewing a result creates no attempt. Individual and batch saves skip known words and call `add_reading_word` with the localized meaning and original sentence.
+
+<a id="timed-reading-zh-cn"></a>
+
+#### 简体中文
+
+`#lex-timed` 打开 `#view-timed`。`ui/lib/timed-passages.js` 内置六篇短文，每篇含三段英文、两道选择题、一道判断题和三个重点词。A2、B1、B2 分别限时 50、55、60 秒，目标词速分别为每分钟 100、150、200 词。`ui/lib/timed-reading.js` 复用 `GlanceArticle.create` 和 `GlanceArticle.context` 统计词数、提取原句。三种界面使用相同英文原文计时，理解题跟随界面语言，简繁中文结果页提供译文。
+
+`ui/lib/timed-reader.js` 在会话内用 `performance.now()` 计时，重开时按保存的开始时间恢复。必须在截止前确认段落，超时点击会结束阅读，当前段不计入词数。词速为 `round(已确认词数 × 60000 / max(1000, 阅读毫秒数))`，答题用时不计入阅读。综合分为 `round(100 × 读完比例 × 正确率 × (0.7 + 0.3 × min(1, 词速 / 目标词速)))`。读完比例按词数计算，正确率按题数计算。
+
+`checkpoint` 将各篇进度和答题反馈保存到本机 `glance.timedReading.v1`。最后一题作答后，在同一次写入中清除草稿并保存成绩。分差取最近 50 次成绩中同篇的上一次结果。每篇最佳独立保留，即使对应记录已移出历史也不丢失。回看不新增成绩。单词和批量收录均跳过已有词，调用 `add_reading_word` 保存本地化释义与原句。
+
+<a id="timed-reading-zh-tw"></a>
+
+#### 繁體中文
+
+`#lex-timed` 開啟 `#view-timed`。`ui/lib/timed-passages.js` 內建六篇短文，每篇含三段英文、兩道選擇題、一道判斷題和三個重點詞。A2、B1、B2 分別限時 50、55、60 秒，目標詞速分別為每分鐘 100、150、200 詞。`ui/lib/timed-reading.js` 共用 `GlanceArticle.create` 和 `GlanceArticle.context` 統計詞數、擷取原句。三種介面使用相同英文原文計時，理解題跟隨介面語言，簡繁中文結果頁提供譯文。
+
+`ui/lib/timed-reader.js` 在練習中以 `performance.now()` 計時，重新開啟時依儲存的開始時間還原。必須在截止前確認段落，逾時點選會結束閱讀，當前段落不計入詞數。詞速為 `round(已確認詞數 × 60000 / max(1000, 閱讀毫秒數))`，答題時間不計入閱讀。綜合分為 `round(100 × 讀完比例 × 正確率 × (0.7 + 0.3 × min(1, 詞速 / 目標詞速)))`。讀完比例依詞數計算，正確率依題數計算。
+
+`checkpoint` 將各篇進度和答題回饋儲存到本機 `glance.timedReading.v1`。最後一題作答後，在同一次寫入中清除草稿並儲存成績。分差取最近 50 次成績中同篇的上一次結果。每篇最佳獨立保留，即使對應紀錄已移出歷史也不會遺失。回顧不新增成績。逐一和批次收錄均略過已有詞，呼叫 `add_reading_word` 儲存本地化釋義與原句。
+
 ### Shadowing · 影子跟读 · 影子跟讀
 
 <a id="shadowing-en"></a>

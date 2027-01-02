@@ -300,6 +300,24 @@ For example, read “Two lanterns lit the path. Maya crossed the frozen bridge. 
 
 A miss saves the tested word with up to 220 characters of context and makes it due in **Today’s queue**. The queue and review card show **Reading quiz** until your next rating. A word that was already overdue keeps its earlier due time. Quiz answers do not change review grades or count toward your daily goal. If saving fails, choose **Retry saving**.
 
+### Minimal pairs
+
+Open **Wordbook → Minimal pairs**. You can start with an empty Wordbook. Choose **Play word**, wait for the audio to finish, then click a word or press **1** or **2**. Try listening for the vowel in `ship/sheep` or the first sound in `rice/lice` and `think/sink`. With **No sound? Use text**, match a phonetic transcription such as `/ʃiːp/` to a word. Glance also switches to this mode if playback fails.
+
+Each round has 12 questions. The first 8 cover all 8 sound groups. The last 4 favor groups with higher error rates. Both modes count toward group accuracy. Feedback shows both pronunciations, meanings and an example for the target. If you choose `ship` when the target is `sheep`, Glance adds `sheep` to **Today’s queue** without grading it. Use **Retry saving** if needed. Reopen the lesson to resume and see the last 50 answers on this device.
+
+[How it works](docs/ARCHITECTURE.md#minimal-pairs-en) · [Verification steps](docs/QA.md#minimal-pairs-en)
+
+### Timed reading
+
+Open **Wordbook → Timed reading** and choose one of six English passages. A2 gives you 50 seconds, B1 gives you 55 and B2 gives you 60. The clock starts when you choose a passage and keeps running if you leave. Select **Paragraph read · Next** after each paragraph, then **Finish reading and take the quiz**. Live words per minute (wpm) count only confirmed paragraphs. When time runs out, the quiz starts with the words you have confirmed.
+
+Answer two multiple-choice questions and one true-or-false question at your own pace. Choose **See results** to check your score, personal best and change since your last attempt on this passage. Completion, accuracy and speed all matter. The speed bonus stops at 100, 150 or 200 wpm for A2, B1 or B2 respectively.
+
+Use **Review the passage** to reread the text. Save one of the three featured words or choose **Add all new words** to save the remaining ones with their original sentences. Reopen a passage to resume or choose **Start this passage over**. The last 50 attempts on this device let you revisit results and save words later.
+
+[How it works](docs/ARCHITECTURE.md#timed-reading-en) · [Verification steps](docs/QA.md#timed-reading-en)
+
 ### Shadowing
 
 Open **Wordbook → Shadowing** with an active word that has a saved example. Choose **Slow 0.75×**, **Normal 1×** or **Fast 1.25×**, then **Play segment** and speak along. If speech is unavailable, follow the highlighted words. You can switch to this mode with **No sound? Use text**.

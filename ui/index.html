@@ -192,6 +192,7 @@
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
       <button id="lex-reader" class="ghost" data-i18n="readerTitle" aria-controls="view-reader">Article reader</button>
+      <button id="lex-timed" class="ghost" data-i18n="timedTitle" aria-controls="view-timed">Timed reading</button>
       <button id="lex-article" class="ghost" data-i18n="articleTitle" aria-controls="view-article">Article preview</button>
       <button id="lex-vocab" class="ghost" data-i18n="vocabTitle" aria-controls="view-vocab">Vocabulary level</button>
       <button id="lex-confusion" class="ghost" data-i18n="confusionTitle" aria-controls="view-confusion">Confusing words</button>
@@ -203,6 +204,7 @@
       <button id="lex-guess" class="ghost" data-i18n="guessTitle" aria-controls="view-guess">Guess from context</button>
       <button id="lex-sentence" class="ghost" data-i18n="sentenceTitle" aria-controls="view-sentence">Sentence practice</button>
       <button id="lex-listening" class="ghost" data-i18n="listeningTitle" aria-controls="view-listening">Sentence listening</button>
+      <button id="lex-pairs" class="ghost" data-i18n="pairsTitle" aria-controls="view-pairs">Minimal pairs</button>
       <button id="lex-shadow" class="ghost" data-i18n="shadowTitle" aria-controls="view-shadow">Shadowing</button>
       <button id="lex-role" class="ghost" data-i18n="roleTitle" aria-controls="view-role">Role-play</button>
       <button id="lex-collocation" class="ghost" data-i18n="collocationTitle" aria-controls="view-collocation">Collocation cloze</button>
@@ -895,6 +897,66 @@
     </div>
   </section>
 
+  <section id="view-timed" class="view wrong-book" aria-label="Timed reading" data-i18n-aria-label="timedTitle" hidden>
+    <div class="rv-top">
+      <button id="timed-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="timedTitle">Timed reading</h2>
+      <button id="timed-pick" class="ghost" data-i18n="timedPick" hidden>Choose a passage</button>
+    </div>
+    <div class="timed-body">
+      <div id="timed-menu">
+        <p data-i18n="timedIntro">Choose a passage to start the clock. Confirm each paragraph as you finish it. Only confirmed words count. The quiz is untimed.</p>
+        <p id="timed-hint" data-i18n="timedResumeHint">Progress is saved on this device. The reading clock keeps running when you leave.</p>
+        <div id="timed-list" role="group" aria-label="Choose a passage" data-i18n-aria-label="timedPick"></div>
+      </div>
+      <h3 id="timed-title" hidden></h3>
+      <div id="timed-reading" hidden>
+        <div class="listening-summary">
+          <strong id="timed-remaining" role="timer"></strong>
+          <span id="timed-rate"></span>
+        </div>
+        <progress id="timed-meter" aria-labelledby="timed-remaining"></progress>
+        <p id="timed-part"></p>
+        <p id="timed-text" tabindex="-1" lang="en" aria-describedby="timed-part"></p>
+        <button class="pill primary" id="timed-read"></button>
+      </div>
+      <div id="timed-quiz" hidden>
+        <p id="timed-pace" role="status"></p>
+        <p id="timed-progress"></p>
+        <h3 id="timed-question" tabindex="-1" aria-describedby="timed-progress"></h3>
+        <div id="timed-choices" class="listening-choices" role="group" aria-labelledby="timed-question"></div>
+        <p id="timed-feedback" role="status"></p>
+        <button class="pill primary" id="timed-next" hidden></button>
+      </div>
+      <div id="timed-result" hidden>
+        <div class="listening-player">
+          <h3 id="timed-summary" tabindex="-1"></h3>
+          <p id="timed-coverage"></p>
+          <p class="timed-best" id="timed-best"></p>
+          <p id="timed-change"></p>
+          <small data-i18n="timedRule">Score = completion × accuracy × (70 + up to 30 points for reaching the target speed).</small>
+        </div>
+        <details id="timed-transcript">
+          <summary data-i18n="timedReview">Review the passage</summary>
+          <div id="timed-review"></div>
+        </details>
+        <h3 data-i18n="timedWords">Words from this passage</h3>
+        <ul id="timed-words"></ul>
+        <div class="sentence-actions">
+          <button class="pill primary" id="timed-all"></button>
+          <button class="pill" id="timed-again" data-i18n="timedAgain">Read again</button>
+        </div>
+      </div>
+      <button id="timed-restart" class="ghost" data-i18n="timedRestart" hidden>Start this passage over</button>
+      <p id="timed-status" role="status"></p>
+      <p id="timed-storage" role="status"></p>
+      <div id="timed-recent" hidden>
+        <h3 data-i18n="timedHistory">Score trend · Last 50 attempts on this device</h3>
+        <ol id="timed-history"></ol>
+      </div>
+    </div>
+  </section>
+
   <section id="view-reader" class="view wrong-book" aria-label="Article reader" data-i18n-aria-label="readerTitle" hidden>
     <div class="rv-top">
       <button id="reader-back" class="ghost" data-i18n="back">Back</button>
@@ -1066,6 +1128,43 @@
       <p id="role-status" class="rv-status" role="status"></p>
       <p id="role-storage" role="status"></p>
       <p id="role-private" data-i18n="rolePrivate">Progress is saved on this device after each turn. Written replies are kept only while the scene is open.</p>
+    </div>
+  </section>
+
+  <section id="view-pairs" class="view wrong-book" aria-label="Minimal pairs" data-i18n-aria-label="pairsTitle" hidden>
+    <div class="rv-top">
+      <button id="pairs-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="pairsTitle">Minimal pairs</h2>
+    </div>
+    <div class="listening-body">
+      <strong id="pairs-progress" aria-live="polite"></strong>
+      <progress id="pairs-meter" aria-labelledby="pairs-progress"></progress>
+      <div class="listening-player">
+        <p id="pairs-prompt" role="status"></p>
+        <div class="sentence-actions">
+          <button id="pairs-play" class="pill primary" data-i18n="causePlay">Play word</button>
+          <button id="pairs-mode" class="ghost" data-i18n="listeningNoSound">No sound? Use text</button>
+        </div>
+        <div id="pairs-choices" class="listening-choices" role="group" aria-labelledby="pairs-prompt">
+          <button id="pairs-0" aria-keyshortcuts="1" lang="en" disabled></button>
+          <button id="pairs-1" aria-keyshortcuts="2" lang="en" disabled></button>
+        </div>
+        <p id="pairs-feedback" role="status"></p>
+      </div>
+      <p id="pairs-status" class="rv-status" role="status"></p>
+      <p id="pairs-storage" role="status"></p>
+      <div class="sentence-actions">
+        <button id="pairs-retry" class="pill" data-i18n="quizRetry" hidden>Retry saving</button>
+        <button id="pairs-next" class="pill primary" hidden></button>
+        <button id="pairs-queue" class="pill" data-i18n="queueTitle" aria-controls="view-review" hidden>Today’s queue</button>
+      </div>
+      <h3 data-i18n="pairsGroups">Accuracy by sound pair</h3>
+      <p class="pairs-rule" data-i18n="pairsRule">Audio and phonetic practice both count. Groups you miss appear more often. Missed words go to today’s queue.</p>
+      <ul id="pairs-stats"></ul>
+      <details id="pairs-recent" hidden>
+        <summary data-i18n="pairsHistory">Last 50 answers on this device</summary>
+        <ol id="pairs-history"></ol>
+      </details>
     </div>
   </section>
 
@@ -2398,6 +2497,8 @@
 <script src="lib/spelling-race.js"></script>
 <script src="lib/collocations.js"></script>
 <script src="lib/listening.js"></script>
+<script src="lib/minimal-pairs.js"></script>
+<script src="lib/pair-training.js"></script>
 <script src="lib/shadowing.js"></script>
 <script src="lib/reader-article.js"></script>
 <script src="lib/article-analysis.js"></script>
@@ -2407,6 +2508,9 @@
 <script src="lib/quiz-tools.js"></script>
 <script src="lib/reading-quiz.js"></script>
 <script src="lib/reader-quiz.js"></script>
+<script src="lib/timed-passages.js"></script>
+<script src="lib/timed-reading.js"></script>
+<script src="lib/timed-reader.js"></script>
 <script src="lib/reader.js"></script>
 <script src="lib/achievements.js"></script>
 <script src="lib/check-ins.js"></script>
