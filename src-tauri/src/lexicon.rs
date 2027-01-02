@@ -2901,6 +2901,48 @@ fn csv_cell(s: &str) -> String {
     format!("\"{body}\"")
 }
 
+// Match String.trim() in masteredExportRows, including its two differences
+// from Rust's Unicode whitespace set.
+fn blank_mastered_word(word: &str) -> bool {
+    word.chars()
+        .all(|c| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()))
+}
+
+/// Validate the visible rows, then write the original Copy JSON bytes unchanged.
+pub fn export_mastered_json(path: &std::path::Path, json: &str) -> std::io::Result<PathBuf> {
+    use serde_json::{Map, Value};
+
+    // Named fields let Serde reject duplicate keys before they can be collapsed
+    // into a map. Collecting extra fields also limits each row to a JSON object.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Row {
+        word: String,
+        mastered_at_utc: Value,
+        #[serde(default, rename = "meaning")]
+        _meaning: String,
+        #[serde(default, rename = "note")]
+        _note: String,
+        #[serde(flatten)]
+        extra: Map<String, Value>,
+    }
+
+    let rows: Vec<Row> =
+        serde_json::from_str(json).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    if rows.is_empty() || !json.ends_with('\n') {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    for row in rows {
+        if blank_mastered_word(&row.word)
+            || !matches!(row.mastered_at_utc, Value::Null | Value::String(_))
+            || !row.extra.is_empty()
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+    }
+    crate::storage::atomic_write_unique(path, json.as_bytes(), true)
+}
+
 /// Preserve the visible snapshot, including the UI's CSV escaping and formula guards.
 pub fn export_mastered_csv(path: &std::path::Path, csv: &str) -> std::io::Result<PathBuf> {
     if !wordbook::valid_mastered_csv(csv) {
@@ -2919,12 +2961,7 @@ pub fn export_mastered_tsv(path: &std::path::Path, tsv: &str) -> std::io::Result
     for row in rows.split('\n') {
         let mut fields = row.split('\t');
         let word = fields.next().unwrap_or_default();
-        // Match String.trim() in masteredExportRows, including its two
-        // differences from Rust's Unicode whitespace set.
-        let blank = word
-            .chars()
-            .all(|c| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
-        if blank || fields.count() != 3 || row.contains('\r') {
+        if blank_mastered_word(word) || fields.count() != 3 || row.contains('\r') {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
     }
@@ -5417,6 +5454,84 @@ mod tests {
             std::process::id(),
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn mastered_json_preserves_visible_bytes_and_never_replaces_an_existing_file() {
+        let path = tmp_csv("mastered").with_extension("json");
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        let second = path.with_file_name(format!("{stem}-2.json"));
+        let third = path.with_file_name(format!("{stem}-3.json"));
+        let json = r#"[
+  {
+    "word": "apple",
+    "masteredAtUtc": "2025-01-04T06:07:08.000Z",
+    "meaning": "蘋果 🍎",
+    "note": "a, \"b\"\r\n第二行\t\\t"
+  },
+  {
+    "word": "pear",
+    "masteredAtUtc": null
+  }
+]
+"#;
+        let other = json.replace("pear", "plum");
+        let last = json.replace("pear", "\u{85}");
+        assert_eq!(export_mastered_json(&path, json).unwrap(), path);
+        assert_eq!(export_mastered_json(&path, &other).unwrap(), second);
+        assert_eq!(export_mastered_json(&path, &last).unwrap(), third);
+        for (saved, expected) in [(path, json), (second, &other), (third, &last)] {
+            assert_eq!(std::fs::read(&saved).unwrap(), expected.as_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&saved).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+            std::fs::remove_file(saved).unwrap();
+        }
+    }
+
+    #[test]
+    fn mastered_json_rejects_duplicate_fields_and_positional_rows_before_writing() {
+        let path = tmp_csv("mastered-ambiguous").with_extension("json");
+        let first = r#"{"word":"apple","masteredAtUtc":null}"#;
+        for row in [
+            r#"{"word":" ","word":"pear","masteredAtUtc":null}"#,
+            r#"{"word":"pear","masteredAtUtc":1,"masteredAtUtc":null}"#,
+            r#"{"word":"pear","masteredAtUtc":null,"meaning":"a","meaning":"b"}"#,
+            r#"{"word":"pear","masteredAtUtc":null,"note":false,"n\u006fte":"ok"}"#,
+            r#"["pear",null,"fruit","note"]"#,
+        ] {
+            let json = format!("[{first},{row}]\n");
+            let error = export_mastered_json(&path, &json).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn mastered_json_rejects_empty_or_malformed_snapshots_before_writing() {
+        let path = tmp_csv("mastered-invalid").with_extension("json");
+        let row = r#"{"word":"apple","masteredAtUtc":null}"#;
+        for invalid in [
+            String::new(),
+            "[]\n".to_owned(),
+            format!("{row}\n"),
+            format!("[{row}]\ntrailing\n"),
+            format!("[{row}]"),
+            format!("[{row},null]\n"),
+            format!("[{row},{{\"word\":\" \\uFEFF　\",\"masteredAtUtc\":null}}]\n"),
+            "[{\"word\":\"apple\"}]\n".to_owned(),
+            "[{\"word\":1,\"masteredAtUtc\":null}]\n".to_owned(),
+            "[{\"word\":\"apple\",\"masteredAtUtc\":5}]\n".to_owned(),
+            "[{\"word\":\"apple\",\"masteredAtUtc\":null,\"note\":false}]\n".to_owned(),
+            "[{\"word\":\"apple\",\"masteredAtUtc\":null,\"stage\":8}]\n".to_owned(),
+        ] {
+            let error = export_mastered_json(&path, &invalid).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!path.exists());
+        }
     }
 
     #[test]

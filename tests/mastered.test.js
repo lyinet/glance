@@ -19,7 +19,8 @@ const wordRows = id => bodies(id).flatMap(body => body.children.filter(row => ro
 const words = id => wordRows(id).map(row => row.firstElementChild.firstElementChild.textContent);
 const copyButtons = id => [id('mastered-copy'), id('mastered-markdown-table-copy'), id('mastered-anki-copy'),
   id('mastered-json-copy'), id('mastered-csv-copy'), id('mastered-tsv-copy')];
-const downloadButtons = id => [id('mastered-markdown-table-download'), id('mastered-csv-download'), id('mastered-tsv-download')];
+const downloadButtons = id => [id('mastered-markdown-table-download'), id('mastered-json-download'),
+  id('mastered-csv-download'), id('mastered-tsv-download')];
 const markdownHeader = '| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n';
 const csvHeader = 'word,masteredAtUtc,meaning,note\r\n';
 const tsvHeader = 'word\tmasteredAtUtc\tmeaning\tnote\n';
@@ -414,7 +415,7 @@ test('repeated JSON clicks and a late JSON reply after refresh write once and ca
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
-  test(locale + ' · Markdown, CSV and TSV downloads follow all five filters and each visible sort', async () => {
+  test(locale + ' · Markdown, JSON, CSV and TSV downloads follow all five filters and each visible sort', async () => {
     const noted = (...args) => ({ ...dated(...args), note: '備忘' });
     const entries = [
       { ...noted('apple', 0, '=match, "紅"\r\n果'), note: '@備忘' },
@@ -425,17 +426,23 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     ];
     const path = 'Downloads/Glance-mastered-2.csv', markdownPath = 'Downloads/Glance-mastered-2.md';
     const tsvPath = 'Downloads/Glance-mastered-2.tsv';
-    const downloads = [], markdownDownloads = [], tsvDownloads = [], copies = [];
+    const jsonPath = 'Downloads/Glance-mastered-2.json';
+    const downloads = [], markdownDownloads = [], jsonDownloads = [], tsvDownloads = [], copies = [];
     let reads = 0;
     const { id } = await openDated({
       lexicon_list: () => { reads++; return entries; },
       export_mastered_csv: ({ csv }) => { downloads.push(csv); return path; },
       export_mastered_markdown: ({ markdown }) => { markdownDownloads.push(markdown); return markdownPath; },
+      export_mastered_json: ({ json }) => { jsonDownloads.push(json); return jsonPath; },
       export_mastered_tsv: ({ tsv }) => { tsvDownloads.push(tsv); return tsvPath; },
       copy: ({ text }) => copies.push(text),
     }, locale);
     const download = id('mastered-csv-download'), markdownDownload = id('mastered-markdown-table-download');
     const tsvDownload = id('mastered-tsv-download'), sort = id('mastered-sort');
+    const jsonDownload = id('mastered-json-download');
+    assert.equal(jsonDownload.textContent, messages.masteredJsonDownload[i]);
+    assert.equal(jsonDownload.title, messages.masteredJsonDownloadTip[i]);
+    assert.equal(jsonDownload.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
     assert.equal(download.textContent, messages.masteredCsvDownload[i]);
     assert.equal(download.title, messages.masteredCsvDownloadTip[i]);
     assert.equal(download.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
@@ -451,6 +458,11 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     id('mastered-completeness-note').click();
     id('mastered-length-medium').click();
     const iso = offset => new Date(day(offset) * 1000).toISOString();
+    const jsonRows = {
+      apple: { word: 'apple', masteredAtUtc: iso(0), meaning: '=match, "紅"\r\n果', note: '@備忘' },
+      apricot: { word: 'apricot', masteredAtUtc: iso(-1), meaning: 'Match 🍑', note: 'a, "b"\n第二行\t\\t' },
+      almond: { word: 'almond', masteredAtUtc: iso(-6), meaning: 'match', note: '備忘' },
+    };
     const lines = {
       apple: '"apple","' + iso(0) + '","\'=match, ""紅""\r\n果","\'@備忘"\r\n',
       apricot: '"apricot","' + iso(-1) + '","Match 🍑","a, ""b""\n第二行\t\\t"\r\n',
@@ -473,6 +485,13 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       const visible = expected.map(word => entries.find(entry => entry.word === word));
       const before = downloads.length, beforeCopy = copies.length;
       const beforeMarkdown = markdownDownloads.length, beforeTsv = tsvDownloads.length;
+      const beforeJson = jsonDownloads.length;
+      await jsonDownload.click();
+      assert.equal(copies.length, beforeCopy);
+      assert.equal(jsonDownloads.length, beforeJson + 1);
+      assert.equal(jsonDownloads.at(-1), JSON.stringify(expected.map(word => jsonRows[word]), null, 2) + '\n');
+      assert.equal(id('mastered-status').textContent,
+        messages.masteredJsonDownloaded[i].replace('{count}', 3).replace('{path}', jsonPath));
       await markdownDownload.click();
       assert.equal(copies.length, beforeCopy);
       assert.equal(markdownDownloads.length, beforeMarkdown + 1);
@@ -498,6 +517,10 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       await id('mastered-csv-copy').click();
       assert.equal(downloads.length, before + 1);
       assert.equal(downloads.at(-1), '\uFEFF' + copies.at(-1));
+      await id('mastered-json-copy').click();
+      assert.equal(copies.length, beforeCopy + 3);
+      assert.equal(jsonDownloads.length, beforeJson + 1);
+      assert.equal(jsonDownloads.at(-1), copies.at(-1));
     }
     assert.equal(reads, 1);
   });
@@ -536,47 +559,55 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(payloads[1], expected);
   });
 
-  test(locale + ' · TSV download locks exports, allows retry and discards stale feedback', async () => {
-    const files = [], entries = [dated('apple', 0), dated('banana', -1)];
-    let writes = 0;
-    const { id } = await openDated({
-      lexicon_list: () => entries,
-      export_mastered_tsv: ({ tsv }) => new Promise((resolve, reject) => files.push({ tsv, resolve, reject })),
-      copy: () => writes++, export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++,
-    }, locale);
-    const download = id('mastered-tsv-download'), status = id('mastered-status');
-    const first = download.click();
-    assert.equal(status.textContent, messages.masteredTsvDownloading[i]);
-    for (const button of [...copyButtons(id), ...downloadButtons(id)]) {
-      assert.equal(button.disabled, true);
-      await button.onclick();
-    }
-    assert.equal(files.length, 1);
-    assert.equal(files[0].tsv, masteredTsv(entries));
-    files[0].reject(new Error('synthetic failure'));
-    await first;
-    assert.equal(status.textContent, messages.masteredTsvDownloadFailed[i]);
-    assert.ok(status.classList.contains('error'));
-    assert.equal(download.disabled, false);
-    const retry = download.click();
-    assert.equal(files[1].tsv, files[0].tsv);
-    search(id, 'banana');
-    files[1].resolve('Glance-mastered.tsv');
-    await retry;
-    assert.equal(status.hidden, true);
-    assert.equal(status.classList.contains('error'), false);
-    const fresh = download.click();
-    assert.equal(files[2].tsv, masteredTsv([entries[1]]));
-    files[2].resolve('Glance-mastered-2.tsv');
-    await fresh;
-    assert.equal(status.textContent, messages.masteredTsvDownloaded[i].replace('{count}', 1).replace('{path}', 'Glance-mastered-2.tsv'));
-    assert.equal(writes, 0);
-  });
+  for (const [format, prefix, serialize] of [
+    ['tsv', 'masteredTsv', masteredTsv], ['json', 'masteredJson', masteredJson],
+  ]) {
+    test(locale + ' · ' + format + ' download locks exports, allows retry and discards stale feedback', async () => {
+      const files = [], entries = [dated('apple', 0), dated('banana', -1)];
+      let writes = 0;
+      const { id } = await openDated({
+        lexicon_list: () => entries,
+        copy: () => writes++, export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++,
+        export_mastered_json: () => writes++, export_mastered_tsv: () => writes++,
+        ['export_mastered_' + format]: payload => new Promise((resolve, reject) =>
+          files.push({ text: payload[format], resolve, reject })),
+      }, locale);
+      const download = id('mastered-' + format + '-download'), status = id('mastered-status');
+      const first = download.click();
+      assert.equal(status.textContent, messages[prefix + 'Downloading'][i]);
+      for (const button of [...copyButtons(id), ...downloadButtons(id)]) {
+        assert.equal(button.disabled, true);
+        await button.onclick();
+      }
+      assert.equal(files.length, 1);
+      assert.equal(files[0].text, serialize(entries));
+      files[0].reject(new Error('synthetic failure'));
+      await first;
+      assert.equal(status.textContent, messages[prefix + 'DownloadFailed'][i]);
+      assert.ok(status.classList.contains('error'));
+      assert.equal(download.disabled, false);
+      const retry = download.click();
+      assert.equal(files[1].text, files[0].text);
+      search(id, 'banana');
+      files[1].resolve('Glance-mastered.' + format);
+      await retry;
+      assert.equal(status.hidden, true);
+      assert.equal(status.classList.contains('error'), false);
+      const fresh = download.click();
+      assert.equal(files[2].text, serialize([entries[1]]));
+      const path = 'Glance-mastered-2.' + format;
+      files[2].resolve(path);
+      await fresh;
+      assert.equal(status.textContent, messages[prefix + 'Downloaded'][i].replace('{count}', 1).replace('{path}', path));
+      assert.equal(writes, 0);
+    });
+  }
 
   test(locale + ' · empty book and each zero-match reason block all downloads and clipboard writes', async () => {
     let entries = [], writes = 0;
     const { id } = await openDated({
       lexicon_list: () => entries, copy: () => writes++,
+      export_mastered_json: () => writes++,
       export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++, export_mastered_tsv: () => writes++,
     }, locale);
     const downloads = downloadButtons(id);
@@ -1257,7 +1288,13 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
     assert.match(section, /Clear filters.*search.*all four|清除筛选.*搜索.*四组|清除篩選.*搜尋.*四組/);
     assert.match(section, /All six copy buttons.*filtering and searching.*order shown|六个复制按钮.*显示顺序.*筛选和搜索后可见|六個複製按鈕.*顯示順序.*篩選和搜尋後可見/);
-    assert.match(section, /three download buttons|三个下载按钮|三個下載按鈕/);
+    assert.match(section, /four download buttons|四个下载按钮|四個下載按鈕/);
+    const jsonDownload = section.split('\n').find(line => line.startsWith('- **' + messages.masteredJsonDownload[i] + '**'));
+    for (const term of ['Glance-mastered.json', 'Glance-mastered-2.json', 'Glance-mastered-3.json', 'UTF-8', messages.masteredJsonCopy[i]]) {
+      assert.ok(jsonDownload?.includes(term), page + ' ' + term);
+    }
+    assert.match(jsonDownload, /without changing the clipboard|不改变剪贴板|不變更剪貼簿/);
+    assert.match(jsonDownload, /no BOM.*final newline|不带 BOM.*末尾换行|不含 BOM.*結尾的換行/);
     const table = section.split('\n').find(line => line.startsWith('- **' + messages.masteredMarkdownTableCopy[i] + '**'));
     assert.match(table, /ISO 8601 UTC/);
     assert.match(table, /blank.*pipes.*line breaks.*spaces|留空.*竖线.*换行.*空格|留空.*直線符號.*換行.*空格/);
@@ -2063,6 +2100,7 @@ test('default English and all 85 words are available without pagination, grading
   const { id, locale } = await start('index', {}, {
     lexicon_list: () => entries,
     copy: ({ text }) => { output = text; },
+    export_mastered_json: ({ json }) => { file = json; return 'Glance-mastered.json'; },
     export_mastered_csv: ({ csv }) => { file = csv; return 'Glance-mastered.csv'; },
     export_mastered_tsv: ({ tsv }) => { file = tsv; return 'Glance-mastered.tsv'; },
   }, undefined, 'trace(window.__TAURI__.core);\n' + read('main.js'), {
@@ -2088,6 +2126,11 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(output.split('\n').filter(line => line.startsWith('- **')).length, 85);
   assert.ok(output.startsWith('## Unknown mastery date\n\n- **word\\-00**\n'));
   assert.ok(output.endsWith('- **word\\-84**\n'));
+  assert.equal(id('mastered-json-download').textContent, 'Download JSON');
+  await id('mastered-json-copy').click();
+  assert.equal(output, JSON.stringify(words(id).map(word => ({ word, masteredAtUtc: null })), null, 2) + '\n');
+  await id('mastered-json-download').click();
+  assert.equal(file, output);
   assert.equal(id('mastered-tsv-copy').textContent, 'Copy TSV');
   await id('mastered-tsv-copy').click();
   assert.equal(output, tsvHeader + words(id).map(word => word + '\t\t\t\n').join(''));
@@ -2100,7 +2143,8 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(id('mastered-csv-download').textContent, 'Download CSV');
   await id('mastered-csv-download').click();
   assert.equal(file, '\uFEFF' + csvHeader + words(id).map(word => '"' + word + '","","",""\r\n').join(''));
-  assert.deepEqual(calls, ['lexicon_list', 'copy', 'copy', 'export_mastered_tsv', 'copy', 'export_mastered_csv']);
+  assert.deepEqual(calls, ['lexicon_list', 'copy', 'copy', 'export_mastered_json',
+    'copy', 'export_mastered_tsv', 'copy', 'export_mastered_csv']);
 });
 
 test('loading and errors block exports, late refreshes cannot replace newer data, Back clears the search on reentry', async () => {

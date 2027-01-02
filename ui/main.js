@@ -3400,6 +3400,7 @@ tomorrowCopy.onclick = async () => {
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
 const masteredSearch = $('#mastered-search'), masteredSort = $('#mastered-sort');
 const masteredRows = groups => groups.flatMap(group => group.entries);
+const masteredGroupsJson = groups => masteredJson(masteredRows(groups));
 const masteredGroupsCsv = groups => masteredCsv(masteredRows(groups));
 const masteredGroupsTsv = groups => masteredTsv(masteredRows(groups));
 const masteredExportActions = [
@@ -3412,8 +3413,11 @@ const masteredExportActions = [
     pending: 'masteredMarkdownTableDownloading', success: 'masteredMarkdownTableDownloaded', failed: 'masteredMarkdownTableDownloadFailed' },
   { button: $('#mastered-anki-copy'), serialize: groups => masteredAnkiTsv(masteredRows(groups)),
     pending: 'masteredAnkiCopying', success: 'masteredAnkiCopied' },
-  { button: $('#mastered-json-copy'), serialize: groups => masteredJson(masteredRows(groups)),
+  { button: $('#mastered-json-copy'), serialize: masteredGroupsJson,
     pending: 'masteredJsonCopying', success: 'masteredJsonCopied' },
+  { button: $('#mastered-json-download'), serialize: masteredGroupsJson,
+    download: { command: 'export_mastered_json', field: 'json' },
+    pending: 'masteredJsonDownloading', success: 'masteredJsonDownloaded', failed: 'masteredJsonDownloadFailed' },
   { button: $('#mastered-csv-copy'), serialize: masteredGroupsCsv,
     pending: 'masteredCsvCopying', success: 'masteredCsvCopied', failed: 'masteredCsvCopyFailed' },
   { button: $('#mastered-csv-download'), serialize: masteredGroupsCsv,

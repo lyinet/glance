@@ -1437,6 +1437,13 @@ fn vocabulary_stats(state: State<AppState>) -> lexicon::VocabularyStats {
 }
 
 #[tauri::command]
+async fn export_mastered_json(json: String) -> Result<String, wordbook::Error> {
+    write_download("Glance-mastered.json", |path| {
+        lexicon::export_mastered_json(path, &json).map_err(|_| wordbook::Error::Export)
+    })
+}
+
+#[tauri::command]
 async fn export_mastered_csv(csv: String) -> Result<String, wordbook::Error> {
     write_download("Glance-mastered.csv", |path| {
         lexicon::export_mastered_csv(path, &csv).map_err(|_| wordbook::Error::Export)
@@ -2090,6 +2097,7 @@ fn main() {
             wrong_review_grade,
             echo_stats,
             vocabulary_stats,
+            export_mastered_json,
             export_mastered_csv,
             export_mastered_tsv,
             export_mastered_markdown,
