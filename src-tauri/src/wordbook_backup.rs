@@ -401,6 +401,7 @@ impl Lexicon {
             review_events: incoming.review_events,
             study_plans: incoming.study_plans,
             import_batches: self.import_batches.clone(),
+            dictations: self.dictations.clone(),
             ..Default::default()
         };
         next.close_import_undo();

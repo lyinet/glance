@@ -564,7 +564,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'settingsFontSize', 'settingsSource', 'hide', 'localHint', 'flatList',
     'dict', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed',
     'reviewLoading', 'reviewLoadFailed', 'reviewChanged', 'reviewSaveFailed', 'wrongChanged', 'stubbornChanged', 'wrongReview', 'dictationReview',
-    'reviewUndoFailed', 'reviewUndoStale',
+    'reviewUndoFailed', 'reviewUndoStale', 'repeatChanged', 'dictationChanged', 'dictationHistorySaveFailed', 'dictationGradeSaveFailed',
     'planNewReached', 'planReviewReached',
     'weakReviewTitle', 'overdueReviewTitle', 'overdueReturning', 'overdueReturnFailed',
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',

@@ -178,6 +178,7 @@
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
       <button id="lex-wrong" class="ghost" data-i18n="wrongBook" aria-controls="view-wrong">Wrong answers</button>
       <button id="lex-stubborn" class="ghost" data-i18n="stubbornBook" aria-controls="view-wrong">Stubborn words</button>
+      <button id="lex-repeat" class="ghost" data-i18n="repeatBook" aria-controls="view-wrong">Consecutive misses</button>
       <button id="lex-mastered" class="ghost" data-i18n="mastered" aria-controls="view-mastered">Mastered</button>
       <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
       <button id="lex-report" class="ghost" title="Create a shareable weekly report" data-i18n-title="weeklyTip" data-i18n="weekly">Weekly</button>
@@ -672,6 +673,7 @@
     <div class="rv-top">
       <button id="stats-back" class="ghost" data-i18n="back">Back</button>
       <h2 id="stats-title" data-i18n="statsTitle">Vocabulary stats</h2>
+      <button id="stats-dictation" class="ghost" aria-controls="dictation-history" aria-expanded="false" data-i18n="dictationHistory" disabled>Dictation history</button>
       <button id="stats-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
     </div>
     <div role="status">
@@ -680,6 +682,64 @@
       <p id="stats-empty" data-i18n="statsEmpty" hidden>Your wordbook is empty. Look up a word or import a list to get started.</p>
       <p id="stats-mastery-empty" data-i18n="tagMasteryEmpty" hidden>No tag mastery data to copy.</p>
     </div>
+    <section id="dictation-history" class="stats-card" aria-labelledby="stats-dictation" hidden>
+      <h3 data-i18n="dictationHistory">Dictation history</h3>
+      <p id="dictation-status" role="status" aria-atomic="true"></p>
+      <div id="dictation-results" hidden>
+        <p class="stats-note" data-i18n="dictationHistoryNote">Last 50 completed rounds on this device. Skips count toward the total questions. Typed answers are never saved.</p>
+        <p id="dictation-trend"></p>
+        <div class="dictation-scroll" tabindex="0" role="region" aria-labelledby="stats-dictation">
+          <table aria-labelledby="stats-dictation">
+            <thead><tr>
+              <th scope="col" data-i18n="dictationDate">Finished (UTC)</th>
+              <th scope="col" data-i18n="dictationWordCount">Words</th>
+              <th scope="col" data-i18n="dictationHits">Correct</th>
+              <th scope="col" data-i18n="dictationMisses">Incorrect</th>
+              <th scope="col" data-i18n="dictationSkips">Skipped</th>
+              <th scope="col" data-i18n="reviewReceiptCorrectRate">Correct rate</th>
+              <th scope="col" data-i18n="reviewReceiptDuration">Time</th>
+            </tr></thead>
+            <tbody id="dictation-scores"></tbody>
+          </table>
+        </div>
+        <h3 id="dictation-position-title" data-i18n="dictationPositionTitle">First error positions</h3>
+        <p id="dictation-positions" class="stats-note"></p>
+        <div class="stats-queue-action">
+          <h3 id="dictation-weak-title" data-i18n="dictationWeak">Top 10 weak words</h3>
+          <button class="ghost primary" id="dictation-add-all" data-i18n="dictationAddAll" disabled>Add eligible words</button>
+          <button class="ghost" id="dictation-open-repeat" aria-controls="view-wrong" data-i18n="repeatBook">Consecutive misses</button>
+        </div>
+        <p class="stats-note" id="dictation-action-status" role="status" aria-live="polite"></p>
+        <p id="dictation-weak-note" class="stats-note"></p>
+        <div id="dictation-weak" class="dictation-scroll" tabindex="0" role="region" aria-labelledby="dictation-weak-title">
+          <table aria-labelledby="dictation-weak-title">
+            <thead><tr>
+              <th scope="col" data-i18n="wrongBookWord">Word</th>
+              <th scope="col" data-i18n="dictationHits">Correct</th>
+              <th scope="col" data-i18n="dictationMisses">Incorrect</th>
+              <th scope="col" data-i18n="dictationSkips">Skipped</th>
+              <th scope="col" data-i18n="reviewReceiptCorrectRate">Correct rate</th>
+              <th scope="col" data-i18n="repeatBook">Consecutive misses</th>
+            </tr></thead>
+            <tbody id="dictation-words"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    <section id="retention" class="stats-card" aria-labelledby="retention-title" hidden>
+      <div class="stats-queue-action">
+        <h3 id="retention-title" data-i18n="retentionTitle">Mastery and forgetting forecast</h3>
+        <div class="fpills" id="risk-window" role="group" aria-labelledby="retention-title">
+          <button id="risk-7" class="fpill on" aria-pressed="true" aria-controls="risk-days" data-i18n="riskWeek">7 days</button>
+          <button id="risk-14" class="fpill" aria-pressed="false" aria-controls="risk-days" data-i18n="riskFortnight">14 days</button>
+          <button id="risk-30" class="fpill" aria-pressed="false" aria-controls="risk-days" data-i18n="riskMonth">30 days</button>
+        </div>
+      </div>
+      <p id="retention-status" role="status" aria-atomic="true"></p>
+      <ul id="mastery-bands" role="list" aria-labelledby="retention-title"></ul>
+      <ol id="risk-days" role="list" aria-labelledby="retention-status"></ol>
+      <p id="risk-note" class="stats-note" data-i18n="riskNote">UTC, including overdue words today. Each active word counts once. High risk means 2 consecutive misses or more than half missed over at least 2 ratings. This estimate leaves schedules unchanged.</p>
+    </section>
     <section id="stats-plans" class="stats-card" aria-labelledby="plans-title" hidden>
       <h3 id="plans-title" data-i18n="planTitle">Daily tag plans (UTC)</h3>
       <div id="stats-load" class="review-load" role="group" aria-labelledby="stats-load-title" hidden>
@@ -1192,6 +1252,8 @@
 <script src="lib/helpers.js"></script>
 <script src="lib/review-summary.js"></script>
 <script src="lib/review-load.js"></script>
+<script src="lib/retention.js"></script>
+<script src="lib/dictation-history.js"></script>
 <script src="lib/import-history.js"></script>
 <script src="lib/study-plans.js"></script>
 <script src="lib/speech.js"></script>

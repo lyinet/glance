@@ -515,7 +515,7 @@ fn validate(e: &Entry) -> Result<WordShape, Error> {
         || [e.added, e.last_seen, e.due]
             .into_iter()
             .any(|ts| ts > LAST_SECOND)
-        || [e.encounters, e.reviews, e.echoes, e.lapses]
+        || [e.encounters, e.reviews, e.echoes, e.lapses, e.miss_streak]
             .into_iter()
             .any(|n| n > i32::MAX as u32)
         || e.sightings.iter().any(|s| s.ts > LAST_SECOND)

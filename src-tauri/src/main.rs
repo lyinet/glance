@@ -1413,6 +1413,27 @@ fn stubborn_round(state: State<AppState>) -> lexicon::ReviewRound {
 }
 
 #[tauri::command]
+fn repeat_book(state: State<AppState>) -> Vec<lexicon::FocusBookItem> {
+    state.lexicon.lock().focused_book(lexicon::ReviewFocus::Repeat)
+}
+
+#[tauri::command]
+fn repeat_round(state: State<AppState>) -> lexicon::ReviewRound {
+    state.lexicon.lock().focused_round(lexicon::ReviewFocus::Repeat)
+}
+
+#[tauri::command]
+fn repeat_review_grade(
+    app: AppHandle, state: State<AppState>, word: String, grade: String, check: lexicon::RepeatCheck,
+) -> Result<lexicon::EchoStats, String> {
+    let grade = lexicon::ReviewGrade::parse(&grade).ok_or("reviewSaveFailed")?;
+    let stats = state.lexicon.lock().grade_repeat(&word, grade, check)
+        .map_err(|err| grade_error(err, "repeatChanged"))?;
+    publish_review_badge(&app, stats.due_count);
+    Ok(stats)
+}
+
+#[tauri::command]
 fn echo_today(state: State<AppState>) -> lexicon::TodayQueue {
     state.lexicon.lock().today_queue()
 }
@@ -1466,16 +1487,20 @@ fn echo_review_grade(
     word: String,
     grade: String,
     overdue: Option<lexicon::OverdueCheck>,
+    dictation: Option<lexicon::dictation::Completion>,
 ) -> Result<lexicon::EchoStats, String> {
     let g = lexicon::ReviewGrade::parse(&grade).ok_or_else(|| format!("无效的回响评分 {grade}"))?;
+    let stale = if dictation.is_some() { "dictationChanged" } else { "reviewChanged" };
     let result = {
         let mut book = state.lexicon.lock();
-        match overdue {
-            Some(check) => book.grade_overdue(&word, g, &check),
-            None => book.grade_due(&word, g),
+        match (overdue, dictation) {
+            (Some(check), None) => book.grade_overdue(&word, g, &check),
+            (None, Some(input)) => book.grade_dictation(&word, g, false, input),
+            (None, None) => book.grade_due(&word, g),
+            (Some(_), Some(_)) => Err(lexicon::GradeError::Stale),
         }
     };
-    let s = result.map_err(|err| grade_error(err, "reviewChanged"))?;
+    let s = result.map_err(|err| grade_error(err, stale))?;
     publish_review_badge(&app, s.due_count);
     Ok(s)
 }
@@ -1503,6 +1528,7 @@ fn grade_focused(
     let stale = match focus {
         lexicon::ReviewFocus::Wrong => "wrongChanged",
         lexicon::ReviewFocus::Stubborn => "stubbornChanged",
+        lexicon::ReviewFocus::Repeat => "repeatChanged",
     };
     let s = state.lexicon.lock().grade_focused(focus, &word, g).map_err(|err| grade_error(err, stale))?;
     publish_review_badge(&app, s.due_count);
@@ -1510,8 +1536,34 @@ fn grade_focused(
 }
 
 #[tauri::command]
-fn wrong_review_grade(app: AppHandle, state: State<AppState>, word: String, grade: String) -> Result<lexicon::EchoStats, String> {
-    grade_focused(app, state, lexicon::ReviewFocus::Wrong, word, grade)
+fn wrong_review_grade(
+    app: AppHandle, state: State<AppState>, word: String, grade: String,
+    dictation: Option<lexicon::dictation::Completion>,
+) -> Result<lexicon::EchoStats, String> {
+    let Some(input) = dictation else {
+        return grade_focused(app, state, lexicon::ReviewFocus::Wrong, word, grade);
+    };
+    let g = lexicon::ReviewGrade::parse(&grade).ok_or("reviewSaveFailed")?;
+    let stats = state.lexicon.lock().grade_dictation(&word, g, true, input)
+        .map_err(|err| grade_error(err, "dictationChanged"))?;
+    publish_review_badge(&app, stats.due_count);
+    Ok(stats)
+}
+
+#[tauri::command]
+fn finish_skipped_dictation(state: State<AppState>, dictation: lexicon::dictation::Completion) -> Result<(), String> {
+    state.lexicon.lock().finish_skipped_dictation(dictation)
+        .map_err(|err| grade_error(err, "dictationChanged").to_owned())
+}
+
+#[tauri::command]
+fn queue_dictation_words(
+    state: State<AppState>, latest: String, words: Vec<lexicon::dictation::Candidate>,
+) -> Result<lexicon::dictation::Report, String> {
+    state.lexicon.lock().queue_dictation_words(&latest, &words).map_err(|err| match err {
+        lexicon::GradeError::Save => "dictationQueueFailed".to_owned(),
+        _ => "dictationQueueChanged".to_owned(),
+    })
 }
 
 #[tauri::command]
@@ -2244,11 +2296,16 @@ fn main() {
             stubborn_book,
             stubborn_round,
             stubborn_review_grade,
+            repeat_book,
+            repeat_round,
+            repeat_review_grade,
             lexicon_due,
             lexicon_review,
             echo_review_grade,
             echo_undo_grade,
             wrong_review_grade,
+            finish_skipped_dictation,
+            queue_dictation_words,
             echo_stats,
             tag_plans,
             review_workload,

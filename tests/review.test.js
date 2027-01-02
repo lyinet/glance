@@ -33,6 +33,39 @@ test('Echo hides the standalone answer in the prompt and reveals its original ca
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · consecutive misses count, train one word and refresh to empty', async () => {
+    const check = { misses: 3, reviews: 8, due: '12345', early: true };
+    const batch = round('lake');
+    batch.cards[0].repeat = check;
+    let submitted;
+    const page = await app({
+      lexicon_list: () => [],
+      repeat_book: () => submitted ? [] : [{ word: 'lake', miss_streak: 3, forgot_count: 6, last_forgot: noon }],
+      repeat_round: () => batch,
+      repeat_review_grade: args => { submitted = args; return stats(1); },
+    }, locale);
+    const { id, document } = page;
+    assert.equal(id('lex-repeat').textContent, messages.repeatBook[i]);
+    await id('lex-repeat').click();
+    assert.equal(id('wrong-title').textContent, messages.repeatBook[i]);
+    assert.equal(id('wrong-summary').textContent, messages.repeatBookSummary[i].replace('{count}', 1));
+    assert.equal(id('wrong-rows').querySelector('.wrong-streak').textContent, messages.repeatMisses[i].replace('{count}', 3));
+    assert.equal(id('wrong-dictation').hidden, true);
+    await id('wrong-start').click();
+    keydownReveal(document, id);
+    assert.equal(grades(page)[2].querySelector('small').textContent, messages.repeatUnchanged[i]);
+    await grades(page)[2].click();
+    assert.equal(submitted.word, 'lake');
+    assert.equal(submitted.grade, 'good');
+    assert.deepEqual(submitted.check, check);
+    assert.equal(id('rv-done').children[1].textContent, messages.repeatReviewDone[i]);
+    await id('rv-quit').click();
+    assert.equal(id('wrong-empty-text').textContent, messages.repeatBookEmpty[i]);
+    assert.equal(id('wrong-content').hidden, true);
+    await id('wrong-back').click();
+    assert.equal(document.activeElement, id('lex-repeat'));
+  });
+
   test(locale + ' · wrong-answer book sorts, shows metadata and starts a focused SRS round', async () => {
     const submitted = [];
     const items = [
@@ -137,6 +170,37 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(rounds, 0);
   });
 }
+
+test('consecutive misses retry on read or save failure and require reload on stale grades', async () => {
+  let reads = 0, writes = 0;
+  const page = await app({
+    repeat_book: () => {
+      if (!reads++) throw Error();
+      return [{ word: 'pond', miss_streak: 2, forgot_count: 2, last_forgot: noon }];
+    },
+    repeat_round: () => round('pond'),
+    repeat_review_grade: () => { throw writes++ ? 'repeatChanged' : 'reviewSaveFailed'; },
+  });
+  const { id, document, window } = page;
+  function checkTranslations(target, key) {
+    for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+      window.applyLanguage(locale);
+      assert.equal(id(target).textContent, messages[key][i]);
+    }
+    window.applyLanguage('en');
+  }
+  await id('lex-repeat').click();
+  checkTranslations('wrong-status', 'repeatBookLoadFailed');
+  await id('wrong-refresh').click();
+  await id('wrong-start').click();
+  keydownReveal(document, id);
+  await grades(page)[0].click();
+  checkTranslations('rv-status', 'reviewSaveFailed');
+  await grades(page)[0].click();
+  checkTranslations('rv-status', 'repeatChanged');
+  assert.equal(writes, 2);
+  assert.equal(document.activeElement, id('rv-reload'));
+});
 
 test('a stale stubborn grade reloads only that list and handles a now empty round', async () => {
   const item = { word: 'lake', forgot_count: 3, last_forgot: 0, last_grade: '' };
@@ -1073,6 +1137,99 @@ test('an earlier midnight read cannot cancel the fresh read after a delayed rati
   assert.match(id('rv-done').lastElementChild.textContent, /1\/15/);
 });
 
+
+test('dictation feedback and retry labels follow language changes without replaying a grade', async () => {
+  let calls = 0;
+  const { id, window } = await app({
+    echo_today: () => plan(['river', 'lake']),
+    echo_review_grade: () => {
+      if (++calls === 1) throw 'reviewSaveFailed';
+      return { ...stats(1), undo_id: '9' };
+    },
+  });
+  await id('lex-today').click();
+  await id('queue-dictation').click();
+  const input = id('rv-dictation-input'), check = id('rv-dictation-check');
+  await check.click();
+  window.applyLanguage('zh-CN');
+  assert.equal(id('rv-dictation-feedback').textContent, messages.dictationEmpty[1]);
+  input.value = 'rivar';
+  await check.click();
+  for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+    window.applyLanguage(locale);
+    assert.equal(id('rv-status').textContent, messages.dictationGradeSaveFailed[i]);
+    assert.ok(id('rv-status').textContent.includes(check.textContent));
+    assert.equal(input.value, 'rivar');
+    assert.equal(check.disabled, false);
+    assert.equal(calls, 1);
+  }
+  await check.click();
+  window.applyLanguage('en');
+  assert.equal(id('rv-dictation-feedback').textContent, messages.dictationIncorrect[0].replace('{word}', 'river'));
+  assert.equal(id('rv-progress').textContent, '2 / 2');
+  input.value = 'lake';
+  await check.click();
+  window.applyLanguage('zh-TW');
+  assert.equal(id('rv-dictation-feedback').textContent, messages.dictationCorrect[2].replace('{word}', 'lake'));
+  assert.ok(id('rv-done').textContent.includes(messages.dictationSummary[2]
+    .replace('{correct}', 1).replace('{wrong}', 1).replace('{skipped}', 0)));
+  assert.equal(calls, 3);
+});
+
+test('dictation saves first differing positions, duration and receipt only on the final grade', async () => {
+  const calls = [];
+  const { id } = await app({
+    echo_today: () => plan(['river', 'lake', 'pond', 'bank']),
+    echo_review_grade: args => {
+      calls.push(structuredClone(args));
+      return { ...stats(calls.length), undo_id: String(calls.length) };
+    },
+  });
+  await id('lex-today').click();
+  await id('queue-dictation').click();
+  for (const value of [' RiZer ', 'lak', 'pondd', 'BANK']) {
+    id('rv-dictation-input').value = value;
+    await id('rv-dictation-check').click();
+  }
+  assert.equal(calls.length, 4);
+  assert.ok(calls.slice(0, 3).every(args => !args.dictation));
+  const final = calls[3].dictation;
+  assert.equal(final.prior, '3');
+  assert.match(final.id, /^\d+-\d+$/);
+  assert.ok(Number.isSafeInteger(final.duration_ms) && final.duration_ms >= 0);
+  assert.deepEqual(final.answers, [
+    { word: 'river', outcome: 'again', position: 3 },
+    { word: 'lake', outcome: 'again', position: 4 },
+    { word: 'pond', outcome: 'again', position: 5 },
+    { word: 'bank', outcome: 'good', position: null },
+  ]);
+  assert.ok(!JSON.stringify(final).includes('RiZer'));
+});
+
+test('dictation retries a failed final skip without regrading and blocks stale completion', async () => {
+  const submissions = [];
+  const { id } = await app({
+    echo_today: () => plan(['river', 'lake']),
+    echo_review_grade: () => ({ ...stats(1), undo_id: '6' }),
+    finish_skipped_dictation: ({ dictation }) => {
+      submissions.push(structuredClone(dictation));
+      throw submissions.length === 1 ? 'reviewSaveFailed' : 'dictationChanged';
+    },
+  });
+  await id('lex-today').click();
+  await id('queue-dictation').click();
+  id('rv-dictation-input').value = 'river';
+  await id('rv-dictation-check').click();
+  await id('rv-dictation-skip').click();
+  assert.equal(id('rv-status').textContent, messages.dictationHistorySaveFailed[0]);
+  assert.equal(id('rv-done').hidden, true);
+  await id('rv-dictation-skip').click();
+  assert.equal(id('rv-status').textContent, messages.dictationChanged[0]);
+  assert.equal(id('rv-reload').hidden, false);
+  assert.equal(submissions[0].id, submissions[1].id);
+  assert.equal(submissions[0].prior, '6');
+  assert.equal(submissions[0].answers[1].outcome, 'skip');
+});
 
 test('today queue dictation hides the word, validates, tolerates case and spaces, and skips without grading', async () => {
   const submitted = [];

@@ -241,12 +241,28 @@ Open **Wordbook → Stubborn words** for words rated **Again** at least 3 times 
 
 **Start focused review** takes the first 30 words, most lapses first and then A–Z, even if they are not yet due. Ratings update the schedule.
 
+### Consecutive misses
+
+Open **Wordbook → Consecutive misses** after rating a word **Again** 2 times in a row. The list shows the queue size and each streak. Archived and mastered words are excluded. Older books start at zero.
+
+Choose **Start focused review** for up to 30 eligible words, longest streak first. Select **Show answer**, then rate each word. **Again** keeps it in the queue. **Hard**, **Good** or **Easy** clears its streak and removes it. Early ratings count toward daily limits but keep the due date, interval and ease. Due words follow the usual schedule. **Undo last rating** restores the prior streak and queue membership.
+
+If the queue is empty, add words from **Dictation history** without increasing their miss count. Select **Refresh** to retry loading the list or **Reload review** if a card changed.
+
 ### Practice spelling
 
 Choose **Start dictation** from **Today’s queue** or **Wrong answers**. Type the word using the meaning and any definition clues. Case and surrounding whitespace are ignored.
 
 - **Check spelling** saves **Good** for a match and **Again** for a mistake.
 - **Skip** leaves the schedule and daily count alone. The summary separates correct, incorrect and skipped words.
+
+### Dictation history
+
+Choose **Start dictation** in **Today’s queue**, **Wrong answers** or **Review by tag**. Open **Wordbook → Stats → Dictation history** for the last 50 completed rounds on this device. Each row shows finish time (UTC), **Words**, correct, incorrect, skipped, **Correct rate** and **Time**. The rate includes skipped questions in the denominator. After two rounds, the trend compares the most recent group with the preceding group of the same size, up to 5 rounds each, weighted by word count.
+
+**First error positions** shows the five most frequent first differences, counting characters from 1. **Top 10 weak words** ranks by mistakes, then skips. Choose **Add** for one word or **Add eligible words** for the list, then open **Consecutive misses**. Archived, mastered, removed and already queued words are skipped. Adding a word preserves its schedule and miss count. A correct rating removes it from training.
+
+**Undo last rating** removes the score until you complete the round again. Retry a failed save on the same card with **Check spelling** or **Skip**, whichever you just used. Select **Refresh** if the list changed while adding words. Older books start with empty history. Missing times appear as —. History stays local and separate from wordbook exports. Typed answers are never stored.
 
 ### Target weak words or one tag
 
@@ -261,6 +277,12 @@ Choose **Start review** or **Start dictation**. Up to 30 due words follow **Toda
 On the home screen, choose **Manage plans**, or open **Wordbook → Stats → Daily tag plans (UTC)**. Select a **Study tag**, set **New word limit** and **Review limit** to whole numbers from 0 to 999, then choose **Save plan**. Zero pauses that category. If the list is empty, add a tag to a word in the Wordbook.
 
 Home shows saved ratings against each limit. Choose **Start review** beside a tag. A word with no prior rating or automatic Echo counts as new. Other ratings count as reviews. Each saved rating uses one slot for each tag the word had at the time. If any matching plan shows **Limit reached**, that category waits until midnight UTC or a limit change, including in dictation and focused rounds. Due dates and exports stay intact. Undo returns the slot. Editing or using **Remove plan** and adding it back keeps today’s counts.
+
+### Mastery and forgetting forecast
+
+Open **Wordbook → Stats → Mastery and forgetting forecast** to see unarchived words grouped by stages 0, 1–2, 3–5, 6–7 and **Mastered**. Choose **7 days**, **14 days** or **30 days** for daily high-risk counts. Each active word counts on its next due date only. Today includes overdue words (UTC).
+
+The daily bars count high-risk words among those due. The estimate flags 2 or more consecutive misses or a miss rate over 50% across at least 2 ratings. Older books can use lifetime counts. Switching windows leaves the schedule unchanged. Add or unarchive a word if the panel is empty. Select **Refresh** if the forecast is missing or out of date.
 
 ### 14-day review load (UTC)
 

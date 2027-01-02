@@ -656,14 +656,30 @@ button.solid:hover { filter: brightness(1.15); }
 #stats-goal-days .reached small, #stats-goal-status.reached { color: var(--ok); font-weight: 600; }
 #stats-goal-days .reached .forecast-track span { background: var(--ok); }
 #stats-goal-days .forecast-track span { background: var(--hot); }
-:is(#stats-forecast-days, #stats-goal-days) { margin: 10px 0 0; padding: 0; list-style: none; }
-:is(#stats-forecast-days, #stats-goal-days) li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
-:is(#stats-forecast-days, #stats-goal-days) time { flex-basis: 8.5em; color: var(--fg-2); }
+:is(#stats-forecast-days, #stats-goal-days, #risk-days) { margin: 10px 0 0; padding: 0; list-style: none; }
+:is(#stats-forecast-days, #stats-goal-days, #risk-days) li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+:is(#stats-forecast-days, #stats-goal-days, #risk-days) time { flex-basis: 8.5em; color: var(--fg-2); }
 #stats-forecast-days li:first-child time, #stats-goal-days li:last-child time { font-weight: 600; color: var(--fg); }
-:is(#stats-forecast-days, #stats-goal-days) b { min-width: var(--forecast-count-width); text-align: right; font-weight: 600; }
+:is(#stats-forecast-days, #stats-goal-days, #risk-days) b { min-width: var(--forecast-count-width); text-align: right; font-weight: 600; }
 .forecast-track { flex: 1; height: 7px; border-radius: 4px; background: var(--line); }
 .forecast-track span { display: block; height: 100%; border-radius: inherit; background: var(--fg-2); }
 #stats-forecast-days li:first-child .forecast-track span { background: var(--hot); }
+#retention-title { flex: auto; }
+#mastery-bands { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 10px; padding: 0; list-style: none; }
+#mastery-bands li { display: grid; gap: 4px; font-size: 12px; color: var(--fg-2); }
+#mastery-bands b { font-size: 18px; color: var(--fg); }
+#risk-days { max-height: 14em; overflow-y: auto; }
+#risk-days .forecast-track span { background: var(--hot); }
+.dictation-scroll { max-height: 15em; overflow: auto; margin: 8px 0 12px; border-radius: 10px; }
+.dictation-scroll table { min-width: 600px; margin-top: 0; }
+.dictation-scroll tr > :first-child { width: 24%; }
+.dictation-scroll tr > :last-child { width: 18%; }
+.dictation-scroll tbody button { height: auto; white-space: normal; }
+#dictation-weak-title { flex: auto; }
+#dictation-positions { margin: 6px 0 14px; }
+#dictation-action-status.error { color: var(--danger); }
+.dictation-scroll thead th { position: sticky; top: 0; background: var(--heat-empty); }
+.dictation-scroll tbody th { color: var(--fg); }
 .vocab-stats table { width: 100%; border-spacing: 0; table-layout: fixed; }
 .vocab-stats :is(th, td) { padding: 8px 10px; text-align: right; overflow-wrap: anywhere; }
 .vocab-stats th:first-child { text-align: left; }

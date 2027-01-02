@@ -234,6 +234,45 @@ test('daily tag plan guides explain limits, reset, sharing and undo in each loca
   }
 });
 
+test('dictation history guides align scoring, first error positions and training actions', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('### ' + messages.dictationHistory[i] + '\n')[1]?.split('\n##')[0];
+    assert.ok(section?.includes('**' + [messages.book[i], messages.statsButton[i], messages.dictationHistory[i]].join(' → ') + '**'), page);
+    for (const key of ['queueTitle', 'wrongBook', 'tagReview', 'dictationStartAction', 'dictationWordCount',
+      'reviewReceiptCorrectRate', 'reviewReceiptDuration', 'dictationPositionTitle', 'dictationWeak',
+      'dictationAdd', 'dictationAddAll', 'repeatBook', 'reviewUndo', 'dictationCheck', 'dictationSkip', 'queueRefresh']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(section, /50[\s\S]*UTC[\s\S]*5/);
+  }
+});
+
+test('mastery and forgetting guides list the three read-only windows and risk rule', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('### ' + messages.retentionTitle[i] + '\n')[1]?.split('\n##')[0];
+    assert.ok(section?.includes('**' + [messages.book[i], messages.statsButton[i], messages.retentionTitle[i]].join(' → ') + '**'), page);
+    for (const key of ['riskWeek', 'riskFortnight', 'riskMonth', 'mastered', 'queueRefresh']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(section, /UTC[\s\S]*50%/);
+  }
+});
+
+test('consecutive misses guides match the queue and grading controls', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('### ' + messages.repeatBook[i] + '\n')[1]?.split('\n##')[0];
+    assert.ok(section?.includes('**' + messages.book[i] + ' → ' + messages.repeatBook[i] + '**'), page);
+    for (const key of ['again', 'hard', 'good', 'easy', 'wrongBookStart', 'showAnswer',
+      'reviewUndo', 'dictationHistory', 'queueRefresh', 'reviewReload']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(section, /2[\s\S]+30[\s\S]+(interval|间隔|間隔)/);
+  }
+});
+
 test('stubborn words guides give the threshold, lifetime rule and focused round size in all locales', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

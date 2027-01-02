@@ -10,6 +10,10 @@ use std::time::{Duration, Instant};
 pub mod wordbook;
 #[path = "review_load.rs"]
 pub mod review_load;
+#[path = "retention.rs"]
+pub mod retention;
+#[path = "dictation.rs"]
+pub mod dictation;
 
 const MAX_SIGHTINGS: usize = 6;
 /// 每条词条最多 10 个标签、每个标签最多 24 字符
@@ -80,6 +84,12 @@ pub struct Entry {
     /// 最近一次错题复习后的连续正确次数，达到 WRONG_BOOK_CLEAR_STREAK 后移出错题本。
     #[serde(default)]
     pub correct_streak: u8,
+    /// Consecutive Again ratings since tracking began. Lifetime lapses cannot reconstruct this.
+    #[serde(default)]
+    pub miss_streak: u32,
+    /// Explicitly selected for practice from dictation history. Never invent lapses.
+    #[serde(default)]
+    pub dictation_drill: bool,
     /// 最近一次评分，供错题本显示。
     #[serde(default)]
     pub last_grade: String,
@@ -102,6 +112,7 @@ const GOAL_MIN: u32 = 5;
 const GOAL_MAX: u32 = 100;
 const WRONG_BOOK_CLEAR_STREAK: u8 = 3;
 const STUBBORN_MIN_LAPSES: u32 = 3;
+const REPEAT_MIN_MISSES: u32 = 2;
 /// daily_counts 只保留最近这些天的记录
 const KEEP_DAYS: i64 = 120;
 
@@ -343,6 +354,28 @@ pub struct ReviewCard {
     pub stubborn: bool,
     pub sightings: Vec<Sighting>,
     pub preview: IntervalPreview,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<RepeatCheck>,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq)]
+pub struct RepeatCheck {
+    misses: u32,
+    reviews: u32,
+    due: String,
+    early: bool,
+}
+
+impl RepeatCheck {
+    fn at(e: &Entry, t: u64) -> Self {
+        Self { misses: e.miss_streak, reviews: e.reviews, due: e.due.to_string(), early: e.due > t }
+    }
+}
+
+enum GradeMode {
+    Due,
+    Any,
+    Repeat(RepeatCheck),
 }
 
 /// The wrong-answer book clears after a streak. Lifetime lapses survive it.
@@ -350,6 +383,7 @@ pub struct ReviewCard {
 pub enum ReviewFocus {
     Wrong,
     Stubborn,
+    Repeat,
 }
 
 impl ReviewFocus {
@@ -360,6 +394,7 @@ impl ReviewFocus {
         match self {
             Self::Wrong => e.last_forgot > 0,
             Self::Stubborn => e.lapses >= STUBBORN_MIN_LAPSES,
+            Self::Repeat => e.miss_streak >= REPEAT_MIN_MISSES || e.dictation_drill,
         }
     }
 }
@@ -372,6 +407,8 @@ pub struct FocusBookItem {
     pub forgot_count: u32,
     pub last_grade: String,
     pub correct_streak: u8,
+    pub miss_streak: u32,
+    pub dictation_drill: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -512,6 +549,8 @@ pub struct VocabularyStats {
     /// 每个未归档、未掌握的词只计下一次到期。
     pub forecast: [ForecastDay; FORECAST_DAYS],
     pub workload: review_load::Summary,
+    pub retention: retention::Snapshot,
+    pub dictation: dictation::Report,
     pub tags: BTreeMap<String, TagCounts>,
     pub untagged: TagCounts,
 }
@@ -694,7 +733,7 @@ struct StreakPrefix {
 /// 靠下面的 parse_lexicon_bytes 按形态显式识别升级。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordbook::imports::Record>> {
+struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordbook::imports::Record>, Sessions = Vec<dictation::Session>> {
     /// 信封版本：v0.8.5 起恒写 1；磁盘侧版本判定走
     /// storage::detect_schema_version，字段本身读侧不需要读。
     #[allow(dead_code)]
@@ -708,6 +747,8 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     #[serde(skip_serializing_if = "Option::is_none")]
     import_batches: Option<Batches>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    dictations: Option<Sessions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     streak_prefix: Option<StreakPrefix>,
     /// 历史最长连续复习天数（高水位线，断了也不降）
     best_streak: u32,
@@ -716,7 +757,7 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     review_events: Option<Vec<ReviewEvent>>,
 }
 
-impl<T, Counts: Default, Batches> Default for LexiconData<T, Counts, Batches> {
+impl<T, Counts: Default, Batches, Sessions> Default for LexiconData<T, Counts, Batches, Sessions> {
     fn default() -> Self {
         Self {
             schema_version: 0,
@@ -725,6 +766,7 @@ impl<T, Counts: Default, Batches> Default for LexiconData<T, Counts, Batches> {
             daily_counts: Counts::default(),
             study_plans: StudyPlans::default(),
             import_batches: None,
+            dictations: None,
             streak_prefix: None,
             best_streak: 0,
             review_events: None,
@@ -1099,6 +1141,8 @@ impl ReviewRows {
                 lapses: write_uint,
                 last_forgot: write_uint,
                 correct_streak: write_uint,
+                miss_streak: write_uint,
+                dictation_drill: write_bool,
                 last_grade: write_text,
             }
         );
@@ -1238,6 +1282,8 @@ struct RatingState {
     lapses: u32,
     last_forgot: u64,
     correct_streak: u8,
+    miss_streak: u32,
+    dictation_drill: bool,
     last_grade: String,
     mastered_at: u64,
 }
@@ -1248,6 +1294,8 @@ impl RatingState {
             reviews: e.reviews, ease: e.ease, interval_days: e.interval_days,
             due: e.due, stage: e.stage, lapses: e.lapses, last_forgot: e.last_forgot,
             correct_streak: e.correct_streak, last_grade: e.last_grade.clone(),
+            miss_streak: e.miss_streak,
+            dictation_drill: e.dictation_drill,
             mastered_at: e.mastered_at,
         }
     }
@@ -1261,6 +1309,8 @@ impl RatingState {
         e.lapses = self.lapses;
         e.last_forgot = self.last_forgot;
         e.correct_streak = self.correct_streak;
+        e.miss_streak = self.miss_streak;
+        e.dictation_drill = self.dictation_drill;
         e.last_grade.clone_from(&self.last_grade);
         e.mastered_at = self.mastered_at;
     }
@@ -1273,11 +1323,13 @@ struct GradeUndo {
     day: DailyUndo,
     plan_day: PlanDay,
     had_event_log: bool,
+    dictations_before: Option<Vec<dictation::Session>>,
 }
 
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
     import_batches: Vec<wordbook::imports::Record>,
+    dictations: Vec<dictation::Session>,
     grade_revision: u64,
     last_grade: Option<GradeUndo>,
     study_plans: StudyPlans,
@@ -1311,6 +1363,7 @@ impl Default for Lexicon {
         Self {
             entries: HashMap::new(),
             import_batches: Vec::new(),
+            dictations: Vec::new(),
             grade_revision: 0,
             last_grade: None,
             study_plans: StudyPlans::default(),
@@ -1453,6 +1506,7 @@ impl Lexicon {
             last_grade: None,
             study_plans: data.study_plans,
             import_batches: data.import_batches.unwrap_or_default(),
+            dictations: data.dictations.unwrap_or_default(),
             word_revision: 0,
             due_cache: None,
             review_cache: ReviewCache::Cold,
@@ -1676,7 +1730,7 @@ impl Lexicon {
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
-    fn snapshot<T>(&self, entries: Vec<T>) -> LexiconData<T, &HashMap<String, u32>, &[wordbook::imports::Record]> {
+    fn snapshot<T>(&self, entries: Vec<T>) -> LexiconData<T, &HashMap<String, u32>, &[wordbook::imports::Record], &[dictation::Session]> {
         LexiconData {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             entries,
@@ -1684,6 +1738,7 @@ impl Lexicon {
             daily_counts: &self.daily_counts,
             study_plans: self.study_plans.clone(),
             import_batches: (!self.import_batches.is_empty()).then_some(&self.import_batches),
+            dictations: (!self.dictations.is_empty()).then_some(&self.dictations),
             streak_prefix: self.streak_prefix,
             best_streak: self.best_streak,
             review_events: self.review_events.clone(),
@@ -1993,6 +2048,8 @@ impl Lexicon {
             let order = match focus {
                 ReviewFocus::Wrong => b.last_forgot.cmp(&a.last_forgot),
                 ReviewFocus::Stubborn => b.lapses.cmp(&a.lapses),
+                ReviewFocus::Repeat => b.miss_streak.cmp(&a.miss_streak)
+                    .then_with(|| b.last_forgot.cmp(&a.last_forgot)),
             };
             order.then_with(|| a.word.cmp(&b.word))
         });
@@ -2009,12 +2066,21 @@ impl Lexicon {
                 forgot_count: e.lapses,
                 last_grade: e.last_grade.clone(),
                 correct_streak: e.correct_streak,
+                miss_streak: e.miss_streak,
+                dictation_drill: e.dictation_drill,
             })
             .collect()
     }
 
     pub fn focused_round(&self, focus: ReviewFocus) -> ReviewRound {
-        self.round_from(self.focused_entries(focus).into_iter(), now())
+        let t = now();
+        let mut round = self.round_from(self.focused_entries(focus).into_iter(), t);
+        if matches!(focus, ReviewFocus::Repeat) {
+            for card in &mut round.cards {
+                card.repeat = Some(RepeatCheck::at(&self.entries[&key(&card.word)], t));
+            }
+        }
+        round
     }
 
     /// Use the same UTC day as progress_at. The ordinary Echo shortcut keeps
@@ -2349,6 +2415,7 @@ impl Lexicon {
                 stubborn: e.lapses >= STUBBORN_MIN_LAPSES,
                 sightings: e.sightings.clone(),
                 preview: preview_intervals(e),
+                repeat: None,
             })
             .collect();
         ReviewRound { cards, progress: self.progress_at(t), plan }
@@ -2381,12 +2448,12 @@ impl Lexicon {
     /// 回响评分（SM-2）：更新 ease/间隔/due/stage，记录今日复习与连续天数，
     /// 原子落盘后返回最新学习统计。词不在遇见本返回 None。
     pub fn review_grade(&mut self, word: &str, grade: ReviewGrade) -> Option<EchoStats> {
-        self.apply_grade(word, grade, false).ok()
+        self.apply_grade(word, grade, GradeMode::Any).ok()
     }
 
     /// Interactive cards can become stale, e.g. after an automatic screen encounter.
     pub fn grade_due(&mut self, word: &str, grade: ReviewGrade) -> Result<EchoStats, GradeError> {
-        self.apply_grade(word, grade, true)
+        self.apply_grade(word, grade, GradeMode::Due)
     }
 
     pub fn grade_overdue(
@@ -2403,19 +2470,30 @@ impl Lexicon {
         word: &str,
         grade: ReviewGrade,
     ) -> Result<EchoStats, GradeError> {
-        if !self.entries.get(&key(word)).is_some_and(|e| focus.includes(e)) {
+        if matches!(focus, ReviewFocus::Repeat) || !self.entries.get(&key(word)).is_some_and(|e| focus.includes(e)) {
             return Err(GradeError::Stale);
         }
-        self.apply_grade(word, grade, false)
+        self.apply_grade(word, grade, GradeMode::Any)
     }
 
-    fn apply_grade(&mut self, word: &str, grade: ReviewGrade, only_due: bool) -> Result<EchoStats, GradeError> {
+    pub fn grade_repeat(&mut self, word: &str, grade: ReviewGrade, check: RepeatCheck) -> Result<EchoStats, GradeError> {
+        self.apply_grade(word, grade, GradeMode::Repeat(check))
+    }
+
+    fn apply_grade(&mut self, word: &str, grade: ReviewGrade, mode: GradeMode) -> Result<EchoStats, GradeError> {
         let t = now();
         let k = key(word);
         let e = self.entries.get_mut(&k).ok_or(GradeError::Stale)?;
-        if only_due && !e.is_due_at(t) {
-            return Err(GradeError::Stale);
-        }
+        let keep_schedule = match mode {
+            GradeMode::Due if !e.is_due_at(t) => return Err(GradeError::Stale),
+            GradeMode::Repeat(check) => {
+                if !ReviewFocus::Repeat.includes(e) || check != RepeatCheck::at(e, t) {
+                    return Err(GradeError::Stale);
+                }
+                check.early
+            }
+            _ => false,
+        };
         let tags = normalize_tags(&e.tags);
         let new = e.is_new();
         if self.study_plans.blocked(&tags, new, t).is_some() {
@@ -2426,25 +2504,32 @@ impl Lexicon {
         // Only these fields change. Retain the definition, tags and sightings in place.
         let previous = RatingState::capture(e);
         let was_mastered = e.mastered();
-        let (ease, iv) = next_schedule(e, grade);
         // Both contributions use the same observation time. On failure the
         // speculative counts are dropped together with the encoded rows.
         if let ReviewCache::Ready(rows) = &mut self.review_cache {
             rows.counts.tally(e, |n| *n -= 1);
         }
+        if !keep_schedule {
+            let (ease, iv) = next_schedule(e, grade);
+            e.ease = ease;
+            e.interval_days = iv;
+            e.due = t.saturating_add((iv * DAY as f32) as u64);
+            e.stage = stage_from_interval(iv);
+        }
         e.reviews = e.reviews.saturating_add(1);
-        e.ease = ease;
-        e.interval_days = iv;
-        e.due = t.saturating_add((iv * DAY as f32) as u64);
-        e.stage = stage_from_interval(iv);
         if !was_mastered && e.mastered_at == 0 && e.mastered() {
             e.mastered_at = t;
         }
         if grade == ReviewGrade::Again {
+            e.miss_streak = e.miss_streak.saturating_add(1);
             e.lapses = e.lapses.saturating_add(1);
             e.last_forgot = t;
             e.correct_streak = 0;
-        } else if e.last_forgot > 0 {
+        } else {
+            e.miss_streak = 0;
+            e.dictation_drill = false;
+        }
+        if grade != ReviewGrade::Again && e.last_forgot > 0 {
             e.correct_streak = match grade {
                 ReviewGrade::Good | ReviewGrade::Easy => e.correct_streak.saturating_add(1),
                 ReviewGrade::Hard => 0,
@@ -2483,6 +2568,7 @@ impl Lexicon {
         self.grade_revision += 1;
         self.last_grade = Some(GradeUndo {
             key: k, before: previous, after, day: undo, plan_day, had_event_log,
+            dictations_before: None,
         });
         let mut stats = self.saved_stats_at(now());
         stats.undo_id = Some(self.grade_revision.to_string());
@@ -2505,6 +2591,8 @@ impl Lexicon {
         undo.before.restore(e);
         let saved_plan_day = std::mem::replace(&mut self.study_plans.day, undo.plan_day.clone());
         let saved_day = DailyUndo::History(self.daily_counts.clone(), self.best_streak, self.streak_prefix);
+        let saved_sessions = undo.dictations_before.as_ref()
+            .map(|before| std::mem::replace(&mut self.dictations, before.clone()));
         self.undo_review_day(undo.day.clone());
         // persist_edits invalidates both count and row caches only on success.
         if self.persist_edits().is_err() {
@@ -2512,6 +2600,9 @@ impl Lexicon {
             undo.after.restore(self.entries.get_mut(&undo.key).unwrap());
             self.review_events.get_or_insert_with(Vec::new).push(event);
             self.study_plans.day = saved_plan_day;
+            if let Some(sessions) = saved_sessions {
+                self.dictations = sessions;
+            }
             self.undo_review_day(saved_day);
             return Err(GradeError::Save);
         }
@@ -2809,14 +2900,12 @@ impl Lexicon {
         let progress = self.progress_at(t);
         let mut stats = VocabularyStats {
             total: self.entries.len(),
+            retention: retention::Snapshot::new(today),
+            dictation: self.dictation_report(),
             tag_plans: self.study_plans.progress(t),
             daily_goal: progress.daily_goal,
             current_streak: progress.current_streak,
             best_streak: self.best_streak_at(today as i64, progress.current_streak),
-            activity_trend: std::array::from_fn(|age| ActivityTrendDay {
-                date: key_of_day_num(today as i64 - age as i64),
-                ..Default::default()
-            }),
             ..Default::default()
         };
         let mut counts = ReviewCounts::empty(t);
@@ -2828,6 +2917,7 @@ impl Lexicon {
             stats.archived += usize::from(e.archived);
             let tags = normalize_tags(&e.tags);
             load.tally(e, &tags);
+            stats.retention.tally(e, today);
             if tags.is_empty() {
                 stats.untagged.tally(e, t);
             }
@@ -2882,9 +2972,11 @@ impl Lexicon {
             stats.last_30.reviewed += u64::from(reviewed);
         }
         for (age, day) in stats.activity_trend.iter_mut().rev().enumerate() {
+            let review = &stats.review_heatmap[29 - age];
+            day.date.clone_from(&review.date);
             day.added = trend_added[age];
             day.mastered = trend_mastered[age];
-            day.reviewed = stats.review_heatmap[29 - age].reviewed as u64;
+            day.reviewed = review.reviewed as u64;
         }
         stats
     }
@@ -3922,6 +4014,81 @@ mod tests {
     }
 
     #[test]
+    fn repeat_queue_legacy_lapses_do_not_imply_a_streak_and_correct_grades_clear_it() {
+        use ReviewFocus::Repeat;
+        use ReviewGrade::*;
+        let (_, path) = persisted_lex("repeats");
+        std::fs::write(&path, r#"[{"word":"lake","lapses":8,"last_grade":"again","reviews":12}]"#).unwrap();
+        let mut book = Lexicon::load_at(path.clone());
+        assert!(book.focused_book(Repeat).is_empty());
+        for grade in [Hard, Good, Easy] {
+            book.review_grade("lake", Again).unwrap();
+            assert!(book.focused_round(Repeat).cards.is_empty());
+            book.review_grade("lake", Again).unwrap();
+            book = Lexicon::load_at(path.clone());
+            assert_eq!(book.focused_book(Repeat)[0].miss_streak, 2);
+            let before = book.entries["lake"].clone();
+            let check = book.focused_round(Repeat).cards.pop().unwrap().repeat.unwrap();
+            assert!(check.early);
+            let result = book.grade_repeat("lake", grade, check).unwrap();
+            let after = &book.entries["lake"];
+            assert_eq!((after.due, after.interval_days, after.ease, after.stage),
+                (before.due, before.interval_days, before.ease, before.stage));
+            assert_eq!(after.miss_streak, 0);
+            assert!(book.focused_book(Repeat).is_empty());
+            book.undo_grade("lake", &result.undo_id.unwrap()).unwrap();
+            assert_eq!(Lexicon::load_at(path.clone()).entries["lake"], before);
+            book.grade_focused(ReviewFocus::Wrong, "lake", grade).unwrap();
+            assert_eq!(book.entries["lake"].miss_streak, 0);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn repeat_queue_order_cap_conflicts_and_due_schedule() {
+        use ReviewFocus::Repeat;
+        let mut book = lex();
+        for i in 0..35 {
+            let word = format!("word{i:02}");
+            book.entries.insert(word.clone(), Entry {
+                word, miss_streak: if i > 31 { 5 } else { 2 }, last_forgot: i,
+                archived: i == 34, stage: if i == 33 { 8 } else { 1 },
+                reviews: 5, interval_days: 4.0, ease: 2.5, ..Entry::default()
+            });
+        }
+        let list = book.focused_book(Repeat);
+        assert_eq!(list.len(), 33);
+        let round = book.focused_round(Repeat);
+        assert_eq!(round.cards.len(), 30);
+        assert_eq!(round.cards[0].word, "word32");
+        assert!(list.iter().zip(&round.cards).all(|(a,b)| a.word == b.word));
+        let check = || RepeatCheck { misses: 5, reviews: 5, due: "0".into(), early: false };
+        book.grade_repeat("word32", ReviewGrade::Again, check()).unwrap();
+        assert_eq!(book.grade_repeat("word32", ReviewGrade::Again, check()).unwrap_err(), GradeError::Stale);
+        let e = &book.entries["word32"];
+        assert_eq!((e.miss_streak, e.interval_days, e.ease), (6, 1.0, 2.3));
+        assert!(e.due > now());
+        let early = RepeatCheck::at(e, now());
+        book.entries.get_mut("word32").unwrap().archived = true;
+        assert_eq!(book.grade_repeat("word32", ReviewGrade::Good, early).unwrap_err(), GradeError::Stale);
+    }
+
+    #[test]
+    fn repeat_queue_failed_save_keeps_schedule_streak_and_progress() {
+        let (mut book, path) = persisted_lex("repeat-failure");
+        book.entries.insert("lake".into(), Entry { word: "lake".into(), ..Entry::default() });
+        for _ in 0..2 { book.review_grade("lake", ReviewGrade::Again).unwrap(); }
+        let original = book.entries["lake"].clone();
+        book.path = path.join("bad.json");
+        let check = RepeatCheck::at(&original, now());
+        assert_eq!(book.grade_repeat("lake", ReviewGrade::Good, check).unwrap_err(), GradeError::Save);
+        assert_eq!(book.entries["lake"], original);
+        assert_eq!(book.echo_stats().today_reviewed, 2);
+        assert_eq!(Lexicon::load_at(path.clone()).entries["lake"], original);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn wrong_book_sorts_recent_forgetting_and_clears_after_three_correct_ratings() {
         let mut book = lex();
         let t = now();
@@ -4143,6 +4310,9 @@ mod tests {
         assert_eq!((s.today.added, s.last_7.added, s.last_30.added), (2, 3, 5));
         assert_eq!((s.today.reviewed, s.last_7.reviewed, s.last_30.reviewed), (3, 8, 26));
         assert_eq!(s.activity_trend.len(), 30);
+        for (activity, heat) in s.activity_trend.iter().zip(&s.review_heatmap) {
+            assert_eq!((&activity.date, activity.reviewed), (&heat.date, u64::from(heat.reviewed)));
+        }
         assert_eq!(s.activity_trend[29].date, day_key(midnight));
         assert_eq!((s.activity_trend[29].added, s.activity_trend[29].mastered, s.activity_trend[29].reviewed), (2, 1, 3));
         assert_eq!((s.activity_trend[23].added, s.activity_trend[23].mastered, s.activity_trend[23].reviewed), (1, 0, 5));
@@ -5482,6 +5652,8 @@ mod tests {
             lapses: 3,
             last_forgot: 1700000000,
             correct_streak: 2,
+            miss_streak: 4,
+            dictation_drill: true,
             last_grade: "again".into(),
         };
         let mut bytes = vec![b'['];
@@ -7253,6 +7425,51 @@ mod tests {
     }
 
     #[test]
+    fn full_backup_merge_keeps_repeat_queue_and_risk_with_the_longer_review_history() {
+        fn backup(book: &Lexicon) -> String {
+            serde_json::json!({"app": "Glance", "lexicon": book.list(), "history": []}).to_string()
+        }
+        let mut source = lex();
+        source.entries.insert("lake".into(), Entry {
+            word: "lake".into(), reviews: 4, last_seen: 100, ..Entry::default()
+        });
+        source.grade_due("lake", ReviewGrade::Again).unwrap();
+        let (mut local, path) = persisted_lex("full-merge-training");
+        local.import_entries(parse_backup(&backup(&source)).unwrap().lexicon, false);
+        assert!(local.focused_book(ReviewFocus::Repeat).is_empty());
+
+        // The second rating does not change last_seen. Only the consecutive
+        // rule can flag this word, since lifetime misses are just 2 out of 6.
+        source.grade_focused(ReviewFocus::Wrong, "lake", ReviewGrade::Again).unwrap();
+        let missed = backup(&source);
+        assert_eq!(local.import_entries(parse_backup(&missed).unwrap().lexicon, true), (0, 1));
+        let mut local = Lexicon::load_at(path.clone());
+        let lake = &local.entries["lake"];
+        assert_eq!((lake.reviews, lake.lapses), (6, 2));
+        assert_eq!(local.focused_book(ReviewFocus::Repeat).len(), 1, "second miss lost on full backup merge");
+        assert_eq!(lake.miss_streak, 2);
+        let risk = |book: &Lexicon| {
+            let t = book.entries["lake"].due - DAY;
+            serde_json::to_value(book.vocabulary_stats_at(t).retention).unwrap()["days"][1]["risk"].clone()
+        };
+        assert_eq!(risk(&local), 1);
+
+        // The next correct answer clears the streak. Replaying the older
+        // backup must not put the word back into training.
+        let check = source.focused_round(ReviewFocus::Repeat).cards.remove(0).repeat.unwrap();
+        source.grade_repeat("lake", ReviewGrade::Good, check).unwrap();
+        local.import_entries(parse_backup(&backup(&source)).unwrap().lexicon, true);
+        local.import_entries(parse_backup(&missed).unwrap().lexicon, true);
+        let reopened = Lexicon::load_at(path.clone());
+        let lake = &reopened.entries["lake"];
+        assert_eq!((lake.reviews, lake.lapses, lake.miss_streak), (7, 2, 0));
+        assert_eq!((lake.last_grade.as_str(), lake.correct_streak), ("good", 1));
+        assert!(reopened.focused_book(ReviewFocus::Repeat).is_empty());
+        assert_eq!(risk(&reopened), 0);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn import_merge_unions_and_replace_overwrites() {
         let (mut l, p) = persisted_lex("import");
         l.add("alpha", "alpha\nn. 甲", Some("old sight."), "Safari").unwrap();
@@ -7559,6 +7776,7 @@ mod tests {
             daily_counts: l.daily_counts.clone(),
             study_plans: l.study_plans.clone(),
             import_batches: None,
+            dictations: None,
             streak_prefix: l.streak_prefix,
             best_streak: l.best_streak,
             review_events: l.review_events.clone(),

@@ -3746,28 +3746,33 @@ const STUBBORN_BOOK = {
   button: $('#lex-stubborn'), title: 'stubbornBook', review: 'stubbornBook',
   list: 'stubborn_book', round: 'stubborn_round', grade: 'stubborn_review_grade',
 };
+const REPEAT_BOOK = {
+  button: $('#lex-repeat'), title: 'repeatBook', review: 'repeatBook',
+  list: 'repeat_book', round: 'repeat_round', grade: 'repeat_review_grade',
+};
 let focusBook = WRONG_BOOK, focusItems = [], focusBookRequest = 0;
 
 function renderFocusBook() {
   const stubborn = focusBook === STUBBORN_BOOK;
+  const repeat = focusBook === REPEAT_BOOK;
   setViewTitle(el.wrong, $('#wrong-title'), focusBook.title);
   const status = $('#wrong-status');
   if (!status.hidden) {
     status.textContent = status.classList.contains('error')
-      ? msg(stubborn ? 'stubbornBookLoadFailed' : 'wrongBookLoadFailed')
-      : msg(stubborn ? 'stubbornBookLoading' : 'wrongBookLoading');
+      ? msg(repeat ? 'repeatBookLoadFailed' : stubborn ? 'stubbornBookLoadFailed' : 'wrongBookLoadFailed')
+      : msg(repeat ? 'repeatBookLoading' : stubborn ? 'stubbornBookLoading' : 'wrongBookLoading');
     return;
   }
   $('#wrong-empty').hidden = focusItems.length !== 0;
   $('#wrong-content').hidden = focusItems.length === 0;
   if (!focusItems.length) {
     $('#wrong-empty-title').textContent = msg(focusBook.title);
-    $('#wrong-empty-text').textContent = msg(stubborn ? 'stubbornBookEmpty' : 'wrongBookEmpty');
+    $('#wrong-empty-text').textContent = msg(repeat ? 'repeatBookEmpty' : stubborn ? 'stubbornBookEmpty' : 'wrongBookEmpty');
     return;
   }
-  $('#wrong-summary').textContent = msg(stubborn ? 'stubbornBookSummary' : 'wrongBookSummary', { count: focusItems.length });
-  $('#wrong-tip').textContent = msg(stubborn ? 'stubbornBookTip' : 'wrongBookTip');
-  $('#wrong-dictation').hidden = stubborn;
+  $('#wrong-summary').textContent = msg(repeat ? 'repeatBookSummary' : stubborn ? 'stubbornBookSummary' : 'wrongBookSummary', { count: focusItems.length });
+  $('#wrong-tip').textContent = msg(repeat ? 'repeatBookTip' : stubborn ? 'stubbornBookTip' : 'wrongBookTip');
+  $('#wrong-dictation').hidden = focusBook !== WRONG_BOOK;
   // Cleared words keep their lapse count but no longer have a last-forgotten date.
   $('#wrong-last-forgot').hidden = stubborn;
   const rows = focusItems.map(item => {
@@ -3775,13 +3780,15 @@ function renderFocusBook() {
     const word = elem('td');
     word.append(elem('b', '', item.word));
     if (item.gloss) word.append(elem('small', 'wrong-gloss', item.gloss));
-    if (!stubborn) word.append(elem('small', 'wrong-streak', msg('wrongBookStreak', { count: item.correct_streak || 0 })));
+    if (repeat) word.append(elem('small', 'wrong-streak', msg('repeatMisses', { count: item.miss_streak })));
+    if (repeat && item.dictation_drill) word.append(elem('small', 'wrong-gloss', msg('dictationFromHistory')));
+    if (focusBook === WRONG_BOOK) word.append(elem('small', 'wrong-streak', msg('wrongBookStreak', { count: item.correct_streak || 0 })));
     row.append(
       word,
       elem('td', '', msg('wrongBookCount', { count: item.forgot_count })),
       elem('td', '', ['again', 'hard', 'good', 'easy'].includes(item.last_grade) ? msg(item.last_grade) : '—'),
     );
-    if (!stubborn) row.append(elem('td', '', queueTime(item.last_forgot)));
+    if (!stubborn) row.append(elem('td', '', item.last_forgot ? queueTime(item.last_forgot) : '—'));
     return row;
   });
   $('#wrong-rows').replaceChildren(...rows);
@@ -3813,7 +3820,7 @@ async function openFocusBook(book) {
     $('#wrong-refresh').focus();
   }
 }
-for (const book of [WRONG_BOOK, STUBBORN_BOOK]) book.button.onclick = () => openFocusBook(book);
+for (const book of [WRONG_BOOK, STUBBORN_BOOK, REPEAT_BOOK]) book.button.onclick = () => openFocusBook(book);
 $('#wrong-back').onclick = () => openLexicon();
 $('#wrong-refresh').onclick = () => openFocusBook(focusBook);
 $('#wrong-start').onclick = () => focusItems.length ? openReview({ focus: focusBook }) : undefined;
@@ -3873,6 +3880,11 @@ const studyPlans = window.GlanceStudyPlans({
 let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
 let statsReport = null, statsCalendar = null, statsForecast = null, statsQueues = null, statsExportBusy = false;
 let statsTrendDays = 7, statsTrendData = null;
+const retentionPanel = window.GlanceRetention({ $, msg, elem, midnight: reviewMidnight, validReviewDays, renderStatsDays });
+const dictationHistory = window.GlanceDictationHistory({
+  $, msg, elem, queueTime, invoke, formatReviewDuration, openQueue: () => openFocusBook(REPEAT_BOOK),
+  refresh: refreshVisibleStats,
+});
 let statsCalendarNotice = null, statsForecastNotice = null;
 const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, () => {
   scheduleStatsDay();
@@ -3920,7 +3932,7 @@ async function saveStatsGoal(goal) {
 
 function renderStatsDays(list, days, counts, goal = null) {
   const peak = Math.max(...counts);
-  const scale = goal ?? peak;
+  const scale = goal ?? Math.max(1, peak);
   const todayIndex = goal === null ? 0 : days.length - 1;
   list.style.setProperty('--forecast-count-width', String(peak).length + 'ch');
   const dates = new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -4801,6 +4813,8 @@ async function loadVocabularyStats({
   renderTagMastery();
   $('#stats-mastery-empty').hidden = true;
   clearStatsGoal(keepEditor);
+  retentionPanel.load(null);
+  dictationHistory.load(null);
   $('#stats-weak-review').disabled = true;
   $('#stats-tags').hidden = true;
   $('#stats-plans').hidden = true;
@@ -4837,6 +4851,8 @@ async function loadVocabularyStats({
     statsTrendData = stats.activity_trend;
     renderStatsTrend();
     renderReviewForecast(stats, midnight);
+    retentionPanel.load(stats);
+    dictationHistory.load(stats);
     const upcoming = renderStatsQueueCopies(stats, midnight);
     $('#stats-empty').hidden = stats.total !== 0;
     // 删除所有词条后，近期评分仍属于已完成的复习。
@@ -4913,6 +4929,8 @@ let flashcardsBusy = false, flashcardsNotice = null;
 let queueCopy = null;
 let rvAfterGrade = null, rvGrading = false, rvUndo = null;
 let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
+let rvDictationId = null;
+let rvDictationFeedback = null;
 let rvAnswers = [], rvStartedAt = 0, rvReceipt = null, rvLastReceipt = null;
 let rvReceiptCopyRequest = 0;
 const QUEUE_PAGE_SIZE = 30;
@@ -4965,6 +4983,7 @@ function clearReview({ keepScope = false } = {}) {
   $('#rv-gloss').textContent = $('#rv-def').textContent = '';
   rvFocus = null;
   rvDictation = false;
+  rvDictationId = null;
   rvQueue = []; rvMissed = []; rvSights = [];
   rvIndex = 0; rvCur = null; rvPractice = false; rvRevealed = false;
   rvDictationCorrect = rvDictationWrong = rvDictationSkipped = 0;
@@ -5496,6 +5515,7 @@ function startRound(round, midnight) {
   $('#rv-stats').hidden = $('#rv-bar').hidden = false;
   $('#rv-queue').hidden = !rvToday;
   rvQueue = round.cards;
+  rvDictationId = rvDictation ? Date.now() + '-' + rvSession : null;
   renderRoundPlan(round.plan);
   rvUndo = null;
   rvEcho = round.progress;
@@ -5748,10 +5768,10 @@ function reviewSummary() {
       correct: rvDictationCorrect, wrong: rvDictationWrong, skipped: rvDictationSkipped,
     }), document.createElement('br'), reviewStats());
   } else if (rvFocus) {
-    const stubborn = rvFocus === STUBBORN_BOOK;
-    title = msg(stubborn ? 'stubbornReviewDone' : 'wrongReviewDone');
+    const repeat = rvFocus === REPEAT_BOOK, stubborn = rvFocus === STUBBORN_BOOK;
+    title = msg(repeat ? 'repeatReviewDone' : stubborn ? 'stubbornReviewDone' : 'wrongReviewDone');
     big.textContent = String(n);
-    sub.append(msg(stubborn ? 'stubbornReviewSummary' : 'wrongReviewSummary', { count: n }),
+    sub.append(msg(repeat ? 'repeatReviewSummary' : stubborn ? 'stubbornReviewSummary' : 'wrongReviewSummary', { count: n }),
       document.createElement('br'), reviewStats());
   } else if (rvPractice) {
     title = msg('practiceDone');
@@ -5852,10 +5872,11 @@ function finishReviewReceipt() {
   renderReviewReceipt(summary);
 }
 
-function recordReviewAnswer(grade) {
+function recordReviewAnswer(grade, position = null) {
   if (rvPractice || !rvCur) return;
   rvAnswers.push({
     grade,
+    position,
     correct: !!grade && grade !== 'again',
     skipped: !grade,
     stubborn: rvCur.stubborn === true || rvFocus === STUBBORN_BOOK,
@@ -5932,7 +5953,8 @@ function cycleSight(d) {
 
 function renderGradeIntervals() {
   for (const b of rvGrades) {
-    b.querySelector('small').textContent = formatIntervalDays(rvCur.preview[b.dataset.grade]);
+    b.querySelector('small').textContent = rvCur.repeat?.early
+      ? msg('repeatUnchanged') : formatIntervalDays(rvCur.preview[b.dataset.grade]);
   }
 }
 
@@ -5962,8 +5984,8 @@ function reveal() {
 }
 
 function isStaleReview(err) {
-  return err === 'reviewChanged' || err === 'wrongChanged' || err === 'stubbornChanged'
-    || err === 'planNewReached' || err === 'planReviewReached';
+  return err === 'reviewChanged' || err === 'wrongChanged' || err === 'stubbornChanged' || err === 'repeatChanged'
+    || err === 'dictationChanged' || err === 'planNewReached' || err === 'planReviewReached';
 }
 
 function finishGrade(midnight) {
@@ -6051,6 +6073,7 @@ async function grade(g) {
   reviewStatus();
   try {
     const args = { word: rvCur.word, grade: g };
+    if (rvFocus === REPEAT_BOOK) args.check = rvCur.repeat;
     if (rvOverdue) args.overdue = { due: rvCur.due, before: localMidnight(), tag: rvTag };
     const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', args);
     refreshRatingViews();
@@ -6084,6 +6107,7 @@ function normalizedSpelling(value) {
 
 // Keep the last result visible across the automatic advance, including the summary.
 function clearDictationFeedback() {
+  rvDictationFeedback = null;
   const feedback = $('#rv-dictation-feedback');
   if (feedback.hidden) return;
   feedback.hidden = true;
@@ -6091,33 +6115,60 @@ function clearDictationFeedback() {
   feedback.classList.remove('bad', 'good');
 }
 
+function renderDictationFeedback() {
+  if (!rvDictationFeedback) return;
+  const { correct, word } = rvDictationFeedback;
+  const feedback = $('#rv-dictation-feedback');
+  feedback.hidden = false;
+  feedback.classList.toggle('good', correct === true);
+  feedback.classList.toggle('bad', correct === false);
+  feedback.textContent = word == null ? msg('dictationEmpty')
+    : msg(correct ? 'dictationCorrect' : 'dictationIncorrect', { word });
+}
+
+// Only the final card sends a session. The user's typed text stays in the input.
+function dictationCompletion(outcome, position = null) {
+  if (rvIndex + 1 !== rvQueue.length) return null;
+  const answers = rvAnswers.map((answer, i) => ({
+    word: rvQueue[i].word, outcome: answer.grade || 'skip', position: answer.position,
+  }));
+  answers.push({ word: rvCur.word, outcome, position });
+  const duration_ms = Math.max(0, Math.round(performance.now() - rvStartedAt));
+  return { id: rvDictationId, answers, prior: rvUndo?.id ?? null, duration_ms };
+}
+
+function firstSpellingDifference(answer, word) {
+  const typed = Array.from(normalizedSpelling(answer)), expected = Array.from(normalizedSpelling(word));
+  let i = 0;
+  while (i < typed.length && typed[i] === expected[i]) i++;
+  return i === typed.length && i === expected.length ? null : i + 1;
+}
+
 async function checkDictation() {
   if (!rvDictation || !rvCur || rvBusy) return;
   const input = $('#rv-dictation-input');
-  const feedback = $('#rv-dictation-feedback');
   const answer = input.value.trim();
   if (!answer) {
-    feedback.hidden = false;
-    feedback.classList.remove('bad', 'good');
-    feedback.textContent = msg('dictationEmpty');
+    rvDictationFeedback = {};
+    renderDictationFeedback();
     input.focus();
     return;
   }
-  const correct = normalizedSpelling(answer) === normalizedSpelling(rvCur.word);
+  const position = firstSpellingDifference(answer, rvCur.word);
+  const correct = position === null;
   const gradeId = correct ? 'good' : 'again';
-  feedback.hidden = false;
-  feedback.classList.toggle('good', correct);
-  feedback.classList.toggle('bad', !correct);
-  feedback.textContent = msg(correct ? 'dictationCorrect' : 'dictationIncorrect', { word: rvCur.word });
+  rvDictationFeedback = { correct, word: rvCur.word };
+  renderDictationFeedback();
   input.disabled = true;
   const session = rvSession, midnight = reviewMidnight();
   rvGrading = true;
   reviewBusy(true);
   reviewStatus();
   try {
-    const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', {
-      word: rvCur.word, grade: gradeId,
-    });
+    const args = { word: rvCur.word, grade: gradeId };
+    const completion = dictationCompletion(gradeId, position);
+    if (completion) args.dictation = completion;
+    const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', args);
     refreshRatingViews();
     if (session !== rvSession) return;
     rememberRating(stats);
@@ -6130,7 +6181,7 @@ async function checkDictation() {
     reviewBusy(false);
     if (isStaleReview(err)) reviewStatus(err, true);
     else {
-      reviewStatus('reviewSaveFailed');
+      reviewStatus('dictationGradeSaveFailed');
       input.focus();
     }
     return;
@@ -6139,13 +6190,37 @@ async function checkDictation() {
   if (navigate) return navigate();
   if (correct) rvDictationCorrect++;
   else rvDictationWrong++;
-  recordReviewAnswer(gradeId);
+  recordReviewAnswer(gradeId, position);
   rvIndex++;
   nextCard();
 }
 
-function skipDictation() {
+async function skipDictation() {
   if (!rvDictation || !rvCur || rvBusy) return;
+  const dictation = dictationCompletion('skip');
+  if (dictation) {
+    const session = rvSession, midnight = reviewMidnight();
+    rvGrading = true;
+    reviewBusy(true);
+    reviewStatus();
+    try {
+      await invoke('finish_skipped_dictation', { dictation });
+    } catch (err) {
+      if (session !== rvSession) return;
+      rvGrading = false;
+      rvAfterGrade = null;
+      if (isStaleReview(err)) reviewStatus(err, true);
+      else {
+        reviewBusy(false);
+        reviewStatus('dictationHistorySaveFailed');
+        $('#rv-dictation-skip').focus();
+      }
+      return;
+    }
+    if (session !== rvSession) return;
+    const navigate = finishGrade(midnight);
+    if (navigate) return navigate();
+  }
   clearDictationFeedback();
   rvDictationSkipped++;
   recordReviewAnswer(null);
@@ -7249,6 +7324,7 @@ function updateKeyHint() {
 // card, focus and outstanding reads intact while translating dynamic labels.
 function relabelScopedReview() {
   renderUndoButton();
+  renderDictationFeedback();
   renderRoundPlan(rvRoundPlan);
   if (rvTag !== null) $('#rv-tag').textContent = tagLabel(rvTag);
   const status = $('#rv-status');
@@ -7305,6 +7381,8 @@ function applyLanguage(code) {
   if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });
   if (curView === 'stats') {
     renderTagMastery({ relabel: true });
+    retentionPanel.relabel();
+    dictationHistory.relabel();
     for (const format of statsQueueFormats) {
       const notice = statsQueues?.[format].notice;
       if (notice) $(`#stats-${format}-copy-status`).textContent = notice();
