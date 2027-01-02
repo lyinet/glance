@@ -195,6 +195,25 @@ Open **Wordbook → Roots and affixes**. Glance uses a built-in word list and sp
 
 Choose **Practice this group** for up to 30 unmastered words, due words first, within daily tag limits. Recall the highlighted part and the whole word, then choose **Show answer**. **Good** keeps the original due date for early practice. **Again** makes the word due immediately in **Today’s queue**. **Skip** leaves progress unchanged. Use **Undo last rating** before moving on. If a save fails, retry the rating. If a word or group changed, choose **Refresh**.
 
+### Guess from context
+
+Open **Wordbook → Guess from context**. You need four distinct Chinese meanings and at least one word in progress with a usable English example. Glance tries recent encounters first, then dictionary examples. Archived words are excluded. Mastered words can supply distractors.
+
+For example, in `The ____ lit our path.`, choose **灯笼** for `lantern`. Each round covers up to 10 words. The other three choices favor the same part of speech and a similar meaning length. After 3 correct answers in a row, the initial disappears and you get the three closest choices. A miss restores the hint.
+
+Each answer reveals the original sentence, the correct meaning and your time. **See results** shows your round score. Recent accuracy uses the last 50 answers saved on this device, including unfinished rounds. After a miss, **Add to today’s queue** makes the word due now. Answering alone leaves your review schedule unchanged.
+
+### Leech repair plan
+
+Open **Wordbook → Leech repair plan**. A word in progress with an unresolved lapse qualifies after 3 lifetime **Again** ratings or 2 drops from an interval longer than one day to one day. Drop tracking starts with this version. Each row shows the lapse count, last lapse in local time, interval drops and progress toward graduation.
+
+- Expand a word and use **Save note** to update its Wordbook mnemonic (up to 500 characters).
+- **Reset and relearn** clears the interval and correct streak, restores default ease and makes the card due now. It keeps your notes and review history.
+- **Suspend** temporarily archives the word and removes it from **Today’s queue** and focused review. **Resume today** or unarchiving returns it to the queue immediately with its previous interval.
+- **Start focused review** includes up to 30 active words, even before they are due. Ratings update the schedule. In any review, 3 consecutive **Good** or **Easy** ratings graduate the word. **Hard** or **Again** breaks the streak.
+
+The plan is saved locally. Graduation clears the drop count and removes the word from the plan. The **Stubborn words** list still uses lifetime lapses, so a later miss can qualify the word again. See [context questions and leech repair](docs/ARCHITECTURE.md#context-and-leech) for storage and scheduling details.
+
 ### Article preview
 
 Open **Wordbook → Article preview**, paste up to 128 KiB of English text and choose **Analyze article**. Glance matches words and common inflections against your current Wordbook. Every occurrence counts. For example, in `Trees glow. Lantern glows. Lantern.`, if you have mastered **tree**, are learning **glow** and have never added **lantern**, new word density is 40%, Wordbook coverage is 60% and the mastered share is 20%. **lantern** appears once in the list with a frequency of 2.

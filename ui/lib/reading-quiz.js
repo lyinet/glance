@@ -3,23 +3,7 @@
 (function (root) {
   'use strict';
   const { context } = root.GlanceArticle || require('./reader-article.js');
-  const fold = value => value.trim().replace(/\s+/g, ' ').toLowerCase();
-  const shuffle = list => {
-    for (let i = list.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [list[i], list[j]] = [list[j], list[i]];
-    }
-    return list;
-  };
-
-  // Keep a short lookup on the bookmark so an unsaved word is still usable
-  // after reopening, without sending the term back to the provider.
-  function gloss(definition, word) {
-    const lines = definition.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-    if (lines.length > 1 && fold(lines[0]).startsWith(word)) lines.shift();
-    const meaning = (lines[0] || '').replace(/^(?:【语境】|【語境】|\[语境\]|[a-z/]{1,6}\. )[:： ]*/i, '').trim();
-    return !meaning || fold(meaning) === word || meaning.length > 500 ? '' : meaning;
-  }
+  const { fold, shuffle, gloss } = root.GlanceQuizTools || require('./quiz-tools.js');
 
   function localWords(article) {
     const words = new Set();

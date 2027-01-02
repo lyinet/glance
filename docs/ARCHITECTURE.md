@@ -639,6 +639,40 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+<a id="context-and-leech"></a>
+
+### Context questions and leech repair · 语境猜词与顽固词修复 · 語境猜詞與頑固詞修復
+
+#### English
+
+**Questions.** `ui/lib/context-questions.js` reads the Wordbook snapshot from `lexicon_list`. For up to 10 active targets it tries recent sightings, then English examples after the dictionary header. `GlanceWritingChecks.match` and `GlanceHelpers.cloze` mask repeated whole forms. The pool excludes archived words and overlapping Chinese senses. Part of speech takes priority over gloss length. After 3 consecutive correct answers, the next question drops the initial and takes the closest three distractors. A miss resets the streak. `quiz-tools.js` shares choice rendering with the reading quiz.
+
+**Answer storage.** `ui/lib/context-guess.js` measures each answer with `performance.now()`. It keeps the last 50 records (`word`, `correct`, `ms`, `at`) under `glance.context-guess.v1` in localStorage and derives accuracy from them. Only an explicit request after a miss calls `queue_writing_miss` with a `ReviewMarker`. This advances the due date without grading.
+
+**Repair.** `ui/lib/leech-plan.js` reads `leech_plan` from `src-tauri/src/leech.rs`. An unmastered card with `last_forgot > 0` qualifies at `lapses >= 3` or `interval_setbacks >= 2`. Older books start with zero observed drops. `Lexicon::rate_entry` counts an actual Again reset from over one day to one day. Three consecutive Good or Easy ratings clear the open lapse and drops. Hard or Again resets the streak. Lifetime lapses remain.
+
+**Scheduling.** `leech_edit` checks the current row and rolls back failed writes. Notes use `Entry.note`. Relearning resets stage, interval and streak to zero, restores default ease and sets due to now. Suspension sets `leech_suspended` and `archived` together so the card stays visible in the plan but leaves SRS queues. Ordinary archives stay outside the plan. Resuming keeps the interval and sets due to now. `leech_round` uses the existing tag limits and 30-card cap. `leech_review_grade` checks the occurrence before applying the shared rating and undo logic. The cached row encoder persists both new fields. Undo restores the setback count.
+
+#### 简体中文
+
+**出题。** `ui/lib/context-questions.js` 使用 `lexicon_list` 返回的遇见本快照。每轮最多选 10 个在学词，优先找最近的遇见记录，再找词典释义后的英文例句。`GlanceWritingChecks.match` 和 `GlanceHelpers.cloze` 遮住重复出现的完整词形。选项排除已归档词及重叠的中文义项，先匹配词性，再比较释义长度。连续答对 3 次后，下一题隐藏首字母并采用最相近的三个干扰项。答错清零连对次数。`quiz-tools.js` 与阅读小测共用选项渲染。
+
+**答题存储。** `ui/lib/context-guess.js` 用 `performance.now()` 逐题计时。localStorage 的 `glance.context-guess.v1` 保留最近 50 条记录（`word`、`correct`、`ms`、`at`），据此计算正确率。仅在答错后主动入队时，才向 `queue_writing_miss` 传入 `ReviewMarker`，提前到期且不评分。
+
+**修复判定。** `ui/lib/leech-plan.js` 从 `src-tauri/src/leech.rs` 的 `leech_plan` 读取清单。未掌握词须满足 `last_forgot > 0`，并达到 `lapses >= 3` 或 `interval_setbacks >= 2`。旧词本的回退次数从零起算。`Lexicon::rate_entry` 只在“忘了”使间隔从超过 1 天实际退回到 1 天时累计。连续 3 次“记得”或“很简单”会清除待修复标记和回退次数。“模糊”或“忘了”会中断连对。累计遗忘次数保留。
+
+**排期。** `leech_edit` 核对当前词卡，写入失败时回滚。备注复用 `Entry.note`。重学时阶段、间隔和连对次数归零，恢复默认难度系数并立即到期。挂起时同时设置 `leech_suspended` 和 `archived`，词卡留在修复计划中，退出 SRS 队列。普通归档词不会进入计划。恢复时保留原间隔并立即到期。`leech_round` 沿用标签限额和每轮 30 张卡的上限。`leech_review_grade` 核对排期快照后复用评分和撤销逻辑。缓存编码保存两个新字段，撤销评分会还原回退次数。
+
+#### 繁體中文
+
+**出題。** `ui/lib/context-questions.js` 使用 `lexicon_list` 傳回的遇見本快照。每輪最多選 10 個學習中的單字，優先找最近的遇見紀錄，再找詞典釋義後的英文例句。`GlanceWritingChecks.match` 和 `GlanceHelpers.cloze` 遮住重複出現的完整詞形。選項排除已封存的單字及重疊的中文義項，先比對詞性，再比較釋義長度。連續答對 3 次後，下一題隱藏首字母並採用最相近的三個干擾選項。答錯清零連對次數。`quiz-tools.js` 與閱讀小測共用選項顯示邏輯。
+
+**答題儲存。** `ui/lib/context-guess.js` 用 `performance.now()` 逐題計時。localStorage 的 `glance.context-guess.v1` 保留最近 50 筆紀錄（`word`、`correct`、`ms`、`at`），據此計算正確率。僅在答錯後主動加入佇列時，才向 `queue_writing_miss` 傳入 `ReviewMarker`，提前到期且不評分。
+
+**修復判定。** `ui/lib/leech-plan.js` 從 `src-tauri/src/leech.rs` 的 `leech_plan` 讀取清單。未掌握的單字須符合 `last_forgot > 0`，並達到 `lapses >= 3` 或 `interval_setbacks >= 2`。舊詞本的回退次數從零起算。`Lexicon::rate_entry` 只在「忘了」使間隔從超過 1 天實際退回到 1 天時累計。連續 3 次「記得」或「很簡單」會清除待修復標記和回退次數。「模糊」或「忘了」會中斷連對。累計遺忘次數保留。
+
+**排程。** `leech_edit` 核對目前的單字卡，寫入失敗時回復原狀。備註沿用 `Entry.note`。重學時階段、間隔和連對次數歸零，恢復預設難度係數並立即到期。暫停時同時設定 `leech_suspended` 和 `archived`，單字卡留在修復計畫中，退出 SRS 佇列。一般封存的單字不會進入計畫。恢復時保留原間隔並立即到期。`leech_round` 沿用標籤限額及每輪 30 張卡的上限。`leech_review_grade` 核對排程快照後沿用評分和復原邏輯。快取編碼儲存兩個新欄位，復原評分會還原回退次數。
+
 <a id="article-and-calibration"></a>
 
 ### Article preview and interval calibration · 文章预习与间隔校准 · 文章預習與間隔校準

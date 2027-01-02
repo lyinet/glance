@@ -200,6 +200,7 @@
       <button id="lex-decks" class="ghost" data-i18n="deckTitle" aria-expanded="false" aria-controls="review-decks">Review decks</button>
       <button id="lex-parts" class="ghost" data-i18n="partsTitle" aria-controls="view-parts">Roots and affixes</button>
       <button id="lex-writing" class="ghost" data-i18n="writingTitle" aria-controls="view-writing">Sentence writing</button>
+      <button id="lex-guess" class="ghost" data-i18n="guessTitle" aria-controls="view-guess">Guess from context</button>
       <button id="lex-sentence" class="ghost" data-i18n="sentenceTitle" aria-controls="view-sentence">Sentence practice</button>
       <button id="lex-listening" class="ghost" data-i18n="listeningTitle" aria-controls="view-listening">Sentence listening</button>
       <button id="lex-collocation" class="ghost" data-i18n="collocationTitle" aria-controls="view-collocation">Collocation cloze</button>
@@ -208,6 +209,7 @@
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
       <button id="lex-wrong" class="ghost" data-i18n="wrongBook" aria-controls="view-wrong">Wrong answers</button>
       <button id="lex-stubborn" class="ghost" data-i18n="stubbornBook" aria-controls="view-wrong">Stubborn words</button>
+      <button id="lex-leech" class="ghost" data-i18n="leechTitle" aria-controls="view-leech">Leech repair plan</button>
       <button id="lex-repeat" class="ghost" data-i18n="repeatBook" aria-controls="view-wrong">Consecutive misses</button>
       <button id="lex-mastered" class="ghost" data-i18n="mastered" aria-controls="view-mastered">Mastered</button>
       <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
@@ -1101,6 +1103,39 @@
     </div>
   </section>
 
+  <section id="view-guess" class="view wrong-book" aria-label="Guess from context" data-i18n-aria-label="guessTitle" hidden>
+    <div class="rv-top">
+      <button id="guess-back" class="ghost" data-i18n="back">Back</button>
+      <h2 id="guess-title" data-i18n="guessTitle">Guess from context</h2>
+      <button id="guess-queue" class="ghost" data-i18n="queueTitle" hidden>Today’s queue</button>
+    </div>
+    <div id="guess-panel" class="reader-body">
+      <p id="guess-info" role="status" tabindex="-1"></p>
+      <div id="guess-card" hidden>
+        <strong id="guess-task" data-i18n="guessTask">Which Chinese meaning fits the missing word?</strong>
+        <blockquote id="guess-clue" lang="en" tabindex="-1" aria-describedby="guess-task guess-level"></blockquote>
+        <p id="guess-level"></p>
+        <div id="guess-choices" role="group" aria-labelledby="guess-task" aria-describedby="guess-clue guess-level"></div>
+        <div aria-live="polite" aria-atomic="true">
+          <p id="guess-verdict"></p>
+          <p id="guess-time"></p>
+        </div>
+      </div>
+      <p id="guess-status" role="status"></p>
+      <div class="reader-actions">
+        <button id="guess-add" class="pill" data-i18n="guessAdd" hidden>Add to today’s queue</button>
+        <button id="guess-next" class="pill primary" hidden></button>
+        <button id="guess-again" class="pill primary" data-i18n="collocationAgain" hidden>New round</button>
+      </div>
+      <details id="guess-recent">
+        <summary id="guess-accuracy"></summary>
+        <p id="guess-retention"></p>
+        <ol id="guess-history"></ol>
+      </details>
+      <p id="guess-storage" role="alert"></p>
+    </div>
+  </section>
+
   <section id="view-sentence" class="view wrong-book" aria-label="Sentence practice" data-i18n-aria-label="sentenceTitle" hidden>
     <div class="rv-top">
       <button id="sentence-back" class="ghost" data-i18n="back">Back</button>
@@ -1264,6 +1299,31 @@
           <th id="mastered-encounters" scope="col" data-i18n="masteredEncounters">Encounters</th>
         </tr></thead>
       </table>
+    </div>
+  </section>
+
+  <section id="view-leech" class="view wrong-book" aria-label="Leech repair plan" data-i18n-aria-label="leechTitle" hidden>
+    <div class="rv-top">
+      <button id="leech-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="leechTitle">Leech repair plan</h2>
+      <button id="leech-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+      <button id="leech-queue" class="ghost" data-i18n="queueTitle">Today’s queue</button>
+    </div>
+    <div class="reader-body" id="leech-panel">
+      <p id="leech-rule" data-i18n="leechRule">Words still in learning qualify after 3 lifetime Again ratings or 2 interval drops from over one day to one day. Drop tracking starts with this version.</p>
+      <p data-i18n="leechGoal">Graduate with 3 consecutive Good or Easy ratings in any review. Hard or Again breaks the streak. Another lapse can bring a word back.</p>
+      <details class="leech-help">
+        <summary data-i18n="leechHelp">How repairs affect your schedule</summary>
+        <p data-i18n="leechSchedule">Reset clears the interval and streak, restores the default ease and makes the word due now. Notes and review history stay intact.</p>
+        <p data-i18n="leechPauseRule">Suspension temporarily archives the word and keeps it out of review. Resuming or unarchiving makes it due now with its previous interval.</p>
+        <p data-i18n="leechRoundRule">Focused review includes up to 30 active words, even before they are due. Ratings update your schedule.</p>
+      </details>
+      <div class="wrong-head">
+        <p id="leech-summary" aria-live="polite"></p>
+        <button id="leech-start" class="pill primary" data-i18n="wrongBookStart" aria-describedby="leech-rule" disabled>Start focused review</button>
+      </div>
+      <p id="leech-status" role="status" tabindex="-1"></p>
+      <div id="leech-items"></div>
     </div>
   </section>
 
@@ -2161,6 +2221,7 @@
 <script src="lib/reader-article.js"></script>
 <script src="lib/article-analysis.js"></script>
 <script src="lib/article-preview.js"></script>
+<script src="lib/quiz-tools.js"></script>
 <script src="lib/reading-quiz.js"></script>
 <script src="lib/reader-quiz.js"></script>
 <script src="lib/reader.js"></script>
@@ -2168,6 +2229,9 @@
 <script src="lib/check-ins.js"></script>
 <script src="lib/writing-checks.js"></script>
 <script src="lib/writing.js"></script>
+<script src="lib/context-questions.js"></script>
+<script src="lib/context-guess.js"></script>
+<script src="lib/leech-plan.js"></script>
 <script src="lib/sentence-practice.js"></script>
 <script src="lib/review-load.js"></script>
 <script src="lib/review-reminder.js"></script>

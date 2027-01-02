@@ -891,6 +891,50 @@ test('vocabulary and confusion guides match localized controls and playable exam
   }
 });
 
+test('context and leech guides match the three entry points, controls and limits', () => {
+  const labels = require('../ui/lib/messages.js');
+  const { roundLimit, levelUp } = require('../ui/lib/context-questions.js');
+  const history = read('ui/lib/context-guess.js').match(/historyLimit = (\d+)/)[1];
+  const rust = read('src-tauri/src/lexicon.rs') + read('src-tauri/src/leech.rs');
+  const limit = name => rust.match(new RegExp('const ' + name + ': \\w+ = (\\d+);'))[1];
+  for (const [i, file] of practiceGuides.entries()) {
+    const guess = practiceSection(file, i, 'guessTitle', 'lex-guess', 'view-guess');
+    const plan = practiceSection(file, i, 'leechTitle', 'lex-leech', 'view-leech');
+    for (const [section, keys] of [[guess, ['guessAdd', 'quizResults']],
+      [plan, ['leechSaveNote', 'leechRelearn', 'leechSuspend', 'leechResume', 'queueTitle',
+        'wrongBookStart', 'again', 'hard', 'good', 'easy', 'stubbornBook']]]) {
+      for (const key of keys) assert.ok(section.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const value of [roundLimit, levelUp, history, 'The ____ lit our path.']) {
+      assert.ok(guess.includes(String(value)), file + ' ' + value);
+    }
+    for (const key of ['STUBBORN_MIN_LAPSES', 'MIN_SETBACKS', 'WRONG_BOOK_CLEAR_STREAK', 'ROUND_LIMIT', 'IMPORT_NOTE_MAX']) {
+      assert.match(plan, new RegExp('\\b' + limit(key) + '\\b'), file + ' ' + key);
+    }
+    assert.ok(plan.includes('docs/ARCHITECTURE.md#context-and-leech'), file);
+  }
+});
+
+test('context and leech architecture links the local records and registered commands in each language', () => {
+  const doc = read('docs/ARCHITECTURE.md').split('<a id="context-and-leech"></a>')[1].split('\n<a id=')[0];
+  const sections = doc.split('\n#### ').slice(1);
+  assert.equal(sections.length, 3);
+  const native = read('src-tauri/src/main.rs');
+  const ui = ['main', 'lib/context-guess', 'lib/leech-plan'].map(file => read('ui/' + file + '.js')).join('\n');
+  const commands = ['lexicon_list', 'queue_writing_miss', 'leech_plan', 'leech_edit', 'leech_round', 'leech_review_grade'];
+  for (const name of commands) {
+    assert.ok(ui.includes("'" + name + "'"), name);
+    assert.match(native, new RegExp('fn ' + name + '\\('));
+    assert.match(native, new RegExp('^\\s*' + name + ',$', 'm'));
+  }
+  for (const section of sections) {
+    for (const term of [...commands, 'glance.context-guess.v1', 'Entry.note', 'leech_suspended',
+      'interval_setbacks >= 2', 'lapses >= 3', 'last_forgot > 0', 'Lexicon::rate_entry']) {
+      assert.ok(section.includes(term), term);
+    }
+  }
+});
+
 test('article and calibration guides match the three locales, calculated example and schedule limits', () => {
   const labels = require('../ui/lib/messages.js');
   const { analyze, metrics, historyLimit } = require('../ui/lib/article-analysis.js');

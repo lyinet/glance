@@ -1439,6 +1439,36 @@ fn wrong_round(state: State<AppState>) -> lexicon::ReviewRound {
 }
 
 #[tauri::command]
+fn leech_plan(state: State<AppState>) -> Vec<lexicon::leech::Item> {
+    state.lexicon.lock().leech_plan()
+}
+
+#[tauri::command]
+fn leech_edit(
+    app: AppHandle, state: State<AppState>, check: lexicon::leech::Item, action: lexicon::leech::Action,
+) -> Result<lexicon::leech::Item, &'static str> {
+    let item = state.lexicon.lock().leech_edit(check, action)?;
+    refresh_review_badge(&app);
+    Ok(item)
+}
+
+#[tauri::command]
+fn leech_round(state: State<AppState>) -> lexicon::ReviewRound {
+    state.lexicon.lock().leech_round()
+}
+
+#[tauri::command]
+fn leech_review_grade(
+    app: AppHandle, state: State<AppState>, word: String, grade: String, check: lexicon::ReviewMarker,
+) -> Result<lexicon::EchoStats, String> {
+    let grade = lexicon::ReviewGrade::parse(&grade).ok_or("reviewSaveFailed")?;
+    let stats = state.lexicon.lock().leech_grade(&word, grade, check)
+        .map_err(|err| grade_error(err, "leechChanged"))?;
+    publish_review_badge(&app, stats.due_count);
+    Ok(stats)
+}
+
+#[tauri::command]
 fn stubborn_book(state: State<AppState>) -> Vec<lexicon::FocusBookItem> {
     state.lexicon.lock().focused_book(lexicon::ReviewFocus::Stubborn)
 }
@@ -2764,6 +2794,10 @@ fn main() {
             stubborn_book,
             stubborn_round,
             stubborn_review_grade,
+            leech_plan,
+            leech_edit,
+            leech_round,
+            leech_review_grade,
             repeat_book,
             repeat_round,
             repeat_review_grade,

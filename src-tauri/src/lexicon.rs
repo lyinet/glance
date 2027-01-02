@@ -20,6 +20,8 @@ pub mod review_reminder;
 pub mod achievements;
 #[path = "writing.rs"]
 mod writing;
+#[path = "leech.rs"]
+pub mod leech;
 #[path = "confusion.rs"]
 pub mod confusion;
 #[path = "review_decks.rs"]
@@ -138,6 +140,10 @@ pub struct Entry {
     pub last_grade: String,
     /// Used only to measure the next same-card interval, never inferred from its due date.
     pub last_reviewed: u64,
+    /// Observed Again resets from above one day since the last recovery.
+    pub interval_setbacks: u32,
+    /// Owns the archive flag only while suspended by the repair plan.
+    pub leech_suspended: bool,
 }
 
 /// 回响间隔（天）：1, 2, 4, 7, 15, 30, 60, 120——旧版 stage 即该表下标，
@@ -230,6 +236,7 @@ impl Entry {
     /// 旧数据入场修正：ease 缺失补 2.5、收敛范围；
     /// interval_days 为 0 且旧版 stage>0 时按旧间隔表播种
     fn migrate_schedule(&mut self) {
+        self.archived |= self.leech_suspended;
         self.ease = effective_ease(self);
         self.interval_days = effective_interval(self);
     }
@@ -413,6 +420,8 @@ pub struct ReviewCard {
     pub preview: IntervalPreview,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repeat: Option<RepeatCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leech_check: Option<ReviewMarker>,
 }
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -1260,6 +1269,8 @@ impl ReviewRows {
                 reading_quiz: write_bool,
                 last_grade: write_text,
                 last_reviewed: write_uint,
+                interval_setbacks: write_uint,
+                leech_suspended: write_bool,
             }
         );
         Ok(())
@@ -1396,6 +1407,7 @@ struct RatingState {
     due: u64,
     stage: u8,
     lapses: u32,
+    interval_setbacks: u32,
     last_forgot: u64,
     correct_streak: u8,
     miss_streak: u32,
@@ -1411,6 +1423,7 @@ impl RatingState {
         Self {
             reviews: e.reviews, ease: e.ease, interval_days: e.interval_days,
             due: e.due, stage: e.stage, lapses: e.lapses, last_forgot: e.last_forgot,
+            interval_setbacks: e.interval_setbacks,
             correct_streak: e.correct_streak, last_grade: e.last_grade.clone(),
             last_reviewed: e.last_reviewed,
             miss_streak: e.miss_streak,
@@ -1427,6 +1440,7 @@ impl RatingState {
         e.due = self.due;
         e.stage = self.stage;
         e.lapses = self.lapses;
+        e.interval_setbacks = self.interval_setbacks;
         e.last_forgot = self.last_forgot;
         e.correct_streak = self.correct_streak;
         e.miss_streak = self.miss_streak;
@@ -2111,7 +2125,7 @@ impl Lexicon {
                 e.encounters += 1;
                 e.last_seen = t;
                 // 「真实遇见 = 自动复习」：快到期（或已过期）时在屏幕上又碰到它，等于复习了一次
-                let echoed = !e.mastered() && t >= e.added + 3600 && e.due <= t + DAY / 2;
+                let echoed = !e.leech_suspended && !e.mastered() && t >= e.added + 3600 && e.due <= t + DAY / 2;
                 if echoed {
                     e.stage += 1;
                     e.echoes += 1;
@@ -2604,6 +2618,7 @@ impl Lexicon {
                 sightings: e.sightings.clone(),
                 preview: preview_at_percent(e, self.interval_percent),
                 repeat: None,
+                leech_check: None,
             })
             .collect();
         ReviewRound { cards, progress: self.progress_at(t), plan }
@@ -2675,6 +2690,9 @@ impl Lexicon {
         let was_mastered = e.mastered();
         if !keep_schedule {
             let (ease, iv) = calibration::schedule(e, grade, percent);
+            if grade == ReviewGrade::Again && effective_interval(e) > 1.0 && iv <= 1.0 {
+                e.interval_setbacks = e.interval_setbacks.saturating_add(1);
+            }
             e.ease = ease;
             e.interval_days = iv;
             e.due = t.saturating_add((iv * DAY as f32) as u64);
@@ -2702,6 +2720,7 @@ impl Lexicon {
             if e.correct_streak >= WRONG_BOOK_CLEAR_STREAK {
                 e.last_forgot = 0;
                 e.correct_streak = 0;
+                e.interval_setbacks = 0;
             }
         }
         e.reading_quiz = false;
@@ -2715,6 +2734,9 @@ impl Lexicon {
         let t = now();
         let k = key(word);
         let e = self.entries.get_mut(&k).ok_or(GradeError::Stale)?;
+        if e.leech_suspended {
+            return Err(GradeError::Stale);
+        }
         let requeue = matches!(mode, GradeMode::Practice) && grade == ReviewGrade::Again;
         let keep_schedule = match mode {
             GradeMode::Practice => grade == ReviewGrade::Good && e.due > t,
@@ -3326,7 +3348,7 @@ impl Lexicon {
         e.note = note.trim().to_string();
         e.tags = normalize_tags(tags);
         e.starred = starred;
-        e.archived = archived;
+        e.set_archive(archived);
         let out = e.clone();
         self.mark_dirty();
         self.flush_now();
@@ -3346,7 +3368,7 @@ impl Lexicon {
     /// 一键归档/取消归档（归档即退出回响队列），返回更新后的词条
     pub fn toggle_archive(&mut self, word: &str) -> Option<Entry> {
         let e = self.entries.get_mut(&key(word))?;
-        e.archived = !e.archived;
+        e.set_archive(!e.archived);
         let out = e.clone();
         self.mark_dirty();
         self.flush_now();
@@ -3864,6 +3886,12 @@ fn merge_entry(local: &mut Entry, inc: Entry) {
     local.tags = normalize_tags(&tags);
     local.starred |= inc.starred;
     local.archived |= inc.archived;
+    local.leech_suspended |= inc.leech_suspended;
+    local.interval_setbacks = local.interval_setbacks.max(inc.interval_setbacks);
+    if inc.leech_suspended && inc.last_forgot > local.last_forgot {
+        local.last_forgot = inc.last_forgot;
+        local.correct_streak = inc.correct_streak;
+    }
     let mut seen: HashSet<(u64, String)> =
         local.sightings.iter().map(|s| (s.ts, s.sentence.clone())).collect();
     for s in inc.sightings {
@@ -5902,6 +5930,8 @@ mod tests {
             reading_quiz: true,
             last_grade: "again".into(),
             last_reviewed: u64::MAX,
+            interval_setbacks: u32::MAX,
+            leech_suspended: true,
         };
         let mut bytes = vec![b'['];
         for value in [

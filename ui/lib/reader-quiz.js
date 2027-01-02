@@ -26,9 +26,8 @@ window.GlanceReaderQuiz = function ({ $, elem, msg, invoke, save, resume, queue 
     } else {
       info.textContent = msg('quizProgress', { current: index + 1, total: questions.length, correct });
     }
-    get('choices').replaceChildren();
     for (const part of ['result', 'explain', 'source', 'status', 'clue', 'task']) get(part).textContent = '';
-    if (!question) return;
+    if (!question) return get('choices').replaceChildren();
     const { kind, token, meaning, clue, expected, choices, word, sentence } = question;
     get('task').textContent = kind === 'meaning' ? msg('quizMeaning', { word: token.raw })
       : kind === 'word' ? msg('quizWord', { meaning })
@@ -36,21 +35,13 @@ window.GlanceReaderQuiz = function ({ $, elem, msg, invoke, save, resume, queue 
       : kind === 'ending' ? msg('quizEnding') : msg('quizBeginning');
     get('clue').textContent = clue;
     const owner = run;
-    choices.forEach((value, i) => {
-      const button = elem('button', 'ghost', value);
-      button.dir = 'auto';
-      button.disabled = answered;
-      if (answered && i === expected) button.classList.add('correct');
-      else if (i === choice) button.classList.add('missed');
-      button.onclick = () => {
-        if (owner !== run || index !== run.index || run.choice !== null) return;
-        run.choice = i;
-        if (i !== expected) return enqueue();
-        run.correct++;
-        render();
-        get('next').focus();
-      };
-      get('choices').append(button);
+    window.GlanceQuizTools.renderChoices(get('choices'), elem, question, choice, i => {
+      if (owner !== run || index !== run.index || run.choice !== null) return;
+      run.choice = i;
+      if (i !== expected) return enqueue();
+      run.correct++;
+      render();
+      get('next').focus();
     });
     if (!answered) return;
     const right = choice === expected;

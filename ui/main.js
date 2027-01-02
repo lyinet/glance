@@ -36,7 +36,7 @@ const el = {
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
-  sentence: $('#view-sentence'), parts: $('#view-parts'), race: $('#view-race'),
+  sentence: $('#view-sentence'), guess: $('#view-guess'), leech: $('#view-leech'), parts: $('#view-parts'), race: $('#view-race'),
   collocation: $('#view-collocation'), listening: $('#view-listening'), checkIn: $('#view-check-in'),
   confusion: $('#view-confusion'), vocab: $('#view-vocab'), exam: $('#view-exam'), writing: $('#view-writing'), planner: $('#view-planner'), reader: $('#view-reader'), article: $('#view-article'), achievements: $('#view-achievements'),
   mastered: $('#view-mastered'), tomorrow: $('#view-tomorrow'),
@@ -1162,7 +1162,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (!e.repeat) (curView === 'listening' ? listening : collocations).choose(Number(k) - 1);
     return;
   }
-  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
+  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'guess', 'leech', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
     e.preventDefault();
     return;
   }
@@ -1196,7 +1196,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (curView === 'parts') return wordParts.back();
     if (curView === 'race') return spellingRace.back();
     if (curView === 'reader') return reader.back();
-    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'collocation', 'listening', 'checkIn', 'planner', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
+    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'collocation', 'listening', 'checkIn', 'planner', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
       openLexicon();
       return;
     }
@@ -1326,6 +1326,8 @@ function showView(v) {
   if (previous === 'vocab' && v !== previous) vocab.leave();
   if (previous === 'exam' && v !== previous) exam.leave();
   if (previous === 'writing' && v !== previous) writing.leave();
+  if (previous === 'guess' && v !== previous) guess.leave();
+  if (previous === 'leech' && v !== previous) leech.leave();
   if (previous === 'sentence' && v !== previous) sentencePractice.leave();
   if (previous === 'parts' && v !== previous) wordParts.leave();
   if (previous === 'race' && v !== previous) spellingRace.leave();
@@ -1358,7 +1360,7 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
+  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
   for (const k of ['main', 'settings', ...bookViews, 'review', 'report', 'stats']) el[k].hidden = v !== k;
   const inBook = bookViews.includes(v);
   $('#btn-book').classList.toggle('on', inBook);
@@ -3267,7 +3269,7 @@ function createWordDetails(e) {
 
 async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
   const lesson = { race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations,
-    listening, checkIn: checkIns, planner: reviewPlanner, reader, article, achievements, writing, exam, vocab, confusion }[curView];
+    listening, checkIn: checkIns, planner: reviewPlanner, reader, article, achievements, writing, guess, leech, exam, vocab, confusion }[curView];
   if (lesson && !lesson.beginReturn()) return;
   const fromOverdue = curView === 'review' && rvOverdue;
   const fromDeck = curView === 'review' && rvDeck;
@@ -3356,6 +3358,8 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   else if (from === 'vocab') $('#lex-vocab').focus();
   else if (from === 'exam') $('#lex-exam').focus();
   else if (from === 'writing') $('#lex-writing').focus();
+  else if (from === 'guess') $('#lex-guess').focus();
+  else if (from === 'leech') $('#lex-leech').focus();
   else if (from === 'sentence') $('#lex-sentence').focus();
   else if (from === 'report') $('#lex-report').focus();
   else if (from === 'stats') $('#lex-stats-open').focus();
@@ -3804,6 +3808,9 @@ const STUBBORN_BOOK = {
   button: $('#lex-stubborn'), title: 'stubbornBook', review: 'stubbornBook',
   list: 'stubborn_book', round: 'stubborn_round', grade: 'stubborn_review_grade',
 };
+const LEECH_BOOK = {
+  review: 'leechTitle', round: 'leech_round', grade: 'leech_review_grade',
+};
 const REPEAT_BOOK = {
   button: $('#lex-repeat'), title: 'repeatBook', review: 'repeatBook',
   list: 'repeat_book', round: 'repeat_round', grade: 'repeat_review_grade',
@@ -3853,6 +3860,7 @@ function renderFocusBook() {
 }
 
 async function openFocusBook(book) {
+  if (book === LEECH_BOOK) return leech.open();
   const request = ++focusBookRequest;
   focusBook = book;
   focusItems = [];
@@ -5059,6 +5067,14 @@ const writing = window.GlanceWriting({
   $, elem, msg, invoke, show: () => showView('writing'), back: openLexicon,
   entries: () => lexEntries, queue: () => openReview({ today: true }), locale: () => i18n.locale,
 });
+const leech = window.GlanceLeechPlan({
+  $, elem, msg, invoke, show: () => showView('leech'), back: openLexicon, locale: () => i18n.locale,
+  start: () => openReview({ focus: LEECH_BOOK }), queue: () => openReview({ today: true }),
+});
+const guess = window.GlanceContextGuess({
+  $, elem, msg, invoke, show: () => showView('guess'), back: openLexicon,
+  entries: () => lexEntries, queue: () => openReview({ today: true }), locale: () => i18n.locale,
+});
 const sentencePractice = window.GlanceSentencePractice({
   $, elem, msg, invoke, show: () => showView('sentence'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
@@ -6083,7 +6099,7 @@ function reviewSummary() {
       }));
     }
   } else if (rvFocus) {
-    const repeat = rvFocus === REPEAT_BOOK, stubborn = rvFocus === STUBBORN_BOOK;
+    const repeat = rvFocus === REPEAT_BOOK, stubborn = rvFocus === STUBBORN_BOOK || rvFocus === LEECH_BOOK;
     title = msg(repeat ? 'repeatReviewDone' : stubborn ? 'stubbornReviewDone' : 'wrongReviewDone');
     big.textContent = String(n);
     sub.append(msg(repeat ? 'repeatReviewSummary' : stubborn ? 'stubbornReviewSummary' : 'wrongReviewSummary', { count: n }),
@@ -6199,7 +6215,7 @@ function recordReviewAnswer(grade, position = null) {
     position,
     correct: !!grade && grade !== 'again',
     skipped: !grade,
-    stubborn: rvCur.stubborn === true || rvFocus === STUBBORN_BOOK,
+    stubborn: rvCur.stubborn === true || rvFocus === STUBBORN_BOOK || rvFocus === LEECH_BOOK,
   });
 }
 
@@ -6315,7 +6331,7 @@ function reveal() {
 
 function isStaleReview(err) {
   return err === 'deckCardChanged' || err === 'reviewChanged' || err === 'wrongChanged' || err === 'stubbornChanged' || err === 'repeatChanged'
-    || err === 'dictationChanged' || err === 'planNewReached' || err === 'planReviewReached';
+    || err === 'leechChanged' || err === 'dictationChanged' || err === 'planNewReached' || err === 'planReviewReached';
 }
 
 function finishGrade(midnight) {
@@ -6405,6 +6421,7 @@ async function grade(g) {
   try {
     const args = { word: rvCur.word, grade: g };
     if (rvFocus === REPEAT_BOOK) args.check = rvCur.repeat;
+    if (rvFocus === LEECH_BOOK) args.check = rvCur.leech_check;
     if (rvOverdue) args.overdue = { due: rvCur.due, before: localMidnight(), tag: rvTag };
     const stats = rvDeck
       ? await invoke('echo_deck_grade', { ...args, deck: rvDeck, check: rvDeckChecks[rvIndex] })
@@ -7911,6 +7928,8 @@ function applyLanguage(code) {
   if (curView === 'vocab') vocab.relabel();
   if (curView === 'exam') exam.relabel();
   if (curView === 'writing') writing.relabel();
+  if (curView === 'guess') guess.relabel();
+  if (curView === 'leech') leech.relabel();
   if (curView === 'sentence') sentencePractice.relabel();
   if (curView === 'parts') wordParts.relabel();
   if (curView === 'race') spellingRace.relabel();

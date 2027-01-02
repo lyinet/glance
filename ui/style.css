@@ -356,6 +356,25 @@ button.solid:hover { filter: brightness(1.15); }
 .wrong-book { padding: 4px 18px 16px; gap: 12px; overflow-y: auto; }
 .wrong-book > * { flex-shrink: 0; }
 .wrong-book h2 { margin: 0; font-size: 15px; color: var(--fg); }
+#leech-queue { margin-inline-start: auto; }
+#leech-panel summary { cursor: pointer; }
+#leech-panel .wrong-head { margin-block: 14px 8px; }
+#leech-panel .leech-help { font-size: 12px; color: var(--fg-2); }
+#leech-status:empty { display: none; }
+#leech-panel .error { color: var(--danger); }
+#leech-items { display: grid; gap: 10px; }
+.leech-item { padding: 12px 14px; border-radius: 16px; border: 1px solid var(--line); }
+.leech-item[open] { background: var(--chip); }
+.leech-item summary strong { font-size: 15px; margin-inline-end: 8px; }
+.leech-progress { display: inline-block; color: var(--ok); font-weight: 600; }
+.leech-item.paused .leech-progress { color: var(--fg-2); }
+.leech-evidence { display: block; margin-top: 4px; font-size: 12px; color: var(--fg-2);
+  font-variant-numeric: tabular-nums; }
+.leech-note { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; color: var(--fg);
+  background: var(--chip); padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); margin-block: 10px 6px; }
+.leech-item .reader-actions { justify-content: flex-start; }
+.leech-item button.ghost { height: auto; min-height: 32px; white-space: normal; padding-block: 5px; }
+.leech-item .leech-save:enabled { background: var(--ink); color: var(--on-ink); }
 .wrong-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .wrong-head .rv-note, #wrong-tip { margin: 0; text-align: left; }
 .queue-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
@@ -464,19 +483,31 @@ button.solid:hover { filter: brightness(1.15); }
 #reader-add { margin-inline-start: auto; }
 #reader-manual, #reader-meaning { margin-top: 6px; }
 #reader-meaning { white-space: pre-wrap; max-height: 20vh; overflow: auto; user-select: text; }
-#quiz-panel { width: min(100%, 540px); margin: 0 auto; }
+#quiz-panel, #guess-panel { width: min(100%, 540px); margin: 0 auto; }
 #quiz-title { margin: 0 auto 0 0; font-size: 16px; }
 #quiz-info { font-variant-numeric: tabular-nums; }
 #quiz-task { display: block; font-size: 15px; }
-#quiz-panel blockquote { margin: 8px 0; padding: 10px 14px; background: var(--chip); border-radius: 12px;
+:is(#quiz-panel, #guess-panel) blockquote { margin: 8px 0; padding: 10px 14px; background: var(--chip); border-radius: 12px;
   white-space: pre-wrap; user-select: text; font-size: 15px; }
-#quiz-choices { display: grid; gap: 6px; margin: 12px 0; }
-#quiz-choices button { text-align: start; white-space: normal; overflow-wrap: anywhere; line-height: 1.45;
+:is(#quiz-choices, #guess-choices) { display: grid; gap: 6px; margin: 12px 0; }
+:is(#quiz-choices, #guess-choices) button { text-align: start; white-space: normal; overflow-wrap: anywhere; line-height: 1.45;
   border: 1px solid var(--line); padding: 8px 12px; border-radius: 12px; }
-#quiz-choices button:enabled:hover { border-color: var(--ink); background: var(--chip); }
-#quiz-panel .correct, #quiz-panel .missed { opacity: 1; border-color: currentColor; font-weight: 650; }
-#quiz-panel .correct { color: var(--ok); }
-#quiz-panel .missed { color: var(--danger); }
+:is(#quiz-choices, #guess-choices) button:enabled:hover { border-color: var(--ink); background: var(--chip); }
+:is(#quiz-panel, #guess-panel) :is(.correct, .missed) { opacity: 1; border-color: currentColor; font-weight: 650; }
+:is(#quiz-panel, #guess-panel) .correct { color: var(--ok); }
+:is(#quiz-panel, #guess-panel) .missed { color: var(--danger); }
+#guess-panel { font-variant-numeric: tabular-nums; }
+#guess-queue { margin-inline-start: auto; }
+#guess-panel p:empty { display: none; }
+#guess-level, #guess-time { font-size: 12px; }
+#guess-choices { grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); }
+#guess-choices button, #guess-panel .pill { min-height: 40px; height: auto; white-space: normal; }
+#guess-choices button { font-size: 14px; }
+#guess-recent { border-top: 1px solid var(--line); padding-top: 10px; margin-top: 16px; }
+#guess-accuracy { cursor: pointer; font-weight: 600; }
+#guess-history { padding: 0; list-style: none; max-height: 28vh; overflow: auto; }
+#guess-history li { padding-block: 4px; }
+#guess-panel #guess-storage { color: var(--danger); }
 #quiz-source:empty, #quiz-feedback p:empty { display: none; }
 #quiz-source mark { color: var(--hot); background: var(--hot-soft); border-radius: 4px; font-weight: 650; }
 #quiz-rule { font-size: 12px; margin-top: 14px; }
