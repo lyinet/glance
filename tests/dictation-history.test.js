@@ -28,6 +28,76 @@ async function open(id) {
   await id('stats-dictation').click();
 }
 
+function trainingRound() {
+  const items = ['Lake', 'pond'].map((word, i) => ({
+    word, due: '1', added: '12', reviews: 1, wrong: i ? 0 : 2, skipped: i, high_risk: !i,
+  }));
+  const cards = items.map(({ word }) => ({ word, gloss: 'water', definition: '', sightings: [], added: 12, encounters: 1 }));
+  return { check: { latest: '123-4', items },
+    round: { cards, progress: { daily_goal: 15, today_reviewed: 1, current_streak: 1 } } };
+}
+
+for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+  test((locale || 'default English') + ' · dictation training submits only at completion and renders the receipt', async () => {
+    const writes = [], batch = trainingRound();
+    const { id, locale: current } = await app({
+      vocabulary_stats: () => snapshot({ ...report(), training: { total: 2, high_risk: 1 } }),
+      dictation_training_round: () => batch,
+      echo_review_grade: () => writes.push('ordinary grade'),
+      finish_dictation_training: args => {
+        writes.push(structuredClone(args));
+        return { stats: { ...batch.round.progress, today_reviewed: 2 }, rescheduled: 1, preserved: 0, remaining: 2 };
+      },
+    }, locale);
+    await open(id);
+    assert.equal(current(), locale || 'en');
+    assert.equal(id('dictation-training').textContent, messages.dictationTraining[i]);
+    assert.equal(id('dictation-training-count').textContent, format('trainingCount', i, { total: 2, risk: 1 }));
+    assert.equal(id('dictation-training').disabled, false);
+    await id('dictation-training').click();
+    assert.equal(id('rv-title').textContent, messages.dictationTraining[i]);
+    assert.ok(id('rv-training-note').textContent.includes(messages.trainingHighRisk[i]));
+    assert.ok(id('rv-training-note').textContent.includes(format('trainingEvidence', i, { wrong: 2, skipped: 0 })));
+    id('rv-dictation-input').value = 'Lxke';
+    await id('rv-dictation-check').click();
+    assert.equal(writes.length, 0);
+    assert.equal(id('rv-goal-meter').value, 1);
+    await id('rv-dictation-skip').click();
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].check, batch.check);
+    assert.deepEqual(writes[0].dictation.answers, [
+      { word: 'Lake', outcome: 'again', position: 2 }, { word: 'pond', outcome: 'skip', position: null },
+    ]);
+    assert.ok(!JSON.stringify(writes).includes('Lxke'));
+    assert.equal(id('rv-done').children[1].textContent, messages.trainingSaved[i]);
+    assert.ok(id('rv-done').textContent.includes(format('trainingResult', i, { changed: 1, kept: 0, left: 2 })));
+    assert.equal(id('rv-goal-meter').value, 2);
+    assert.equal(id('rv-more').textContent, messages.trainingMore[i]);
+    await id('rv-quit').click();
+    assert.equal(id('dictation-history').hidden, false);
+  });
+}
+
+test('dictation training empty, legacy and contradictory counts never launch a round', async () => {
+  let data = { scores: [], weak: [] }, reads = 0;
+  const { id } = await app({
+    vocabulary_stats: () => snapshot(data),
+    dictation_training_round: () => { reads++; return trainingRound(); },
+  });
+  await open(id);
+  assert.equal(id('dictation-training').disabled, true);
+  assert.equal(id('dictation-training-count').textContent, messages.trainingEmpty[0]);
+  data = report();
+  await id('stats-refresh').click();
+  assert.equal(id('dictation-training').disabled, true);
+  assert.equal(id('dictation-training-count').textContent, messages.trainingUnavailable[0]);
+  data = { scores: [{ ts: 12, counts: counts(1, 0, 0) }], weak: [], training: { total: 1, high_risk: 0 } };
+  await id('stats-refresh').click();
+  assert.equal(id('dictation-training').disabled, true);
+  await id('dictation-training').click();
+  assert.equal(reads, 0);
+});
+
 for (const [i, locale] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
   test((locale ?? 'default English') + ' · dictation history, timing, trend, positions and one-click training', async () => {
     const data = report();

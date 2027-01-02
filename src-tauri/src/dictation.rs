@@ -6,6 +6,9 @@ use std::collections::{HashMap, HashSet};
 const HISTORY_LIMIT: usize = 50;
 const TOP_WORDS: usize = 10;
 
+#[path = "dictation_training.rs"]
+pub mod training;
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Outcome {
@@ -86,6 +89,10 @@ pub struct Candidate {
 struct WeakWord {
     word: String,
     counts: Counts,
+    #[serde(skip)]
+    training_counts: Counts,
+    #[serde(skip)]
+    latest_training: Option<Outcome>,
     queued: bool,
     candidate: Option<Candidate>,
 }
@@ -127,6 +134,14 @@ pub struct Report {
     latest: Option<String>,
     trend: Option<Trend>,
     positions: Vec<Position>,
+    training: training::Summary,
+}
+
+#[derive(Default)]
+struct Evidence {
+    scores: Vec<Score>,
+    words: HashMap<String, WeakWord>,
+    frequencies: HashMap<u32, usize>,
 }
 
 // Let the UI bucket by local midnight, including DST transitions. Send only
@@ -163,35 +178,53 @@ impl Lexicon {
             .collect()
     }
 
-    pub(super) fn dictation_report(&self) -> Report {
-        let mut scores = Vec::new();
-        let mut words = HashMap::new();
-        let mut frequencies = HashMap::<u32, usize>::new();
+    // Newest first, including on timestamp ties. History keeps the full
+    // window. Practice only uses attempts since the current entry was added.
+    fn dictation_evidence(&self) -> Evidence {
+        let mut evidence = Evidence::default();
         for session in self.dictations.iter().rev().take(HISTORY_LIMIT) {
             let mut counts = Counts::default();
             for a in &session.answers {
                 counts.add(a.outcome);
                 if let (Outcome::Again, Some(position)) = (a.outcome, a.position) {
-                    *frequencies.entry(position).or_default() += 1;
+                    *evidence.frequencies.entry(position).or_default() += 1;
                 }
-                words
-                    .entry(key(&a.word))
-                    .or_insert_with(|| WeakWord {
-                        word: a.word.clone(),
-                        counts: Counts::default(),
-                        queued: false,
-                        candidate: None,
-                    })
-                    .counts
-                    .add(a.outcome);
+                let k = key(&a.word);
+                let current = self
+                    .entries
+                    .get(&k)
+                    .is_some_and(|e| session.ts == 0 || e.added <= session.ts);
+                let word = evidence.words.entry(k).or_insert_with(|| WeakWord {
+                    word: a.word.clone(),
+                    counts: Counts::default(),
+                    training_counts: Counts::default(),
+                    latest_training: None,
+                    queued: false,
+                    candidate: None,
+                });
+                word.counts.add(a.outcome);
+                if current {
+                    word.latest_training.get_or_insert(a.outcome);
+                    word.training_counts.add(a.outcome);
+                }
             }
-            scores.push(Score {
+            evidence.scores.push(Score {
                 ts: session.ts,
                 duration_ms: session.duration_ms,
                 words: session.answers.len(),
                 counts,
             });
         }
+        evidence
+    }
+
+    pub(super) fn dictation_report(&self) -> Report {
+        let Evidence {
+            scores,
+            words,
+            frequencies,
+        } = self.dictation_evidence();
+        let training = self.training_summary(&words);
         let mut weak: Vec<_> = words
             .into_values()
             .filter(|w| w.counts.wrong + w.counts.skipped > 0)
@@ -234,6 +267,7 @@ impl Lexicon {
             latest,
             trend,
             positions,
+            training,
         }
     }
 
@@ -273,34 +307,22 @@ impl Lexicon {
         Ok(self.dictation_report())
     }
 
-    // Validate the latest grade receipt even when one or more skips followed it.
-    // This prevents a late completion from undoing or duplicating a newer result.
-    fn stage_dictation(
-        &mut self,
-        input: Completion,
-        last: Option<(&str, ReviewGrade)>,
-    ) -> Result<Vec<Session>, GradeError> {
-        let Completion {
-            id,
-            answers,
-            prior,
-            duration_ms,
-        } = input;
+    fn validate_dictation(&self, input: &Completion) -> Result<(), GradeError> {
+        let Completion { id, answers, .. } = input;
         if id.is_empty()
             || id.len() > 64
             || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
             || answers.is_empty()
             || answers.len() > ROUND_LIMIT
-            || self.dictations.iter().any(|s| s.id == id)
+            || self.dictations.iter().any(|s| &s.id == id)
         {
             return Err(GradeError::Stale);
         }
         let mut seen = HashSet::new();
-        let mut prior_key = None;
-        for (i, answer) in answers.iter().enumerate() {
+        for answer in answers {
             let k = key(&answer.word);
             let e = self.entries.get(&k).ok_or(GradeError::Stale)?;
-            if e.word != answer.word || !seen.insert(k.clone()) {
+            if e.word != answer.word || !seen.insert(k) {
                 return Err(GradeError::Stale);
             }
             if answer.position.is_some_and(|p| {
@@ -310,37 +332,56 @@ impl Lexicon {
             }) {
                 return Err(GradeError::Stale);
             }
-            if i + 1 == answers.len() {
+        }
+        Ok(())
+    }
+
+    // Validate the latest grade receipt even when one or more skips followed it.
+    // This prevents a late completion from undoing or duplicating a newer result.
+    fn stage_dictation(
+        &mut self,
+        input: Completion,
+        last: Option<(&str, ReviewGrade)>,
+    ) -> Result<Vec<Session>, GradeError> {
+        self.validate_dictation(&input)?;
+        let mut prior_key = None;
+        for (i, answer) in input.answers.iter().enumerate() {
+            if i + 1 == input.answers.len() {
                 if answer.outcome.grade().map(|g| (answer.word.as_str(), g)) != last {
                     return Err(GradeError::Stale);
                 }
             } else if let Some(grade) = answer.outcome.grade() {
-                if e.last_grade != grade.as_str() {
+                let k = key(&answer.word);
+                if self.entries[&k].last_grade != grade.as_str() {
                     return Err(GradeError::Stale);
                 }
                 prior_key = Some(k);
             }
         }
-        match (prior_key, prior, self.last_grade.as_ref()) {
+        match (prior_key, input.prior.as_ref(), self.last_grade.as_ref()) {
             (Some(k), Some(id), Some(undo))
                 if undo.key == k
                     && undo.dictations_before.is_none()
-                    && id == self.grade_revision.to_string() => {}
+                    && *id == self.grade_revision.to_string() => {}
             // Undo consumes the only receipt. Earlier answers still belong to
             // the reopened round and were checked against their saved grades.
             (Some(_), None, None) | (None, None, _) => {}
             _ => return Err(GradeError::Stale),
         }
+        Ok(self.append_dictation(input, now()))
+    }
+
+    fn append_dictation(&mut self, input: Completion, ts: u64) -> Vec<Session> {
         let previous = self.dictations.clone();
         self.dictations.push(Session {
-            id,
-            ts: now(),
-            answers,
-            duration_ms,
+            id: input.id,
+            ts,
+            answers: input.answers,
+            duration_ms: input.duration_ms,
         });
         let excess = self.dictations.len().saturating_sub(HISTORY_LIMIT);
         self.dictations.drain(..excess);
-        Ok(previous)
+        previous
     }
 
     /// The last grade and the session use one atomic write and one undo receipt.

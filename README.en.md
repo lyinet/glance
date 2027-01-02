@@ -179,6 +179,14 @@ Glance uses spaced repetition (SRS). A word you save for the first time is due o
 
 The start button shows the batch size. For example, **Review first 10** starts a round of 10 words. Each batch takes up to 30 words due now. Overdue-only review keeps the current tag scope and includes only words due before local midnight at the start of today.
 
+### Focus session
+
+Open **Wordbook → Today’s queue → Focus session**. Preview the number of words planned and carried over. Glance fills the remaining daily goal (UTC) with up to 30 words due now, respecting tag limits. After you meet the goal, you can review up to 5 more per session. If no cards are available, use **Refresh** when more are due.
+
+Choose **Start focus** for 10 minutes of review and a 2-minute break. Select the interval before starting to switch to 25/5 or 5/1 minutes. **Pause** keeps your place. During a break, **Skip break** starts the next interval. Otherwise, choose **Resume focus** when ready. Pause and break time are excluded from the summary.
+
+Choose **End** or press Esc to see saved ratings, focused time, breaks and unfinished words. The next focus session prioritizes unfinished words that are still due and eligible, even after restarting Glance. Their due dates stay unchanged. **Undo last rating** restores the card and its place in the plan. Only completed rounds get a full review receipt.
+
 ### Answer a card
 
 1. In **Echo**, switch between **Fill the blank** and **Recall word**. Use ← → to browse available sentences in a fill-in-the-blank question.
@@ -271,6 +279,16 @@ Choose **Start dictation** in **Today’s queue**, **Wrong answers** or **Review
 **First error positions** shows the five most frequent first differences, counting characters from 1. **Top 10 weak words** ranks by mistakes, then skips. Choose **Add** for one word or **Add eligible words** for the list, then open **Consecutive misses**. Archived, mastered, removed and already queued words are skipped. Adding a word preserves its schedule and miss count. A correct rating removes it from training.
 
 **Undo last rating** removes the score until you complete the round again. Retry a failed save on the same card with **Check spelling** or **Skip**, whichever you just used. Select **Refresh** if the list changed while adding words. Older books start with empty history. Missing times appear as —. History stays local and separate from wordbook exports. Typed answers are never stored.
+
+### Dictation mistake practice
+
+Open **Wordbook → Stats → Dictation history → Dictation mistake practice**. Glance looks at the last 50 completed rounds and selects up to 30 active words whose latest attempt was incorrect or skipped. High-risk words come first, followed by the most mistakes and skips. Tag limits apply.
+
+If you delete a word and add it again, earlier attempts stay in **Dictation history**. Practice counts and queue order exclude attempts dated before you added the word again.
+
+Choose **Check spelling** or **Skip** for each word. The last answer saves the round and updates the review schedule. Skips leave the schedule and daily count unchanged. When you practice early, a correct answer keeps the original due date. A mistake schedules the next review in 24 hours or at the original due time, whichever comes first.
+
+Choose **Practise remaining words** to start another round. Choosing **End** before finishing discards the draft. If saving fails, retry the last question.
 
 ### Target weak words or one tag
 

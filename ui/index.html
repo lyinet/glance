@@ -616,6 +616,7 @@
         <b id="queue-summary" role="status"></b>
         <span class="queue-actions">
           <button id="queue-start" class="pill primary" aria-describedby="queue-order" data-i18n="queueStartAction" hidden>Start review</button>
+          <button id="queue-focus" class="pill" aria-describedby="queue-summary" data-i18n="focusTitle" hidden>Focus session</button>
           <button id="queue-overdue" class="pill" aria-describedby="queue-overdue-note" data-i18n="overdueReviewAction" disabled>Review overdue words only</button>
           <button id="queue-dictation" class="pill" aria-describedby="queue-order" data-i18n="dictationStartAction" hidden>Start dictation</button>
           <button id="queue-copy" class="pill" aria-describedby="queue-summary queue-copy-status" data-i18n="statsCopyMarkdown"
@@ -648,6 +649,21 @@
         <button id="queue-next" class="ghost" data-i18n="nextPage" aria-controls="queue-rows">Next page</button>
       </div>
     </div>
+    <div id="focus-preview" hidden>
+      <b id="focus-plan" role="status"></b>
+      <span id="focus-goal"></span>
+      <p data-i18n="focusRule">Unfinished words come first next time if still due. Only saved ratings change your schedule.</p>
+      <div class="focus-controls">
+        <button id="focus-preset" class="ghost" aria-describedby="focus-hint"></button>
+        <button id="focus-start" class="pill primary" data-i18n="focusStart">Start focus</button>
+      </div>
+      <small id="focus-hint" data-i18n="focusHint">Select the interval to change it. After each break, resume when ready.</small>
+    </div>
+    <div id="focus-clock" class="focus-controls" hidden>
+      <b id="focus-phase" role="status" aria-atomic="true"></b>
+      <span id="focus-time" role="timer" aria-labelledby="focus-phase"></span>
+      <button id="focus-toggle" class="ghost" aria-controls="rv-card" data-i18n="pause">Pause</button>
+    </div>
     <div id="rv-practice-note" class="rv-note" data-i18n="practiceNote" hidden>Practice only. Your schedule and daily count stay the same.</div>
     <div id="rv-dictation-feedback" class="rv-status dictation-feedback" role="status" aria-live="polite" hidden></div>
     <div id="rv-card" class="rv-card">
@@ -663,7 +679,8 @@
         <div id="rv-dictation-gloss" class="dictation-gloss"></div>
         <div id="rv-dictation-clues" class="dictation-clues" aria-live="polite"></div>
         <label for="rv-dictation-input" data-i18n="dictationInput">Type the spelling</label>
-        <input id="rv-dictation-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="rv-dictation-feedback" />
+        <div id="rv-training-note" class="rv-note" hidden></div>
+        <input id="rv-dictation-input" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="rv-training-note rv-dictation-feedback" />
       </div>
       <div id="rv-answer" tabindex="-1" role="group" aria-labelledby="rv-word rv-gloss" aria-describedby="rv-def" class="rv-answer" hidden>
         <div class="rv-word"><b id="rv-word"></b><span id="rv-gloss"></span></div>
@@ -731,6 +748,13 @@
     <section id="dictation-history" class="stats-card" aria-labelledby="stats-dictation" hidden>
       <h3 data-i18n="dictationHistory">Dictation history</h3>
       <p id="dictation-status" role="status" aria-atomic="true"></p>
+      <div id="dictation-training-panel">
+        <div class="stats-queue-action">
+          <b id="dictation-training-count" role="status"></b>
+          <button id="dictation-training" class="pill primary" data-i18n="dictationTraining" aria-controls="view-review" aria-describedby="dictation-training-count dictation-training-rule" disabled>Dictation mistake practice</button>
+        </div>
+        <p id="dictation-training-rule" class="stats-note" data-i18n="trainingRule">Practise up to 30 words you last missed or skipped, with high-risk words first. Finish the round to save your ratings and update the review schedule.</p>
+      </div>
       <div id="dictation-results" hidden>
         <p class="stats-note" data-i18n="dictationHistoryNote">Last 50 completed rounds on this device. Skips count toward the total questions. Typed answers are never saved.</p>
         <p id="dictation-trend"></p>
@@ -1361,6 +1385,7 @@
 <script src="lib/i18n.js"></script>
 <script src="lib/helpers.js"></script>
 <script src="lib/review-summary.js"></script>
+<script src="lib/review-focus.js"></script>
 <script src="lib/review-load.js"></script>
 <script src="lib/retention.js"></script>
 <script src="lib/backlog.js"></script>

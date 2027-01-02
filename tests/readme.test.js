@@ -5,6 +5,22 @@ const { join } = require('node:path');
 
 const read = file => readFileSync(join(__dirname, '..', file), 'utf8');
 
+test('focus session guides match queue entry, timer controls and carry-over rules', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(file).split('### ' + messages.focusTitle[i] + '\n')[1]?.split('\n### ')[0];
+    const path = ['book', 'queueTitle', 'focusTitle'].map(key => messages[key][i]).join(' → ');
+    assert.ok(section?.includes('**' + path + '**'), file);
+    for (const key of ['focusStart', 'pause', 'focusSkip', 'focusResume', 'quitReview', 'reviewUndo', 'queueRefresh']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), file + ' ' + key);
+    }
+    assert.match(section, /UTC.*30.*5/);
+    assert.match(section, /10.*2.*25\/5.*5\/1/);
+    assert.match(section, /restarting Glance|重启后|重新啟動後/);
+    assert.match(section, /due dates stay unchanged|原到期日不[变變]/);
+  }
+});
+
 test('Localized README covers share the same text fields and link to the MIT license', () => {
   const pages = [
     ['README.en.md', 'en', 'hero.svg'],
@@ -231,6 +247,22 @@ test('daily tag plan guides explain limits, reset, sharing and undo in each loca
     assert.match(section, /midnight UTC|UTC 零点|UTC 零時/);
     assert.match(section, /each tag|各标签|各標籤/);
     assert.match(section, /Undo|撤销|復原/);
+  }
+});
+
+test('dictation training guides use the complete localized entry path and grading controls', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(file).split('### ' + messages.dictationTraining[i] + '\n')[1]?.split('\n### ')[0];
+    const path = ['book', 'statsButton', 'dictationHistory', 'dictationTraining'].map(key => messages[key][i]).join(' → ');
+    assert.ok(section?.includes('**' + path + '**'), file);
+    for (const key of ['dictationCheck', 'dictationSkip', 'quitReview', 'trainingMore']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), file + ' ' + key);
+    }
+    assert.match(section, /50.*30/);
+    const readded = section.split('\n').find(line => /add it again|重新收录|重新收錄/.test(line));
+    assert.ok(readded?.includes('**' + messages.dictationHistory[i] + '**'), file);
+    assert.match(readded, /queue order exclude|队列排序会排除|佇列排序會排除/);
   }
 });
 

@@ -1472,6 +1472,13 @@ fn echo_today(state: State<AppState>) -> lexicon::TodayQueue {
 }
 
 #[tauri::command]
+fn echo_focus_session(
+    state: State<AppState>, start: bool,
+) -> Result<lexicon::review_focus::Session, &'static str> {
+    state.lexicon.lock().focus_session(start)
+}
+
+#[tauri::command]
 fn echo_tag(state: State<AppState>, tag: String) -> lexicon::TodayQueue {
     state.lexicon.lock().tag_queue(&tag)
 }
@@ -1587,6 +1594,22 @@ fn wrong_review_grade(
 fn finish_skipped_dictation(state: State<AppState>, dictation: lexicon::dictation::Completion) -> Result<(), String> {
     state.lexicon.lock().finish_skipped_dictation(dictation)
         .map_err(|err| grade_error(err, "dictationChanged").to_owned())
+}
+
+#[tauri::command]
+fn dictation_training_round(state: State<AppState>) -> lexicon::dictation::training::Round {
+    state.lexicon.lock().dictation_training_round()
+}
+
+#[tauri::command]
+fn finish_dictation_training(
+    app: AppHandle, state: State<AppState>, check: lexicon::dictation::training::Check,
+    dictation: lexicon::dictation::Completion,
+) -> Result<lexicon::dictation::training::Receipt, String> {
+    let receipt = state.lexicon.lock().finish_dictation_training(check, dictation)
+        .map_err(|err| grade_error(err, "dictationChanged"))?;
+    publish_review_badge(&app, receipt.stats.due_count);
+    Ok(receipt)
 }
 
 #[tauri::command]
@@ -2354,6 +2377,7 @@ fn main() {
             lens_lookup,
             echo_round,
             echo_today,
+            echo_focus_session,
             echo_tag,
             echo_overdue_round,
             echo_weak,
@@ -2372,6 +2396,8 @@ fn main() {
             wrong_review_grade,
             finish_skipped_dictation,
             queue_dictation_words,
+            dictation_training_round,
+            finish_dictation_training,
             echo_stats,
             tag_plans,
             review_workload,

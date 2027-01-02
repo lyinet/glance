@@ -1,9 +1,10 @@
 'use strict';
 
-window.GlanceDictationHistory = function ({ $, msg, elem, queueTime, formatReviewDuration, invoke, openQueue, refresh }) {
+window.GlanceDictationHistory = function ({ $, msg, elem, queueTime, formatReviewDuration, invoke, openQueue, openTraining, refresh }) {
   const button = $('#stats-dictation'), panel = $('#dictation-history');
   const scores = $('#dictation-scores'), words = $('#dictation-words');
   const addAll = $('#dictation-add-all'), go = $('#dictation-open-repeat');
+  const train = $('#dictation-training'), trainingCount = $('#dictation-training-count');
   let open = false, report = null, pending = false, stale = false, notice = null;
 
   const size = c => c.correct + c.wrong + c.skipped;
@@ -67,14 +68,28 @@ window.GlanceDictationHistory = function ({ $, msg, elem, queueTime, formatRevie
       render();
     }
   }
+  function renderTraining(ok) {
+    const summary = report?.training;
+    const misses = ok ? report.scores.reduce((n, s) => n + s.counts.wrong + s.counts.skipped, 0) : 0;
+    const valid = ok && Number.isSafeInteger(summary?.total) && summary.total >= 0
+      && summary.total <= misses && Number.isSafeInteger(summary.high_risk)
+      && summary.high_risk >= 0 && summary.high_risk <= summary.total;
+    train.disabled = pending || stale || !valid || !summary.total;
+    trainingCount.textContent = !ok || stale ? msg('trainingUnavailable')
+      : !report.scores.length || !report.weak.length ? msg('trainingEmpty')
+      : !valid ? msg('trainingUnavailable') : !summary.total ? msg('trainingEmpty')
+      : msg('trainingCount', { total: summary.total, risk: summary.high_risk });
+  }
   function render() {
     panel.hidden = !open || button.disabled;
+    train.disabled = true;
     button.setAttribute('aria-expanded', String(!panel.hidden));
     scores.replaceChildren();
     words.replaceChildren();
     if (panel.hidden) return;
     const status = $('#dictation-status');
     const ok = report != null && valid(report);
+    renderTraining(ok);
     $('#dictation-results').hidden = !ok || !report.scores.length;
     if (!ok || !report.scores.length) {
       status.textContent = msg(ok ? 'dictationHistoryEmpty' : 'dictationHistoryUnavailable');
@@ -117,6 +132,7 @@ window.GlanceDictationHistory = function ({ $, msg, elem, queueTime, formatRevie
   }
   addAll.onclick = () => enqueue(candidates());
   go.onclick = () => !pending && openQueue();
+  train.onclick = () => !panel.hidden && !train.disabled && openTraining();
   button.onclick = () => {
     if (button.disabled) return;
     open = !open;

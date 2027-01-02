@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 pub mod wordbook;
 #[path = "review_load.rs"]
 pub mod review_load;
+#[path = "review_focus.rs"]
+pub mod review_focus;
 #[path = "backlog.rs"]
 pub mod backlog;
 #[path = "retention.rs"]
@@ -330,6 +332,12 @@ pub struct TodayQueue {
     pub ready_count: usize,
     pub items: Vec<QueueItem>,
     pub round: ReviewRound,
+}
+
+struct RankedQueue<'a> {
+    ranked: Vec<(f64, &'a Entry, f32)>,
+    ready_count: usize,
+    next_due: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -751,6 +759,8 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数（只留最近 120 天）
     daily_counts: Counts,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    focus_pending: Vec<review_focus::Pending>,
     #[serde(skip_serializing_if = "StudyPlans::is_empty")]
     study_plans: StudyPlans,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -775,6 +785,7 @@ impl<T, Counts: Default, Batches, Sessions, Undo> Default for LexiconData<T, Cou
             entries: vec![],
             daily_goal: DEFAULT_GOAL,
             daily_counts: Counts::default(),
+            focus_pending: Vec::new(),
             study_plans: StudyPlans::default(),
             import_batches: None,
             dictations: None,
@@ -1365,6 +1376,7 @@ pub struct Lexicon {
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数
     daily_counts: HashMap<String, u32>,
+    focus_pending: Vec<review_focus::Pending>,
     /// Exact rating times are retained so a report can use local calendar days.
     review_events: Option<Vec<ReviewEvent>>,
     streak_prefix: Option<StreakPrefix>,
@@ -1394,6 +1406,7 @@ impl Default for Lexicon {
             last_flushed: None,
             daily_goal: DEFAULT_GOAL,
             daily_counts: HashMap::new(),
+            focus_pending: Vec::new(),
             review_events: Some(Vec::new()),
             streak_prefix: None,
             best_streak: 0,
@@ -1536,6 +1549,7 @@ impl Lexicon {
             last_flushed: None,
             daily_goal: if data.daily_goal == 0 { DEFAULT_GOAL } else { data.daily_goal.clamp(GOAL_MIN, GOAL_MAX) },
             daily_counts: data.daily_counts,
+            focus_pending: data.focus_pending,
             review_events: data.review_events,
             streak_prefix: data.streak_prefix,
             best_streak: data.best_streak,
@@ -1754,6 +1768,7 @@ impl Lexicon {
             entries,
             daily_goal: self.daily_goal,
             daily_counts: &self.daily_counts,
+            focus_pending: self.pending_focus_words(),
             study_plans: self.study_plans.clone(),
             import_batches: (!self.import_batches.is_empty()).then_some(&self.import_batches),
             dictations: (!self.dictations.is_empty()).then_some(&self.dictations),
@@ -2347,7 +2362,7 @@ impl Lexicon {
         anki_tsv_entries(entries)
     }
 
-    fn queue_at(&self, t: u64, tag: Option<&str>) -> TodayQueue {
+    fn ranked_queue_at(&self, t: u64, tag: Option<&str>) -> RankedQueue<'_> {
         let mut ranked = Vec::new();
         let mut next_due: Option<u64> = None;
         let mut ready_count = 0;
@@ -2382,6 +2397,11 @@ impl Lexicon {
                 .then_with(|| a.1.due.cmp(&b.1.due))
                 .then_with(|| a.1.word.cmp(&b.1.word))
         });
+        RankedQueue { ranked, next_due, ready_count }
+    }
+
+    fn queue_at(&self, t: u64, tag: Option<&str>) -> TodayQueue {
+        let RankedQueue { ranked, next_due, ready_count } = self.ranked_queue_at(t, tag);
         let round = self.round_from(ranked.iter().take(ready_count).map(|&(_, e, _)| e), t);
         let items = ranked
             .into_iter()
@@ -2499,35 +2519,11 @@ impl Lexicon {
         self.apply_grade(word, grade, GradeMode::Repeat(check))
     }
 
-    fn apply_grade(&mut self, word: &str, grade: ReviewGrade, mode: GradeMode) -> Result<EchoStats, GradeError> {
-        let t = now();
-        let k = key(word);
-        let e = self.entries.get_mut(&k).ok_or(GradeError::Stale)?;
-        let keep_schedule = match mode {
-            GradeMode::Due if !e.is_due_at(t) => return Err(GradeError::Stale),
-            GradeMode::Repeat(check) => {
-                if !ReviewFocus::Repeat.includes(e) || check != RepeatCheck::at(e, t) {
-                    return Err(GradeError::Stale);
-                }
-                check.early
-            }
-            _ => false,
-        };
-        let tags = normalize_tags(&e.tags);
+    // Ordinary reviews persist one answer at a time. Dictation training applies
+    // these same changes to the complete batch before one atomic save.
+    fn rate_entry(e: &mut Entry, grade: ReviewGrade, t: u64, keep_schedule: bool) -> ReviewEvent {
         let new = e.is_new();
-        if self.study_plans.blocked(&tags, new, t).is_some() {
-            return Err(if new { GradeError::NewLimit } else { GradeError::ReviewLimit });
-        }
-        let plan_day = self.study_plans.day.clone();
-        self.study_plans.record(tags, new, t);
-        // Only these fields change. Retain the definition, tags and sightings in place.
-        let previous = RatingState::capture(e);
         let was_mastered = e.mastered();
-        // Both contributions use the same observation time. On failure the
-        // speculative counts are dropped together with the encoded rows.
-        if let ReviewCache::Ready(rows) = &mut self.review_cache {
-            rows.counts.tally(e, |n| *n -= 1);
-        }
         if !keep_schedule {
             let (ease, iv) = next_schedule(e, grade);
             e.ease = ease;
@@ -2560,12 +2556,40 @@ impl Lexicon {
             }
         }
         e.last_grade = grade.as_str().to_string();
+        ReviewEvent { ts: t, correct: grade != ReviewGrade::Again, new_word: Some(new) }
+    }
+
+    fn apply_grade(&mut self, word: &str, grade: ReviewGrade, mode: GradeMode) -> Result<EchoStats, GradeError> {
+        let t = now();
+        let k = key(word);
+        let e = self.entries.get_mut(&k).ok_or(GradeError::Stale)?;
+        let keep_schedule = match mode {
+            GradeMode::Due if !e.is_due_at(t) => return Err(GradeError::Stale),
+            GradeMode::Repeat(check) => {
+                if !ReviewFocus::Repeat.includes(e) || check != RepeatCheck::at(e, t) {
+                    return Err(GradeError::Stale);
+                }
+                check.early
+            }
+            _ => false,
+        };
+        let tags = normalize_tags(&e.tags);
+        let new = e.is_new();
+        if self.study_plans.blocked(&tags, new, t).is_some() {
+            return Err(if new { GradeError::NewLimit } else { GradeError::ReviewLimit });
+        }
+        let plan_day = self.study_plans.day.clone();
+        self.study_plans.record(tags, new, t);
+        // Only these fields change. Retain the definition, tags and sightings in place.
+        let previous = RatingState::capture(e);
+        // Both contributions use the same observation time. On failure the
+        // speculative counts are dropped together with the encoded rows.
+        if let ReviewCache::Ready(rows) = &mut self.review_cache {
+            rows.counts.tally(e, |n| *n -= 1);
+        }
+        let event = Self::rate_entry(e, grade, t, keep_schedule);
         let had_event_log = self.review_events.is_some();
-        self.review_events.get_or_insert_with(Vec::new).push(ReviewEvent {
-            ts: t,
-            correct: grade != ReviewGrade::Again,
-            new_word: Some(new),
-        });
+        self.review_events.get_or_insert_with(Vec::new).push(event);
         if let ReviewCache::Ready(rows) = &mut self.review_cache {
             rows.counts.tally(e, |n| *n += 1);
         }
@@ -3172,6 +3196,7 @@ impl Lexicon {
         }
         if !merge {
             self.entries.clear();
+            self.focus_pending.clear();
         }
         let (mut added, mut updated) = (0usize, 0usize);
         for mut e in list {
@@ -7799,6 +7824,7 @@ mod tests {
             entries: vec![],
             daily_goal: l.daily_goal,
             daily_counts: l.daily_counts.clone(),
+            focus_pending: Vec::new(),
             study_plans: l.study_plans.clone(),
             import_batches: None,
             dictations: None,
