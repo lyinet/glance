@@ -19,6 +19,7 @@ const wordRows = id => bodies(id).flatMap(body => body.children.filter(row => ro
 const words = id => wordRows(id).map(row => row.firstElementChild.firstElementChild.textContent);
 const copyButtons = id => [id('mastered-copy'), id('mastered-markdown-table-copy'), id('mastered-anki-copy'),
   id('mastered-json-copy'), id('mastered-csv-copy'), id('mastered-tsv-copy')];
+const downloadButtons = id => [id('mastered-markdown-table-download'), id('mastered-csv-download')];
 const markdownHeader = '| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n';
 const csvHeader = 'word,masteredAtUtc,meaning,note\r\n';
 const tsvHeader = 'word\tmasteredAtUtc\tmeaning\tnote\n';
@@ -408,7 +409,7 @@ test('repeated JSON clicks and a late JSON reply after refresh write once and ca
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
-  test(locale + ' · CSV download follows all five filters and each visible sort, adding only a UTF-8 BOM', async () => {
+  test(locale + ' · Markdown and CSV downloads follow all five filters and each visible sort', async () => {
     const noted = (...args) => ({ ...dated(...args), note: '備忘' });
     const entries = [
       { ...noted('apple', 0, '=match, "紅"\r\n果'), note: '@備忘' },
@@ -417,17 +418,23 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       noted('amaze', 0, 'skip'), noted('aster', -7), noted('berry', 0), dated('amber', 0), noted('ant', 0),
       { ...noted('almost', 0), stage: 7 }, { ...noted('archived', 0), archived: true },
     ];
-    const path = 'Downloads/Glance-mastered-2.csv', downloads = [], copies = [];
+    const path = 'Downloads/Glance-mastered-2.csv', markdownPath = 'Downloads/Glance-mastered-2.md';
+    const downloads = [], markdownDownloads = [], copies = [];
     let reads = 0;
     const { id } = await openDated({
       lexicon_list: () => { reads++; return entries; },
       export_mastered_csv: ({ csv }) => { downloads.push(csv); return path; },
+      export_mastered_markdown: ({ markdown }) => { markdownDownloads.push(markdown); return markdownPath; },
       copy: ({ text }) => copies.push(text),
     }, locale);
-    const download = id('mastered-csv-download'), sort = id('mastered-sort');
+    const download = id('mastered-csv-download'), markdownDownload = id('mastered-markdown-table-download');
+    const sort = id('mastered-sort');
     assert.equal(download.textContent, messages.masteredCsvDownload[i]);
     assert.equal(download.title, messages.masteredCsvDownloadTip[i]);
     assert.equal(download.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
+    assert.equal(markdownDownload.textContent, messages.masteredMarkdownTableDownload[i]);
+    assert.equal(markdownDownload.title, messages.masteredMarkdownTableDownloadTip[i]);
+    assert.equal(markdownDownload.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
     search(id, ' MATCH ');
     id('mastered-range-week').click();
     initial(id, 'A').click();
@@ -448,7 +455,15 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       sort.onchange();
       assert.deepEqual(words(id), expected);
       assert.equal(download.disabled, false);
+      assert.equal(markdownDownload.disabled, false);
       const before = copies.length;
+      const beforeMarkdown = markdownDownloads.length;
+      await markdownDownload.click();
+      assert.equal(copies.length, before);
+      assert.equal(markdownDownloads.length, beforeMarkdown + 1);
+      assert.equal(markdownDownloads.at(-1), masteredMarkdownTable(expected.map(word => entries.find(entry => entry.word === word))));
+      assert.equal(id('mastered-status').textContent,
+        messages.masteredMarkdownTableDownloaded[i].replace('{count}', 3).replace('{path}', markdownPath));
       await download.click();
       assert.equal(copies.length, before);
       assert.equal(downloads.length, before + 1);
@@ -462,15 +477,49 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(reads, 1);
   });
 
-  test(locale + ' · empty book and each zero-match reason block CSV downloads and clipboard writes', async () => {
+  test(locale + ' · Markdown download failure is localized, retryable and never writes the clipboard', async () => {
+    const payloads = [], copies = [];
+    let attempts = 0;
+    const path = 'Downloads/Glance-mastered.md';
+    const { id } = await openDated({
+      lexicon_list: () => [dated('apple', 0), dated('banana', -1)],
+      export_mastered_markdown: ({ markdown }) => {
+        payloads.push(markdown);
+        if (++attempts === 1) throw new Error('synthetic download failure');
+        return path;
+      },
+      copy: ({ text }) => copies.push(text),
+    }, locale);
+    const download = id('mastered-markdown-table-download'), status = id('mastered-status');
+    const expected = masteredMarkdownTable([dated('apple', 0), dated('banana', -1)]);
+    const first = download.click();
+    assert.equal(status.textContent, messages.masteredMarkdownTableDownloading[i]);
+    await first;
+    assert.equal(status.textContent, messages.masteredMarkdownTableDownloadFailed[i]);
+    assert.equal(status.classList.contains('error'), true);
+    assert.equal(attempts, 1);
+    assert.equal(copies.length, 0);
+    assert.equal(payloads[0], expected);
+    assert.equal(download.disabled, false);
+    const retry = download.click();
+    assert.equal(status.textContent, messages.masteredMarkdownTableDownloading[i]);
+    await retry;
+    assert.equal(status.textContent, messages.masteredMarkdownTableDownloaded[i].replace('{count}', 2).replace('{path}', path));
+    assert.equal(status.classList.contains('error'), false);
+    assert.equal(attempts, 2);
+    assert.equal(copies.length, 0);
+    assert.equal(payloads[1], expected);
+  });
+
+  test(locale + ' · empty book and each zero-match reason block both downloads and clipboard writes', async () => {
     let entries = [], writes = 0;
     const { id } = await openDated({
-      lexicon_list: () => entries, export_mastered_csv: () => writes++, copy: () => writes++,
+      lexicon_list: () => entries, export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++, copy: () => writes++,
     }, locale);
-    const download = id('mastered-csv-download');
+    const downloads = downloadButtons(id);
     async function blocked(reason) {
-      assert.equal(download.disabled, true);
-      await download.onclick();
+      assert.ok(downloads.every(button => button.disabled));
+      for (const button of downloads) await button.onclick();
       assert.equal(writes, 0);
       assert.equal(id('mastered-status').textContent, reason);
       assert.equal(id('mastered-copy-empty').hidden, false);
@@ -486,7 +535,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       [() => id('mastered-completeness-note').click(), messages.masteredCompletenessEmpty[i]],
       [() => id('mastered-length-short').click(), messages.masteredLengthEmpty[i]],
     ]) {
-      assert.equal(download.disabled, false);
+      assert.ok(downloads.every(button => !button.disabled));
       filter();
       await blocked(reason);
       id('mastered-clear-filters').click();
@@ -509,7 +558,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       const action = id('mastered-' + format + '-copy'), status = id('mastered-status');
       const first = action.click();
       assert.equal(status.textContent, messages[prefix + 'Copying'][i]);
-      for (const button of [...copyButtons(id), id('mastered-csv-download')]) {
+      for (const button of [...copyButtons(id), ...downloadButtons(id)]) {
         assert.equal(button.disabled, true);
         await button.click();
       }
@@ -525,6 +574,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       await retry;
       assert.equal(status.textContent, messages[prefix + 'Copied'][i].replace('{count}', 2));
       assert.equal(status.classList.contains('error'), false);
+      for (const button of downloadButtons(id)) assert.equal(button.disabled, false);
 
       const changed = action.click();
       initial(id, 'Z').click();

@@ -3406,13 +3406,17 @@ const masteredExportActions = [
     success: 'reviewReceiptCopied', failed: 'reviewReceiptCopyFailed' },
   { button: $('#mastered-markdown-table-copy'), serialize: groups => masteredMarkdownTable(masteredRows(groups)),
     pending: 'masteredMarkdownTableCopying', success: 'masteredMarkdownTableCopied', failed: 'masteredMarkdownTableCopyFailed' },
+  { button: $('#mastered-markdown-table-download'), serialize: groups => masteredMarkdownTable(masteredRows(groups)),
+    download: { command: 'export_mastered_markdown', field: 'markdown' },
+    pending: 'masteredMarkdownTableDownloading', success: 'masteredMarkdownTableDownloaded', failed: 'masteredMarkdownTableDownloadFailed' },
   { button: $('#mastered-anki-copy'), serialize: groups => masteredAnkiTsv(masteredRows(groups)),
     pending: 'masteredAnkiCopying', success: 'masteredAnkiCopied' },
   { button: $('#mastered-json-copy'), serialize: groups => masteredJson(masteredRows(groups)),
     pending: 'masteredJsonCopying', success: 'masteredJsonCopied' },
   { button: $('#mastered-csv-copy'), serialize: masteredGroupsCsv,
     pending: 'masteredCsvCopying', success: 'masteredCsvCopied', failed: 'masteredCsvCopyFailed' },
-  { button: $('#mastered-csv-download'), serialize: masteredGroupsCsv, download: true,
+  { button: $('#mastered-csv-download'), serialize: masteredGroupsCsv,
+    download: { command: 'export_mastered_csv', field: 'csv', prefix: '\uFEFF' },
     pending: 'masteredCsvDownloading', success: 'masteredCsvDownloaded', failed: 'masteredCsvDownloadFailed' },
   { button: $('#mastered-tsv-copy'), serialize: groups => masteredTsv(masteredRows(groups)),
     pending: 'masteredTsvCopying', success: 'masteredTsvCopied', failed: 'masteredTsvCopyFailed' },
@@ -3678,8 +3682,10 @@ async function exportMastered(action) {
     const text = action.serialize(groups);
     if (!text) throw new Error('Empty mastered export');
     let path;
-    if (action.download) path = await invoke('export_mastered_csv', { csv: '\uFEFF' + text });
-    else await invoke('copy', { text });
+    if (action.download) {
+      const { command, field, prefix = '' } = action.download;
+      path = await invoke(command, { [field]: prefix + text });
+    } else await invoke('copy', { text });
     notice = { key: action.success, path };
   } catch {
     notice = { key: action.failed || 'copyFailed', error: true };

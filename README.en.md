@@ -192,10 +192,11 @@ By default, groups use the first recorded local mastery date, newest first. **Ea
 
 The ranges update at local midnight. **Refresh** keeps your filters and sort. These choices are temporary. Leaving and reopening **Mastered** restores the defaults. After a time zone change or an overnight sleep, check the updated list when prompted before retrying the copy or download.
 
-The summary shows the visible count. All six copy buttons and **Download CSV** use only the words shown after filtering and searching, in the order shown. Glance tells you whether the list is empty or no words match your filters. In either case, it creates no file and leaves the clipboard unchanged.
+The summary shows the visible count. All six copy buttons and the two download buttons use only the words shown after filtering and searching, in the order shown. Glance tells you whether the list is empty or no words match your filters. In either case, it creates no file and leaves the clipboard unchanged.
 
 - **Copy Markdown** keeps the date groups, meanings and examples. **Word A–Z** omits date headings.
 - **Copy Markdown table** puts one word per row under four headers (`word`, `masteredAtUtc`, `meaning`, `note`). Dates use ISO 8601 UTC. Missing values leave cells blank. Glance escapes pipes as `\|` and replaces line breaks with spaces.
+- **Download Markdown table** saves `Glance-mastered.md` in Downloads without changing the clipboard. Its contents exactly match **Copy Markdown table**. If the name is taken, Glance adds a number such as `-2`.
 - **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes.
 - **Copy JSON** creates an array with `word` and `masteredAtUtc` (ISO 8601 UTC), adding `meaning` and `note` when present. Unknown dates use `null`.
 - **Copy CSV** starts with `word,masteredAtUtc,meaning,note` and uses the same UTC dates as JSON. Missing values leave cells blank. Quoted fields keep commas, double quotes and line breaks in one cell. Glance prefixes formula-like values with an apostrophe (`'`).

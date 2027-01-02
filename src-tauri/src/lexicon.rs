@@ -2909,6 +2909,18 @@ pub fn export_mastered_csv(path: &std::path::Path, csv: &str) -> std::io::Result
     crate::storage::atomic_write_unique(path, csv.as_bytes(), true)
 }
 
+/// Preserve the visible Markdown table snapshot and never replace an existing file.
+pub fn export_mastered_markdown(path: &std::path::Path, markdown: &str) -> std::io::Result<PathBuf> {
+    const HEADER: &str = "| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n";
+    if !markdown.starts_with(HEADER)
+        || !markdown.ends_with('\n')
+        || markdown[HEADER.len()..].trim().is_empty()
+    {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    crate::storage::atomic_write_unique(path, markdown.as_bytes(), true)
+}
+
 /// Localized snapshot from the stats view. The header, 30 days, month, two weeks
 /// and change share one schema. Never read a second, potentially different day.
 pub fn export_review_stats_csv(
@@ -5376,6 +5388,15 @@ mod tests {
         ))
     }
 
+    fn tmp_markdown(name: &str) -> PathBuf {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::env::temp_dir().join(format!(
+            "glance-markdown-test-{}-{}-{name}.md",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    }
+
     #[test]
     fn mastered_csv_preserves_visible_bytes_and_never_replaces_an_existing_file() {
         let path = tmp_csv("mastered");
@@ -5425,6 +5446,33 @@ mod tests {
             assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn mastered_markdown_preserves_visible_bytes_and_never_replaces_an_existing_file() {
+        let path = tmp_markdown("mastered");
+        let header = "| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n";
+        let markdown = format!("{header}| apple | 2025-01-04T06:07:08.000Z | &quot;fruit&quot; | memo \\| one |\n");
+        for invalid in ["", header, "| wrong | header |", &markdown[..markdown.len() - 1]] {
+            assert!(export_mastered_markdown(&path, invalid).is_err());
+            assert!(!path.exists());
+        }
+        assert_eq!(export_mastered_markdown(&path, &markdown).unwrap(), path);
+        let other = format!("{header}| pear |  |  |  |\n");
+        let next = export_mastered_markdown(&path, &other).unwrap();
+        assert_ne!(next, path);
+        assert_eq!(std::fs::read(&path).unwrap(), markdown.as_bytes());
+        assert_eq!(std::fs::read(&next).unwrap(), other.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&next).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(next).unwrap();
     }
 
     fn entry(word: &str, gloss: &str, definition: &str) -> Entry {

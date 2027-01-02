@@ -1444,6 +1444,13 @@ async fn export_mastered_csv(csv: String) -> Result<String, wordbook::Error> {
 }
 
 #[tauri::command]
+async fn export_mastered_markdown(markdown: String) -> Result<String, wordbook::Error> {
+    write_download("Glance-mastered.md", |path| {
+        lexicon::export_mastered_markdown(path, &markdown).map_err(|_| wordbook::Error::Export)
+    })
+}
+
+#[tauri::command]
 async fn export_review_stats(rows: Vec<[String; 9]>) -> Result<String, wordbook::Error> {
     write_download("Glance-review-stats.csv", |path| {
         lexicon::export_review_stats_csv(path, &rows).map_err(|_| wordbook::Error::Export)
@@ -2077,6 +2084,7 @@ fn main() {
             echo_stats,
             vocabulary_stats,
             export_mastered_csv,
+            export_mastered_markdown,
             export_review_stats,
             export_review_calendar,
             review_queue_meanings,
