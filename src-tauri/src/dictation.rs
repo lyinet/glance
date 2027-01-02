@@ -53,6 +53,16 @@ pub(super) struct Session {
     duration_ms: Option<u64>,
 }
 
+impl Session {
+    // Only graded answers have a retention outcome. Never pair unrelated global events.
+    pub(super) fn graded_words(&self) -> impl Iterator<Item = (u64, &str, bool)> {
+        self.answers.iter().filter_map(move |answer| {
+            let grade = answer.outcome.grade()?;
+            Some((self.ts, answer.word.as_str(), grade != ReviewGrade::Again))
+        })
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 struct Counts {
     correct: usize,

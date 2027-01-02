@@ -891,6 +891,63 @@ test('vocabulary and confusion guides match localized controls and playable exam
   }
 });
 
+test('article and calibration guides match the three locales, calculated example and schedule limits', () => {
+  const labels = require('../ui/lib/messages.js');
+  const { analyze, metrics, historyLimit } = require('../ui/lib/article-analysis.js');
+  const text = 'Trees glow. Lantern glows. Lantern.';
+  const result = analyze(text, [{ word: 'tree', stage: 8 }, { word: 'glow', stage: 1 }]);
+  const { density, coverage, mastery } = metrics(result.stats);
+  assert.deepEqual(result.rows.map(r => [r.word, r.hits]), [['lantern', 2]]);
+  const rust = read('src-tauri/src/calibration.rs');
+  const value = key => Number(rust.match(new RegExp('const ' + key + ': \\w+ = (\\d+);'))[1]);
+  const factor = percent => (percent / 100).toFixed(2) + '×';
+  const rate = 18 / 20 * 100;
+  const suggested = factor(100 + 2 * (rate - value('TARGET')));
+  for (const [i, file] of practiceGuides.entries()) {
+    const article = practiceSection(file, i, 'articleTitle', 'lex-article', 'view-article');
+    const doc = read(file);
+    const curve = doc.split('### ' + labels.calibrationTitle[i] + '\n')[1]?.split('\n### ')[0];
+    const path = [labels.book[i], labels.statsButton[i], labels.calibrationTitle[i]].join(' → ');
+    assert.ok(curve?.includes('**' + path + '**'), file + ' ' + path);
+    for (const [section, keys] of [[article, ['articleAnalyze', 'articleAdd']],
+      [curve, ['calibrationOpen', 'calibrationApply', 'calibrationReset', 'again', 'good', 'easy']]]) {
+      for (const key of keys) assert.ok(section.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const item of [text, density + '%', coverage + '%', mastery + '%', '128 KiB', historyLimit, 220]) {
+      assert.ok(article.includes(String(item)), file + ' ' + item);
+    }
+    for (const item of ['18/20', rate + '%', suggested, value('TARGET') + '%', value('MIN_SAMPLES'),
+      value('BAND_MIN'), factor(value('MIN')) + '–' + factor(value('MAX')), 'UTC', value('DAYS'), '1–365']) {
+      assert.ok(curve.includes(String(item)), file + ' ' + item);
+    }
+    assert.ok(doc.includes('docs/ARCHITECTURE.md#article-and-calibration'), file);
+  }
+});
+
+test('article and calibration architecture covers storage, evidence and native commands in all three languages', () => {
+  const section = read('docs/ARCHITECTURE.md').split('<a id="article-and-calibration"></a>')[1].split('\n<a id=')[0];
+  const parts = section.split('\n#### ').slice(1);
+  assert.equal(parts.length, 3);
+  for (const part of parts) {
+    for (const item of ['glance.article-preview.v1', 'GlanceArticle.create', 'Entry.last_reviewed',
+      'ReviewEvent.elapsed_secs', 'interval_percent', 'projected_load', '18/20', '1.10×',
+      'clamp(100 + 2 × (rate − 85), 80, 120)', '1–2', '3–6', '7–13', '14–29', '30+']) {
+      assert.ok(part.includes(item), item);
+    }
+  }
+  const main = read('src-tauri/src/main.rs');
+  for (const [file, commands] of [['article-preview', ['lexicon_list', 'reading_lookup', 'add_reading_word']],
+    ['calibration', ['review_calibration', 'set_review_calibration']]]) {
+    const script = read('ui/lib/' + file + '.js');
+    for (const name of commands) {
+      assert.ok(section.includes('`' + name + '`'), name);
+      assert.ok(script.includes("invoke('" + name + "'"), name);
+      assert.match(main, new RegExp('fn ' + name + '\\('));
+      assert.match(main, new RegExp('^\\s*' + name + ',$', 'm'));
+    }
+  }
+});
+
 test('vocabulary and confusion architecture links match the model, local storage and native commands', () => {
   const { bands, daily } = require('../ui/lib/vocabulary-test.js');
   const path = 'docs/ARCHITECTURE.md';

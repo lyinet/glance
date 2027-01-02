@@ -639,6 +639,53 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+<a id="article-and-calibration"></a>
+
+### Article preview and interval calibration · 文章预习与间隔校准 · 文章預習與間隔校準
+
+| UI / 界面 / 介面 | Tauri | Data / 数据 / 資料 |
+| --- | --- | --- |
+| `#lex-article` → `#view-article` | `lexicon_list` | `Entry[]` |
+| `#article-add` | `reading_lookup` → `add_reading_word` | `{word}` → `{word, definition, sentence}` → `{entry, added}` |
+| `#lex-stats-open` → `#calibration-open` | `review_calibration` | `Snapshot {current, suggested, bands[5], days[7]}` |
+| `#calibration-apply` / `#calibration-reset` | `set_review_calibration` | `{expected: Snapshot, reset: boolean}` → `Snapshot` |
+
+#### English
+
+**Article analysis.** `ui/lib/article-analysis.js` uses `GlanceArticle.create` from `reader-article.js` for the 128 KiB limit, tokenization and inflection matching. Exact entries take precedence. Each occurrence belongs to one class. New word density is unseen occurrences divided by all occurrences. Coverage is its complement. Only active mastered cards contribute to the mastered share. Difficulty adds 10% of the combined learning and archived share to density, comparing unrounded values against 5% and 15%.
+
+`ui/lib/article-preview.js` ranks distinct new forms by frequency, breaking ties alphabetically. It paginates by 20, looks up checked words sequentially and takes up to 220 characters around the first occurrence. `src-tauri/src/reading.rs` schedules new cards for the next day and preserves duplicates. The UI reclassifies once per batch. `glance.article-preview.v1` keeps the last 12 numeric snapshots in local storage, with timestamps but no article or word list. A failed write leaves analysis usable. Unreadable history is preserved.
+
+**Retention samples.** `Lexicon::rate_entry` in `src-tauri/src/lexicon.rs` measures the gap from `Entry.last_reviewed` and records `ReviewEvent.elapsed_secs`. Undo restores the previous timestamp and removes the event. Before the first tracked event, only consecutive graded dictations of the same normalized word can be paired. Anonymous legacy grades, skips, first grades and gaps below 24 hours contribute no samples. Only Again is incorrect. The five bands use whole elapsed days, 1–2, 3–6, 7–13, 14–29 and 30+.
+
+**Calibration.** `src-tauri/src/calibration.rs` requires 20 samples and at least 5 samples in each of at least two bands. Otherwise `suggested` is null and reset remains available for a nondefault setting. With the pooled recall percentage rounded to a whole number, the absolute percentage is `clamp(100 + 2 × (rate − 85), 80, 120)`. For 18/20 it is 110, or 1.10×. The shared SM-2 calculation scales only future Good and Easy intervals within 1–365 days. Again, Hard and preserved early-practice dates keep their existing rules.
+
+`projected_load` simulates the current, suggested and default settings over 7 UTC dates starting today. Active cards start at the later of now and their due time. Each simulated Good advances the card until mastery or the end of the window, ignoring daily limits. `ui/lib/calibration.js` shows daily and total differences. The native command rechecks the displayed snapshot under the Wordbook lock. It rejects stale previews and saves `interval_percent` atomically in the local lexicon, rolling back on failure. Existing due dates stay unchanged. The default is 100.
+
+#### 简体中文
+
+**文章分析。** `ui/lib/article-analysis.js` 复用 `reader-article.js` 的 `GlanceArticle.create`，沿用 128 KiB 限制、分词和词形匹配，优先精确匹配。每个词次只归一类。生词密度等于未收录词次除以总词次，词本覆盖率为其补数。已掌握占比只计未归档的已掌握卡。难度分数在生词密度上加学习中和已归档词次合计占比的 10%，按未取整值与 5%、15% 比较。
+
+`ui/lib/article-preview.js` 按词频降序排列不同生词，同频按字母排序，每页 20 词。依次查询勾选词，截取首次出现位置附近最多 220 个字符。`src-tauri/src/reading.rs` 将新卡安排在一天后到期，保留已有卡。每批结束后重新分类一次。本机 `glance.article-preview.v1` 仅保留最近 12 次分析的时间和统计数字，不保存正文和词表。写入失败仍可分析，无法读取的历史保留原样。
+
+**保持率样本。** `src-tauri/src/lexicon.rs` 的 `Lexicon::rate_entry` 根据 `Entry.last_reviewed` 计算同词间隔，记入 `ReviewEvent.elapsed_secs`。撤销时恢复上次评分时间并移除该事件。首条带间隔的事件之前，只按规范化后的同词配对相邻的有效听写评分。无法关联单词的旧评分、跳过、首次评分和间隔不足 24 小时的记录不计。只有“忘了”算错误。按实际经过的整天数分为 1–2、3–6、7–13、14–29、30+ 五档。
+
+**校准。** `src-tauri/src/calibration.rs` 要求总样本至少 20 个，且至少两个区间各有 5 个或更多样本。否则 `suggested` 为空，非默认设置仍可重置。按全部样本合并计算保持率百分数并四舍五入到整数，绝对倍率百分数为 `clamp(100 + 2 × (rate − 85), 80, 120)`。例如 18/20 得到 110，即 1.10×。共享的 SM-2 排期只缩放后续“记得”和“很简单”的间隔，限 1–365 天。“忘了”“模糊”和提前练习保留原排期的规则不变。
+
+`projected_load` 从 UTC 今天起模拟 7 天，分别计算当前、建议和默认倍率下的复习量。未归档且未掌握的卡从当前时间和到期时间中较晚者开始，每次模拟评为“记得”，直到掌握或超出窗口，不受每日上限限制。`ui/lib/calibration.js` 展示逐日和合计差值。原生命令在词本锁内重新核对预览快照，拒绝过期结果。倍率 `interval_percent` 原子写入本机词本，失败时回滚。已有到期时间不变，默认值为 100。
+
+#### 繁體中文
+
+**文章分析。** `ui/lib/article-analysis.js` 沿用 `reader-article.js` 的 `GlanceArticle.create`，共用 128 KiB 限制、分詞和詞形比對，優先精確比對。每個詞次只歸一類。生字密度等於未收錄詞次除以總詞次，詞本涵蓋率為其補數。已掌握佔比只計未封存的已掌握單字卡。難度分數在生字密度上加學習中和已封存詞次合計佔比的 10%，以未取整的數值與 5%、15% 比較。
+
+`ui/lib/article-preview.js` 依詞頻由高至低排列不同生字，同頻依字母排序，每頁 20 個單字。依序查詢勾選的單字，擷取首次出現位置附近最多 220 個字元。`src-tauri/src/reading.rs` 將新卡安排在一天後到期，保留既有單字卡。每批結束後重新分類一次。本機 `glance.article-preview.v1` 僅保留最近 12 次分析的時間和統計數字，不儲存原文及詞表。寫入失敗仍可分析，無法讀取的歷史記錄保留原樣。
+
+**記憶保持率樣本。** `src-tauri/src/lexicon.rs` 的 `Lexicon::rate_entry` 依 `Entry.last_reviewed` 計算同一單字的間隔，記入 `ReviewEvent.elapsed_secs`。復原時還原上次評分時間並移除該事件。首筆帶間隔的事件之前，只依正規化後的同一單字配對相鄰的有效聽寫評分。無法對應單字的舊評分、跳過、首次評分和間隔不足 24 小時的記錄不計。只有「忘了」算錯誤。依實際經過的整天數分為 1–2、3–6、7–13、14–29、30+ 五級。
+
+**校準。** `src-tauri/src/calibration.rs` 要求總樣本至少 20 個，且至少兩個區間各有 5 個以上的樣本。否則 `suggested` 為空，非預設設定仍可重設。以全部樣本合併計算記憶保持率百分數並四捨五入至整數，絕對倍率百分數為 `clamp(100 + 2 × (rate − 85), 80, 120)`。例如 18/20 得到 110，即 1.10×。共用的 SM-2 排程只調整後續「記得」和「很簡單」的間隔，限 1–365 天。「忘了」「模糊」和提前練習保留原排程的規則不變。
+
+`projected_load` 從 UTC 今天起模擬 7 天，分別計算目前、建議和預設倍率下的複習量。未封存且未掌握的單字卡從目前時間與到期時間中較晚者開始，每次模擬評為「記得」，直到掌握或超出範圍，不受每日上限限制。`ui/lib/calibration.js` 顯示逐日和合計差值。原生指令鎖定詞本後重新核對預覽快照，拒絕過期結果。倍率 `interval_percent` 以原子寫入方式儲存至本機詞本，失敗時還原。既有到期時間不變，預設值為 100。
+
 <a id="vocabulary-and-confusion"></a>
 
 ### Vocabulary level and confusing words · 词汇量分级测评与混淆词辨析 · 詞彙量分級測評與混淆詞辨析

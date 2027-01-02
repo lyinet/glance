@@ -192,6 +192,7 @@
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
       <button id="lex-reader" class="ghost" data-i18n="readerTitle" aria-controls="view-reader">Article reader</button>
+      <button id="lex-article" class="ghost" data-i18n="articleTitle" aria-controls="view-article">Article preview</button>
       <button id="lex-vocab" class="ghost" data-i18n="vocabTitle" aria-controls="view-vocab">Vocabulary level</button>
       <button id="lex-confusion" class="ghost" data-i18n="confusionTitle" aria-controls="view-confusion">Confusing words</button>
       <button id="lex-exam" class="ghost" data-i18n="examTitle" aria-controls="view-exam">Exam countdown</button>
@@ -841,6 +842,51 @@
         <p id="check-in-help" data-i18n="checkInHelp">Select a day or use the arrow keys to see your progress.</p>
         <p id="check-in-rules"></p>
       </div>
+    </div>
+  </section>
+
+  <section id="view-article" class="view wrong-book" aria-label="Article preview" data-i18n-aria-label="articleTitle" hidden>
+    <div class="rv-top">
+      <button id="article-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="articleTitle">Article preview</h2>
+    </div>
+    <div class="reader-body">
+      <label for="article-input" data-i18n="articlePaste">Paste an English article to check its difficulty and preview new words.</label>
+      <textarea id="article-input" rows="5" spellcheck="false" aria-describedby="article-limit"></textarea>
+      <div class="article-actions">
+        <span class="article-note" id="article-limit" data-i18n="articleLimit">Up to 128 KiB. Analysis runs on this device.</span>
+        <button id="article-analyze" class="pill primary" data-i18n="articleAnalyze">Analyze article</button>
+      </div>
+      <p id="article-error" role="alert"></p>
+      <div id="article-result" hidden>
+        <div id="article-summary" tabindex="-1"></div>
+        <details class="article-note">
+          <summary data-i18n="articleMethod">How difficulty is estimated</summary>
+          <p data-i18n="articleFormula">Each occurrence counts. Wordbook coverage includes learning, mastered and archived words. The difficulty score adds one tenth of the learning and archived share to new word density. Up to 5% is easy, up to 15% is moderate and above 15% is challenging.</p>
+        </details>
+        <h3 id="article-heading"></h3>
+        <div id="article-list">
+          <div class="article-actions">
+            <button id="article-toggle" class="ghost"></button>
+            <div id="article-pages" class="reader-actions">
+              <button id="article-prev" class="ghost" data-i18n="prevPage">Previous page</button>
+              <span id="article-page" aria-live="polite"></span>
+              <button id="article-next" class="ghost" data-i18n="nextPage">Next page</button>
+            </div>
+          </div>
+          <ul id="article-words" aria-labelledby="article-heading"></ul>
+          <p id="article-privacy" class="article-note" data-i18n="articlePrivacy">Adding words may send selected words to your translation service. Each card saves up to 220 characters of context locally. The first SRS review is due in one day.</p>
+          <div class="article-actions">
+            <span id="article-selected" aria-live="polite"></span>
+            <button id="article-add" class="pill primary" aria-describedby="article-privacy" data-i18n="articleAdd" disabled>Add to Wordbook and SRS</button>
+          </div>
+        </div>
+        <p id="article-status" role="status" tabindex="-1"></p>
+      </div>
+      <h3 data-i18n="articleHistory">Recent analyses</h3>
+      <p class="article-note" id="article-retention"></p>
+      <p id="article-storage" role="alert"></p>
+      <div id="article-history"></div>
     </div>
   </section>
 
@@ -1533,6 +1579,46 @@
       <ol id="risk-days" role="list" aria-labelledby="retention-status"></ol>
       <p id="risk-note" class="stats-note" data-i18n="riskNote">UTC, including overdue words today. Each active word counts once. High risk means 2 consecutive misses or more than half missed over at least 2 ratings. This estimate leaves schedules unchanged.</p>
     </section>
+    <section id="calibration" class="stats-card" aria-labelledby="calibration-title">
+      <div class="stats-queue-action">
+        <h3 id="calibration-title" data-i18n="calibrationTitle">Personal review intervals</h3>
+        <button id="calibration-open" class="ghost" aria-controls="calibration-body" aria-expanded="false" data-i18n="calibrationOpen">Check retention</button>
+      </div>
+      <p id="calibration-status" role="status" aria-atomic="true"></p>
+      <div id="calibration-body" hidden>
+        <p id="calibration-summary"></p>
+        <p id="calibration-advice"></p>
+        <table aria-labelledby="calibration-title">
+          <thead><tr>
+            <th scope="col" data-i18n="calibrationGap">Gap in days</th>
+            <th scope="col" data-i18n="calibrationCount">Recalled / rated</th>
+            <th scope="col" data-i18n="calibrationRate">Retention</th>
+          </tr></thead>
+          <tbody id="calibration-bands"></tbody>
+        </table>
+        <details>
+          <summary data-i18n="calibrationMethod">How the estimate works</summary>
+          <p class="stats-note" data-i18n="calibrationEvidence">Each sample compares two ratings of the same word at least 24 hours apart. Only Again counts as a miss. Older data uses consecutive graded dictations of the same word. Anonymous ratings and skips are excluded.</p>
+          <p class="stats-note" data-i18n="calibrationRule">The target is 85% recall. Each percentage point above or below it adjusts the default by 2%, within 0.80× to 1.20×. This applies only to future Good and Easy intervals, from 1 to 365 days.</p>
+        </details>
+        <h4 id="calibration-week" data-i18n="calibrationWeek">Estimated reviews over 7 days</h4>
+        <p class="stats-note" data-i18n="calibrationScenario">Starting today in UTC, assume every due word is rated Good on time and overdue words are reviewed now. Repeat reviews count. Daily limits are ignored. Applying or resetting keeps existing due dates.</p>
+        <table aria-labelledby="calibration-week">
+          <thead><tr>
+            <th scope="col" data-i18n="statsDate">Date (UTC)</th>
+            <th scope="col" data-i18n="calibrationCurrent">Current</th>
+            <th scope="col" data-i18n="calibrationSuggested">Suggested</th>
+            <th scope="col" data-i18n="calibrationDefault">Default</th>
+          </tr></thead>
+          <tbody id="calibration-days"></tbody>
+          <tfoot id="calibration-total"></tfoot>
+        </table>
+        <div class="stats-queue-action">
+          <button id="calibration-apply" class="pill primary" data-i18n="calibrationApply" disabled>Apply suggestion</button>
+          <button id="calibration-reset" class="ghost" data-i18n="calibrationReset" disabled>Reset to 1.00×</button>
+        </div>
+      </div>
+    </section>
     <section id="stats-plans" class="stats-card" aria-labelledby="plans-title" hidden>
       <h3 id="plans-title" data-i18n="planTitle">Daily tag plans (UTC)</h3>
       <div id="stats-load" class="review-load" role="group" aria-labelledby="stats-load-title" hidden>
@@ -2073,6 +2159,8 @@
 <script src="lib/collocations.js"></script>
 <script src="lib/listening.js"></script>
 <script src="lib/reader-article.js"></script>
+<script src="lib/article-analysis.js"></script>
+<script src="lib/article-preview.js"></script>
 <script src="lib/reading-quiz.js"></script>
 <script src="lib/reader-quiz.js"></script>
 <script src="lib/reader.js"></script>
@@ -2091,6 +2179,7 @@
 <script src="lib/confusion.js"></script>
 <script src="lib/review-planner.js"></script>
 <script src="lib/retention.js"></script>
+<script src="lib/calibration.js"></script>
 <script src="lib/backlog.js"></script>
 <script src="lib/dictation-history.js"></script>
 <script src="lib/import-history.js"></script>

@@ -150,7 +150,7 @@ impl Lexicon {
             // brings a distant review forward to the usual one-day interval.
             let keep = e.due > t && (grade == ReviewGrade::Good || e.due <= t.saturating_add(DAY));
             rescheduled += usize::from(!keep);
-            let event = Self::rate_entry(e, grade, t, keep);
+            let event = Self::rate_entry(e, grade, t, keep, self.interval_percent);
             self.review_events.get_or_insert_with(Vec::new).push(event);
             self.record_review_at(t);
         }

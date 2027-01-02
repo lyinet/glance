@@ -44,6 +44,8 @@ pub mod check_ins;
 pub mod backlog;
 #[path = "retention.rs"]
 pub mod retention;
+#[path = "calibration.rs"]
+pub mod calibration;
 #[path = "dictation.rs"]
 pub mod dictation;
 
@@ -65,6 +67,9 @@ pub struct Sighting {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewEvent {
     pub ts: u64,
+    /// Gap to the previous grade of this card. None predates tracking, zero has no usable pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_secs: Option<u64>,
     /// Again is the only incorrect rating. Hard, Good and Easy count as correct.
     pub correct: bool,
     /// Same classification as the study plan, before applying this grade.
@@ -131,6 +136,8 @@ pub struct Entry {
     /// 最近一次评分，供错题本显示。
     #[serde(default)]
     pub last_grade: String,
+    /// Used only to measure the next same-card interval, never inferred from its due date.
+    pub last_reviewed: u64,
 }
 
 /// 回响间隔（天）：1, 2, 4, 7, 15, 30, 60, 120——旧版 stage 即该表下标，
@@ -297,11 +304,15 @@ pub struct IntervalPreview {
 }
 
 pub fn preview_intervals(e: &Entry) -> IntervalPreview {
+    preview_at_percent(e, 100)
+}
+
+fn preview_at_percent(e: &Entry, percent: u8) -> IntervalPreview {
     IntervalPreview {
         again: next_schedule(e, ReviewGrade::Again).1.round(),
         hard: next_schedule(e, ReviewGrade::Hard).1.round(),
-        good: next_schedule(e, ReviewGrade::Good).1.round(),
-        easy: next_schedule(e, ReviewGrade::Easy).1.round(),
+        good: calibration::schedule(e, ReviewGrade::Good, percent).1.round(),
+        easy: calibration::schedule(e, ReviewGrade::Easy, percent).1.round(),
     }
 }
 
@@ -820,6 +831,7 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     schema_version: u32,
     entries: Vec<T>,
     daily_goal: u32,
+    interval_percent: u8,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数（只留最近 120 天）
     daily_counts: Counts,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -857,6 +869,7 @@ impl<T, Counts: Default, Batches, Sessions, Undo> Default for LexiconData<T, Cou
             schema_version: 0,
             entries: vec![],
             daily_goal: DEFAULT_GOAL,
+            interval_percent: 100,
             daily_counts: Counts::default(),
             review_decks: Vec::new(),
             focus_pending: Vec::new(),
@@ -1246,6 +1259,7 @@ impl ReviewRows {
                 dictation_drill: write_bool,
                 reading_quiz: write_bool,
                 last_grade: write_text,
+                last_reviewed: write_uint,
             }
         );
         Ok(())
@@ -1388,6 +1402,7 @@ struct RatingState {
     dictation_drill: bool,
     reading_quiz: bool,
     last_grade: String,
+    last_reviewed: u64,
     mastered_at: u64,
 }
 
@@ -1397,6 +1412,7 @@ impl RatingState {
             reviews: e.reviews, ease: e.ease, interval_days: e.interval_days,
             due: e.due, stage: e.stage, lapses: e.lapses, last_forgot: e.last_forgot,
             correct_streak: e.correct_streak, last_grade: e.last_grade.clone(),
+            last_reviewed: e.last_reviewed,
             miss_streak: e.miss_streak,
             dictation_drill: e.dictation_drill,
             reading_quiz: e.reading_quiz,
@@ -1417,6 +1433,7 @@ impl RatingState {
         e.dictation_drill = self.dictation_drill;
         e.reading_quiz = self.reading_quiz;
         e.last_grade.clone_from(&self.last_grade);
+        e.last_reviewed = self.last_reviewed;
         e.mastered_at = self.mastered_at;
     }
 }
@@ -1463,6 +1480,7 @@ pub struct Lexicon {
     last_flushed: Option<Instant>,
     /// 每日复习目标（5..=100）
     daily_goal: u32,
+    interval_percent: u8,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数
     daily_counts: HashMap<String, u32>,
     review_decks: Vec<review_decks::Deck>,
@@ -1502,6 +1520,7 @@ impl Default for Lexicon {
             dirty: false,
             last_flushed: None,
             daily_goal: DEFAULT_GOAL,
+            interval_percent: 100,
             daily_counts: HashMap::new(),
             review_decks: Vec::new(),
             focus_pending: Vec::new(),
@@ -1653,6 +1672,7 @@ impl Lexicon {
             dirty: false,
             last_flushed: None,
             daily_goal: if data.daily_goal == 0 { DEFAULT_GOAL } else { data.daily_goal.clamp(GOAL_MIN, GOAL_MAX) },
+            interval_percent: calibration::validated_percent(data.interval_percent),
             daily_counts: data.daily_counts,
             review_decks: data.review_decks,
             focus_pending: data.focus_pending,
@@ -1873,6 +1893,7 @@ impl Lexicon {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             entries,
             daily_goal: self.daily_goal,
+            interval_percent: self.interval_percent,
             daily_counts: &self.daily_counts,
             review_decks: self.review_decks.clone(),
             focus_pending: self.pending_focus_words(),
@@ -2581,7 +2602,7 @@ impl Lexicon {
                 added: e.added,
                 stubborn: e.lapses >= STUBBORN_MIN_LAPSES,
                 sightings: e.sightings.clone(),
-                preview: preview_intervals(e),
+                preview: preview_at_percent(e, self.interval_percent),
                 repeat: None,
             })
             .collect();
@@ -2649,11 +2670,11 @@ impl Lexicon {
 
     // Ordinary reviews persist one answer at a time. Dictation training applies
     // these same changes to the complete batch before one atomic save.
-    fn rate_entry(e: &mut Entry, grade: ReviewGrade, t: u64, keep_schedule: bool) -> ReviewEvent {
+    fn rate_entry(e: &mut Entry, grade: ReviewGrade, t: u64, keep_schedule: bool, percent: u8) -> ReviewEvent {
         let new = e.is_new();
         let was_mastered = e.mastered();
         if !keep_schedule {
-            let (ease, iv) = next_schedule(e, grade);
+            let (ease, iv) = calibration::schedule(e, grade, percent);
             e.ease = ease;
             e.interval_days = iv;
             e.due = t.saturating_add((iv * DAY as f32) as u64);
@@ -2685,7 +2706,9 @@ impl Lexicon {
         }
         e.reading_quiz = false;
         e.last_grade = grade.as_str().to_string();
-        ReviewEvent { ts: t, correct: grade != ReviewGrade::Again, new_word: Some(new) }
+        let gap = if e.last_reviewed == 0 { 0 } else { t.saturating_sub(e.last_reviewed) };
+        e.last_reviewed = t;
+        ReviewEvent { ts: t, correct: grade != ReviewGrade::Again, new_word: Some(new), elapsed_secs: Some(gap) }
     }
 
     fn apply_grade(&mut self, word: &str, grade: ReviewGrade, mode: GradeMode) -> Result<EchoStats, GradeError> {
@@ -2724,7 +2747,7 @@ impl Lexicon {
         if let ReviewCache::Ready(rows) = &mut self.review_cache {
             rows.counts.tally(e, |n| *n -= 1);
         }
-        let event = Self::rate_entry(e, grade, t, keep_schedule);
+        let event = Self::rate_entry(e, grade, t, keep_schedule, self.interval_percent);
         // A missed practice card is due in Echo immediately. Include the new due time
         // in the same cache update, atomic write and undo as the Again rating.
         if requeue {
@@ -2992,7 +3015,7 @@ impl Lexicon {
 
     /// 词条四档评分的下次间隔预览；词不在遇见本返回 None
     pub fn preview(&self, word: &str) -> Option<IntervalPreview> {
-        self.entries.get(&key(word)).map(preview_intervals)
+        self.entries.get(&key(word)).map(|e| preview_at_percent(e, self.interval_percent))
     }
 
     fn progress_at(&self, t: u64) -> ReviewProgress {
@@ -3816,6 +3839,7 @@ fn merge_entry(local: &mut Entry, inc: Entry) {
     local.encounters = local.encounters.max(inc.encounters);
     local.reviews = local.reviews.max(inc.reviews);
     local.echoes = local.echoes.max(inc.echoes);
+    local.last_reviewed = local.last_reviewed.max(inc.last_reviewed);
     local.lapses = local.lapses.max(inc.lapses);
     local.stage = local.stage.max(inc.stage);
     if inc.mastered_at != 0 && (local.mastered_at == 0 || inc.mastered_at < local.mastered_at) {
@@ -5877,6 +5901,7 @@ mod tests {
             dictation_drill: true,
             reading_quiz: true,
             last_grade: "again".into(),
+            last_reviewed: u64::MAX,
         };
         let mut bytes = vec![b'['];
         for value in [
@@ -7995,6 +8020,7 @@ mod tests {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             entries: vec![],
             daily_goal: l.daily_goal,
+            interval_percent: l.interval_percent,
             daily_counts: l.daily_counts.clone(),
             review_decks: Vec::new(),
             focus_pending: Vec::new(),

@@ -195,6 +195,22 @@ Open **Wordbook → Roots and affixes**. Glance uses a built-in word list and sp
 
 Choose **Practice this group** for up to 30 unmastered words, due words first, within daily tag limits. Recall the highlighted part and the whole word, then choose **Show answer**. **Good** keeps the original due date for early practice. **Again** makes the word due immediately in **Today’s queue**. **Skip** leaves progress unchanged. Use **Undo last rating** before moving on. If a save fails, retry the rating. If a word or group changed, choose **Refresh**.
 
+### Article preview
+
+Open **Wordbook → Article preview**, paste up to 128 KiB of English text and choose **Analyze article**. Glance matches words and common inflections against your current Wordbook. Every occurrence counts. For example, in `Trees glow. Lantern glows. Lantern.`, if you have mastered **tree**, are learning **glow** and have never added **lantern**, new word density is 40%, Wordbook coverage is 60% and the mastered share is 20%. **lantern** appears once in the list with a frequency of 2.
+
+Coverage includes archived words. To estimate difficulty, Glance adds one tenth of the share of learning and archived words to new word density. Scores up to 5% are easy, above 5% through 15% are moderate and above 15% are challenging. This measures vocabulary familiarity only.
+
+Check words in frequency order, across pages if needed, then choose **Add to Wordbook and SRS**. If a lookup fails, enter a meaning or retry. New cards are due in one day. Existing cards keep their schedule. Analysis runs locally. Adding words may send selected words to your translation service and saves up to 220 characters of context per card. The last 12 analyses store only timestamps and counts on this device. They reflect the Wordbook before you added words.
+
+### Personal review intervals
+
+Open **Wordbook → Stats → Personal review intervals** and choose **Check retention**. Each sample uses two consecutive ratings of the same word at least 24 hours apart. Only **Again** counts as a miss. Older histories use graded dictations that can be paired by word. Skips and anonymous ratings are excluded.
+
+Glance needs at least 20 samples, with at least 5 in each of two or more interval bands. Below that threshold you can see your results and reset a saved setting, but no multiplier is suggested. The target is 85%. For example, 18/20 recalled gives 90% and a suggested 1.10×. Suggestions stay within 0.80×–1.20×.
+
+Compare the current, suggested and default schedules for 7 days starting today in UTC. The preview assumes you rate every due word **Good** on time and review overdue words now. It counts repeat reviews and ignores daily limits. Parentheses show the difference from your current schedule. Choose **Apply suggestion** or **Reset to 1.00×**. Glance saves the setting locally and adjusts future **Good** and **Easy** intervals only, within 1–365 days. Existing due dates stay in place.
+
 ### Vocabulary level
 
 Open **Wordbook → Vocabulary level** and choose **Start assessment**. You can start with an empty wordbook. Glance samples 20 words across five approximate frequency bands and adjusts the difficulty as you answer. Choose **I know it** to check your answer against four meanings, or **I don’t know** to score zero for that word. **Back** or Esc discards an unfinished round.
@@ -636,6 +652,8 @@ In **Shortcuts**, record or clear the three global shortcuts. Click **Save** to 
 - **Wordbook import** accepts up to 20 MiB and 20,000 entries per file. Anki TSV is export-only. Use **Restore** for a full backup.
 
 ## Development and license
+
+See [article preview and interval calibration](docs/ARCHITECTURE.md#article-and-calibration) for word matching, retention samples and the seven-day simulation.
 
 See [vocabulary level and confusing words](docs/ARCHITECTURE.md#vocabulary-and-confusion) for the estimation formula, pair matching and queue updates.
 

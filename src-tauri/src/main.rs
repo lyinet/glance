@@ -1926,6 +1926,20 @@ fn set_tag_plan(
 }
 
 #[tauri::command]
+fn review_calibration(state: State<AppState>) -> lexicon::calibration::Snapshot {
+    state.lexicon.lock().review_calibration()
+}
+
+#[tauri::command]
+fn set_review_calibration(
+    state: State<AppState>,
+    expected: lexicon::calibration::Snapshot,
+    reset: bool,
+) -> Result<lexicon::calibration::Snapshot, &'static str> {
+    state.lexicon.lock().set_review_calibration(expected, reset)
+}
+
+#[tauri::command]
 fn vocabulary_stats(state: State<AppState>) -> lexicon::VocabularyStats {
     state.lexicon.lock().vocabulary_stats()
 }
@@ -2779,6 +2793,8 @@ fn main() {
             undo_backlog,
             set_tag_plan,
             vocabulary_stats,
+            review_calibration,
+            set_review_calibration,
             export_mastered_json,
             export_mastered_json_compact,
             export_mastered_csv,

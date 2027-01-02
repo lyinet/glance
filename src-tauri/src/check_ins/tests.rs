@@ -279,6 +279,7 @@ fn saved_ratings_and_undo_change_the_calendar_without_double_counting_events() {
     for _ in 0..5 {
         book.review_events.as_mut().unwrap().push(ReviewEvent {
             ts: ts("2000-02-29"),
+            elapsed_secs: None,
             correct: true,
             new_word: None,
         });

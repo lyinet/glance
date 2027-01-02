@@ -38,7 +38,7 @@ const el = {
   review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
   sentence: $('#view-sentence'), parts: $('#view-parts'), race: $('#view-race'),
   collocation: $('#view-collocation'), listening: $('#view-listening'), checkIn: $('#view-check-in'),
-  confusion: $('#view-confusion'), vocab: $('#view-vocab'), exam: $('#view-exam'), writing: $('#view-writing'), planner: $('#view-planner'), reader: $('#view-reader'), achievements: $('#view-achievements'),
+  confusion: $('#view-confusion'), vocab: $('#view-vocab'), exam: $('#view-exam'), writing: $('#view-writing'), planner: $('#view-planner'), reader: $('#view-reader'), article: $('#view-article'), achievements: $('#view-achievements'),
   mastered: $('#view-mastered'), tomorrow: $('#view-tomorrow'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
@@ -1162,7 +1162,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (!e.repeat) (curView === 'listening' ? listening : collocations).choose(Number(k) - 1);
     return;
   }
-  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
+  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
     e.preventDefault();
     return;
   }
@@ -1196,7 +1196,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (curView === 'parts') return wordParts.back();
     if (curView === 'race') return spellingRace.back();
     if (curView === 'reader') return reader.back();
-    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'collocation', 'listening', 'checkIn', 'planner', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
+    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'collocation', 'listening', 'checkIn', 'planner', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
       openLexicon();
       return;
     }
@@ -1332,6 +1332,7 @@ function showView(v) {
   if (previous === 'collocation' && v !== previous) collocations.leave();
   if (previous === 'listening' && v !== previous) listening.leave();
   if (previous === 'reader' && v !== previous) reader.leave();
+  if (previous === 'article' && v !== previous) article.leave();
   if (previous === 'checkIn' && v !== previous) checkIns.leave();
   if (previous === 'achievements' && v !== previous) achievements.leave();
   if (previous === 'planner' && v !== previous) reviewPlanner.leave();
@@ -1345,6 +1346,7 @@ function showView(v) {
     renderMasteredRows([]);
   }
   if (previous === 'stats' && v !== previous) {
+    calibrationPanel.leave();
     backlogPanel.leave();
     studyPlans.leaveStats();
     clearTimeout(statsDayTimer);
@@ -1356,7 +1358,7 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
+  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
   for (const k of ['main', 'settings', ...bookViews, 'review', 'report', 'stats']) el[k].hidden = v !== k;
   const inBook = bookViews.includes(v);
   $('#btn-book').classList.toggle('on', inBook);
@@ -3265,7 +3267,7 @@ function createWordDetails(e) {
 
 async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
   const lesson = { race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations,
-    listening, checkIn: checkIns, planner: reviewPlanner, reader, achievements, writing, exam, vocab, confusion }[curView];
+    listening, checkIn: checkIns, planner: reviewPlanner, reader, article, achievements, writing, exam, vocab, confusion }[curView];
   if (lesson && !lesson.beginReturn()) return;
   const fromOverdue = curView === 'review' && rvOverdue;
   const fromDeck = curView === 'review' && rvDeck;
@@ -3346,6 +3348,7 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   else if (from === 'collocation') $('#lex-collocation').focus();
   else if (from === 'listening') $('#lex-listening').focus();
   else if (from === 'reader') $('#lex-reader').focus();
+  else if (from === 'article') $('#lex-article').focus();
   else if (from === 'checkIn') $('#lex-check-in').focus();
   else if (from === 'achievements') $('#lex-achievements').focus();
   else if (from === 'planner') $('#lex-planner').focus();
@@ -3936,6 +3939,7 @@ let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnigh
 let statsReport = null, statsCalendar = null, statsForecast = null, statsQueues = null, statsExportBusy = false;
 let statsTrendDays = 7, statsTrendData = null;
 const retentionPanel = window.GlanceRetention({ $, msg, elem, midnight: reviewMidnight, validReviewDays, renderStatsDays });
+const calibrationPanel = window.GlanceCalibration({ $, msg, elem, invoke, midnight: reviewMidnight, validReviewDays });
 const backlogPanel = window.GlanceBacklog({
   $, msg, elem, invoke, midnight: reviewMidnight, validReviewDays,
   async refresh() {
@@ -4972,7 +4976,11 @@ $('#stats-weak-review').onclick = () => {
   if (curView === 'stats' && !$('#stats-weak-review').disabled) return openReview({ weak: true });
 };
 $('#stats-back').onclick = () => openLexicon({ page: lexPage });
-$('#stats-refresh').onclick = () => { if (!$('#stats-refresh').disabled) return loadVocabularyStats(); };
+$('#stats-refresh').onclick = async () => {
+  if ($('#stats-refresh').disabled) return;
+  await loadVocabularyStats();
+  if (curView === 'stats') return calibrationPanel.refresh();
+};
 
 // ---------- 回响：用你亲眼见过的句子复习 ----------
 let dueCount = 0;
@@ -5021,6 +5029,9 @@ const reader = window.GlanceReader({
   $, elem, msg, invoke, show: () => showView('reader'), back: openLexicon,
   entries: () => lexEntries, rememberWord, queue: () => openReview({ today: true }),
   onFinished: achievements.finish,
+});
+const article = window.GlanceArticlePreview({
+  $, elem, msg, invoke, show: () => showView('article'), back: openLexicon, rememberWord, locale: () => i18n.locale,
 });
 const checkIns = window.GlanceCheckIns({
   $, elem, msg, invoke, show: () => showView('checkIn'), back: openLexicon, locale: () => i18n.locale,
@@ -7884,6 +7895,7 @@ function applyLanguage(code) {
     renderTagMastery({ relabel: true });
     backlogPanel.relabel();
     retentionPanel.relabel();
+    calibrationPanel.relabel();
     dictationHistory.relabel();
     for (const format of statsQueueFormats) {
       const notice = statsQueues?.[format].notice;
@@ -7905,6 +7917,7 @@ function applyLanguage(code) {
   if (curView === 'collocation') collocations.relabel();
   if (curView === 'listening') listening.relabel();
   if (curView === 'reader') reader.relabel();
+  if (curView === 'article') article.relabel();
   if (curView === 'checkIn') checkIns.relabel();
   achievements.relabel();
   reviewPlanner.relabelReminder();

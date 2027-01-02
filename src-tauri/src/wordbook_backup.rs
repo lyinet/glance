@@ -138,6 +138,7 @@ impl Snapshot {
                     .and_then(Vec::pop)
                 {
                     combined[i].new_word = combined[i].new_word.or(event.new_word);
+                    combined[i].elapsed_secs = combined[i].elapsed_secs.or(event.elapsed_secs);
                 } else {
                     combined.push(event.clone());
                 }
@@ -403,6 +404,7 @@ impl Lexicon {
             word_revision: self.word_revision,
             grade_revision: self.grade_revision,
             daily_goal: incoming.daily_goal,
+            interval_percent: self.interval_percent,
             daily_counts: incoming.daily_counts,
             best_streak: incoming.best_streak,
             streak_prefix: incoming.streak_prefix,
@@ -533,6 +535,7 @@ mod tests {
         let mut old = sample(&dir.join("old"), "old", 2);
         let rating = |new_word| ReviewEvent {
             ts: 123,
+            elapsed_secs: None,
             correct: true,
             new_word,
         };

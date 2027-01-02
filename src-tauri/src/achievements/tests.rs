@@ -89,6 +89,7 @@ fn check_in_targets_makeups_and_grace_match_the_calendar_not_echo() {
     book.review_events = Some(vec![
         ReviewEvent {
             ts: t - DAY,
+            elapsed_secs: None,
             correct: true,
             new_word: None
         };
