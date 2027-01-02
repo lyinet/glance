@@ -155,6 +155,10 @@ impl Entry {
         self.due <= t && !self.archived && !self.mastered()
     }
 
+    fn is_new(&self) -> bool {
+        self.reviews == 0 && self.echoes == 0
+    }
+
     fn matches_queue_tag(&self, tag: Option<&str>) -> bool {
         let Some(tag) = tag else { return true };
         let labels = normalize_tags(&self.tags);
@@ -262,6 +266,17 @@ pub struct ReviewProgress {
 pub struct ReviewRound {
     pub cards: Vec<ReviewCard>,
     pub progress: ReviewProgress,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<RoundPlan>,
+}
+
+/// The schedule and exports still describe every due word. These counts
+/// describe what can actually be rated in this order under today's limits.
+#[derive(Debug, Default, Serialize)]
+pub struct RoundPlan {
+    eligible: usize,
+    blocked_new: Option<String>,
+    blocked_review: Option<String>,
 }
 
 /// Direct review only needs the current batch and the count across all tags.
@@ -303,6 +318,8 @@ pub struct QueueItem {
     pub word: String,
     pub due: u64,
     pub interval_days: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_blocked: Option<bool>,
 }
 
 /// The webview supplies the local calendar boundary. The schedule and tag
@@ -359,11 +376,92 @@ pub struct FocusBookItem {
 pub enum GradeError {
     Stale,
     Save,
+    NewLimit,
+    ReviewLimit,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct TagLimits {
+    pub new_limit: u32,
+    pub review_limit: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct TagUsage {
+    new_done: u32,
+    review_done: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct PlanDay {
+    utc_day: u64,
+    counts: BTreeMap<String, TagUsage>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct StudyPlans {
+    limits: BTreeMap<String, TagLimits>,
+    day: PlanDay,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TagPlanProgress {
+    tag: String,
+    #[serde(flatten)]
+    limits: TagLimits,
+    #[serde(flatten)]
+    usage: TagUsage,
+}
+
+impl StudyPlans {
+    fn is_empty(&self) -> bool {
+        self.limits.is_empty() && self.day.counts.is_empty()
+    }
+
+    fn usage(&self, tag: &str, t: u64) -> TagUsage {
+        if self.day.utc_day == t / DAY {
+            self.day.counts.get(tag).copied().unwrap_or_default()
+        } else {
+            TagUsage::default()
+        }
+    }
+
+    fn progress(&self, t: u64) -> Vec<TagPlanProgress> {
+        self.limits.iter().map(|(tag, &limits)| TagPlanProgress {
+            tag: tag.clone(), limits, usage: self.usage(tag, t),
+        }).collect()
+    }
+
+    fn blocked<'a>(&self, tags: &'a [String], new: bool, t: u64) -> Option<&'a String> {
+        tags.iter().find(|tag| {
+            self.limits.get(*tag).is_some_and(|limit| {
+                let usage = self.usage(tag, t);
+                if new { usage.new_done >= limit.new_limit } else { usage.review_done >= limit.review_limit }
+            })
+        })
+    }
+
+    // Count the tags at rating time. Editing a limit or recreating a plan
+    // later today must not erase work that was already saved.
+    fn record(&mut self, tags: Vec<String>, new: bool, t: u64) {
+        if self.day.utc_day != t / DAY {
+            self.day = PlanDay { utc_day: t / DAY, ..Default::default() };
+        }
+        for tag in tags {
+            let usage = self.day.counts.entry(tag).or_default();
+            let count = if new { &mut usage.new_done } else { &mut usage.review_done };
+            *count = count.saturating_add(1);
+        }
+    }
 }
 
 /// 回响复习的学习统计（顶栏胶囊 / 周报共用）
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct EchoStats {
+    /// Present only on a successful rating reply, never loaded from disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_id: Option<String>,
     pub due_count: usize,
     /// 今天已完成的复习数
     pub today_reviewed: u32,
@@ -388,6 +486,7 @@ const FORECAST_DAYS: usize = 14;
 /// 词本快照。已到期的词单列，不与学习中重复计数。
 #[derive(Debug, Default, Serialize)]
 pub struct VocabularyStats {
+    pub tag_plans: Vec<TagPlanProgress>,
     pub total: usize,
     pub archived: usize,
     pub mastered: usize,
@@ -601,6 +700,8 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>> {
     daily_goal: u32,
     /// UTC `YYYY-MM-DD` -> 当天完成的复习数（只留最近 120 天）
     daily_counts: Counts,
+    #[serde(skip_serializing_if = "StudyPlans::is_empty")]
+    study_plans: StudyPlans,
     #[serde(skip_serializing_if = "Option::is_none")]
     streak_prefix: Option<StreakPrefix>,
     /// 历史最长连续复习天数（高水位线，断了也不降）
@@ -617,6 +718,7 @@ impl<T, Counts: Default> Default for LexiconData<T, Counts> {
             entries: vec![],
             daily_goal: DEFAULT_GOAL,
             daily_counts: Counts::default(),
+            study_plans: StudyPlans::default(),
             streak_prefix: None,
             best_streak: 0,
             review_events: None,
@@ -747,7 +849,7 @@ impl ReviewCounts {
             // Removing the earliest future card may expire us early, never late.
             self.due.next = self.due.next.min(e.due);
         }
-        if e.reviews == 0 && e.echoes == 0 {
+        if e.is_new() {
             adjust(&mut self.new);
         } else {
             adjust(&mut self.learning);
@@ -1112,13 +1214,66 @@ struct RatedDay {
     streak: u32,
 }
 
+#[derive(Clone)]
 enum DailyUndo {
     Increment { ts: u64, previous: u32 },
     History(HashMap<String, u32>, u32, Option<StreakPrefix>),
 }
 
+// Keep only the fields owned by a rating. A later note, sighting or goal edit
+// must survive undo, while a changed schedule must never be overwritten.
+#[derive(PartialEq)]
+struct RatingState {
+    reviews: u32,
+    ease: f32,
+    interval_days: f32,
+    due: u64,
+    stage: u8,
+    lapses: u32,
+    last_forgot: u64,
+    correct_streak: u8,
+    last_grade: String,
+    mastered_at: u64,
+}
+
+impl RatingState {
+    fn capture(e: &Entry) -> Self {
+        Self {
+            reviews: e.reviews, ease: e.ease, interval_days: e.interval_days,
+            due: e.due, stage: e.stage, lapses: e.lapses, last_forgot: e.last_forgot,
+            correct_streak: e.correct_streak, last_grade: e.last_grade.clone(),
+            mastered_at: e.mastered_at,
+        }
+    }
+
+    fn restore(&self, e: &mut Entry) {
+        e.reviews = self.reviews;
+        e.ease = self.ease;
+        e.interval_days = self.interval_days;
+        e.due = self.due;
+        e.stage = self.stage;
+        e.lapses = self.lapses;
+        e.last_forgot = self.last_forgot;
+        e.correct_streak = self.correct_streak;
+        e.last_grade.clone_from(&self.last_grade);
+        e.mastered_at = self.mastered_at;
+    }
+}
+
+struct GradeUndo {
+    key: String,
+    before: RatingState,
+    after: RatingState,
+    day: DailyUndo,
+    plan_day: PlanDay,
+    had_event_log: bool,
+}
+
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
+    grade_revision: u64,
+    last_grade: Option<GradeUndo>,
+    study_plans: StudyPlans,
     // Only the running app and its WebView share these. Never persisted.
     word_revision: u64,
     due_cache: Option<DueCount>,
@@ -1148,6 +1303,9 @@ impl Default for Lexicon {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            grade_revision: 0,
+            last_grade: None,
+            study_plans: StudyPlans::default(),
             word_revision: 0,
             due_cache: None,
             review_cache: ReviewCache::Cold,
@@ -1283,6 +1441,9 @@ impl Lexicon {
         let entries = data.entries.into_iter().map(|e| (key(&e.word), e)).collect();
         let mut lex = Self {
             entries,
+            grade_revision: 0,
+            last_grade: None,
+            study_plans: data.study_plans,
             word_revision: 0,
             due_cache: None,
             review_cache: ReviewCache::Cold,
@@ -1329,6 +1490,7 @@ impl Lexicon {
 
     /// 由词条表重建短语索引：多词词条按首词分桶，桶内长词在前（贪心先长后短）
     fn rebuild_index(&mut self) {
+        self.last_grade = None;
         self.invalidate_word_caches();
         let mut idx: HashMap<String, Vec<String>> = HashMap::new();
         for k in self.entries.keys() {
@@ -1473,6 +1635,9 @@ impl Lexicon {
 
     /// 增量索引：词条删除时同步（桶空即删）
     fn index_remove(&mut self, k: &str) {
+        if self.last_grade.as_ref().is_some_and(|undo| undo.key == k) {
+            self.last_grade = None;
+        }
         self.word_revision += 1;
         if let Some(first) = Self::phrase_first_word(k) {
             if let Some(bucket) = self.phrase_index.get_mut(first) {
@@ -1504,6 +1669,7 @@ impl Lexicon {
             entries,
             daily_goal: self.daily_goal,
             daily_counts: &self.daily_counts,
+            study_plans: self.study_plans.clone(),
             streak_prefix: self.streak_prefix,
             best_streak: self.best_streak,
             review_events: self.review_events.clone(),
@@ -1776,6 +1942,12 @@ impl Lexicon {
     /// One lock and one timestamp for the cards, button labels and daily progress.
     pub fn review_round(&self) -> ReviewRound {
         let t = now();
+        if !self.study_plans.limits.is_empty() {
+            // A blocked first batch must not hide other tags later in the book.
+            let mut due: Vec<_> = self.entries.values().filter(|e| e.is_due_at(t)).collect();
+            due.sort_unstable_by_key(|e| (e.due, &e.word));
+            return self.round_from(due.into_iter(), t);
+        }
         self.round_from(self.due_entries_at(ROUND_LIMIT, t).into_iter(), t)
     }
 
@@ -2118,14 +2290,42 @@ impl Lexicon {
                 word: e.word.clone(),
                 due: e.due,
                 interval_days,
+                plan_blocked: (!self.study_plans.limits.is_empty()).then(|| {
+                    self.study_plans.blocked(&normalize_tags(&e.tags), e.is_new(), t).is_some()
+                }),
             })
             .collect();
         TodayQueue { as_of: t, next_due, ready_count, items, round }
     }
 
     fn round_from<'a>(&self, entries: impl Iterator<Item = &'a Entry>, t: u64) -> ReviewRound {
-        let cards = entries
-            .take(ROUND_LIMIT)
+        let mut plan = None;
+        let batch: Vec<_> = if self.study_plans.limits.is_empty() {
+            entries.take(ROUND_LIMIT).collect()
+        } else {
+            let mut preview = self.study_plans.clone();
+            let mut info = RoundPlan::default();
+            let mut selected = Vec::with_capacity(ROUND_LIMIT);
+            for entry in entries {
+                let tags = normalize_tags(&entry.tags);
+                let new = entry.is_new();
+                if let Some(tag) = preview.blocked(&tags, new, t) {
+                    let reason = if new { &mut info.blocked_new } else { &mut info.blocked_review };
+                    reason.get_or_insert_with(|| tag.clone());
+                    continue;
+                }
+                // Reserve only in the preview. Opening, skipping or abandoning
+                // a batch must never spend the real daily allowance.
+                preview.record(tags, new, t);
+                info.eligible += 1;
+                if selected.len() < ROUND_LIMIT {
+                    selected.push(entry);
+                }
+            }
+            plan = Some(info);
+            selected
+        };
+        let cards = batch.into_iter()
             .map(|e| ReviewCard {
                 word: e.word.clone(),
                 gloss: e.gloss.clone(),
@@ -2137,7 +2337,7 @@ impl Lexicon {
                 preview: preview_intervals(e),
             })
             .collect();
-        ReviewRound { cards, progress: self.progress_at(t) }
+        ReviewRound { cards, progress: self.progress_at(t), plan }
     }
 
     pub fn due_count(&mut self) -> usize {
@@ -2202,19 +2402,15 @@ impl Lexicon {
         if only_due && !e.is_due_at(t) {
             return Err(GradeError::Stale);
         }
+        let tags = normalize_tags(&e.tags);
+        let new = e.is_new();
+        if self.study_plans.blocked(&tags, new, t).is_some() {
+            return Err(if new { GradeError::NewLimit } else { GradeError::ReviewLimit });
+        }
+        let plan_day = self.study_plans.day.clone();
+        self.study_plans.record(tags, new, t);
         // Only these fields change. Retain the definition, tags and sightings in place.
-        let previous = (
-            e.reviews,
-            e.ease,
-            e.interval_days,
-            e.due,
-            e.stage,
-            e.lapses,
-            e.last_forgot,
-            e.correct_streak,
-            e.last_grade.clone(),
-            e.mastered_at,
-        );
+        let previous = RatingState::capture(e);
         let was_mastered = e.mastered();
         let (ease, iv) = next_schedule(e, grade);
         // Both contributions use the same observation time. On failure the
@@ -2254,21 +2450,11 @@ impl Lexicon {
         if let ReviewCache::Ready(rows) = &mut self.review_cache {
             rows.counts.tally(e, |n| *n += 1);
         }
+        let after = RatingState::capture(e);
         let undo = self.record_review_at(t);
         if self.save_review(Some(&k)).is_err() {
             if let Some(e) = self.entries.get_mut(&k) {
-                (
-                    e.reviews,
-                    e.ease,
-                    e.interval_days,
-                    e.due,
-                    e.stage,
-                    e.lapses,
-                    e.last_forgot,
-                    e.correct_streak,
-                    e.last_grade,
-                    e.mastered_at,
-                ) = previous;
+                previous.restore(e);
             }
             if let Some(events) = self.review_events.as_mut() {
                 events.pop();
@@ -2277,8 +2463,45 @@ impl Lexicon {
                 self.review_events = None;
             }
             self.undo_review_day(undo);
+            self.study_plans.day = plan_day;
             return Err(GradeError::Save);
         }
+        self.grade_revision += 1;
+        self.last_grade = Some(GradeUndo {
+            key: k, before: previous, after, day: undo, plan_day, had_event_log,
+        });
+        let mut stats = self.saved_stats_at(now());
+        stats.undo_id = Some(self.grade_revision.to_string());
+        Ok(stats)
+    }
+
+    pub fn undo_grade(&mut self, word: &str, undo_id: &str) -> Result<EchoStats, GradeError> {
+        let undo = self.last_grade.as_ref().ok_or(GradeError::Stale)?;
+        if self.grade_revision.to_string() != undo_id || undo.key != key(word) {
+            return Err(GradeError::Stale);
+        }
+        let e = self.entries.get_mut(&undo.key).ok_or(GradeError::Stale)?;
+        if e.archived || RatingState::capture(e) != undo.after {
+            return Err(GradeError::Stale);
+        }
+        let event = self.review_events.as_mut().and_then(Vec::pop).ok_or(GradeError::Stale)?;
+        if !undo.had_event_log {
+            self.review_events = None;
+        }
+        undo.before.restore(e);
+        let saved_plan_day = std::mem::replace(&mut self.study_plans.day, undo.plan_day.clone());
+        let saved_day = DailyUndo::History(self.daily_counts.clone(), self.best_streak, self.streak_prefix);
+        self.undo_review_day(undo.day.clone());
+        // persist_edits invalidates both count and row caches only on success.
+        if self.persist_edits().is_err() {
+            let undo = self.last_grade.as_ref().unwrap();
+            undo.after.restore(self.entries.get_mut(&undo.key).unwrap());
+            self.review_events.get_or_insert_with(Vec::new).push(event);
+            self.study_plans.day = saved_plan_day;
+            self.undo_review_day(saved_day);
+            return Err(GradeError::Save);
+        }
+        self.last_grade = None;
         Ok(self.saved_stats_at(now()))
     }
 
@@ -2443,6 +2666,37 @@ impl Lexicon {
         Ok(self.saved_stats_at(now()))
     }
 
+    pub fn tag_plans(&self) -> Vec<TagPlanProgress> {
+        self.study_plans.progress(now())
+    }
+
+    pub fn set_tag_plan(
+        &mut self, tag: String, limits: Option<TagLimits>,
+    ) -> Result<Vec<TagPlanProgress>, &'static str> {
+        let previous = self.study_plans.limits.get(&tag).copied();
+        if let Some(value) = limits {
+            if value.new_limit > 999 || value.review_limit > 999 {
+                return Err("planInvalid");
+            }
+            if tag.trim().is_empty() || tag.chars().count() > MAX_TAG_LEN
+                || !self.entries.values().any(|e| e.matches_queue_tag(Some(&tag)))
+            {
+                return Err("planTagMissing");
+            }
+            self.study_plans.limits.insert(tag.clone(), value);
+        } else if self.study_plans.limits.remove(&tag).is_none() {
+            return Err("planTagMissing");
+        }
+        if self.save_review(None).is_err() {
+            match previous {
+                Some(old) => { self.study_plans.limits.insert(tag, old); }
+                None => { self.study_plans.limits.remove(&tag); }
+            }
+            return Err("planSaveFailed");
+        }
+        Ok(self.tag_plans())
+    }
+
     /// 词条四档评分的下次间隔预览；词不在遇见本返回 None
     pub fn preview(&self, word: &str) -> Option<IntervalPreview> {
         self.entries.get(&key(word)).map(preview_intervals)
@@ -2499,6 +2753,7 @@ impl Lexicon {
     fn stats_at(&self, t: u64, counts: ReviewCounts) -> EchoStats {
         let progress = self.progress_at(t);
         EchoStats {
+            undo_id: None,
             due_count: counts.due.count,
             today_reviewed: progress.today_reviewed,
             daily_goal: progress.daily_goal,
@@ -2540,6 +2795,7 @@ impl Lexicon {
         let progress = self.progress_at(t);
         let mut stats = VocabularyStats {
             total: self.entries.len(),
+            tag_plans: self.study_plans.progress(t),
             daily_goal: progress.daily_goal,
             current_streak: progress.current_streak,
             best_streak: self.best_streak_at(today as i64, progress.current_streak),
@@ -3545,8 +3801,18 @@ pub fn parse_backup(json: &str) -> Result<BackupBundle, String> {
             MAX_BACKUP_BYTES / 1024 / 1024
         ));
     }
-    let mut b: BackupBundle =
-        serde_json::from_str(json).map_err(|e| format!("备份文件不是有效的 JSON：{e}"))?;
+    // A wordbook-only backup (or an arbitrary JSON object) must not become
+    // an empty full restore through BackupBundle's legacy field defaults.
+    let value: serde_json::Value =
+        serde_json::from_str(json).map_err(|_| "invalidBackup".to_string())?;
+    let has_lexicon = value.get("lexicon").is_some_and(|v| v.is_array());
+    if value.get("format").is_some() {
+        return Err("invalidBackup".into());
+    }
+    let mut b: BackupBundle = serde_json::from_value(value).map_err(|_| "invalidBackup".to_string())?;
+    if b.schema_version > crate::storage::CURRENT_SCHEMA_VERSION {
+        return Err("invalidBackup".into());
+    }
     if !b.app.is_empty() && b.app != "Glance" {
         return Err("这不是 Glance 的备份文件".to_string());
     }
@@ -3561,6 +3827,9 @@ pub fn parse_backup(json: &str) -> Result<BackupBundle, String> {
             "备份包含 {} 条历史，超过上限 {MAX_IMPORT_HISTORY}，已拒绝导入",
             b.history.len()
         ));
+    }
+    if !has_lexicon {
+        return Err("invalidBackup".into());
     }
     for e in &mut b.lexicon {
         clamp_imported_entry(e);
@@ -4684,6 +4953,137 @@ mod tests {
     }
 
     #[test]
+    fn tag_plan_separates_new_and_review_caps_and_keeps_full_export_order() {
+        let mut book = lex();
+        for (word, reviews, echoes) in [("a", 0, 0), ("b", 0, 0), ("c", 0, 1), ("d", 3, 0)] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(), reviews, echoes, tags: vec![" Water ".into(), "water".into()],
+                ..Entry::default()
+            });
+        }
+        let limits = TagLimits { new_limit: 1, review_limit: 1 };
+        book.set_tag_plan("water".into(), Some(limits)).unwrap();
+        let queue = book.tag_queue("water");
+        assert_eq!(queue.ready_count, 4);
+        let words: Vec<_> = queue.items.iter().map(|item| item.word.clone()).collect();
+        assert_eq!(words, ["a", "b", "c", "d"]);
+        assert_eq!(book.queue_export_entries(&words, queue.as_of, Some("water")).unwrap().len(), 4);
+        assert!(queue.round.cards.iter().map(|card| card.word.as_str()).eq(["a", "c"]));
+        let plan = queue.round.plan.unwrap();
+        assert_eq!(plan.eligible, 2);
+        assert_eq!(plan.blocked_new.as_deref(), Some("water"));
+        assert_eq!(plan.blocked_review.as_deref(), Some("water"));
+        assert_eq!(book.tag_plans()[0].usage.new_done, 0);
+        book.grade_due("a", ReviewGrade::Good).unwrap();
+        assert_eq!(book.grade_due("b", ReviewGrade::Easy).unwrap_err(), GradeError::NewLimit);
+        assert_eq!(book.today_queue().round.cards[0].word, "c");
+        book.grade_due("c", ReviewGrade::Again).unwrap();
+        assert_eq!(book.grade_due("d", ReviewGrade::Good).unwrap_err(), GradeError::ReviewLimit);
+        assert_eq!(book.grade_focused(ReviewFocus::Wrong, "c", ReviewGrade::Hard).unwrap_err(), GradeError::ReviewLimit);
+        assert!(book.review_round().cards.is_empty());
+        assert!(book.weak_queue().round.cards.is_empty());
+        assert!(book.focused_round(ReviewFocus::Wrong).cards.is_empty());
+        assert!(book.tag_queue("water").items.iter().all(|e| e.plan_blocked == Some(true)));
+        assert_eq!(book.echo_stats().today_reviewed, 2);
+        let progress = book.vocabulary_stats().tag_plans.remove(0);
+        assert_eq!(serde_json::to_value(progress).unwrap(), serde_json::json!({
+            "tag": "water", "new_done": 1, "review_done": 1, "new_limit": 1, "review_limit": 1,
+        }));
+        let tomorrow = (now() / DAY + 1) * DAY;
+        assert_eq!(book.study_plans.progress(tomorrow)[0].usage.new_done, 0);
+        assert_eq!(book.queue_at(tomorrow, Some("water")).round.cards.len(), 2);
+    }
+
+    #[test]
+    fn tag_plan_shared_tags_persist_and_undo_preserves_edited_limits() {
+        let (mut book, path) = persisted_lex("tag-plan");
+        for word in ["river", "lake"] {
+            book.entries.insert(word.into(), Entry {
+                word: word.into(), tags: vec!["water".into(), "travel".into()], ..Entry::default()
+            });
+        }
+        let limits = TagLimits { new_limit: 1, review_limit: 5 };
+        book.set_tag_plan("water".into(), Some(limits)).unwrap();
+        let id = book.grade_due("river", ReviewGrade::Again).unwrap().undo_id.unwrap();
+        book.set_tag_plan("travel".into(), Some(limits)).unwrap();
+        book.set_tag_plan("water".into(), Some(TagLimits { new_limit: 4, ..limits })).unwrap();
+        let reopened = Lexicon::load_at(path.clone());
+        assert!(reopened.tag_plans().iter().all(|p| p.usage.new_done == 1));
+        assert_eq!(reopened.tag_queue("water").round.plan.unwrap().blocked_new.as_deref(), Some("travel"));
+        assert_eq!(book.grade_due("lake", ReviewGrade::Hard).unwrap_err(), GradeError::NewLimit);
+        book.undo_grade("river", &id).unwrap();
+        let mut reopened = Lexicon::load_at(path.clone());
+        assert_eq!(reopened.tag_plans()[1].limits.new_limit, 4);
+        assert!(reopened.tag_plans().iter().all(|p| p.usage.new_done == 0));
+        reopened.grade_due("lake", ReviewGrade::Good).unwrap();
+        reopened.set_tag_plan("travel".into(), None).unwrap();
+        assert_eq!(reopened.tag_queue("water").round.cards.len(), 1);
+        reopened.set_tag_plan("travel".into(), Some(limits)).unwrap();
+        assert!(reopened.tag_queue("water").round.cards.is_empty());
+        assert_full_save(&reopened);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn tag_plan_skips_full_tags_before_batch_limit_and_never_charges_a_blocked_word() {
+        let mut book = lex();
+        for i in 0..=ROUND_LIMIT {
+            let word = format!("word{i:02}");
+            book.entries.insert(word.clone(), Entry {
+                word, due: i as u64, tags: vec!["paused".into(), "other".into()], ..Entry::default()
+            });
+        }
+        book.entries.insert("free".into(), Entry {
+            word: "free".into(), due: 42, tags: vec!["other".into()], ..Entry::default()
+        });
+        book.set_tag_plan("other".into(), Some(TagLimits { new_limit: 1, review_limit: 1 })).unwrap();
+        book.set_tag_plan("paused".into(), Some(TagLimits { new_limit: 0, review_limit: 0 })).unwrap();
+        for round in [book.review_round(), book.weak_queue().round, book.tag_queue("other").round] {
+            assert_eq!(round.cards.len(), 1);
+            assert_eq!(round.cards[0].word, "free");
+        }
+        let before = now() - 1;
+        let check = OverdueCheck { before, due: 0, tag: Some("other".into()) };
+        assert_eq!(book.grade_overdue("word00", ReviewGrade::Easy, &check).unwrap_err(), GradeError::NewLimit);
+        assert!(book.tag_plans().iter().all(|p| p.usage.new_done == 0));
+        book.grade_due("free", ReviewGrade::Easy).unwrap();
+        assert_eq!(book.tag_plans()[0].usage.new_done, 1);
+        assert_eq!(book.tag_plans()[1].usage.new_done, 0);
+    }
+
+    #[test]
+    fn tag_plan_validation_legacy_loading_and_failure_do_not_lose_progress() {
+        let (mut book, path) = persisted_lex("plan-retry");
+        let prior = parse_lexicon_bytes(br#"{"schema_version":1,"entries":[]}"#).unwrap();
+        assert!(prior.study_plans.is_empty());
+        book.entries.insert("alpha".into(), Entry {
+            word: "alpha".into(), tags: vec!["a".into()], ..Entry::default()
+        });
+        let limits = TagLimits { new_limit: 999, review_limit: 0 };
+        for tag in ["", " ", "b", "A"] {
+            assert_eq!(book.set_tag_plan(tag.into(), Some(limits)).unwrap_err(), "planTagMissing");
+        }
+        let invalid = TagLimits { review_limit: 1000, ..limits };
+        assert_eq!(book.set_tag_plan("a".into(), Some(invalid)).unwrap_err(), "planInvalid");
+        book.set_tag_plan("a".into(), Some(limits)).unwrap();
+        book.path = path.join("impossible.json");
+        assert_eq!(book.grade_due("alpha", ReviewGrade::Good).unwrap_err(), GradeError::Save);
+        assert_eq!(book.tag_plans()[0].usage.new_done, 0);
+        assert_eq!(book.set_tag_plan("a".into(), None).unwrap_err(), "planSaveFailed");
+        book.path = path.clone();
+        let id = book.grade_due("alpha", ReviewGrade::Good).unwrap().undo_id.unwrap();
+        book.path = path.join("impossible.json");
+        assert_eq!(book.undo_grade("alpha", &id).unwrap_err(), GradeError::Save);
+        assert_eq!(book.tag_plans()[0].usage.new_done, 1);
+        book.path = path.clone();
+        book.remove("alpha").unwrap();
+        assert_eq!(book.set_tag_plan("a".into(), Some(limits)).unwrap_err(), "planTagMissing");
+        assert!(book.set_tag_plan("a".into(), None).unwrap().is_empty());
+        assert!(Lexicon::load_at(path.clone()).tag_plans().is_empty());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn tag_review_filters_before_ranking_and_limiting_the_round() {
         let mut book = lex();
         let t = 100 * DAY;
@@ -4799,6 +5199,91 @@ mod tests {
         let waiting = book.today_queue_at(t - 2 * DAY);
         assert!(waiting.items.is_empty() && waiting.round.cards.is_empty());
         assert_eq!(waiting.next_due, Some(t - DAY));
+    }
+
+    #[test]
+    fn undo_grade_restores_schedule_mastery_counters_and_weekly_events_on_disk() {
+        for grade in [ReviewGrade::Again, ReviewGrade::Hard, ReviewGrade::Good, ReviewGrade::Easy] {
+            let (mut book, path) = persisted_lex("undo");
+            let original = Entry {
+                word: "river".into(), due: 42, stage: 6, interval_days: 60.0, reviews: 4,
+                last_forgot: 5, correct_streak: 2, lapses: 3, last_grade: "good".into(),
+                ease: 2.5, tags: vec!["water".into()], ..Entry::default()
+            };
+            book.entries.insert("river".into(), original.clone());
+            book.daily_counts.insert(day_key(now() - DAY), 3);
+            book.daily_counts.insert(day_key(0), 7);
+            book.best_streak = 1;
+            let counts = book.daily_counts.clone();
+            let reply = book.grade_due("river", grade).unwrap();
+            let id = reply.undo_id.unwrap();
+            assert_eq!((reply.due_count, reply.today_reviewed, reply.current_streak), (0, 1, 2));
+            assert_eq!(book.review_events.as_ref().unwrap().len(), 1);
+            book.set_goal(22).unwrap();
+            book.entries.get_mut("river").unwrap().note = "keep me".into();
+            let restored = book.undo_grade("river", &id).unwrap();
+            assert!(restored.undo_id.is_none());
+            assert_eq!((restored.today_reviewed, restored.daily_goal, restored.due_count), (0, 22, 1));
+            assert_eq!((restored.current_streak, restored.best_streak, restored.mastered_count), (1, 1, 0));
+            assert_eq!(book.daily_counts, counts);
+            assert_eq!(book.due_count(), 1);
+            assert_eq!(book.tag_queue("water").ready_count, 1);
+            assert_eq!(book.undo_grade("river", &id).unwrap_err(), GradeError::Stale);
+            let reopened = Lexicon::load_at(path.clone());
+            assert!(RatingState::capture(&reopened.entries["river"]) == RatingState::capture(&original));
+            assert_eq!(reopened.entries["river"].note, "keep me");
+            assert_eq!(reopened.daily_counts, counts);
+            assert!(reopened.review_events.unwrap().is_empty());
+            let revised = book.grade_due("river", ReviewGrade::Hard).unwrap();
+            assert_ne!(revised.undo_id.as_deref(), Some(id.as_str()));
+            assert_eq!(book.undo_grade("river", &id).unwrap_err(), GradeError::Stale);
+            assert_eq!(book.entries["river"].reviews, 5);
+            assert_eq!(revised.today_reviewed, 1);
+            assert_full_save(&book);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn undo_grade_failure_keeps_the_saved_rating_and_retry_restores_legacy_history() {
+        let (mut book, path) = persisted_lex("undo-retry");
+        book.review_events = None;
+        for word in ["alpha", "beta"] {
+            book.entries.insert(word.into(), Entry { word: word.into(), ..Entry::default() });
+        }
+        let id = book.grade_due("alpha", ReviewGrade::Again).unwrap().undo_id.unwrap();
+        let saved = std::fs::read(&path).unwrap();
+        book.path = path.join("impossible.json");
+        assert_eq!(book.grade_due("beta", ReviewGrade::Easy).unwrap_err(), GradeError::Save);
+        assert_eq!(book.undo_grade("alpha", &id).unwrap_err(), GradeError::Save);
+        assert_eq!(book.echo_stats().today_reviewed, 1);
+        assert_eq!(book.due_count(), 1);
+        assert_eq!(book.entries["alpha"].lapses, 1);
+        assert_eq!(book.review_events.as_ref().unwrap().len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap(), saved);
+        book.path = path.clone();
+        assert_eq!(book.undo_grade("alpha", &id).unwrap().due_count, 2);
+        assert!(Lexicon::load_at(path.clone()).review_events.is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn undo_grade_only_accepts_the_latest_unchanged_card_and_restores_same_day_count() {
+        let mut book = lex();
+        for word in ["alpha", "beta"] {
+            book.entries.insert(word.into(), Entry { word: word.into(), ..Entry::default() });
+        }
+        let first = book.grade_due("alpha", ReviewGrade::Again).unwrap().undo_id.unwrap();
+        let last = book.grade_due("beta", ReviewGrade::Good).unwrap().undo_id.unwrap();
+        assert_eq!(book.undo_grade("alpha", &first).unwrap_err(), GradeError::Stale);
+        assert_eq!(book.undo_grade("alpha", &last).unwrap_err(), GradeError::Stale);
+        assert_eq!(book.undo_grade("beta", &last).unwrap().today_reviewed, 1);
+        assert_eq!(book.review_events.as_ref().unwrap().len(), 1);
+        assert_eq!(book.undo_grade("alpha", &first).unwrap_err(), GradeError::Stale);
+        let latest = book.grade_due("beta", ReviewGrade::Good).unwrap().undo_id.unwrap();
+        book.entries.get_mut("beta").unwrap().due += 1;
+        assert_eq!(book.undo_grade("beta", &latest).unwrap_err(), GradeError::Stale);
+        assert_eq!(book.echo_stats().today_reviewed, 2);
     }
 
     #[test]
@@ -6675,8 +7160,8 @@ mod tests {
         // 坏 JSON / 非 Glance 备份干净拒绝
         assert!(parse_backup("{ not json").is_err());
         assert!(parse_backup("{\"app\":\"OtherApp\"}").is_err());
-        // 空 bundle（旧版只导出词条数组的包外形式）不在这里处理；{} 合法
-        assert!(parse_backup("{}").is_ok());
+        assert!(parse_backup("{}").is_err());
+        assert!(parse_backup(r#"{"schema_version":99,"lexicon":[]}"#).is_err());
     }
 
     // ---------- v0.7.0：备份导入安全边界 ----------
@@ -7061,6 +7546,7 @@ mod tests {
             entries: vec![],
             daily_goal: l.daily_goal,
             daily_counts: l.daily_counts.clone(),
+            study_plans: l.study_plans.clone(),
             streak_prefix: l.streak_prefix,
             best_streak: l.best_streak,
             review_events: l.review_events.clone(),

@@ -31,7 +31,7 @@ fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/review.XXXXXXXX")
 trap 'rm -rf -- "${tmp:?}"' EXIT
-cp src-tauri/src/wordbook.rs "$tmp/"
+cp src-tauri/src/{wordbook,wordbook_backup}.rs "$tmp/"
 # Split the actual sync out of the atomic write without changing production or tests.
 if [[ $mode == grade ]]; then
   sed 's/^        file\.sync_all()$/        crate::storage::sync_all(\&file)/' src-tauri/src/storage.rs > "$tmp/storage.rs"

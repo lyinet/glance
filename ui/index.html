@@ -120,6 +120,19 @@
       <div id="hits" class="hits" aria-live="polite" hidden></div>
     </div>
 
+    <section id="home-plans" aria-labelledby="home-plans-title" hidden>
+      <div class="plan-heading">
+        <h3 id="home-plans-title" data-i18n="planTitle">Daily tag plans (UTC)</h3>
+        <button id="home-plan-manage" class="ghost" data-i18n="planManage" aria-controls="view-stats">Manage plans</button>
+      </div>
+      <p id="home-plan-empty" class="stats-note" data-i18n="planEmpty" hidden>No daily plans yet. Choose a tag to set limits.</p>
+      <div id="home-plan-error" hidden>
+        <span role="status" data-i18n="planLoadFailed">Couldn’t load today’s plans.</span>
+        <button id="home-plan-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+      </div>
+      <ul id="home-plan-list" class="plan-list" aria-live="polite" role="list"></ul>
+    </section>
+
     <footer>
       <span id="status" class="status" role="status" aria-live="polite"></span>
       <span class="foot-actions">
@@ -217,9 +230,9 @@
       <input id="lex-search" aria-keyshortcuts="Meta+F" placeholder="Search" data-i18n-placeholder="search" spellcheck="false" aria-label="Search wordbook and history" data-i18n-aria-label="searchLabel" />
     </div>
     <div class="lex-data" id="lex-data">
-      <button id="lex-import" class="ghost primary" title="Add new words from wordbook JSON or CSV" data-i18n-title="wordImportTip" data-i18n="wordImport" aria-controls="word-preview">Import words…</button>
+      <button id="lex-import" class="ghost primary" title="Preview wordbook JSON, CSV or TSV before importing" data-i18n-title="wordImportTip" data-i18n="wordImport" aria-controls="word-preview">Import words…</button>
       <button id="lex-paste" class="ghost" data-i18n="pasteWords" aria-controls="paste-panel" aria-expanded="false">Paste words…</button>
-      <input type="file" id="word-file" accept=".json,.csv,application/json,text/csv" hidden />
+      <input type="file" id="word-file" accept=".json,.csv,.tsv,application/json,text/csv,text/tab-separated-values" hidden />
       <button id="lex-export-json" class="ghost" title="Save all words, notes, examples and review progress" data-i18n-title="wordExportTip" data-i18n="wordExport">Export words JSON</button>
       <button id="lex-export" class="ghost" title="Export all words to CSV for use in a spreadsheet" data-i18n-title="csvTip" data-i18n="csv">Export CSV</button>
       <button id="lex-export-tsv" class="ghost" title="Save all words, including archived words, with meanings and the selected examples, notes and tags" data-i18n-title="ankiTip" data-i18n="anki">Export Anki TSV</button>
@@ -254,6 +267,17 @@
     </div>
     <div id="word-preview" class="restore-bar" hidden>
       <span id="word-summary" role="status"></span>
+      <div id="file-results" hidden>
+        <label for="file-policy" data-i18n="fileDuplicates">Duplicate words</label>
+        <select id="file-policy" aria-describedby="file-hint word-summary">
+          <option value="skip" data-i18n="fileSkip">Skip duplicates</option>
+          <option value="merge" data-i18n="fileMerge">Merge meanings</option>
+        </select>
+        <p id="file-hint" data-i18n="fileHint">Merge appends distinct meanings up to 500 characters. Notes, tags and review dates stay unchanged.</p>
+        <p id="file-invalid" hidden></p>
+        <div id="file-samples" role="region" tabindex="0" data-i18n-aria-label="fileSamples" aria-label="First 10 valid rows" hidden></div>
+        <p id="file-empty" role="status" hidden></p>
+      </div>
       <button id="word-apply" class="ghost primary" aria-describedby="word-summary" data-i18n="wordApply">Add words</button>
       <button id="word-cancel" class="ghost" data-i18n="cancel">Cancel</button>
     </div>
@@ -472,6 +496,7 @@
         </span>
         <progress id="rv-goal-meter" aria-label="Daily review progress" data-i18n-aria-label="progressLabel" value="0" max="15"></progress>
         <button id="rv-goal-edit" class="ghost" aria-controls="rv-goal-editor" aria-expanded="false" data-i18n="reviewGoalEdit">Edit goal</button>
+        <button id="rv-undo" class="ghost" aria-describedby="rv-status" data-i18n="reviewUndo" hidden disabled>Undo last rating</button>
       </div>
       <div id="rv-goal-editor" class="rv-goal-row" hidden>
         <label for="rv-goal-input" data-i18n="reviewGoalLabel">Daily goal (5–100)</label>
@@ -482,6 +507,7 @@
       <div id="rv-goal-error" class="rv-status error" role="alert" hidden></div>
     </div>
     <div id="rv-status" class="rv-status" role="status" hidden></div>
+    <div id="rv-plan-note" class="rv-status" role="status" hidden></div>
     <button id="rv-reload" class="pill primary" data-i18n="reviewReload" hidden>Reload review</button>
     <div id="rv-today" hidden>
       <div class="queue-head">
@@ -562,10 +588,17 @@
       </div>
       <dl class="review-receipt-grid">
         <div><dt data-i18n="reviewReceiptQuestions">Questions</dt><dd id="rv-receipt-questions"></dd></div>
+        <div><dt data-i18n="reviewReceiptCompleted">Ratings saved</dt><dd id="rv-receipt-completed"></dd></div>
         <div><dt data-i18n="reviewReceiptCorrectRate">Correct rate</dt><dd id="rv-receipt-correct-rate"></dd></div>
         <div><dt data-i18n="reviewReceiptDuration">Time</dt><dd id="rv-receipt-duration"></dd></div>
         <div><dt data-i18n="reviewReceiptBestStreak">Best correct streak</dt><dd id="rv-receipt-best-streak"></dd></div>
         <div><dt data-i18n="reviewReceiptStubborn">Stubborn words conquered</dt><dd id="rv-receipt-stubborn"></dd></div>
+      </dl>
+      <dl class="review-receipt-grid review-grades">
+        <div><dt data-i18n="again">Again</dt><dd id="rv-receipt-again"></dd></div>
+        <div><dt data-i18n="hard">Hard</dt><dd id="rv-receipt-hard"></dd></div>
+        <div><dt data-i18n="good">Good</dt><dd id="rv-receipt-good"></dd></div>
+        <div><dt data-i18n="easy">Easy</dt><dd id="rv-receipt-easy"></dd></div>
       </dl>
       <div id="rv-receipt-compare" class="review-receipt-compare" hidden>
         <strong data-i18n="reviewReceiptCompare">Compared with previous session</strong>
@@ -592,6 +625,26 @@
       <p id="stats-empty" data-i18n="statsEmpty" hidden>Your wordbook is empty. Look up a word or import a list to get started.</p>
       <p id="stats-mastery-empty" data-i18n="tagMasteryEmpty" hidden>No tag mastery data to copy.</p>
     </div>
+    <section id="stats-plans" class="stats-card" aria-labelledby="plans-title" hidden>
+      <h3 id="plans-title" data-i18n="planTitle">Daily tag plans (UTC)</h3>
+      <p id="plan-no-tags" class="stats-note" data-i18n="tagReviewEmpty" hidden>No tags yet. Edit a word in the Wordbook to add a tag.</p>
+      <p id="plan-empty" class="stats-note" data-i18n="planEmpty" hidden>No daily plans yet. Choose a tag to set limits.</p>
+      <div id="plan-editor" hidden>
+        <div class="plan-fields">
+          <label><span data-i18n="planTag">Study tag</span><select id="plan-tag" aria-describedby="plan-hint"></select></label>
+          <label><span data-i18n="planNewLimit">New word limit</span><input id="plan-new" type="number" inputmode="numeric" min="0" max="999" step="1" required aria-describedby="plan-hint plan-status" /></label>
+          <label><span data-i18n="planReviewLimit">Review limit</span><input id="plan-review" type="number" inputmode="numeric" min="0" max="999" step="1" required aria-describedby="plan-hint plan-status" /></label>
+        </div>
+        <p id="plan-hint" class="stats-note" data-i18n="planHint">Set each limit from 0 to 999. Zero pauses that category. A rating counts toward every tag on the word.</p>
+        <p id="plan-missing" class="stats-note" data-i18n="planOrphan" hidden>This tag has no words left. You can remove its plan.</p>
+        <div class="rv-goal-row">
+          <button id="plan-save" class="ghost primary" data-i18n="planSave">Save plan</button>
+          <button id="plan-remove" class="ghost" data-i18n="planRemove" hidden>Remove plan</button>
+        </div>
+      </div>
+      <p id="plan-status" class="stats-note" role="status" aria-atomic="true"></p>
+      <ul id="stats-plan-list" class="plan-list" role="list"></ul>
+    </section>
     <div id="stats-weak" class="stats-card stats-download" hidden>
       <div class="rv-goal-row">
         <button id="stats-weak-review" class="ghost primary" aria-controls="view-review" aria-describedby="stats-weak-note" data-i18n="weakReviewStart" disabled>Review weak words</button>
@@ -1061,6 +1114,7 @@
 <script src="lib/i18n.js"></script>
 <script src="lib/helpers.js"></script>
 <script src="lib/review-summary.js"></script>
+<script src="lib/study-plans.js"></script>
 <script src="lib/speech.js"></script>
 <script src="lib/settings-search.js"></script>
 <script src="main.js"></script>

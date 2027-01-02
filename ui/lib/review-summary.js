@@ -5,8 +5,13 @@
   function buildReviewSummary({ answers, complete, startedAt = 0, endedAt = 0, previous = null } = {}) {
     if (!complete || !Array.isArray(answers) || answers.length === 0) return null;
     const questions = answers.length;
-    let correct = 0, bestStreak = 0, streak = 0, stubbornConquered = 0;
+    const grades = { again: 0, hard: 0, good: 0, easy: 0 };
+    let completed = 0, correct = 0, bestStreak = 0, streak = 0, stubbornConquered = 0;
     for (const answer of answers) {
+      if (!answer?.skipped && Object.hasOwn(grades, answer?.grade)) {
+        grades[answer.grade]++;
+        completed++;
+      }
       const ok = answer?.correct === true;
       if (ok) {
         correct++;
@@ -18,7 +23,7 @@
     const correctPercent = Math.round(correct * 100 / questions);
     const durationMs = Number.isFinite(startedAt) && Number.isFinite(endedAt)
       ? Math.max(0, Math.round(endedAt - startedAt)) : 0;
-    const summary = { questions, correct, correctPercent, durationMs, bestStreak, stubbornConquered };
+    const summary = { questions, completed, grades, correct, correctPercent, durationMs, bestStreak, stubbornConquered };
     if (previous) summary.previous = previous;
     if (previous) summary.delta = {
       questions: questions - previous.questions,
@@ -41,6 +46,12 @@
       '- ' + labels.bestStreak + ': ' + summary.bestStreak,
       '- ' + labels.stubbornConquered + ': ' + summary.stubbornConquered,
     ];
+    if (labels.completed) {
+      lines.push('- ' + labels.completed + ': ' + summary.completed);
+      for (const [grade, count] of Object.entries(summary.grades)) {
+        lines.push('- ' + labels[grade] + ': ' + count);
+      }
+    }
     if (summary.delta) {
       lines.push('', '## ' + labels.compare, ...labels.compareItems.map(item => '- ' + item));
     }

@@ -35,7 +35,7 @@ fi
 if (( $# > 1 )) || [[ $# == 1 && $1 != --focus ]]; then usage; fi
 mkdir -p src-tauri/target
 tmp=$(mktemp -d "$PWD/src-tauri/target/window.XXXXXXXX")
-trap 'rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,window_policy.rs,lexicon.rs,wordbook.rs,storage.rs,history.rs,textproc.rs}; rmdir "$tmp"' EXIT
+trap 'rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,window_policy.rs,lexicon.rs,wordbook.rs,wordbook_backup.rs,storage.rs,history.rs,textproc.rs}; rmdir "$tmp"' EXIT
 cat > "$tmp/Cargo.toml" <<'TOML'
 [workspace]
 [package]
@@ -62,7 +62,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 log = "0.4"
 TOML
-  cp src-tauri/src/{lexicon,wordbook,storage}.rs "$tmp/"
+  cp src-tauri/src/{lexicon,wordbook,wordbook_backup,storage}.rs "$tmp/"
   cp scripts/bench-focus.rs "$tmp/main.rs"
   sed -n '/^use serde::/p; /^#\[derive(Debug, Clone, Serialize, Deserialize, Default)\]/,/^}/p' src-tauri/src/history.rs > "$tmp/history.rs"
   sed -n '/^pub fn looks_like_term(/,/^}/p' src-tauri/src/textproc.rs > "$tmp/textproc.rs"

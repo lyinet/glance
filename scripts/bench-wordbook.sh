@@ -23,7 +23,7 @@ cleanup() {
   for dir in "$tmp"/glance-storage-test-*-create; do
     if [[ -d "$dir" ]]; then rmdir "$dir"; fi
   done
-  rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,lexicon.rs,wordbook.rs,prior.rs,compare.rs,storage.rs,history.rs,textproc.rs,words.json,words.csv}
+  rm -f "$tmp"/{Cargo.toml,Cargo.lock,main.rs,lexicon.rs,wordbook.rs,wordbook_backup.rs,prior.rs,compare.rs,storage.rs,history.rs,textproc.rs,words.json,words.csv}
   rm -f "$tmp/compare" "$tmp/self"
   rmdir "$tmp"
 }
@@ -49,7 +49,7 @@ if (( rounds )); then
   LC_ALL=C awk -v rounds="$rounds" -f scripts/bench-wordbook-summary.awk "$raw"
   exit
 fi
-cp src-tauri/src/{wordbook,storage}.rs "$tmp/"
+cp src-tauri/src/{wordbook,wordbook_backup,storage}.rs "$tmp/"
 cp scripts/bench-wordbook.rs "$tmp/main.rs"
 # Expose the real path-taking loader only in this disposable benchmark crate.
 sed 's/^    fn load_at(/    pub(crate) fn load_at(/' src-tauri/src/lexicon.rs > "$tmp/lexicon.rs"

@@ -1219,11 +1219,16 @@ async fn lexicon_export_json(state: State<'_, AppState>) -> Result<String, wordb
 async fn preview_wordbook(
     state: State<'_, AppState>,
     content: String,
-) -> Result<wordbook::Preview, wordbook::Error> {
+) -> Result<wordbook::FilePreview, wordbook::Error> {
     let id = state.pending_wordbook.lock().begin();
+    if !content.trim_start_matches('\u{feff}').trim_start().starts_with('{') {
+        let parsed = wordbook::ParsedTable::parse(&content)?;
+        let table = parsed.plan(&state.lexicon.lock());
+        return state.pending_wordbook.lock().finish_table(id, table);
+    }
     let batch = wordbook::Batch::decode(&content)?;
     let report = batch.preview(&state.lexicon.lock());
-    state.pending_wordbook.lock().finish(id, batch, report)
+    state.pending_wordbook.lock().finish(id, batch, report).map(wordbook::FilePreview::Classic)
 }
 
 #[tauri::command]
@@ -1248,7 +1253,7 @@ fn pasted_words_page(
 
 #[tauri::command]
 fn discard_wordbook(state: State<'_, AppState>, id: u64) {
-    let _ = state.pending_wordbook.lock().take(id);
+    let _ = state.pending_wordbook.lock().take_import(id);
 }
 
 #[tauri::command]
@@ -1256,9 +1261,10 @@ async fn import_wordbook(
     app: AppHandle,
     state: State<'_, AppState>,
     id: u64,
-) -> Result<wordbook::Report, wordbook::Error> {
-    let batch = state.pending_wordbook.lock().take(id)?;
-    let report = batch.apply(&mut state.lexicon.lock())?;
+    merge: Option<bool>,
+) -> Result<wordbook::FileReport, wordbook::Error> {
+    let batch = state.pending_wordbook.lock().take_import(id)?;
+    let report = batch.apply(&mut state.lexicon.lock(), merge.unwrap_or(false))?;
     if report.added > 0 {
         refresh_review_badge(&app);
     }
@@ -1382,6 +1388,15 @@ fn lexicon_review(app: AppHandle, state: State<AppState>, word: String, remember
     r
 }
 
+fn grade_error(err: lexicon::GradeError, stale: &'static str) -> &'static str {
+    match err {
+        lexicon::GradeError::Stale => stale,
+        lexicon::GradeError::Save => "reviewSaveFailed",
+        lexicon::GradeError::NewLimit => "planNewReached",
+        lexicon::GradeError::ReviewLimit => "planReviewReached",
+    }
+}
+
 /// 回响 v2：四档评分（again/hard/good/easy）→ SM-2 排程 → 返回最新学习统计
 #[tauri::command]
 fn echo_review_grade(
@@ -1399,12 +1414,21 @@ fn echo_review_grade(
             None => book.grade_due(&word, g),
         }
     };
-    let s = result.map_err(|err| match err {
-        lexicon::GradeError::Stale => "reviewChanged",
-        lexicon::GradeError::Save => "reviewSaveFailed",
-    })?;
+    let s = result.map_err(|err| grade_error(err, "reviewChanged"))?;
     publish_review_badge(&app, s.due_count);
     Ok(s)
+}
+
+#[tauri::command]
+fn echo_undo_grade(
+    app: AppHandle, state: State<AppState>, word: String, undo_id: String,
+) -> Result<lexicon::EchoStats, String> {
+    let stats = state.lexicon.lock().undo_grade(&word, &undo_id).map_err(|err| match err {
+        lexicon::GradeError::Save => "reviewUndoFailed",
+        _ => "reviewUndoStale",
+    })?;
+    publish_review_badge(&app, stats.due_count);
+    Ok(stats)
 }
 
 fn grade_focused(
@@ -1415,13 +1439,11 @@ fn grade_focused(
     grade: String,
 ) -> Result<lexicon::EchoStats, String> {
     let g = lexicon::ReviewGrade::parse(&grade).ok_or("reviewSaveFailed")?;
-    let s = state.lexicon.lock().grade_focused(focus, &word, g).map_err(|err| match err {
-        lexicon::GradeError::Stale => match focus {
-            lexicon::ReviewFocus::Wrong => "wrongChanged",
-            lexicon::ReviewFocus::Stubborn => "stubbornChanged",
-        },
-        lexicon::GradeError::Save => "reviewSaveFailed",
-    })?;
+    let stale = match focus {
+        lexicon::ReviewFocus::Wrong => "wrongChanged",
+        lexicon::ReviewFocus::Stubborn => "stubbornChanged",
+    };
+    let s = state.lexicon.lock().grade_focused(focus, &word, g).map_err(|err| grade_error(err, stale))?;
     publish_review_badge(&app, s.due_count);
     Ok(s)
 }
@@ -1439,6 +1461,18 @@ fn stubborn_review_grade(
     grade: String,
 ) -> Result<lexicon::EchoStats, String> {
     grade_focused(app, state, lexicon::ReviewFocus::Stubborn, word, grade)
+}
+
+#[tauri::command]
+fn tag_plans(state: State<AppState>) -> Vec<lexicon::TagPlanProgress> {
+    state.lexicon.lock().tag_plans()
+}
+
+#[tauri::command]
+fn set_tag_plan(
+    state: State<AppState>, tag: String, limits: Option<lexicon::TagLimits>,
+) -> Result<Vec<lexicon::TagPlanProgress>, &'static str> {
+    state.lexicon.lock().set_tag_plan(tag, limits)
 }
 
 #[tauri::command]
@@ -2132,8 +2166,11 @@ fn main() {
             lexicon_due,
             lexicon_review,
             echo_review_grade,
+            echo_undo_grade,
             wrong_review_grade,
             echo_stats,
+            tag_plans,
+            set_tag_plan,
             vocabulary_stats,
             export_mastered_json,
             export_mastered_json_compact,

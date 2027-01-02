@@ -141,7 +141,11 @@ tide,潮汐,The tide is rising.
 
 Use **Preview words** to check the list, then **Add words**. Existing words keep their saved details.
 
-For a file, choose **Import words…** and select Glance wordbook JSON or UTF-8 CSV. JSON can carry review progress for new entries. CSV starts a fresh schedule.
+For a file, choose **Import words…** and select Glance wordbook JSON or UTF-8 CSV or TSV. Use headers `word` and `meaning` with an optional `example` column, separated by commas or tabs. All six Glance export columns also work. JSON can carry review progress for new entries.
+
+The table preview shows the first 10 valid records, up to 10 invalid row numbers and counts for the whole file. **Skip duplicates** keeps local entries and the first valid occurrence in the file. **Merge meanings** appends distinct meanings up to 500 characters, keeping notes, tags and review dates. Repeated or oversized additions are skipped.
+
+Only **Confirm import** writes changes. Cancel leaves the wordbook untouched. The result counts additions, merged rows, skipped duplicates and invalid rows. New table entries start a fresh schedule.
 
 ## SRS review
 
@@ -166,7 +170,9 @@ The start button shows the batch size. For example, **Review first 10** starts a
 3. Press **1** for **Again**, **2** for **Hard**, **3** for **Good** or **4** for **Easy**. The next card appears once the rating is saved.
 4. Choose **Continue review** for the next batch. Choose **Practice missed words** to revisit this round’s **Again** cards without changing the schedule or daily count.
 
-The **Review session summary** shows **Questions**, **Correct rate**, **Time**, **Best correct streak** and **Stubborn words conquered**. Use **Copy Markdown** to keep a copy. It compares results with the previous session and omits unfinished rounds.
+Choose **Undo last rating** on the next card or the summary to return to the last rated card. This restores its due date, review counts and streaks. Reveal the answer and rate it again. Only the latest saved rating in this round can be undone. Practice and skipped dictation questions do not save ratings.
+
+The **Review session summary** shows **Questions**, **Ratings saved**, **Correct rate**, **Time**, **Best correct streak** and **Stubborn words conquered**. Counts for **Again**, **Hard**, **Good** and **Easy** include only saved ratings. Use **Copy Markdown** to keep a copy. It compares results with the previous session and omits unfinished rounds.
 
 ### Due tomorrow
 
@@ -241,6 +247,12 @@ In **Wordbook → Stats**, choose **Review weak words** to start **Weak word rev
 Use **Review by tag** in **Stats** to compare active and due counts by tag. For example, pick `travel` to practice before a trip.
 
 Choose **Start review** or **Start dictation**. Up to 30 due words follow **Today’s queue** order. A word with several tags appears once per round and shares one schedule across tags. Choose **End** to return.
+
+### Daily tag plans (UTC)
+
+On the home screen, choose **Manage plans**, or open **Wordbook → Stats → Daily tag plans (UTC)**. Select a **Study tag**, set **New word limit** and **Review limit** to whole numbers from 0 to 999, then choose **Save plan**. Zero pauses that category. If the list is empty, add a tag to a word in the Wordbook.
+
+Home shows saved ratings against each limit. Choose **Start review** beside a tag. A word with no prior rating or automatic Echo counts as new. Other ratings count as reviews. Each saved rating uses one slot for each tag the word had at the time. If any matching plan shows **Limit reached**, that category waits until midnight UTC or a limit change, including in dictation and focused rounds. Due dates and exports stay intact. Undo returns the slot. Editing or using **Remove plan** and adding it back keeps today’s counts.
 
 ## Anki and study lists
 

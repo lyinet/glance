@@ -7,10 +7,13 @@ use super::{
 };
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+#[path = "wordbook_backup.rs"]
+pub mod backup;
 
 const FORMAT: &str = "glance-wordbook";
 const VERSION: u32 = 1;
@@ -45,12 +48,14 @@ pub struct Preview {
 pub struct Pending {
     generation: u64,
     batch: Option<Batch>,
+    table: Option<TableBatch>,
 }
 
 impl Pending {
     pub fn begin(&mut self) -> u64 {
         self.generation += 1;
         self.batch = None;
+        self.table = None;
         self.generation
     }
 
@@ -86,6 +91,90 @@ impl Pending {
             return Err(Error::Expired);
         }
         self.batch.take().ok_or(Error::Expired)
+    }
+
+    pub fn finish_table(&mut self, id: u64, batch: TableBatch) -> Result<FilePreview, Error> {
+        if id != self.generation {
+            return Err(Error::Expired);
+        }
+        let ready = batch.added > 0 || batch.merged > 0;
+        let preview = FilePreview::Table {
+            id: ready.then_some(id),
+            added: batch.added,
+            skipped: batch.valid - batch.added,
+            table: TablePreview {
+                format: batch.format,
+                invalid: batch.invalid.len(),
+                invalid_lines: batch.invalid.iter().copied().take(10).collect(),
+                mergeable: batch.merged,
+                samples: batch.samples.clone(),
+            },
+        };
+        if ready {
+            self.table = Some(batch);
+        }
+        Ok(preview)
+    }
+
+    pub fn take_import(&mut self, id: u64) -> Result<Import, Error> {
+        if self.generation != id {
+            return Err(Error::Expired);
+        }
+        match self.table.take() {
+            Some(table) => Ok(Import::Table(table)),
+            None => self.take(id).map(Import::Classic),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum FilePreview {
+    Classic(Preview),
+    Table { id: Option<u64>, added: usize, skipped: usize, table: TablePreview },
+}
+
+#[derive(Debug, Serialize)]
+pub struct TablePreview {
+    format: &'static str,
+    invalid: usize,
+    invalid_lines: Vec<usize>,
+    mergeable: usize,
+    samples: Vec<FileSample>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FileSample {
+    line: usize,
+    word: String,
+    meaning: String,
+    duplicate: bool,
+    merge: bool,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct FileReport {
+    pub added: usize,
+    pub skipped: usize,
+    pub merged: usize,
+    pub invalid: usize,
+}
+
+pub enum Import {
+    Classic(Batch),
+    Table(TableBatch),
+}
+
+impl Import {
+    pub fn apply(self, book: &mut Lexicon, merge: bool) -> Result<FileReport, Error> {
+        match self {
+            Self::Table(table) => table.apply(book, merge),
+            Self::Classic(batch) if !merge => {
+                let report = batch.apply(book)?;
+                Ok(FileReport { added: report.added, skipped: report.skipped, merged: 0, invalid: 0 })
+            }
+            Self::Classic(_) => Err(Error::Invalid),
+        }
     }
 }
 
@@ -581,6 +670,34 @@ fn parse_plain_pairs(input: &str) -> Result<Vec<Entry>, Error> {
     Ok(entries)
 }
 
+fn decode_full_entry(fields: &mut [String; 6]) -> Result<Entry, Error> {
+    for field in fields.iter_mut() {
+        if field.strip_prefix('\'').is_some_and(csv_needs_prefix) {
+            field.remove(0);
+        }
+    }
+    let mut e = csv_entry(
+        std::mem::take(&mut fields[0]),
+        std::mem::take(&mut fields[1]),
+    );
+    e.encounters = fields[2].parse().map_err(|_| Error::Invalid)?;
+    if !fields[3].is_empty() {
+        e.sightings = vec![Sighting {
+            sentence: std::mem::take(&mut fields[3]),
+            app: std::mem::take(&mut fields[4]),
+            ts: 0, // assigned on confirmation
+        }];
+    }
+    e.definition = std::mem::take(&mut fields[5]);
+    Ok(e)
+}
+
+fn full_entry(fields: &mut [String; 6]) -> Result<Entry, Error> {
+    let mut e = decode_full_entry(fields)?;
+    validate(&e)?.normalize(&mut e.word)?;
+    Ok(e)
+}
+
 fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
     // Reuse the row and numeric field buffers. Move owned text into each entry.
     let mut fields = [const { String::new() }; 6];
@@ -613,36 +730,215 @@ fn parse_csv(mut input: &str) -> Result<Vec<Entry>, Error> {
         if entries.len() == MAX_IMPORT_ENTRIES {
             return Err(Error::Limit);
         }
-        if full {
-            for field in &mut fields {
-                if field.strip_prefix('\'').is_some_and(csv_needs_prefix) {
-                    field.remove(0);
-                }
-            }
-        }
-        let mut e = csv_entry(
-            std::mem::take(&mut fields[0]),
-            std::mem::take(&mut fields[1]),
-        );
-        if full {
-            e.encounters = fields[2].parse().map_err(|_| Error::Invalid)?;
-            if !fields[3].is_empty() {
-                e.sightings = vec![Sighting {
-                    sentence: std::mem::take(&mut fields[3]),
-                    app: std::mem::take(&mut fields[4]),
-                    ts: 0, // assigned on confirmation
-                }];
-            }
-            e.definition = std::mem::take(&mut fields[5]);
-        }
+        let e = if full {
+            decode_full_entry(&mut fields)?
+        } else {
+            csv_entry(std::mem::take(&mut fields[0]), std::mem::take(&mut fields[1]))
+        };
         entries.push(e);
     }
     normalize_csv(&mut entries, full)?;
     Ok(entries)
 }
 
+/// Parse outside the lexicon lock. Keep physical starting lines even when a
+/// quoted record contains newlines. Both valid and rejected records use budget.
+pub struct ParsedTable {
+    format: &'static str,
+    rows: Vec<(usize, Entry)>,
+    invalid: Vec<usize>,
+}
+
+impl ParsedTable {
+    pub fn parse(content: &str) -> Result<Self, Error> {
+        if content.len() > MAX_BACKUP_BYTES {
+            return Err(Error::Limit);
+        }
+        let text = content.strip_prefix('\u{feff}').unwrap_or(content).replace("\r\n", "\n");
+        let mut input = text.as_str();
+        let delimiter = if input.lines().next().is_some_and(|h| h.contains('\t')) { b'\t' } else { b',' };
+        let mut fields = [const { String::new() }; 6];
+        let columns = row(&mut input, &mut fields, delimiter)?;
+        let header = &fields[..columns];
+        let full = header == ["word", "meaning", "encounters", "context", "app", "definition"];
+        if !full && !paste_header(header) {
+            return Err(Error::Invalid);
+        }
+        let mut result = Self {
+            format: if delimiter == b'\t' { "TSV" } else { "CSV" },
+            rows: Vec::new(),
+            invalid: Vec::new(),
+        };
+        let mut line = 2;
+        while !input.is_empty() {
+            let start = input;
+            let number = line;
+            let count = row(&mut input, &mut fields, delimiter);
+            if count.is_err() {
+                // Recover at the next physical line for malformed quoting.
+                input = start.split_once(['\r', '\n']).map_or("", |(_, tail)| tail);
+            }
+            let record = &start[..start.len() - input.len()];
+            line += record.bytes().filter(|b| matches!(b, b'\r' | b'\n')).count();
+            if record.trim().is_empty() && !record.contains('\t') {
+                continue;
+            }
+            if result.rows.len() + result.invalid.len() >= MAX_IMPORT_ENTRIES {
+                return Err(Error::Limit);
+            }
+            let entry = if count != Ok(columns) {
+                None
+            } else if full {
+                full_entry(&mut fields).ok()
+            } else {
+                paste_entry(&fields[..columns]).ok()
+            };
+            match entry {
+                Some(e) => result.rows.push((number, e)),
+                None => result.invalid.push(number),
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn plan(self, book: &Lexicon) -> TableBatch {
+        let mut batch = TableBatch {
+            format: self.format, valid: self.rows.len(), invalid: self.invalid,
+            samples: Vec::new(), additions: Vec::new(), meanings: HashMap::new(),
+            added: 0, merged: 0,
+        };
+        for (line, e) in self.rows {
+            let local = book.entries.get(&e.word);
+            let duplicate = local.is_some() || batch.meanings.contains_key(&e.word);
+            let meaning = e.meaning();
+            let change = batch.meanings.entry(e.word.clone()).or_insert_with(|| {
+                let original = local.map(|entry| entry.meaning().to_owned());
+                let combined = original.clone().unwrap_or_else(|| meaning.to_owned());
+                MeaningChange { original, combined, changed: false }
+            });
+            let merge = duplicate && change.append(meaning);
+            batch.merged += usize::from(merge);
+            if batch.samples.len() < 10 {
+                batch.samples.push(FileSample {
+                    line, word: e.word.clone(), meaning: meaning.to_owned(), duplicate, merge,
+                });
+            }
+            if !duplicate {
+                batch.additions.push(e);
+            }
+        }
+        batch.added = batch.additions.len();
+        batch
+    }
+}
+
+struct MeaningChange {
+    original: Option<String>,
+    combined: String,
+    changed: bool,
+}
+
+impl MeaningChange {
+    fn append(&mut self, incoming: &str) -> bool {
+        if incoming.is_empty() || self.combined == incoming || !fits(incoming, IMPORT_GLOSS_MAX)
+            || !fits(&self.combined, IMPORT_GLOSS_MAX) {
+            return false;
+        }
+        // A previously merged gloss may itself be imported again.
+        let mut joined = self.combined.clone();
+        for part in incoming.split(" · ").map(str::trim).filter(|part| !part.is_empty()) {
+            if joined.split(" · ").any(|old| old.trim() == part) {
+                continue;
+            }
+            if !joined.is_empty() {
+                joined.push_str(" · ");
+            }
+            joined.push_str(part);
+        }
+        if joined == self.combined || !fits(&joined, IMPORT_GLOSS_MAX) {
+            return false;
+        }
+        self.combined = joined;
+        self.changed = true;
+        true
+    }
+}
+
+pub struct TableBatch {
+    format: &'static str,
+    valid: usize,
+    invalid: Vec<usize>,
+    samples: Vec<FileSample>,
+    additions: Vec<Entry>,
+    meanings: HashMap<String, MeaningChange>,
+    added: usize,
+    merged: usize,
+}
+
+impl TableBatch {
+    fn apply(mut self, book: &mut Lexicon, merge: bool) -> Result<FileReport, Error> {
+        let merged = if merge { self.merged } else { 0 };
+        if self.added == 0 && merged == 0 {
+            return Err(Error::Empty);
+        }
+        // Never turn a previewed addition into a merge with a newer local word.
+        // Leave unrelated edits, notes, tags, history and due dates untouched.
+        for (word, change) in &self.meanings {
+            let current = book.entries.get(word);
+            if change.original.is_none() && current.is_some()
+                || merge && change.changed && current.map(Entry::meaning) != change.original.as_deref()
+            {
+                return Err(Error::Expired);
+            }
+        }
+        let ts = now();
+        for e in &mut self.additions {
+            let change = &self.meanings[&e.word];
+            if merge && change.changed {
+                if e.definition == e.gloss {
+                    e.definition.clone_from(&change.combined);
+                }
+                e.gloss.clone_from(&change.combined);
+            }
+            e.added = ts;
+            e.last_seen = ts;
+            e.due = ts + interval(0);
+            for sighting in &mut e.sightings { sighting.ts = ts; }
+        }
+        let mut previous = Vec::new();
+        if merge {
+            for (word, change) in self.meanings {
+                if change.original.is_some() && change.changed {
+                    let local = book.entries.get_mut(&word).unwrap();
+                    previous.push((word, std::mem::replace(&mut local.gloss, change.combined)));
+                }
+            }
+        }
+        // One atomic snapshot for additions and changed meanings together.
+        if book.save_with(&self.additions).is_err() {
+            for (word, gloss) in previous {
+                book.entries.get_mut(&word).unwrap().gloss = gloss;
+            }
+            return Err(Error::Save);
+        }
+        if !self.additions.is_empty() {
+            book.index_import(&self.additions);
+            for entry in self.additions {
+                book.entries.insert(entry.word.clone(), entry);
+            }
+        } else {
+            book.review_cache = super::ReviewCache::Cold;
+        }
+        book.dirty = false;
+        book.last_flushed = Some(Instant::now());
+        Ok(FileReport {
+            added: self.added, merged, skipped: self.valid - self.added - merged, invalid: self.invalid.len(),
+        })
+    }
+}
+
 // Pasted lists are line-oriented. A broken quote must not swallow the
-// following records. File imports retain their strict, multiline CSV schema.
+// following records. File imports support quoted multiline records.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum PasteError {
@@ -847,6 +1143,128 @@ mod tests {
 
     fn package(entries: &str) -> String {
         format!(r#"{{"format":"glance-wordbook","version":1,"entries":[{entries}]}}"#)
+    }
+
+    #[test]
+    fn file_table_previews_both_formats_and_writes_only_after_confirmation() {
+        for (delimiter, format) in [(',', "CSV"), ('\t', "TSV")] {
+            for merge in [false, true] {
+                let dir = tmp();
+                let mut book = Lexicon::for_test(&dir);
+                book.add("river", "stream", None, "").unwrap();
+                book.update_entry("river", "stream", "keep", &["water".into()], true, true).unwrap();
+                let path = dir.join("lexicon.json");
+                let old = fs::read(&path).unwrap();
+                let due = book.entries["river"].due;
+                let text = "\u{feff}word|meaning|example\r\n River |waterway|a river\r\n\
+                    lake|\"pond, \"\"blue\"\"\"|\"two\r\nlines\"\r\nLAKE|湖|\r\nlake|湖|\r\n\
+                    |missing|\r\nbad||\r\nragged\r\n".replace('|', &delimiter.to_string());
+                let mut pending = Pending::default();
+                let id = pending.begin();
+                let batch = ParsedTable::parse(&text).unwrap().plan(&book);
+                let response = serde_json::to_value(pending.finish_table(id, batch).unwrap()).unwrap();
+                assert_eq!(response["added"], 1);
+                assert_eq!(response["skipped"], 3);
+                let table = &response["table"];
+                assert_eq!(table["format"], format);
+                assert_eq!(table["invalid"], 3);
+                assert_eq!(table["invalid_lines"], serde_json::json!([7, 8, 9]));
+                assert_eq!(table["mergeable"], 2);
+                assert_eq!(table["samples"][1]["meaning"], "pond, \"blue\"");
+                assert_eq!(table["samples"][2]["line"], 5);
+                assert_eq!(table["samples"][3]["merge"], false);
+                assert_eq!(book.entries.len(), 1);
+                assert_eq!(fs::read(&path).unwrap(), old);
+                assert_eq!(pending.paste_page(id, 0).unwrap_err(), Error::Expired);
+                let confirmed = pending.take_import(id).unwrap();
+                assert!(matches!(pending.take_import(id), Err(Error::Expired)));
+                let report = confirmed.apply(&mut book, merge).unwrap();
+                assert_eq!(report, FileReport {
+                    added: 1, merged: if merge { 2 } else { 0 },
+                    skipped: if merge { 1 } else { 3 }, invalid: 3,
+                });
+                let loaded = Lexicon::for_test(&dir);
+                let river = &loaded.entries["river"];
+                assert_eq!(river.gloss, if merge { "stream · waterway" } else { "stream" });
+                assert_eq!(river.note, "keep");
+                assert_eq!(river.tags, ["water"]);
+                assert!(river.archived && river.starred);
+                assert_eq!(river.due, due);
+                let lake = &loaded.entries["lake"];
+                assert_eq!(lake.gloss, if merge { "pond, \"blue\" · 湖" } else { "pond, \"blue\"" });
+                assert_eq!(lake.sightings[0].sentence, "two\nlines");
+                assert_eq!(lake.due, lake.added + interval(0));
+                fs::remove_dir_all(dir).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn file_table_empty_cancel_replace_and_merge_only_batches() {
+        let mut book = Lexicon::default();
+        book.add("alpha", "one", None, "").unwrap();
+        let mut pending = Pending::default();
+        for text in ["word,meaning", "word,meaning\n,blank\nbad", "word,meaning\nalpha,one"] {
+            let id = pending.begin();
+            let preview = pending.finish_table(id, ParsedTable::parse(text).unwrap().plan(&book)).unwrap();
+            assert!(matches!(preview, FilePreview::Table { id: None, .. }));
+            assert!(matches!(pending.take_import(id), Err(Error::Expired)));
+        }
+        let parse = || ParsedTable::parse("word\tmeaning\nALPHA\ttwo").unwrap().plan(&book);
+        let expired = pending.begin();
+        let id = pending.begin();
+        assert!(matches!(pending.finish_table(expired, parse()), Err(Error::Expired)));
+        pending.finish_table(id, parse()).unwrap();
+        drop(pending.take_import(id).unwrap());
+        // A single-line definition has no explicit gloss until a merge.
+        assert!(book.entries["alpha"].gloss.is_empty());
+        assert_eq!(book.entries["alpha"].meaning(), "one");
+        let id = pending.begin();
+        pending.finish_table(id, parse()).unwrap();
+        let report = pending.take_import(id).unwrap().apply(&mut book, true).unwrap();
+        assert_eq!((report.added, report.merged, report.skipped), (0, 1, 0));
+        assert_eq!(book.entries["alpha"].gloss, "one · two");
+        let batch = ParsedTable::parse("word,meaning\nalpha,two · one\nalpha,one · more").unwrap().plan(&book);
+        assert_eq!(batch.merged, 1);
+        batch.apply(&mut book, true).unwrap();
+        assert_eq!(book.entries["alpha"].gloss, "one · two · more");
+    }
+
+    #[test]
+    fn file_table_rechecks_changes_and_rolls_back_mixed_writes() {
+        let dir = tmp();
+        let mut book = Lexicon::for_test(&dir);
+        book.add("alpha", "one", None, "").unwrap();
+        let text = "word,meaning\nalpha,two\nnew word,other";
+        let stale = ParsedTable::parse(text).unwrap().plan(&book);
+        book.update_entry("alpha", "edited", "", &[], false, false).unwrap();
+        assert_eq!(stale.apply(&mut book, true), Err(Error::Expired));
+        let path = book.path.clone();
+        let old = fs::read(&path).unwrap();
+        book.path = path.join("impossible");
+        let batch = ParsedTable::parse(text).unwrap().plan(&book);
+        assert_eq!(batch.apply(&mut book, true), Err(Error::Save));
+        assert_eq!(fs::read(path).unwrap(), old);
+        assert_eq!(book.entries["alpha"].gloss, "edited");
+        assert_eq!(book.entries.len(), 1);
+        assert!(book.phrase_index.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_table_caps_samples_and_recovers_invalid_records_including_six_columns() {
+        let book = Lexicon::default();
+        let text = format!("word,meaning\nbad\"quote,xx\n{}{}", "a,one\n".repeat(12), "a,missing,extra\n".repeat(12));
+        let batch = ParsedTable::parse(&text).unwrap().plan(&book);
+        assert_eq!((batch.valid, batch.invalid.len(), batch.samples.len()), (12, 13, 10));
+        let full = "word,meaning,encounters,context,app,definition\nx,y,no,,,\na,b,2,example,reader,full";
+        let batch = ParsedTable::parse(full).unwrap().plan(&book);
+        assert_eq!(batch.invalid, [2]);
+        assert_eq!(batch.additions[0].definition, "full");
+        assert_eq!(batch.additions[0].encounters, 2);
+        assert!(matches!(ParsedTable::parse("wrong,headers\na,b"), Err(Error::Invalid)));
+        let many = format!("word,meaning\n{}", "bad\n".repeat(MAX_IMPORT_ENTRIES + 1));
+        assert!(matches!(ParsedTable::parse(&many), Err(Error::Limit)));
     }
 
     #[test]

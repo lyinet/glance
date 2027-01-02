@@ -205,6 +205,35 @@ test('tag review instructions match the localized controls and round size', () =
   }
 });
 
+test('file import preview guides cover table formats, invalid rows and duplicate policies', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const guide = read(file).split('## SRS')[0].split('**' + messages.wordImport[i] + '**').at(-1);
+    for (const key of ['fileSkip', 'fileMerge', 'fileConfirm']) {
+      assert.ok(guide.includes('**' + messages[key][i] + '**'), file + ' ' + key);
+    }
+    assert.match(guide, /CSV.*TSV/);
+    assert.match(guide, /invalid|无效|無效/);
+    assert.match(guide, /500/);
+  }
+});
+
+test('daily tag plan guides explain limits, reset, sharing and undo in each locale', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('### ' + messages.planTitle[i] + '\n')[1]?.split('\n## ')[0];
+    assert.ok(section, page);
+    for (const key of ['planManage', 'planTag', 'planNewLimit', 'planReviewLimit', 'planSave',
+      'planRemove', 'planReached', 'queueStartAction']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(section, /0 .*999/);
+    assert.match(section, /midnight UTC|UTC 零点|UTC 零時/);
+    assert.match(section, /each tag|各标签|各標籤/);
+    assert.match(section, /Undo|撤销|復原/);
+  }
+});
+
 test('stubborn words guides give the threshold, lifetime rule and focused round size in all locales', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
@@ -285,11 +314,14 @@ test('review export guides match the localized actions, CSV layout and incomplet
 test('review session receipt guides name every metric, comparison and copy action', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
-    const paragraph = read(page).split('\n\n').find(p => p.includes('**' + messages.reviewReceiptTitle[i] + '**'));
+    const paragraphs = read(page).split('\n\n');
+    const paragraph = paragraphs.find(p => p.includes('**' + messages.reviewReceiptTitle[i] + '**'));
+    assert.ok(paragraphs.some(p => p.includes('**' + messages.reviewUndo[i] + '**')), page);
     assert.ok(paragraph, page);
     for (const key of [
       'reviewReceiptQuestions', 'reviewReceiptCorrectRate', 'reviewReceiptDuration',
       'reviewReceiptBestStreak', 'reviewReceiptStubborn', 'reviewReceiptCopy',
+      'reviewReceiptCompleted', 'again', 'hard', 'good', 'easy',
     ]) assert.ok(paragraph.includes('**' + messages[key][i] + '**'), page + ' ' + key);
     assert.match(paragraph, /previous session|上一轮|上一輪/);
     assert.match(paragraph, /unfinished|未完成|未完成/);

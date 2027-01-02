@@ -32,6 +32,110 @@ async function open(handlers = {}, ui_lang = 'en') {
   };
 }
 
+function tablePreview() {
+  return {
+    id: 17, added: 1, skipped: 2,
+    table: {
+      format: 'TSV', invalid: 1, invalid_lines: [5], mergeable: 1,
+      samples: [
+        { line: 2, word: 'river', meaning: 'water', duplicate: true, merge: true },
+        { line: 3, word: 'lake', meaning: '<b>湖</b>', duplicate: false, merge: false },
+        { line: 4, word: 'lake', meaning: '<b>湖</b>', duplicate: true, merge: false },
+      ],
+    },
+  };
+}
+
+for (const [i, locale] of locales.entries()) {
+  test(locale + ' · file table preview changes strategy locally and confirms once with actual counts', async () => {
+    const confirmed = [];
+    const { id, choose, status, calls } = await open({
+      preview_wordbook: tablePreview,
+      import_wordbook: ({ id, merge }) => {
+        confirmed.push([id, merge]);
+        return { added: 1, merged: +merge, skipped: merge ? 1 : 2, invalid: 1 };
+      },
+    }, locale);
+    assert.ok(id('word-file').accept.includes('.tsv'));
+    const select = () => choose(file('word\tmeaning\nriver\twater\nlake\t<b>湖</b>\nlake\t<b>湖</b>\nbad'));
+    await select();
+    assert.equal(id('file-results').hidden, false);
+    assert.equal(id('file-policy').value, 'skip');
+    assert.equal(id('file-samples').children.length, 3);
+    assert.ok(id('file-samples').textContent.includes('<b>湖</b>'));
+    assert.equal(id('file-invalid').textContent, messages.fileInvalidLines[i].replace('{lines}', 5));
+    assert.ok(id('word-summary').textContent.includes('TSV'));
+    assert.equal(id('word-apply').textContent, messages.fileConfirm[i]);
+    assert.ok(id('file-samples').textContent.includes(messages.fileRowSkip[i].replace('{line}', 2)));
+    id('file-policy').value = 'merge';
+    id('file-policy').onchange();
+    assert.ok(id('file-samples').textContent.includes(messages.fileRowMerge[i].replace('{line}', 2)));
+    assert.equal(confirmed.length, 0);
+    await id('word-cancel').click();
+    assert.deepEqual(calls, [['discard', { id: 17 }]]);
+    await id('word-apply').click();
+    assert.equal(confirmed.length, 0);
+    for (const merge of [false, true]) {
+      await select();
+      assert.equal(id('file-policy').value, 'skip');
+      if (merge) {
+        id('file-policy').value = 'merge';
+        id('file-policy').onchange();
+      }
+      const pending = id('word-apply').click();
+      await id('word-apply').click();
+      await pending;
+      assert.equal(status(), messages.fileImported[i].replace('{added}', 1).replace('{merged}', +merge)
+        .replace('{skipped}', merge ? 1 : 2).replace('{invalid}', 1));
+      assert.equal(id('file-results').hidden, true);
+      assert.equal(id('file-samples').children.length, 0);
+    }
+    assert.deepEqual(confirmed, [[17, false], [17, true]]);
+  });
+
+  test(locale + ' · file table invalid-only, unchanged and merge-only previews never allow blind writes', async () => {
+    const response = tablePreview();
+    const { table } = response;
+    const writes = [];
+    const { id, choose, keydown, status } = await open({
+      preview_wordbook: () => structuredClone(response),
+      import_wordbook: args => { writes.push({ ...args }); throw 'expired'; },
+    }, locale);
+    response.id = null;
+    response.added = response.skipped = table.mergeable = 0;
+    const sample = table.samples[0];
+    table.samples = [];
+    await choose();
+    assert.equal(id('file-empty').textContent, messages.fileNoValid[i]);
+    assert.equal(id('word-apply').disabled, true);
+    await id('word-apply').click();
+    keydown('Escape');
+    assert.equal(id('word-preview').hidden, true);
+    response.skipped = 1;
+    table.samples = [{ ...sample, merge: false }];
+    await choose();
+    assert.equal(id('file-empty').textContent, messages.fileUnchanged[i]);
+    assert.equal(id('file-policy').disabled, true);
+    response.id = 41;
+    table.mergeable = 1;
+    table.samples = [sample];
+    await choose();
+    assert.equal(id('file-empty').textContent, messages.fileOnlyMerge[i]);
+    await id('word-apply').click();
+    assert.deepEqual(writes, []);
+    id('file-policy').value = 'merge';
+    id('file-policy').onchange();
+    assert.equal(id('word-apply').disabled, false);
+    await id('word-apply').click();
+    assert.deepEqual(writes, [{ id: 41, merge: true }]);
+    assert.equal(status(), messages.wordExpired[i]);
+    table.samples = [];
+    await choose();
+    assert.equal(id('word-preview').hidden, true);
+    assert.equal(status(), messages.wordInvalid[i]);
+  });
+}
+
 test('all locales preview counts, explicitly confirm the same data and refresh the list', async () => {
   for (const [i, locale] of locales.entries()) {
     let reads = 0;

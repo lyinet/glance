@@ -15,6 +15,150 @@ const app = (locale, overrides = {}) => start('index', { ui_lang: locale }, {
   ...overrides,
 });
 
+const progress = (n, undo_id) => ({
+  today_reviewed: n, current_streak: n ? 1 : 0, daily_goal: 15, due_count: 3 - n, undo_id,
+});
+
+async function rate(page, index) {
+  await page.id('rv-show').click();
+  await page.document.querySelectorAll('.rv-grade')[index].click();
+}
+
+for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · undo rating restores the next card, missed list and completed receipt before regrading', async () => {
+    const saved = [], undone = [];
+    let revision = 0, text;
+    const page = await app(locale, {
+      echo_review_grade: ({ word, grade }) => {
+        saved.push([word, grade]);
+        return progress(saved.length, String(++revision));
+      },
+      echo_undo_grade: ({ word, undoId }) => {
+        undone.push([word, undoId]);
+        saved.pop();
+        return progress(saved.length);
+      },
+      copy: args => { text = args.text; },
+    });
+    const { id } = page;
+    await id('lex-review').click();
+    assert.equal(id('rv-undo').disabled, true);
+    assert.equal(id('rv-undo').textContent, messages.reviewUndoEmpty[i]);
+    await rate(page, 0);
+    assert.equal(id('rv-undo').textContent, messages.reviewUndo[i]);
+    assert.equal(id('rv-progress').textContent, '2 / 3');
+    await id('rv-undo').click();
+    assert.equal(id('rv-progress').textContent, '1 / 3');
+    assert.equal(id('rv-goal-meter').value, 0);
+    assert.equal(id('rv-answer').hidden, true);
+    assert.equal(id('rv-undo').disabled, true);
+    await rate(page, 1);
+    await rate(page, 2);
+    await rate(page, 0);
+    assert.equal(id('rv-receipt-again').textContent, '1');
+    assert.equal(id('rv-practice').hidden, false);
+    await id('rv-undo').click();
+    assert.equal(id('rv-receipt').hidden, true);
+    assert.equal(id('rv-done').hidden, true);
+    assert.equal(id('rv-progress').textContent, '3 / 3');
+    assert.equal(id('rv-goal-meter').value, 2);
+    await rate(page, 3);
+    assert.deepEqual(undone, [['alpha', '1'], ['gamma', '4']]);
+    assert.deepEqual(saved, [['alpha', 'hard'], ['beta', 'good'], ['gamma', 'easy']]);
+    assert.equal(id('rv-practice').hidden, true);
+    assert.equal(id('rv-receipt-compare').hidden, true);
+    assert.equal(id('rv-receipt-completed').textContent, '3');
+    assert.equal(id('rv-receipt-correct-rate').textContent, '100%');
+    assert.equal(id('rv-receipt-best-streak').textContent, '3');
+    assert.ok(id('rv-receipt-duration').textContent);
+    await id('rv-receipt-copy').click();
+    for (const key of ['again', 'hard', 'good', 'easy']) {
+      const expected = key === 'again' ? '0' : '1';
+      assert.equal(id('rv-receipt-' + key).textContent, expected);
+      assert.ok(text.includes('- ' + messages[key][i] + ': ' + expected));
+    }
+    assert.ok(text.includes('- ' + messages.reviewReceiptCompleted[i] + ': 3'));
+  });
+}
+
+test('undo rating keeps the receipt through a failed write and blocks duplicate requests', async () => {
+  let calls = 0, release;
+  const page = await app('en', {
+    echo_round: () => round([card('alpha')]),
+    echo_review_grade: () => progress(1, '7'),
+    echo_undo_grade: () => {
+      if (++calls === 1) throw 'reviewUndoFailed';
+      return new Promise(resolve => { release = resolve; });
+    },
+  });
+  const { id } = page;
+  await id('lex-review').click();
+  await rate(page, 0);
+  await id('rv-undo').click();
+  assert.equal(id('rv-status').textContent, messages.reviewUndoFailed[0]);
+  assert.equal(id('rv-receipt').hidden, false);
+  assert.equal(id('rv-undo').disabled, false);
+  const pending = id('rv-undo').click();
+  assert.equal(id('rv-undo').disabled, true);
+  await id('rv-undo').onclick();
+  await id('rv-practice').onclick();
+  assert.equal(calls, 2);
+  release(progress(0));
+  await pending;
+  assert.equal(id('rv-receipt').hidden, true);
+  assert.equal(id('rv-practice-note').hidden, true);
+  assert.equal(id('rv-goal-meter').value, 0);
+});
+
+test('undo rating rejects stale writes and resets controls on empty reload', async () => {
+  let cards = [card('alpha')];
+  const page = await app('en', {
+    echo_round: () => round(cards), echo_review_grade: () => progress(1, '7'),
+    echo_undo_grade: () => { throw 'reviewUndoStale'; },
+  });
+  const { id } = page;
+  await id('lex-review').click();
+  await rate(page, 1);
+  await id('rv-undo').click();
+  assert.equal(id('rv-status').textContent, messages.reviewUndoStale[0]);
+  assert.equal(id('rv-undo').disabled, true);
+  assert.equal(id('rv-goal-meter').value, 1);
+  cards = [];
+  await id('rv-reload').click();
+  assert.equal(id('rv-undo').hidden, true);
+  assert.equal(id('rv-receipt').hidden, true);
+  assert.ok(id('rv-done').textContent.includes(messages.nothingDue[0]));
+});
+
+test('undo rating ignores skipped dictation answers and clears the invalidated result', async () => {
+  const words = ['alpha', 'beta'], now = Math.floor(Date.now() / 1000);
+  const page = await app('en', {
+    echo_today: () => ({
+      as_of: now, ready_count: 2, items: words.map(word => ({ word, due: 1, interval_days: 1 })),
+      round: round(words.map(word => card(word))),
+    }),
+    echo_review_grade: () => progress(1, '12'), echo_undo_grade: () => progress(0),
+  });
+  const { id } = page;
+  await id('lex-today').click();
+  await id('queue-dictation').click();
+  id('rv-dictation-input').value = 'oops';
+  await id('rv-dictation-check').click();
+  await id('rv-dictation-skip').click();
+  assert.equal(id('rv-receipt-completed').textContent, '1');
+  assert.equal(id('rv-receipt-again').textContent, '1');
+  await id('rv-undo').click();
+  assert.equal(id('rv-dictation-feedback').hidden, true);
+  assert.equal(id('rv-progress').textContent, '1 / 2');
+  id('rv-dictation-input').value = 'alpha';
+  await id('rv-dictation-check').click();
+  await id('rv-dictation-skip').click();
+  assert.equal(id('rv-receipt-good').textContent, '1');
+  assert.equal(id('rv-receipt-again').textContent, '0');
+  assert.equal(id('rv-receipt-completed').textContent, '1');
+  assert.equal(id('rv-receipt-questions').textContent, '2');
+});
+
 test('review summary computes correct rate, best streak, stubborn wins and comparison deltas', () => {
   const previous = buildReviewSummary({
     answers: [{ correct: true }], complete: true, startedAt: 10, endedAt: 1010,

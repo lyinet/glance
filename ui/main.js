@@ -1188,7 +1188,7 @@ function handleViewKey(e, active, activeTag, meta) {
       else disarmHistClear();
       return;
     }
-    if (curView === 'lexicon' && (pendingWordId !== null || !pastePanel.hidden)) {
+    if (curView === 'lexicon' && (pendingWordId !== null || filePreview || !pastePanel.hidden)) {
       $('#word-cancel').click();
       return;
     }
@@ -1288,7 +1288,10 @@ let mainReturn = null;
 function showView(v) {
   navigationId++;
   const previous = curView;
-  if (previous === 'main' && v !== 'main') mainReturn = document.activeElement;
+  if (previous === 'main' && v !== 'main') {
+    mainReturn = document.activeElement;
+    studyPlans.leaveHome();
+  }
   if (curView === 'settings') { stopRecording(); resetTransfer(); clearSettingsSearch(); }
   if (previous === 'lexicon' && v !== previous) {
     setLexDayTimer(0);
@@ -1308,6 +1311,7 @@ function showView(v) {
     renderMasteredRows([]);
   }
   if (previous === 'stats' && v !== previous) {
+    studyPlans.leaveStats();
     clearTimeout(statsDayTimer);
     clearTimeout(statsQueues?.timer);
   }
@@ -1323,6 +1327,7 @@ function showView(v) {
   $('#btn-book').setAttribute('aria-pressed', String(inBook));
   $('#btn-settings').setAttribute('aria-pressed', String(v === 'settings'));
   if (v === 'main' && previous !== v) {
+    studyPlans.refreshHome();
     let target = mainReturn;
     mainReturn = null;
     const guideVisible = el.result.hidden && !el.onboarding.hidden;
@@ -3860,6 +3865,10 @@ function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
 }
 
 // ---------- 词汇统计 ----------
+const studyPlans = window.GlanceStudyPlans({
+  $, msg, elem, invoke, view: () => curView, midnight: reviewMidnight, openStats,
+  start: tag => openReview({ tag, start: true }),
+});
 let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
 let statsReport = null, statsCalendar = null, statsForecast = null, statsQueues = null, statsExportBusy = false;
 let statsTrendDays = 7, statsTrendData = null;
@@ -4779,6 +4788,7 @@ async function loadVocabularyStats({
   // save. List-only changes (e.g. stars) must not cancel the current read.
   if (!keepEditor) statsRequest++;
   const read = ++statsRead, now = Date.now(), midnight = reviewMidnight(now);
+  const planRevision = studyPlans.revision;
   const isCurrent = () => read === statsRead;
   statsMidnight = 0;
   if (!keepEditor) {
@@ -4792,6 +4802,7 @@ async function loadVocabularyStats({
   clearStatsGoal(keepEditor);
   $('#stats-weak-review').disabled = true;
   $('#stats-tags').hidden = true;
+  $('#stats-plans').hidden = true;
   $('#stats-content').hidden = $('#stats-empty').hidden = $('#stats-error').hidden = true;
   $('#stats-loading').hidden = false;
   try {
@@ -4830,6 +4841,7 @@ async function loadVocabularyStats({
     // 删除所有词条后，近期评分仍属于已完成的复习。
     $('#stats-content').hidden = !stats.total && !stats.last_30?.reviewed;
     renderReviewTags(stats.tags, focusTag);
+    studyPlans.loadStats(stats, planRevision);
     if (Number.isSafeInteger(stats.total) && stats.total > 0) {
       masterySnapshot = { tags: stats.tags, untagged: stats.untagged };
       renderTagMastery();
@@ -4839,7 +4851,7 @@ async function loadVocabularyStats({
     $('#stats-export').hidden = false;
     if (!report) statsExportNotice('#stats-export-message', msg('statsExportIncomplete'), true);
     updateStatsExportButtons();
-    if (stats.total || !$('#stats-daily').hidden || statsCalendar || statsForecast || masteryRows.length) {
+    if (stats.total || stats.tag_plans?.length || !$('#stats-daily').hidden || statsCalendar || statsForecast || masteryRows.length) {
       statsMidnight = midnight;
       scheduleStatsDay();
     }
@@ -4894,10 +4906,11 @@ let rvQueue = [], rvIndex = 0, rvRevealed = false, rvCur = null;
 let rvMissed = [], rvPractice = false, rvSession = 0, rvBusy = false;
 let rvToday = false, rvFocus = null, rvDictation = false, rvStartRequested = false, rvPlan = null, rvPage = 0, rvTimer = null;
 let rvTag = null, rvWeak = false, rvScopedRemaining = 0, rvReturnToStats = false;
+let rvRoundPlan = null;
 let rvOverdue = false, rvOverdueCount = 0, rvLocalTimer = null, rvRefreshId = 0;
 let flashcardsBusy = false, flashcardsNotice = null;
 let queueCopy = null;
-let rvAfterGrade = null, rvGrading = false;
+let rvAfterGrade = null, rvGrading = false, rvUndo = null;
 let rvDictationCorrect = 0, rvDictationWrong = 0, rvDictationSkipped = 0;
 let rvAnswers = [], rvStartedAt = 0, rvReceipt = null, rvLastReceipt = null;
 let rvReceiptCopyRequest = 0;
@@ -4912,6 +4925,7 @@ let rvEcho = { today_reviewed: 0, daily_goal: 15, current_streak: 0, best_streak
 const GOAL_STEPS = [10, 15, 20, 30];
 const rvGoal = bindGoalEditor('rv', () => rvEcho.daily_goal, saveGoal, open => {
   $('#rv-stats').disabled = rvBusy || open;
+  $('#rv-undo').disabled = rvBusy || open || !rvUndo;
   updateQueueButtons();
 });
 let rvDayRefresh = null;
@@ -4936,9 +4950,12 @@ function clearReview({ keepScope = false } = {}) {
     rvReturnToStats = false;
   }
   rvScopedRemaining = 0;
+  renderRoundPlan(null);
   rvStartRequested = false;
   rvAfterGrade = null;
   rvGrading = false;
+  rvUndo = null;
+  $('#rv-undo').hidden = true;
   $('#rv-tag').hidden = true;
   $('#rv-tag').textContent = '';
   $('#rv-export-tag').hidden = true;
@@ -4956,6 +4973,8 @@ function clearReview({ keepScope = false } = {}) {
 
 function reviewBusy(busy) {
   rvBusy = busy;
+  $('#rv-undo').disabled = busy || rvGoal.open || !rvUndo;
+  $('#rv-practice').disabled = $('#rv-receipt-copy').disabled = busy;
   $('#rv-stats').disabled = busy || rvGoal.open;
   $('#rv-queue').disabled = $('#rv-more').disabled = busy;
   updateQueueButtons();
@@ -5044,6 +5063,10 @@ function overdueItems(plan, before = localMidnight()) {
   return plan.items.filter(({ due }) => Number.isSafeInteger(due) && due >= 0 && due < before);
 }
 
+function playableOverdue(plan, before) {
+  return overdueItems(plan, before).filter(item => !item.plan_blocked);
+}
+
 function oldestOverdueFirst(plan, before) {
   // Stable sort by date alone preserves the original risk order within a day.
   return overdueItems(plan, before)
@@ -5051,13 +5074,20 @@ function oldestOverdueFirst(plan, before) {
 }
 
 async function overdueRound(plan, before) {
-  const items = oldestOverdueFirst(plan, before).slice(0, OVERDUE_ROUND_LIMIT).map(({ word, due }) => [word, due]);
+  const items = oldestOverdueFirst(plan, before).filter(item => !item.plan_blocked)
+    .slice(0, OVERDUE_ROUND_LIMIT).map(({ word, due }) => [word, due]);
   if (!items.length) return null;
   const round = await invoke('echo_overdue_round', { items, before, tag: rvTag });
-  if (round.cards.length !== items.length || round.cards.some((card, i) => card.word !== items[i][0])) {
-    throw 'reviewChanged';
-  }
-  return { ...round, cards: round.cards.map((card, i) => ({ ...card, due: items[i][1] })) };
+  // A plan can admit an ordered subset of the snapshot. Never assign a
+  // skipped card's due second to the next one.
+  if (round.cards.length !== (round.plan?.eligible ?? items.length)) throw 'reviewChanged';
+  let pos = 0;
+  const cards = round.cards.map(card => {
+    while (pos < items.length && items[pos][0] !== card.word) pos++;
+    if (pos === items.length) throw 'reviewChanged';
+    return { ...card, due: items[pos++][1] };
+  });
+  return { ...round, cards };
 }
 
 function hasScopedQueue() {
@@ -5353,6 +5383,19 @@ $('#queue-flashcards').onclick = async () => {
   }
 };
 
+function limitedRound(plan) {
+  return !!(plan?.blocked_new || plan?.blocked_review);
+}
+
+function renderRoundPlan(plan) {
+  rvRoundPlan = plan ?? null;
+  const note = $('#rv-plan-note'), parts = [];
+  if (plan?.blocked_new) parts.push(msg('planNewBlocked', { tag: plan.blocked_new }));
+  if (plan?.blocked_review) parts.push(msg('planReviewBlocked', { tag: plan.blocked_review }));
+  note.hidden = !parts.length;
+  note.textContent = parts.join(' ');
+}
+
 // Language changes must not reset a pending copy or reschedule the queue timer.
 function renderQueueContent(page, first = false) {
   // Hiding a focused control can blur it before we can check activeElement.
@@ -5360,29 +5403,33 @@ function renderQueueContent(page, first = false) {
   if (rvTag !== null) $('#rv-tag').textContent = tagLabel(rvTag);
   renderDailyGoal();
   const ready = plan.ready_count, later = plan.items.length - ready;
+  renderRoundPlan(plan.round.plan);
+  const playable = plan.round.cards.length > 0;
   $('#queue-summary').textContent = msg('queueSummary', { ready, later });
   const start = $('#queue-start');
-  start.hidden = !ready;
+  start.hidden = !playable;
   start.textContent = msg('queueStart', { count: plan.round.cards.length });
   const overdue = $('#queue-overdue');
-  rvOverdueCount = overdueItems(plan).length;
+  rvOverdueCount = playableOverdue(plan).length;
   overdue.textContent = msg('overdueReviewAction') + ' · ' + rvOverdueCount;
-  $('#queue-overdue-note').textContent = msg(rvOverdueCount ? 'overdueReviewOrder' : 'overdueReviewEmpty');
+  $('#queue-overdue-note').textContent = msg(rvOverdueCount ? 'overdueReviewOrder'
+    : overdueItems(plan).length ? 'planNoneLeft' : 'overdueReviewEmpty');
   updateQueueButtons();
   const dictation = $('#queue-dictation');
-  dictation.hidden = !ready;
+  dictation.hidden = !playable;
   dictation.textContent = msg('dictationStartAction') + (plan.round.cards.length ? ` · ${plan.round.cards.length}` : '');
   const empty = $('#queue-empty'), scroll = $('#queue-scroll');
   const tagEmpty = rvTag !== null && !ready;
-  empty.hidden = !tagEmpty && !!plan.items.length;
+  const capped = !playable && limitedRound(rvRoundPlan);
+  empty.hidden = !capped && !tagEmpty && !!plan.items.length;
   $('#queue-order').hidden = scroll.hidden = !plan.items.length;
   const time = plan.next_due && queueTime(plan.next_due);
-  empty.textContent = tagEmpty ? msg('tagReviewNoneDue') : time ? msg('queueNext', { time }) : msg('nothingDue');
+  empty.textContent = capped ? msg('planNoneLeft') : tagEmpty ? msg('tagReviewNoneDue') : time ? msg('queueNext', { time }) : msg('nothingDue');
   if (tagEmpty && time) empty.textContent += ' · ' + msg('queueNext', { time });
   renderQueuePage(page, !first);
-  if (first || (active === overdue && overdue.disabled) || (!ready && (active === start || active === dictation)) || (active === scroll && scroll.hidden)
+  if (first || (active === overdue && overdue.disabled) || (!playable && (active === start || active === dictation)) || (active === scroll && scroll.hidden)
       || ($('#queue-pages').hidden && (active === $('#queue-prev') || active === $('#queue-next')))) {
-    (ready ? start : $('#rv-refresh')).focus();
+    (playable ? start : $('#rv-refresh')).focus();
   }
 }
 
@@ -5448,6 +5495,8 @@ function startRound(round, midnight) {
   $('#rv-stats').hidden = $('#rv-bar').hidden = false;
   $('#rv-queue').hidden = !rvToday;
   rvQueue = round.cards;
+  renderRoundPlan(round.plan);
+  rvUndo = null;
   rvEcho = round.progress;
   rvAnswers = [];
   rvStartedAt = performance.now();
@@ -5527,14 +5576,14 @@ async function openReview({ tag = null, today = tag !== null, start = false, foc
     // The last overdue card may have been graded since the list was shown.
     rvOverdue = rvStartRequested = false;
   }
-  if (focus && !data.cards.length) return openFocusBook(focus);
+  if (focus && !data.cards.length && !limitedRound(data.plan)) return openFocusBook(focus);
   if (weak) {
     // A stale Stats entry gets an empty state. An exhausted continuation is complete.
     if (start && !data.ready_count) return leaveReview();
     startRound(data.round, reviewMidnight(data.as_of * 1000));
   } else if (!today) {
     startRound(data, midnight);
-  } else if (rvStartRequested && data.ready_count) {
+  } else if (rvStartRequested && data.round.cards.length) {
     startQueueRound(dictation, data);
   } else {
     rvDictation = false;
@@ -5585,6 +5634,11 @@ function scheduleReviewDay(midnight) {
   rvDayRefresh = job;
   async function refresh() {
     if (rvDayRefresh !== job) return;
+    // Only an empty, capped round can be replaced without losing a prompt,
+    // an open goal draft or a completed round's undo and receipt.
+    if (!rvQueue.length && limitedRound(rvRoundPlan) && !rvBusy && !rvGoal.open) {
+      return reloadReview();
+    }
     const next = reviewMidnight();
     let stats;
     try {
@@ -5596,6 +5650,7 @@ function scheduleReviewDay(midnight) {
     if (rvDayRefresh !== job) return;
     refreshReviewProgress(stats);
     scheduleReviewDay(next);
+    if (rvRoundPlan && rvReceipt && !rvCur && !rvPractice && !rvBusy) return refreshScopedRemaining();
   }
 }
 
@@ -5681,7 +5736,11 @@ function reviewSummary() {
   const big = elem('p', 'big');
   const sub = elem('p', 'sub');
   let title;
-  if (rvDictation) {
+  if (!n && limitedRound(rvRoundPlan)) {
+    title = msg('planNoneLeft');
+    big.textContent = '0';
+    sub.append(reviewStats());
+  } else if (rvDictation) {
     title = msg('dictationDone');
     big.textContent = String(n);
     sub.append(msg('dictationSummary', {
@@ -5710,7 +5769,7 @@ function reviewSummary() {
   const practice = $('#rv-practice'), more = $('#rv-more');
   practice.hidden = rvOverdue || rvWeak || rvDictation || !!rvFocus || rvPractice || !miss;
   practice.textContent = msg('practiceMissed', { count: miss });
-  const due = hasScopedQueue() ? rvScopedRemaining : rvEcho.due_count;
+  const due = hasScopedQueue() || rvRoundPlan ? rvScopedRemaining : rvEcho.due_count;
   more.hidden = rvDictation || !!rvFocus || !due;
   more.textContent = msg('reviewMore', { count: due || 0 });
   $('#rv-options').hidden = practice.hidden && more.hidden;
@@ -5745,6 +5804,8 @@ function receiptMarkdown(summary) {
   return reviewReceiptTools.markdown(summary, {
     title: msg('reviewReceiptTitle'),
     questions: msg('reviewReceiptQuestions'),
+    completed: msg('reviewReceiptCompleted'),
+    again: msg('again'), hard: msg('hard'), good: msg('good'), easy: msg('easy'),
     correctRate: msg('reviewReceiptCorrectRate'),
     duration: msg('reviewReceiptDuration'),
     durationValue: formatReviewDuration(summary.durationMs),
@@ -5765,6 +5826,10 @@ function renderReviewReceipt(summary) {
     return;
   }
   $('#rv-receipt-questions').textContent = String(summary.questions);
+  $('#rv-receipt-completed').textContent = String(summary.completed);
+  for (const [grade, count] of Object.entries(summary.grades)) {
+    $('#rv-receipt-' + grade).textContent = String(count);
+  }
   $('#rv-receipt-correct-rate').textContent = summary.correctPercent + '%';
   $('#rv-receipt-duration').textContent = formatReviewDuration(summary.durationMs);
   $('#rv-receipt-best-streak').textContent = String(summary.bestStreak);
@@ -5786,34 +5851,39 @@ function finishReviewReceipt() {
   renderReviewReceipt(summary);
 }
 
-function recordReviewAnswer(correct, skipped = false) {
+function recordReviewAnswer(grade) {
   if (rvPractice || !rvCur) return;
   rvAnswers.push({
-    correct: !!correct,
-    skipped,
+    grade,
+    correct: !!grade && grade !== 'again',
+    skipped: !grade,
     stubborn: rvCur.stubborn === true || rvFocus === STUBBORN_BOOK,
   });
 }
 
 async function refreshScopedRemaining() {
-  const session = rvSession, before = rvOverdue && localMidnight();
+  const session = rvSession, before = rvOverdue && localMidnight(), receipt = rvReceipt;
+  const current = () => session === rvSession && !rvCur && receipt === rvReceipt;
   // Grade replies count the whole book. Only a fresh scoped read can enable Continue.
   try {
-    const refreshed = await readQueue();
-    if (session !== rvSession || rvCur) return;
+    const direct = !rvToday && !rvWeak;
+    const refreshed = direct ? { round: await invoke(rvFocus?.round ?? 'echo_round') } : await readQueue();
+    if (!current()) return;
     if (rvOverdue && before !== localMidnight()) return refreshScopedRemaining();
-    rvScopedRemaining = rvOverdue ? overdueItems(refreshed, before).length : refreshed.ready_count;
+    renderRoundPlan(refreshed.round.plan);
+    rvScopedRemaining = rvOverdue ? playableOverdue(refreshed, before).length
+      : rvRoundPlan?.eligible ?? refreshed.ready_count;
     if (rvOverdue) {
       const now = Date.now();
       rvLocalTimer = setTimeout(() => {
-        if (session === rvSession) return refreshScopedRemaining();
+        if (current()) return refreshScopedRemaining();
       }, localMidnight(now, true) * 1000 - now);
     }
   } catch {
-    if (session === rvSession && !rvCur) reviewStatus('reviewLoadFailed', true);
+    if (current()) reviewStatus('reviewLoadFailed', true);
     return;
   }
-  if (rvReturnToStats && rvScopedRemaining === 0) return leaveReview();
+  if (rvReturnToStats && rvScopedRemaining === 0 && !rvUndo) return leaveReview();
   reviewSummary();
 }
 
@@ -5822,6 +5892,7 @@ function nextCard() {
   rvRevealed = false;
   renderRvTop();
   rvCur = rvQueue[rvIndex];
+  renderUndoButton();
   $('#rv-card').hidden = rvActions.hidden = !rvCur;
   $('#rv-practice-note').hidden = !rvPractice || !rvCur;
   $('#rv-advance').hidden = $('#rv-grades').hidden = $('#rv-answer').hidden = true;
@@ -5839,7 +5910,7 @@ function nextCard() {
     rvSights = [];
     reviewSummary();
     finishReviewReceipt();
-    if (hasScopedQueue() && rvQueue.length && !rvPractice) refreshScopedRemaining();
+    if ((hasScopedQueue() || rvRoundPlan) && rvQueue.length && !rvPractice) refreshScopedRemaining();
     done.focus();
     return;
   }
@@ -5890,7 +5961,8 @@ function reveal() {
 }
 
 function isStaleReview(err) {
-  return err === 'reviewChanged' || err === 'wrongChanged' || err === 'stubbornChanged';
+  return err === 'reviewChanged' || err === 'wrongChanged' || err === 'stubbornChanged'
+    || err === 'planNewReached' || err === 'planReviewReached';
 }
 
 function finishGrade(midnight) {
@@ -5902,6 +5974,74 @@ function finishGrade(midnight) {
   return navigate;
 }
 
+function renderUndoButton() {
+  const button = $('#rv-undo');
+  button.hidden = rvPractice || !rvQueue.length;
+  button.disabled = !rvUndo || rvBusy || rvGoal.open;
+  button.textContent = rvUndo ? msg('reviewUndo') : msg('reviewUndoEmpty');
+}
+
+function rememberRating(stats) {
+  rvUndo = stats?.undo_id ? {
+    id: stats.undo_id, word: rvCur.word, index: rvIndex, missed: rvMissed.length,
+    plan: rvRoundPlan,
+    correct: rvDictationCorrect, wrong: rvDictationWrong, skipped: rvDictationSkipped,
+  } : null;
+}
+
+function refreshRatingViews() {
+  refreshVisibleStats();
+  if (curView === 'main') studyPlans.refreshHome();
+}
+
+$('#rv-undo').onclick = async () => {
+  if (!rvUndo || rvBusy || rvGoal.open || rvPractice) return;
+  const undo = rvUndo, session = rvSession, midnight = reviewMidnight(), receipt = rvReceipt;
+  rvGrading = true;
+  reviewBusy(true);
+  reviewStatus();
+  let stats;
+  try {
+    stats = await invoke('echo_undo_grade', { word: undo.word, undoId: undo.id });
+    refreshRatingViews();
+  } catch (err) {
+    if (session !== rvSession) return;
+    rvAfterGrade = null;
+    rvGrading = false;
+    if (err === 'reviewUndoStale') {
+      rvUndo = null;
+      renderUndoButton();
+      reviewStatus('reviewUndoStale', true);
+    } else {
+      reviewBusy(false);
+      reviewStatus('reviewUndoFailed');
+      $('#rv-undo').focus();
+    }
+    return;
+  }
+  // Leaving the view clears rvReceipt while the native write can still succeed.
+  // Invalidate only the exact saved comparison, never a newer round.
+  if (receipt && rvLastReceipt === receipt) rvLastReceipt = receipt.previous ?? null;
+  if (session !== rvSession) return;
+  rvEcho = stats;
+  rvUndo = null;
+  rvIndex = undo.index;
+  renderRoundPlan(undo.plan);
+  rvMissed.length = undo.missed;
+  rvAnswers.length = undo.index;
+  rvDictationCorrect = undo.correct;
+  rvDictationWrong = undo.wrong;
+  rvDictationSkipped = undo.skipped;
+  rvScopedRemaining = 0;
+  clearTimeout(rvLocalTimer);
+  clearDictationFeedback();
+  rvReceipt = null;
+  renderReviewReceipt(null);
+  const navigate = finishGrade(midnight);
+  if (navigate) return navigate();
+  nextCard();
+};
+
 async function grade(g) {
   if (!rvCur || !rvRevealed || rvPractice || rvBusy) return;
   const session = rvSession, midnight = reviewMidnight();
@@ -5912,8 +6052,9 @@ async function grade(g) {
     const args = { word: rvCur.word, grade: g };
     if (rvOverdue) args.overdue = { due: rvCur.due, before: localMidnight(), tag: rvTag };
     const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', args);
-    refreshVisibleStats();
+    refreshRatingViews();
     if (session !== rvSession) return;
+    rememberRating(stats);
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
     if (session !== rvSession) return;
@@ -5931,7 +6072,7 @@ async function grade(g) {
   const navigate = finishGrade(midnight);
   if (navigate) return navigate();
   if (g === 'again') rvMissed.push(rvCur);
-  recordReviewAnswer(g !== 'again');
+  recordReviewAnswer(g);
   rvIndex++;
   nextCard();
 }
@@ -5976,8 +6117,9 @@ async function checkDictation() {
     const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', {
       word: rvCur.word, grade: gradeId,
     });
-    refreshVisibleStats();
+    refreshRatingViews();
     if (session !== rvSession) return;
+    rememberRating(stats);
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
     if (session !== rvSession) return;
@@ -5996,7 +6138,7 @@ async function checkDictation() {
   if (navigate) return navigate();
   if (correct) rvDictationCorrect++;
   else rvDictationWrong++;
-  recordReviewAnswer(correct);
+  recordReviewAnswer(gradeId);
   rvIndex++;
   nextCard();
 }
@@ -6005,22 +6147,24 @@ function skipDictation() {
   if (!rvDictation || !rvCur || rvBusy) return;
   clearDictationFeedback();
   rvDictationSkipped++;
-  recordReviewAnswer(false, true);
+  recordReviewAnswer(null);
   rvIndex++;
   nextCard();
 }
 
-$('#rv-reload').onclick = () => openReview({
+const reloadReview = () => openReview({
   today: rvToday, tag: rvTag, weak: rvWeak, overdue: rvOverdue, focus: rvFocus, dictation: rvDictation,
   start: rvStartRequested || (rvWeak && rvIndex > 0),
   returnToStats: rvReturnToStats,
 });
+$('#rv-reload').onclick = reloadReview;
 $('#rv-more').onclick = () => openReview({
   today: rvToday, tag: rvTag, weak: rvWeak, overdue: rvOverdue, start: true, returnToStats: rvReturnToStats,
 });
 $('#rv-practice').onclick = () => {
   if (rvOverdue || rvWeak || rvPractice || rvCur || !rvMissed.length || rvBusy) return;
   rvPractice = true;
+  rvUndo = null;
   rvQueue = rvMissed;
   rvIndex = 0;
   reviewStatus();
@@ -6374,9 +6518,62 @@ function discardWordPreview(id) {
 }
 const pastePanel = $('#paste-panel'), pasteText = $('#paste-text'), pasteCheck = $('#paste-check');
 let pastePage = null;
+let filePreview = null;
+const filePolicy = $('#file-policy');
+
+function validTablePreview({ id, added, skipped, table }) {
+  const { format, invalid, invalid_lines: lines, mergeable, samples } = table;
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  const line = n => count(n) && n > 1;
+  return ['CSV', 'TSV'].includes(format) && [added, skipped, invalid, mergeable].every(count)
+    && added + skipped + invalid <= 20000 && mergeable <= skipped
+    && (added || mergeable ? count(id) && id > 0 : id == null)
+    && Array.isArray(lines) && lines.length === Math.min(invalid, 10) && lines.every(line)
+    && Array.isArray(samples) && samples.length === Math.min(added + skipped, 10)
+    && samples.every(row => row && line(row.line) && typeof row.word === 'string' && row.word.trim()
+      && typeof row.meaning === 'string' && typeof row.duplicate === 'boolean'
+      && typeof row.merge === 'boolean' && (!row.merge || row.duplicate));
+}
+
+function renderFilePreview() {
+  if (!filePreview) return;
+  const { added, skipped: duplicates, table } = filePreview;
+  const { format, invalid, invalid_lines: lines, samples } = table;
+  const merge = filePolicy.value === 'merge';
+  const merged = merge ? table.mergeable : 0;
+  const total = added + duplicates + invalid;
+  $('#word-summary').textContent = msg('fileSummary', {
+    format, total, duplicates, invalid, added, merged, skipped: duplicates - merged,
+  });
+  filePolicy.disabled = !table.mergeable;
+  const issues = $('#file-invalid'), list = $('#file-samples'), empty = $('#file-empty');
+  issues.hidden = !invalid;
+  issues.textContent = invalid ? msg('fileInvalidLines', { lines: lines.join(', ') }) : '';
+  list.hidden = !samples.length;
+  list.replaceChildren(...samples.map(({ line, word, meaning, duplicate, merge: canMerge }) => {
+    const row = elem('div');
+    const action = msg(!duplicate ? 'fileRowAdd' : merge && canMerge ? 'fileRowMerge' : 'fileRowSkip', { line });
+    row.append(elem('span', '', action), elem('bdi', '', word), elem('span', '', meaning));
+    return row;
+  }));
+  empty.hidden = !!(added || merged);
+  empty.textContent = empty.hidden ? '' : msg(!samples.length ? 'fileNoValid'
+    : table.mergeable ? 'fileOnlyMerge' : 'fileUnchanged');
+  $('#word-apply').textContent = msg('fileConfirm');
+  $('#word-apply').disabled = !added && !merged;
+}
+filePolicy.onchange = renderFilePreview;
+
 function resetWordPreview() {
   discardWordPreview(pendingWordId);
   pendingWordId = null;
+  filePreview = null;
+  filePolicy.value = 'skip';
+  $('#file-results').hidden = true;
+  $('#file-samples').replaceChildren();
+  $('#file-invalid').textContent = $('#file-empty').textContent = '';
+  $('#word-apply').disabled = false;
+  $('#word-apply').textContent = msg('wordApply');
   pendingRestore = null;
   el.restoreBar.hidden = true;
   $('#word-preview').hidden = true;
@@ -6563,6 +6760,19 @@ $('#word-file').onchange = async ({ target }) => {
   try {
     const report = await invoke('preview_wordbook', { content });
     if (request !== bookRequest) return discardWordPreview(report.id);
+    if (report.table) {
+      if (!validTablePreview(report)) {
+        discardWordPreview(report.id);
+        return bookMessage(msg('wordInvalid'), true);
+      }
+      filePreview = report;
+      pendingWordId = report.id;
+      bookMessage('');
+      $('#word-preview').hidden = $('#file-results').hidden = false;
+      renderFilePreview();
+      (filePolicy.disabled ? $('#word-apply').disabled ? $('#word-cancel') : $('#word-apply') : filePolicy).focus();
+      return;
+    }
     if (!report.added) return bookMessage(msg('wordNoChanges', report));
     if (!Number.isSafeInteger(report.id) || report.id <= 0) return bookMessage(msg('wordExpired'), true);
     pendingWordId = report.id;
@@ -6583,8 +6793,11 @@ $('#paste-close').onclick = $('#word-cancel').onclick = () => {
   trigger.focus();
 };
 $('#word-apply').onclick = async () => {
-  if (pendingWordId === null || bookWriting) return;
+  if (pendingWordId === null || bookWriting || $('#word-apply').disabled) return;
   const id = pendingWordId;
+  const table = !!filePreview;
+  const merge = filePolicy.value === 'merge';
+  if (table && !(filePreview.added || (merge && filePreview.table.mergeable))) return;
   const pasted = !pastePanel.hidden;
   const draft = pasted ? pasteText.value : '';
   pendingWordId = null;
@@ -6596,7 +6809,7 @@ $('#word-apply').onclick = async () => {
   const navigation = navigationId;
   lexMutationRevision++;
   try {
-    const report = await invoke('import_wordbook', { id });
+    const report = await invoke('import_wordbook', table ? { id, merge } : { id });
     saved = true;
     refreshVisibleStats();
     const mutation = lexMutationRevision;
@@ -6612,7 +6825,7 @@ $('#word-apply').onclick = async () => {
       lexEntries = entries;
       if (lexTab === 'words') renderLexicon();
     }
-    if (request === bookRequest) bookMessage(msg('wordAdded', report));
+    if (request === bookRequest) bookMessage(msg(table ? 'fileImported' : 'wordAdded', report));
   } catch (err) {
     if (request === bookRequest) {
       if (pasted && !saved) {
@@ -6924,6 +7137,8 @@ function updateKeyHint() {
 // Startup preferences may arrive after review has begun. Keep the current
 // card, focus and outstanding reads intact while translating dynamic labels.
 function relabelScopedReview() {
+  renderUndoButton();
+  renderRoundPlan(rvRoundPlan);
   if (rvTag !== null) $('#rv-tag').textContent = tagLabel(rvTag);
   const status = $('#rv-status');
   if (!status.hidden) status.textContent = msg(status.dataset.messageKey);
@@ -6970,6 +7185,8 @@ function applyLanguage(code) {
   renderStatus();
   if (lastDiagnostics) renderDiagnosticLabels(lastDiagnostics);
   renderUpdates();
+  studyPlans.relabel();
+  renderFilePreview();
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
   if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });
@@ -6984,7 +7201,7 @@ function applyLanguage(code) {
     if (statsForecast?.total) renderForecastDays();
     if (statsForecastNotice) $('#stats-forecast-copy-status').textContent = statsForecastNotice();
   }
-  if (curView === 'review' && (rvWeak || rvOverdue)) relabelScopedReview();
+  if (curView === 'review' && !rvPlan) relabelScopedReview();
   if (rvPlan) renderQueueContent(rvPage);
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {
@@ -7695,5 +7912,6 @@ invoke('get_config').then((c) => {
 });
 refreshPermission();
 refreshWindow();
+studyPlans.refreshHome();
 // 窗口重获焦点（如从系统设置切回来）→ 刷新权限状态、遇见本与待复习数
-window.addEventListener('focus', () => { refreshPermission(); refreshWindow(); });
+window.addEventListener('focus', () => { refreshPermission(); refreshWindow(); studyPlans.refreshHome(); });

@@ -225,7 +225,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
     check_screen_permission: () => false, get_diagnostics: () => ({ version: 'test', total_translations: 0 }),
     window_focus_snapshot: ({ revision }) => revision === 0
       ? { revision: 0, due: 2 } : { revision: 0, due: 2, words: [] },
-    review_count: () => 2, lexicon_words: () => [], lens_get_prefs: () => null,
+    review_count: () => 2, tag_plans: () => [], lexicon_words: () => [], lens_get_prefs: () => null,
     lens_selector_meta: () => ({
       reselect: true, monitor_count: 2, revision: 1, width: 1440, height: 900,
       scale: 2, min_width: 24, min_height: 12,
