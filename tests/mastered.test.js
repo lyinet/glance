@@ -408,6 +408,91 @@ test('repeated JSON clicks and a late JSON reply after refresh write once and ca
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · CSV download follows all five filters and each visible sort, adding only a UTF-8 BOM', async () => {
+    const noted = (...args) => ({ ...dated(...args), note: '備忘' });
+    const entries = [
+      { ...noted('apple', 0, '=match, "紅"\r\n果'), note: '@備忘' },
+      { ...noted('apricot', -1, ''), definition: 'Match 🍑', note: 'a, "b"\n第二行' },
+      noted('almond', -6),
+      noted('amaze', 0, 'skip'), noted('aster', -7), noted('berry', 0), dated('amber', 0), noted('ant', 0),
+      { ...noted('almost', 0), stage: 7 }, { ...noted('archived', 0), archived: true },
+    ];
+    const path = 'Downloads/Glance-mastered-2.csv', downloads = [], copies = [];
+    let reads = 0;
+    const { id } = await openDated({
+      lexicon_list: () => { reads++; return entries; },
+      export_mastered_csv: ({ csv }) => { downloads.push(csv); return path; },
+      copy: ({ text }) => copies.push(text),
+    }, locale);
+    const download = id('mastered-csv-download'), sort = id('mastered-sort');
+    assert.equal(download.textContent, messages.masteredCsvDownload[i]);
+    assert.equal(download.title, messages.masteredCsvDownloadTip[i]);
+    assert.equal(download.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
+    search(id, ' MATCH ');
+    id('mastered-range-week').click();
+    initial(id, 'A').click();
+    id('mastered-completeness-note').click();
+    id('mastered-length-medium').click();
+    const iso = offset => new Date(day(offset) * 1000).toISOString();
+    const lines = {
+      apple: '"apple","' + iso(0) + '","\'=match, ""紅""\r\n果","\'@備忘"\r\n',
+      apricot: '"apricot","' + iso(-1) + '","Match 🍑","a, ""b""\n第二行"\r\n',
+      almond: '"almond","' + iso(-6) + '","match","備忘"\r\n',
+    };
+    for (const [mode, expected] of [
+      ['recent', ['apple', 'apricot', 'almond']],
+      ['earliest', ['almond', 'apricot', 'apple']],
+      ['alpha', ['almond', 'apple', 'apricot']],
+    ]) {
+      sort.value = mode;
+      sort.onchange();
+      assert.deepEqual(words(id), expected);
+      assert.equal(download.disabled, false);
+      const before = copies.length;
+      await download.click();
+      assert.equal(copies.length, before);
+      assert.equal(downloads.length, before + 1);
+      assert.equal(downloads.at(-1), '\uFEFF' + csvHeader + expected.map(word => lines[word]).join(''));
+      assert.equal(id('mastered-status').textContent,
+        messages.masteredCsvDownloaded[i].replace('{count}', 3).replace('{path}', path));
+      await id('mastered-csv-copy').click();
+      assert.equal(downloads.length, before + 1);
+      assert.equal(downloads.at(-1), '\uFEFF' + copies.at(-1));
+    }
+    assert.equal(reads, 1);
+  });
+
+  test(locale + ' · empty book and each zero-match reason block CSV downloads and clipboard writes', async () => {
+    let entries = [], writes = 0;
+    const { id } = await openDated({
+      lexicon_list: () => entries, export_mastered_csv: () => writes++, copy: () => writes++,
+    }, locale);
+    const download = id('mastered-csv-download');
+    async function blocked(reason) {
+      assert.equal(download.disabled, true);
+      await download.onclick();
+      assert.equal(writes, 0);
+      assert.equal(id('mastered-status').textContent, reason);
+      assert.equal(id('mastered-copy-empty').hidden, false);
+      assert.equal(id('mastered-copy-empty').textContent, messages.masteredCopyEmpty[i]);
+    }
+    await blocked(messages.masteredEmpty[i]);
+    entries = [dated('apple', -7)];
+    await id('mastered-refresh').click();
+    for (const [filter, reason] of [
+      [() => search(id, 'no such word'), messages.noMatches[i]],
+      [() => id('mastered-range-week').click(), messages.masteredRangeEmpty[i]],
+      [() => initial(id, 'Z').click(), messages.masteredInitialEmpty[i].replace('{letter}', 'Z')],
+      [() => id('mastered-completeness-note').click(), messages.masteredCompletenessEmpty[i]],
+      [() => id('mastered-length-short').click(), messages.masteredLengthEmpty[i]],
+    ]) {
+      assert.equal(download.disabled, false);
+      filter();
+      await blocked(reason);
+      id('mastered-clear-filters').click();
+    }
+  });
+
   for (const [format, prefix] of [
     ['csv', 'masteredCsv'], ['tsv', 'masteredTsv'], ['markdown-table', 'masteredMarkdownTable'],
   ]) {
@@ -424,7 +509,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       const action = id('mastered-' + format + '-copy'), status = id('mastered-status');
       const first = action.click();
       assert.equal(status.textContent, messages[prefix + 'Copying'][i]);
-      for (const button of copyButtons(id)) {
+      for (const button of [...copyButtons(id), id('mastered-csv-download')]) {
         assert.equal(button.disabled, true);
         await button.click();
       }
@@ -1035,7 +1120,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(id('mastered-status').hidden, true);
   });
 
-  test(locale + ' · README covers dates, search counts and the visible scope of all copy actions', () => {
+  test(locale + ' · README covers dates, search counts and the visible scope of copy and download actions', () => {
     const page = ['README.en.md', 'README.md', 'README.zh-TW.md'][i];
     const section = readFileSync(join(__dirname, '..', page), 'utf8')
       .split('### ' + messages.masteredBook[i] + '\n')[1]?.split('\n##')[0];
@@ -1065,6 +1150,11 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.deepEqual([...table.matchAll(/`([^`]+)`/g)].map(match => match[1]),
       ['word', 'masteredAtUtc', 'meaning', 'note', '\\|']);
     assert.match(section, /Copy CSV.*blank.*double quotes.*line breaks.*apostrophe|复制 CSV.*留空.*双引号.*换行.*单引号|複製 CSV.*留空.*雙引號.*換行.*單引號/);
+    const download = section.split('\n').find(line => line.startsWith('- **' + messages.masteredCsvDownload[i] + '**'));
+    for (const term of ['Glance-mastered.csv', 'UTF-8', 'BOM', messages.masteredCsvCopy[i]]) {
+      assert.ok(download?.includes(term), page + ' ' + term);
+    }
+    assert.match(download, /without changing the clipboard|不改变剪贴板|不變更剪貼簿/);
     const tsv = section.split('\n').find(line => line.startsWith('- **' + messages.masteredTsvCopy[i] + '**'));
     assert.match(tsv, /tab-separated header|制表符分隔的表头|定位字元分隔的欄名/);
     assert.deepEqual([...tsv.matchAll(/`([^`]+)`/g)].map(match => match[1]),
@@ -1072,9 +1162,9 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.ok(tsv.includes(messages.statsCopyAnki[i]));
     assert.match(section, /local midnight|本地午夜|本機午夜/);
     assert.match(section, /time zone change|切换时区|切換時區/);
-    assert.match(section, /copy again when prompted|核对更新后的清单再复制|核對更新後的清單再複製/);
+    assert.match(section, /retrying the copy or download|核对更新后的清单再复制或下载|核對更新後的清單再複製或下載/);
     assert.match(section, /visible count|当前条数|目前筆數/);
-    assert.match(section, /empty list or zero matches.*clipboard unchanged|空清单或零匹配不会改变剪贴板内容|空清單或零筆符合不會變更剪貼簿內容/);
+    assert.match(section, /empty or no words match.*no file.*clipboard unchanged|清单为空或没有匹配.*不会生成文件.*不会改变剪贴板|清單為空或沒有符合.*不會產生檔案.*不會變更剪貼簿/);
   });
 }
 
@@ -1779,16 +1869,81 @@ test('mastered sort composes with filters, both exports, clear filters and late 
   assert.equal(id('mastered-status').hidden, true);
 });
 
+test('CSV download locks all exports, localizes errors and ignores replies after filtering or refreshing', async () => {
+  const pending = [];
+  let copies = 0;
+  const { id, window } = await openDated({
+    lexicon_list: () => [dated('apple', 0), dated('berry', -1)],
+    export_mastered_csv: ({ csv }) => new Promise((resolve, reject) => pending.push({ csv, resolve, reject })),
+    copy: () => copies++,
+  });
+  const download = id('mastered-csv-download'), status = id('mastered-status');
+  const first = download.click();
+  for (const button of [download, ...copyButtons(id)]) {
+    assert.equal(button.disabled, true);
+    await button.onclick();
+  }
+  assert.equal(pending.length, 1);
+  assert.equal(copies, 0);
+  window.applyLanguage('zh-TW');
+  assert.equal(status.textContent, messages.masteredCsvDownloading[2]);
+  pending[0].reject(new Error('unavailable'));
+  await first;
+  for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+    window.applyLanguage(locale);
+    assert.equal(status.textContent, messages.masteredCsvDownloadFailed[i]);
+    assert.ok(status.classList.contains('error'));
+  }
+  assert.equal(download.disabled, false);
+  const retry = download.click();
+  assert.equal(pending[1].csv, pending[0].csv);
+  search(id, 'berry');
+  pending[1].resolve('Glance-mastered.csv');
+  await retry;
+  assert.equal(status.hidden, true);
+  assert.equal(status.classList.contains('error'), false);
+  const stale = download.click();
+  assert.doesNotMatch(pending[2].csv, /apple/);
+  await id('mastered-refresh').click();
+  pending[2].reject(new Error('late'));
+  await stale;
+  assert.equal(status.hidden, true);
+  assert.equal(download.disabled, false);
+  assert.equal(copies, 0);
+});
+
+test('a CSV download rechecks midnight and never saves a changed range without confirmation or a header alone', async () => {
+  const files = [];
+  const { id, clock } = await openDated({
+    lexicon_list: () => [dated('old', -6), dated('new', 0)],
+    export_mastered_csv: ({ csv }) => { files.push(csv); return 'Glance-mastered.csv'; },
+  });
+  id('mastered-range-week').click();
+  const download = id('mastered-csv-download');
+  clock.now = day(1) * 1000;
+  await download.click();
+  assert.equal(id('mastered-status').textContent, messages.masteredRangeUpdated[0]);
+  assert.deepEqual(files, []);
+  await download.click();
+  assert.deepEqual(files, ['\uFEFF' + masteredCsv([dated('new', 0)])]);
+  clock.now = day(7) * 1000;
+  await download.click();
+  assert.equal(id('mastered-status').textContent, messages.masteredRangeEmpty[0]);
+  assert.equal(files.length, 1);
+  assert.equal(download.disabled, true);
+});
+
 test('default English and all 85 words are available without pagination, grading or queue commands', async () => {
   const entries = Array.from({ length: 85 }, (_, i) => ({
     word: 'word-' + String(84 - i).padStart(2, '0'), stage: 8, due: 0, encounters: i, sightings: [],
   }));
   const calls = [];
-  let output;
+  let output, file;
   // Observe every IPC command, including unmocked ones, before main.js captures invoke.
   const { id, locale } = await start('index', {}, {
     lexicon_list: () => entries,
     copy: ({ text }) => { output = text; },
+    export_mastered_csv: ({ csv }) => { file = csv; return 'Glance-mastered.csv'; },
   }, undefined, 'trace(window.__TAURI__.core);\n' + read('main.js'), {
     trace(core) {
       const invoke = core.invoke;
@@ -1818,10 +1973,13 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(id('mastered-markdown-table-copy').textContent, 'Copy Markdown table');
   await id('mastered-markdown-table-copy').click();
   assert.equal(output, markdownHeader + words(id).map(word => '| ' + word.replace('-', '\\-') + ' |  |  |  |\n').join(''));
-  assert.deepEqual(calls, ['lexicon_list', 'copy', 'copy', 'copy']);
+  assert.equal(id('mastered-csv-download').textContent, 'Download CSV');
+  await id('mastered-csv-download').click();
+  assert.equal(file, '\uFEFF' + csvHeader + words(id).map(word => '"' + word + '","","",""\r\n').join(''));
+  assert.deepEqual(calls, ['lexicon_list', 'copy', 'copy', 'copy', 'export_mastered_csv']);
 });
 
-test('loading and errors block copying, late refreshes cannot replace newer data, Back clears the search on reentry', async () => {
+test('loading and errors block exports, late refreshes cannot replace newer data, Back clears the search on reentry', async () => {
   let resolve, calls = 0;
   const pending = new Promise(done => { resolve = done; });
   const { id, document } = await app('en', {
@@ -1834,12 +1992,12 @@ test('loading and errors block copying, late refreshes cannot replace newer data
   await id('lex-mastered').click();
   assert.equal(id('mastered-status').textContent, messages.masteredLoadFailed[0]);
   assert.equal(id('mastered-copy-empty').hidden, true);
-  for (const button of copyButtons(id)) assert.equal(button.disabled, true);
+  for (const button of [...copyButtons(id), id('mastered-csv-download')]) assert.equal(button.disabled, true);
   assert.equal(document.activeElement, id('mastered-refresh'));
   const first = id('mastered-refresh').click();
   assert.equal(id('mastered-status').textContent, messages.masteredLoading[0]);
   assert.equal(id('mastered-copy-empty').hidden, true);
-  for (const button of copyButtons(id)) assert.equal(button.disabled, true);
+  for (const button of [...copyButtons(id), id('mastered-csv-download')]) assert.equal(button.disabled, true);
   await id('mastered-refresh').click();
   search(id, 'alpha');
   await id('mastered-refresh').click();

@@ -3399,20 +3399,23 @@ tomorrowCopy.onclick = async () => {
 
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
 const masteredSearch = $('#mastered-search'), masteredSort = $('#mastered-sort');
-const masteredRowsForCopy = groups => groups.flatMap(group => group.entries);
-const masteredCopyActions = [
+const masteredRows = groups => groups.flatMap(group => group.entries);
+const masteredGroupsCsv = groups => masteredCsv(masteredRows(groups));
+const masteredExportActions = [
   { button: $('#mastered-copy'), serialize: masteredGroupsMarkdown,
-    copied: 'reviewReceiptCopied', failed: 'reviewReceiptCopyFailed' },
-  { button: $('#mastered-markdown-table-copy'), serialize: groups => masteredMarkdownTable(masteredRowsForCopy(groups)),
-    copying: 'masteredMarkdownTableCopying', copied: 'masteredMarkdownTableCopied', failed: 'masteredMarkdownTableCopyFailed' },
-  { button: $('#mastered-anki-copy'), serialize: groups => masteredAnkiTsv(masteredRowsForCopy(groups)),
-    copying: 'masteredAnkiCopying', copied: 'masteredAnkiCopied' },
-  { button: $('#mastered-json-copy'), serialize: groups => masteredJson(masteredRowsForCopy(groups)),
-    copying: 'masteredJsonCopying', copied: 'masteredJsonCopied' },
-  { button: $('#mastered-csv-copy'), serialize: groups => masteredCsv(masteredRowsForCopy(groups)),
-    copying: 'masteredCsvCopying', copied: 'masteredCsvCopied', failed: 'masteredCsvCopyFailed' },
-  { button: $('#mastered-tsv-copy'), serialize: groups => masteredTsv(masteredRowsForCopy(groups)),
-    copying: 'masteredTsvCopying', copied: 'masteredTsvCopied', failed: 'masteredTsvCopyFailed' },
+    success: 'reviewReceiptCopied', failed: 'reviewReceiptCopyFailed' },
+  { button: $('#mastered-markdown-table-copy'), serialize: groups => masteredMarkdownTable(masteredRows(groups)),
+    pending: 'masteredMarkdownTableCopying', success: 'masteredMarkdownTableCopied', failed: 'masteredMarkdownTableCopyFailed' },
+  { button: $('#mastered-anki-copy'), serialize: groups => masteredAnkiTsv(masteredRows(groups)),
+    pending: 'masteredAnkiCopying', success: 'masteredAnkiCopied' },
+  { button: $('#mastered-json-copy'), serialize: groups => masteredJson(masteredRows(groups)),
+    pending: 'masteredJsonCopying', success: 'masteredJsonCopied' },
+  { button: $('#mastered-csv-copy'), serialize: masteredGroupsCsv,
+    pending: 'masteredCsvCopying', success: 'masteredCsvCopied', failed: 'masteredCsvCopyFailed' },
+  { button: $('#mastered-csv-download'), serialize: masteredGroupsCsv, download: true,
+    pending: 'masteredCsvDownloading', success: 'masteredCsvDownloaded', failed: 'masteredCsvDownloadFailed' },
+  { button: $('#mastered-tsv-copy'), serialize: groups => masteredTsv(masteredRows(groups)),
+    pending: 'masteredTsvCopying', success: 'masteredTsvCopied', failed: 'masteredTsvCopyFailed' },
 ];
 const masteredClearFilters = $('#mastered-clear-filters');
 const masteredRanges = Object.entries({
@@ -3454,24 +3457,24 @@ function renderMasteredFilter(buttons, selected, counts, total) {
 
 function renderMasteredLabels() {
   const { entries, range, counts, initial, initialCounts, completeness, completenessCounts, wordLength, lengthCounts,
-    searchCount, rangeCount, initialCount, count, sort, failed, copying, copied, copyAction, rangeUpdated } = masteredBook;
+    searchCount, rangeCount, initialCount, count, sort, failed, exporting, notice } = masteredBook;
   const total = entries?.length;
   renderMasteredFilter(masteredRanges, range, counts, total);
   renderMasteredFilter(masteredInitials, initial, initialCounts, total);
   renderMasteredFilter(masteredCompleteness, completeness, completenessCounts, total);
   renderMasteredFilter(masteredLengths, wordLength, lengthCounts, total);
   masteredSort.value = sort;
-  masteredSort.disabled = !total || copying;
+  masteredSort.disabled = !total || exporting;
   const hasFilter = range !== 'all' || initial !== 'all' || completeness !== 'all' || wordLength !== 'all';
   masteredSearch.disabled = !total;
   masteredClearFilters.disabled = !total || (!hasFilter && !masteredSearch.value);
-  for (const { button } of masteredCopyActions) button.disabled = !count || copying;
+  for (const { button } of masteredExportActions) button.disabled = !count || exporting;
   const filtered = total && (hasFilter || masteredSearch.value.trim());
   const summaryKey = sort === 'alpha' ? (filtered ? 'masteredMatchesAlpha' : 'masteredSummaryAlpha')
     : sort === 'earliest' ? (filtered ? 'masteredMatchesEarliest' : 'masteredSummaryEarliest')
       : filtered ? 'masteredMatches' : 'masteredSummary';
   $('#mastered-summary').textContent = !entries ? '' : msg(summaryKey, { count, total });
-  $('#mastered-copy-empty').hidden = !entries || count > 0 || copying;
+  $('#mastered-copy-empty').hidden = !entries || count > 0 || exporting;
   const status = $('#mastered-status');
   if (failed) status.textContent = msg('masteredLoadFailed');
   else if (!entries) status.textContent = msg('masteredLoading');
@@ -3481,12 +3484,8 @@ function renderMasteredLabels() {
   else if (!initialCount) status.textContent = msg('masteredInitialEmpty', { letter: initial });
   else if (!lengthCounts.all) status.textContent = msg('masteredCompletenessEmpty');
   else if (!count) status.textContent = msg('masteredLengthEmpty');
-  else if (rangeUpdated) status.textContent = msg('masteredRangeUpdated');
-  else if (copying && copyAction?.copying) status.textContent = msg(copyAction.copying);
-  else if (copied === null) status.textContent = '';
-  else if (copied) status.textContent = msg(copyAction.copied, { count });
-  else status.textContent = msg(copyAction.failed || 'copyFailed');
-  status.classList.toggle('error', failed || copied === false);
+  else status.textContent = notice ? msg(notice.key, { count, path: notice.path }) : '';
+  status.classList.toggle('error', failed || !!notice?.error);
   status.hidden = !status.textContent;
 }
 
@@ -3535,9 +3534,7 @@ function renderMastered() {
   const { matches, counts, initialCounts, completenessCounts, lengthCounts, rangeCount, initialCount, endMs } =
     masteredRangeMatches(results, book.range, now, book.initial, book.completeness, book.wordLength);
   const ordered = masteredSortEntries(matches, book.sort);
-  book.rangeUpdated = false;
-  book.copied = null;
-  book.copyAction = null;
+  book.notice = null;
   book.searchCount = results.length;
   book.rangeCount = rangeCount;
   book.initialCount = initialCount;
@@ -3589,7 +3586,7 @@ async function openMastered() {
     completeness: masteredBook?.completeness ?? 'all',
     wordLength: masteredBook?.wordLength ?? 'all',
     sort: masteredBook?.sort ?? 'recent',
-    failed: false, copying: false,
+    failed: false, exporting: false,
   };
   masteredBook = book;
   showView('mastered');
@@ -3663,39 +3660,37 @@ masteredClearFilters.onclick = () => {
   renderMastered();
   masteredSearch.focus();
 };
-async function copyMastered(action) {
+async function exportMastered(action) {
   const book = masteredBook;
-  if (!book?.count || book.copying) return;
-  // A click can beat the midnight timer. Never silently copy a different set of words.
+  if (!book?.count || book.exporting) return;
+  // A click can beat the midnight timer. Never silently export a different set of words.
   if (book.range !== 'all' && refreshMasteredDay()) {
-    book.rangeUpdated = true;
+    book.notice = { key: 'masteredRangeUpdated' };
     renderMasteredLabels();
     return;
   }
   const groups = book.groups;
-  book.copying = true;
-  book.rangeUpdated = false;
-  book.copied = null;
-  book.copyAction = action;
+  book.exporting = true;
+  book.notice = action.pending ? { key: action.pending } : null;
   renderMasteredLabels();
-  let copied;
+  let notice;
   try {
     const text = action.serialize(groups);
-    if (!text) copied = false;
-    else {
-      await invoke('copy', { text });
-      copied = true;
-    }
+    if (!text) throw new Error('Empty mastered export');
+    let path;
+    if (action.download) path = await invoke('export_mastered_csv', { csv: '\uFEFF' + text });
+    else await invoke('copy', { text });
+    notice = { key: action.success, path };
   } catch {
-    copied = false;
+    notice = { key: action.failed || 'copyFailed', error: true };
   }
   if (book !== masteredBook) return;
-  book.copying = false;
+  book.exporting = false;
   if (book.range !== 'all' && refreshMasteredDay()) return;
-  if (groups === book.groups) book.copied = copied;
+  if (groups === book.groups) book.notice = notice;
   renderMasteredLabels();
 }
-for (const action of masteredCopyActions) action.button.onclick = () => copyMastered(action);
+for (const action of masteredExportActions) action.button.onclick = () => exportMastered(action);
 
 // ---------- 错题本 / 顽固词 ----------
 const WRONG_BOOK = {

@@ -323,6 +323,7 @@ button.solid:hover { filter: brightness(1.15); }
 #wrong-content { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 #wrong-content .queue-scroll, #mastered-scroll, #tomorrow-scroll { flex: 1; }
 #mastered-status, #tomorrow-status, #tomorrow-note { margin: 0; }
+#mastered-status { overflow-wrap: anywhere; }
 #mastered-scroll { min-height: 140px; }
 #tomorrow-note { text-align: left; font-size: 12px; }
 #tomorrow-sort, #mastered-sort { width: auto; padding-right: 32px; font-size: 13px; }

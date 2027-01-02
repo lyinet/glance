@@ -568,11 +568,12 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',
     'badRequest', 'authError', 'notFound', 'rateLimit', 'serviceError', 'canceled',
     'visionFailed', 'providerError', 'captureFailed', 'clipboardFailed',
-    'masteredMatches', 'masteredMatchesAlpha', 'masteredMatchesEarliest',
+    'masteredMatches', 'masteredMatchesAlpha', 'masteredMatchesEarliest', 'masteredRangeUpdated',
     'masteredSummary', 'masteredSummaryAlpha', 'masteredSummaryEarliest',
     'masteredMarkdownTableCopying', 'masteredMarkdownTableCopied', 'masteredMarkdownTableCopyFailed',
     'masteredAnkiCopying', 'masteredAnkiCopied', 'masteredJsonCopying', 'masteredJsonCopied',
     'masteredCsvCopying', 'masteredCsvCopied', 'masteredCsvCopyFailed',
+    'masteredCsvDownloading', 'masteredCsvDownloaded', 'masteredCsvDownloadFailed',
     'masteredTsvCopying', 'masteredTsvCopied', 'masteredTsvCopyFailed',
   ];
   const scripts = [...files].map(read).join('\n');

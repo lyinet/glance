@@ -2901,6 +2901,14 @@ fn csv_cell(s: &str) -> String {
     format!("\"{body}\"")
 }
 
+/// Preserve the visible snapshot, including the UI's CSV escaping and formula guards.
+pub fn export_mastered_csv(path: &std::path::Path, csv: &str) -> std::io::Result<PathBuf> {
+    if !wordbook::valid_mastered_csv(csv) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    crate::storage::atomic_write_unique(path, csv.as_bytes(), true)
+}
+
 /// Localized snapshot from the stats view. The header, 30 days, month, two weeks
 /// and change share one schema. Never read a second, potentially different day.
 pub fn export_review_stats_csv(
@@ -5366,6 +5374,57 @@ mod tests {
             std::process::id(),
             N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn mastered_csv_preserves_visible_bytes_and_never_replaces_an_existing_file() {
+        let path = tmp_csv("mastered");
+        let header = "\u{feff}word,masteredAtUtc,meaning,note\r\n";
+        let csv = format!("{header}\"apple\",\"\",\"蘋果, \"\"果\"\"\r\n梨\",\"'=1\r\n2\"\r\n");
+        let double_bom = format!("\u{feff}{csv}");
+        for invalid in [
+            "",
+            header,
+            &double_bom,
+            csv.trim_start_matches('\u{feff}'),
+            csv.trim_end(),
+        ] {
+            assert!(export_mastered_csv(&path, invalid).is_err());
+            assert!(!path.exists());
+        }
+        assert_eq!(export_mastered_csv(&path, &csv).unwrap(), path);
+        let other = format!("{csv}\"pear\",\"\",\"\",\"\"\r\n");
+        let next = export_mastered_csv(&path, &other).unwrap();
+        assert_ne!(next, path);
+        assert_eq!(std::fs::read(&path).unwrap(), csv.as_bytes());
+        assert_eq!(std::fs::read(&next).unwrap(), other.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&next).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(next).unwrap();
+    }
+
+    #[test]
+    fn mastered_csv_rejects_incomplete_rows_before_creating_a_file() {
+        let path = tmp_csv("mastered-incomplete");
+        let header = "\u{feff}word,masteredAtUtc,meaning,note\r\n";
+        for records in [
+            "\"one\"\r\n",
+            "\"apple\",\"\",\"quoted \"\"text\"\"\r\n",
+            "\"apple\",\"\",\"\",\"\"\r\n\"pear\",\"\",\"\"\r\n",
+            "\"apple\",\"\",\"\",\"\",\"extra\"\r\n",
+            "\" \",\"\",\"\",\"\"\r\n",
+        ] {
+            let result = export_mastered_csv(&path, &format!("{header}{records}"));
+            assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!path.exists());
+        }
     }
 
     fn entry(word: &str, gloss: &str, definition: &str) -> Entry {

@@ -439,7 +439,7 @@ fn validate(e: &Entry) -> Result<WordShape, Error> {
     Ok(shape)
 }
 
-// A small strict reader for the two supported CSV schemas. Quoted cells may
+// A small strict reader shared by CSV imports and mastered exports. Quoted cells may
 // contain commas, doubled quotes and embedded line breaks. Reject ragged rows.
 fn row(input: &mut &str, cells: &mut [String; 6], delimiter: u8) -> Result<usize, Error> {
     for (index, cell) in cells.iter_mut().enumerate() {
@@ -487,6 +487,30 @@ fn row(input: &mut &str, cells: &mut [String; 6], delimiter: u8) -> Result<usize
         return Ok(index + 1);
     }
     Err(Error::Invalid)
+}
+
+/// Check the UI snapshot without normalizing or re-encoding the bytes to be saved.
+pub(super) fn valid_mastered_csv(csv: &str) -> bool {
+    const HEADER: &str = "\u{feff}word,masteredAtUtc,meaning,note\r\n";
+    let Some(mut input) = csv.strip_prefix(HEADER) else {
+        return false;
+    };
+    if input.is_empty() {
+        return false;
+    }
+    // A doubled quote followed by CRLF can occur inside a single multiline cell.
+    let mut fields = [const { String::new() }; 6];
+    while !input.is_empty() {
+        let start = input;
+        if !matches!(row(&mut input, &mut fields, b','), Ok(4)) || fields[0].trim().is_empty() {
+            return false;
+        }
+        let record = &start[..start.len() - input.len()];
+        if !record.starts_with('"') || !record.ends_with("\"\r\n") {
+            return false;
+        }
+    }
+    true
 }
 
 fn csv_entry(word: String, gloss: String) -> Entry {
