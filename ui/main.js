@@ -37,7 +37,8 @@ const el = {
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
   sentence: $('#view-sentence'), parts: $('#view-parts'), race: $('#view-race'),
-  collocation: $('#view-collocation'), checkIn: $('#view-check-in'),
+  collocation: $('#view-collocation'), listening: $('#view-listening'), checkIn: $('#view-check-in'),
+  planner: $('#view-planner'),
   mastered: $('#view-mastered'), tomorrow: $('#view-tomorrow'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
@@ -926,6 +927,7 @@ function showNotice(key) {
 }
 // Playback only changes one button at a time. Locale and shortcut changes refresh both.
 function syncSpeakBtn(changed) {
+  if (changed === 'listening') return;
   if (changed !== 'translation') {
     const speaking = speech.channel === 'source';
     el.speak.classList.toggle('on', speaking);
@@ -1155,12 +1157,12 @@ shortcutDocument.addEventListener('keydown', (e) => {
 
 function handleViewKey(e, active, activeTag, meta) {
   const k = e.key.toLowerCase();
-  if (curView === 'collocation' && !meta && !e.shiftKey && !e.isComposing && /^[123]$/.test(k)) {
+  if ((curView === 'collocation' || curView === 'listening') && !meta && !e.shiftKey && !e.isComposing && /^[123]$/.test(k)) {
     e.preventDefault();
-    if (!e.repeat) collocations.choose(Number(k) - 1);
+    if (!e.repeat) (curView === 'listening' ? listening : collocations).choose(Number(k) - 1);
     return;
   }
-  if (['parts', 'race', 'collocation', 'checkIn'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
+  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
     e.preventDefault();
     return;
   }
@@ -1193,7 +1195,7 @@ function handleViewKey(e, active, activeTag, meta) {
     }
     if (curView === 'parts') return wordParts.back();
     if (curView === 'race') return spellingRace.back();
-    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'collocation', 'checkIn'].includes(curView)) {
+    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'collocation', 'listening', 'checkIn', 'planner'].includes(curView)) {
       openLexicon();
       return;
     }
@@ -1323,7 +1325,9 @@ function showView(v) {
   if (previous === 'parts' && v !== previous) wordParts.leave();
   if (previous === 'race' && v !== previous) spellingRace.leave();
   if (previous === 'collocation' && v !== previous) collocations.leave();
+  if (previous === 'listening' && v !== previous) listening.leave();
   if (previous === 'checkIn' && v !== previous) checkIns.leave();
+  if (previous === 'planner' && v !== previous) reviewPlanner.leave();
   if (previous === 'tomorrow' && v !== previous) {
     tomorrowBook = null;
     $('#tomorrow-rows').replaceChildren();
@@ -1345,7 +1349,7 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race', 'collocation', 'checkIn'];
+  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner'];
   for (const k of ['main', 'settings', ...bookViews, 'review', 'report', 'stats']) el[k].hidden = v !== k;
   const inBook = bookViews.includes(v);
   $('#btn-book').classList.toggle('on', inBook);
@@ -3253,7 +3257,8 @@ function createWordDetails(e) {
 }
 
 async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
-  const lesson = { race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations, checkIn: checkIns }[curView];
+  const lesson = { race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations,
+    listening, checkIn: checkIns, planner: reviewPlanner }[curView];
   if (lesson && !lesson.beginReturn()) return;
   const fromOverdue = curView === 'review' && rvOverdue;
   const fromDeck = curView === 'review' && rvDeck;
@@ -3332,7 +3337,9 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   else if (from === 'parts') $('#lex-parts').focus();
   else if (from === 'race') $('#lex-race').focus();
   else if (from === 'collocation') $('#lex-collocation').focus();
+  else if (from === 'listening') $('#lex-listening').focus();
   else if (from === 'checkIn') $('#lex-check-in').focus();
+  else if (from === 'planner') $('#lex-planner').focus();
   else if (from === 'sentence') $('#lex-sentence').focus();
   else if (from === 'report') $('#lex-report').focus();
   else if (from === 'stats') $('#lex-stats-open').focus();
@@ -4988,8 +4995,16 @@ const collocations = window.GlanceCollocations({
   $, elem, msg, invoke, show: () => showView('collocation'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
 });
+const listening = window.GlanceListening({
+  $, elem, msg, invoke, speech, show: () => showView('listening'), back: openLexicon,
+  queue: () => openReview({ today: true }), refresh: refreshRatingViews,
+});
 const checkIns = window.GlanceCheckIns({
   $, elem, msg, invoke, show: () => showView('checkIn'), back: openLexicon, locale: () => i18n.locale,
+});
+const reviewPlanner = window.GlanceReviewPlanner({
+  $, elem, msg, invoke, show: () => showView('planner'), back: openLexicon,
+  validReviewDays, midnight: reviewMidnight, locale: () => i18n.locale,
 });
 const sentencePractice = window.GlanceSentencePractice({
   $, elem, msg, invoke, show: () => showView('sentence'), back: openLexicon,
@@ -7838,7 +7853,9 @@ function applyLanguage(code) {
   if (curView === 'parts') wordParts.relabel();
   if (curView === 'race') spellingRace.relabel();
   if (curView === 'collocation') collocations.relabel();
+  if (curView === 'listening') listening.relabel();
   if (curView === 'checkIn') checkIns.relabel();
+  if (curView === 'planner') reviewPlanner.relabel();
   if (rvPlan) renderQueueContent(rvPage);
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {

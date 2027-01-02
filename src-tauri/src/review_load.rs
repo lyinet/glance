@@ -59,7 +59,7 @@ pub(super) struct LoadBuilder {
     tags: BTreeMap<String, Demand>,
 }
 
-fn due_offset(e: &Entry, today: u64) -> Option<usize> {
+pub(super) fn due_offset(e: &Entry, today: u64) -> Option<usize> {
     if e.archived || e.mastered() {
         return None;
     }

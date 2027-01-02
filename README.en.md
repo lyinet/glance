@@ -205,6 +205,16 @@ A correct answer counts as **Good** and keeps the original due date when you pra
 
 If saving fails, your input stays in place for another try. If the entry or example changes, choose **Refresh** to start a new round.
 
+### Sentence listening
+
+Open **Wordbook → Sentence listening** and choose a question type. With “At dawn, we reached the harbor.”, **Choose the meaning** asks what `harbor` means in context. **Find the missing word** plays the full sentence, then shows “At dawn, we reached the ____.” Select one of three answers with the mouse or keys 1–3. No typing is needed.
+
+Choose **Slow 0.75×**, **Normal 1×** or **Fast 1.25×**, then **Play sentence**. You can change speed before **Play again**. If speech is unavailable, fails or stalls, the page shows **Text simulation · No audio**. You can also choose **No sound? Use text**. Read the sentence and choose **Hide sentence and choose** to see the answers.
+
+Each round has up to 10 questions, with due words first. Glance uses saved encounters and original dictionary examples. The headword must occur exactly once. All three words need the same unambiguous part of speech and distinct meanings. To try it, save the sentence above with `harbor` (`n. sheltered port`), then add `lantern` (`n. portable light`) and `blanket` (`n. warm cover`). Choose **Refresh**.
+
+Feedback shows the full sentence, word and meaning. Correct and total counts are saved separately for each question type, including text practice. A miss makes the source word due in **Today’s queue** immediately, preserving any earlier due date. Tag limits still apply. Listening adds no Echo rating or check-in credit. If saving fails, **Retry** sends the same choice again.
+
 ### Collocation cloze
 
 **Wordbook → Collocation cloze** tests which word goes with the underlined cue. With “We ___ a decision.”, choose `make` from the three base forms. The feedback restores the original phrase, for example `made a decision`. Use the mouse or keys 1–3, then choose **Next question** or **New round**.
@@ -370,11 +380,21 @@ Choose **Confirm new dates** to move only the overflow to 00:00 UTC on the liste
 
 **Undo last plan** restores eligible dates once, even after restarting. Check the counts first. Words reviewed, rescheduled, archived, mastered or removed since confirmation are protected. Saving another plan replaces this undo record. The record stays on this device and is excluded from exported backups.
 
+### Review planner
+
+Open **Wordbook → Review planner**. Enter **Minutes per day** (1–1440 whole minutes, initially 5) and choose **Update forecast** or press Enter. The bars show the next 14 UTC days including today. Each active, unmastered word counts once on its next due date. Overdue words count today. **At risk** counts words with repeated misses or a high lapse rate.
+
+Compare the end-of-day backlog under **Current** and **Suggested**. Today's completed reviews use part of today's goal. Unfinished work carries forward each day. Unused time does not. The forecast assumes you reach the goal whenever enough words are due. It cannot predict later ratings.
+
+The suggestion aims to cover the busiest day within the 5–100 goal range and your time budget. At about 9 seconds per review, 3 minutes allows 20 reviews. If tomorrow has 29 due, other days are lighter and your current goal is 15, choose **Set daily goal to 20**. This updates **Wordbook → Stats → Edit goal** and today's check-in target. Due dates and tag limits stay unchanged.
+
+No button appears if nothing is due or the suggestion matches your goal. If the date, schedule or goal changes, update the forecast before applying.
+
 ### 14-day review load (UTC)
 
 Home and **Wordbook → Stats** show today and the next 13 UTC days. Each active, unmastered word contributes only its next due date. Overdue words count today. A square marks a day above the dashed daily goal. The summary gives the peak date and count. Empty days count as zero.
 
-Choose **Manage plans** and select a **Study tag**. **Apply and save limits** saves the suggested limits for that tag only, keeping ratings already counted today. The whole-book suggestion is for reference. Each tag uses its own 14-day totals, and a tag with no words due has no suggestion. Divide new words and reviews separately by 14 and round up. Reserve room for reviews first, with at least one slot. Fit the daily new words into the remaining goal and assign the rest to reviews. A new limit of 0 pauses new words until you change it. If the forecast or plan has changed, choose **Refresh** before applying.
+Choose **Manage plans** and select a **Study tag**. **Apply and save limits** saves the suggested limits for that tag only, keeping ratings already counted today. The whole-book split between new words and reviews is for reference. Each tag uses its own 14-day totals, and a tag with no words due has no suggestion. Divide new words and reviews separately by 14 and round up. Reserve room for reviews first, with at least one slot. Fit the daily new words into the remaining goal and assign the rest to reviews. A new limit of 0 pauses new words until you change it. If the forecast or plan has changed, choose **Refresh** before applying.
 
 ## Anki and study lists
 
@@ -544,7 +564,7 @@ In **Shortcuts**, record or clear the three global shortcuts. Click **Save** to 
 
 ## Development and license
 
-See the [developer notes on collocations and check-ins](docs/ARCHITECTURE.md#wordbook-practice) for command inputs, storage and focused tests.
+See the developer notes on [sentence listening and the review planner](docs/ARCHITECTURE.md#listening-and-planning) and [collocations and check-ins](docs/ARCHITECTURE.md#wordbook-practice) for command inputs, storage and focused tests.
 
 The Rust backend lives in [src-tauri](src-tauri/). Tauri 2 loads the static frontend from [ui](ui/). To start development mode from the repository root, run the following.
 

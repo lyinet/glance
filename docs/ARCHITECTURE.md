@@ -35,7 +35,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | 文件 | 内容 | schema_version |
 |---|---|---|
 | `config.json` | `Config`：profiles[]、active_profile_id、OCR/目标语言、快捷键、lens 偏好、history_limit、translation_style、custom_prompt；**无 api_key 明文**（迁移入钥匙串） | 1 |
-| `lexicon.json` | `LexiconData` 包含词条数组 `entries`，以及顶层的 `daily_goal`、`daily_counts`、`best_streak`、`collocation_scores` 和 `check_ins` 等字段 | 1 |
+| `lexicon.json` | `LexiconData` 包含词条数组 `entries`，以及顶层的 `daily_goal`、`daily_counts`、`best_streak`、`collocation_scores`、`listening_scores` 和 `check_ins` 等字段 | 1 |
 | `history.json` | `HistoryEnvelope`：items[]（id/source/result/mode/app/ts/pinned） | 1 |
 | `glance.log*` | 轮转日志，0600；崩溃/错误均有脱敏记录 | — |
 
@@ -605,7 +605,7 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 前 32 项只计一次 `done` 或 `error`，连续错误只计第二次。多字节历史译文为 1364 个汉字，另加 4 字节首尾空白或一个 4 字节字符，分别测普通、带 OCR 耗时和重试命中。第 33 至 40 项只计失败后的新 `source`，含同文、换文、换模式和带耗时的纯文本。16 词场景的 4 KiB 指断流前的译文首段，纯文本重发的 4 KiB 指原文。最后 5 项在历史命中后点词查词，收到 `dictionaryMiss`，只计新 `source`。对照为停在首词重发 4 词或 16 词原句，以及更换 16 词中的末词。主测为停在末词重发 16 词和 4 词原句。编辑、前序增量与帧刷新、重试操作和新编号确认均在计时前准备，计时后再刷新剩余帧并核对控件。模拟主窗不测原生查询、序列化、IPC、网络、样式计算或绘制。
 - 第十二轮用两侧中位数算耗时变化，以同版逐轮绝对变化率的中位数估算噪声。主测 p50 在两种顺序中都至少 9/12 轮更快，且降幅均超过 5% 和各自噪声才保留。任一项 p50 或 p95 两向都至少 9/12 轮更慢且涨幅都超过 5% 和各自噪声，即判稳定回退并撤回。两项主测均通过，无稳定回退。
 - `snapshot` 记录取词时整句是否仍在接收内容。`restoreResult` 恢复完整译文及其目标语言。未完成的快照可复制，不能朗读。已有全局快捷键优先于本地 ⌘⇧S。
-- `lib/speech.js` 的两个朗读入口共用队列。每个任务按自己的位置读取已缓存的分段，播到未缓存处才继续切分。`nextPart` 在未缓存段的开头跳过连续 CR 和 LF，避免两句之间紧跟标点的换行单独生成空段。缩进等其他空白仍占用分段长度。首个非换行码元交给 `nextEnd` 复用，后者从该位置取最多 221 个 UTF-16 码元。`unbrokenPrefix` 从样本开头匹配 U+3040–U+D7FF 的连续码元。当前句末符和软分隔符都在该区间外，两项搜索均可跳过这段前缀。前缀达到 220 个码元时直接取第 220 个码元后的候选切点，仍由 `nextPart` 保护字素边界。修改分隔符时须复核该区间。英文句点、问号、叹号连续出现时，只有最后一枚可能满足后接可选闭引号或右括号、再接空白或文末的条件。`sentenceEnd` 只取匹配终点，因此保留整串标点，也避免从目录点线的每个句点反复匹配剩余句点。
+- 原文、译文和例句听力共用 `lib/speech.js` 的朗读队列。每个任务按自己的位置读取已缓存的分段，播到未缓存处才继续切分。`nextPart` 在未缓存段的开头跳过连续 CR 和 LF，避免两句之间紧跟标点的换行单独生成空段。缩进等其他空白仍占用分段长度。首个非换行码元交给 `nextEnd` 复用，后者从该位置取最多 221 个 UTF-16 码元。`unbrokenPrefix` 从样本开头匹配 U+3040–U+D7FF 的连续码元。当前句末符和软分隔符都在该区间外，两项搜索均可跳过这段前缀。前缀达到 220 个码元时直接取第 220 个码元后的候选切点，仍由 `nextPart` 保护字素边界。修改分隔符时须复核该区间。英文句点、问号、叹号连续出现时，只有最后一枚可能满足后接可选闭引号或右括号、再接空白或文末的条件。`sentenceEnd` 只取匹配终点，因此保留整串标点，也避免从目录点线的每个句点反复匹配剩余句点。
 - `guessSpeechLang` 每次重置正则游标，一次查找首个假名或韩文音节。仅先遇到韩文时再检查剩余文字有无假名，均未命中时才判断汉字。缓存文本超过 1,760 个 UTF-16 码元时，`segmentLanguage` 只在追加非空分段时检查上一个非空分段。两段文本完全相同便复用原始语言判断，中断后重读至缓存末尾也适用。目标语音由 `speechLanguage` 按本次任务决定。超过 8,192 个码元的文本仍不建立缓存。没有可用句末时，第 220 个码元若是 ASCII 空格即在此切分。否则 `lastSoftBreak` 先检查第 213–220 个码元，未命中再从已知前缀之后查找。前缀已覆盖前 212 个码元时只需查一次。如果在前 110 个码元内已找到两个分隔符，`finalSoftBreak` 从第二个之后用贪婪匹配找到最后一个，未命中则保留第二个。它复用 `softBreak.source`，`y` 固定起点，`s` 让点号覆盖 U+2028、U+2029 等换行符。此时样本长度必为 221，`(?=.)` 要求分隔符后至少还有一个码元，因此第 221 个码元只供前瞻。两个正则在每次搜索前都重置游标。`isSimpleBoundary` 用粘连正则在切点两侧精确匹配两个简单码元，包括除 CR 以外的 JavaScript 空白、U+2010–U+2027 的标点、U+3001–U+301F 的中日韩符号和标点及全角 ASCII（U+FF01–U+FF5E）。`\t-\f` 截止于 CR 之前，不能直接换成 `\s`，否则会放行 CRLF 内部的切点。零宽连接符、组合声调符、半角浊点和半浊点均在字符集合之外。简单码元对未命中时，`isLineBoundary` 识别 CR 和 LF 两侧的强制字素边界，CR 与紧随其后的 LF 之间除外。任务创建时预留 `graphemes` 字段，遇到复杂边界才按需调用 `Intl.Segmenter`，不支持时保护代理对。
 - 第十二轮把简单码元集合提取为 `simpleUnit`。前两项检查都未命中时，`beforeIcon` 从切点前一个码元开始，用 `uy` 在原位检查左侧的简单码元和右侧的一个 Unicode 码点。右侧只接受 `Extended_Pictographic` 或 `Regional_Indicator`。左侧限制排除了零宽连接符、前置字符和另一个区域指示符，不能只检查右侧。肤色修饰符、变体选择符及代理对内部的切点仍走原有处理。
 - 第十三轮将半角日文标点与片假名 U+FF61–U+FF9D 加入 `simpleUnit`，供 `simplePair` 和 `beforeIcon` 共用。U+FF9E、U+FF9F 会附着于前一个字符，必须留在范围外。半角字符不做归一化，断句和语言判断规则保持不变。短测新增 64 段日语车站通知，句间不留空格，63 个内部切点都在半角字符之前。
@@ -638,6 +638,55 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 同负载对照优化前的 `4d645db954f5`，单核每种顺序三次，交换后还原版本方向。1,000 词密集转义组建缓存 p50/p95 正向 1,091.29/1,292.61 → 1,037.43/1,345.69 µs，交换后 1,085.11/1,141.31 → 907.73/942.09 µs。复测 p50 下降 12.2% 和 18.5%。九组建缓存首批 p50、p95 下降 31/54、36/54 次，复测 29/54、36/54 次。首批 5,000 词标准组 p50 正向上升 14.6%，交换后下降 5.1%，同版上升 23.1%。1,000 词连续评分总耗时 p50 上升 1.2% 和 17.1%，同版上升 6.6%。密集转义的收益不能外推到整次评分。
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
+
+<a id="listening-and-planning"></a>
+
+### Sentence listening and review planning · 例句听力与复习负荷预测 · 例句聽力與複習負荷預測
+
+| Tauri command / 命令 / 指令 | Input / 输入 / 輸入 | Output / 输出 / 輸出 |
+| --- | --- | --- |
+| `listening_round` | `mode` = `meaning` / `missing` | `id`, `mode`, `score`, `questions[{cue, choices}]` |
+| `listening_playback` | `id`, `index` ≥ 0, `speed` = `slow` / `normal` / `fast` | `text`, `rate` = 0.75 / 1 / 1.25 |
+| `answer_listening` | `id`, `index` ≥ 0, `choice` = 0 / 1 / 2 | `index`, `choice`, `expected`, `correct`, `word`, `meaning`, `score` |
+| `review_goal_forecast` | `minutes` = 1–1440 | `Forecast` (`minutes`, `seconds_per_review`, `capacity`, `current_goal`, `suggested_goal`, `today_reviewed`, `overdue`, `days`) |
+| `apply_review_goal` | `preview` = `Forecast` | `EchoStats` |
+
+#### English
+
+**Wordbook → Sentence listening** opens `#view-listening` from `#lex-listening`. In `src-tauri/src/listening.rs`, a round holds up to 10 questions, due words first. `listening/material.rs` checks sightings and the original lines of dictionary example pairs for a single exact headword. All three choices require active, unmastered entries with the same unambiguous part of speech and no shared semicolon-delimited sense. A distractor cannot already occur in the sentence. The cue is the target word for meaning or the gapped sentence for missing word.
+
+Only playback supplies the transcript. `ui/lib/listening.js` uses the shared `ui/lib/speech.js` queue with a per-play rate. Replaying preserves the question. Missing, failed or stalled speech and manual text requests use a labeled simulation. Hide the transcript before choosing with the mouse or keys 1–3. The backend requires a playback request, checks the current card and validates the source and choices. The answer key and last receipt stay in memory. Both channels count toward `listening_scores` in `lexicon.json`, by mode. A miss sets the source due time to the earlier of its existing time and now. The score and date save together or roll back together. Repeating the last identical answer returns its receipt without another write. No Echo rating is created.
+
+**Wordbook → Review planner** opens `#view-planner` from `#lex-planner`. `ui/lib/review-planner.js` starts at 5 minutes. In `src-tauri/src/review_planner.rs`, `review_load::due_offset` counts the next due date once per active, unmastered entry over today and the next 13 UTC days. Older dates count today and in `overdue`. Each row includes `date`, `due`, `high_risk`, `current_backlog` and `suggested_backlog`. The `retention::high_risk` rule flags at least two consecutive misses or more than half of at least two reviews forgotten.
+
+The time budget covers ⌊minutes × 60 / 9⌋ ratings. Peak demand includes completed ratings today only when more words are due today. Clamp that peak to 5 through the smaller of 100 and the time capacity. An empty window yields `suggested_goal: null`. For each goal, subtract today's completed ratings from today's slots, down to zero. Carry unmet demand into the next day and discard unused slots. No future grades are simulated. Applying sends the full preview for recomputation under the lexicon lock. A changed preview or unchanged goal returns `plannerChanged`. A successful `set_goal_at` updates `daily_goal` and the check-in ledger together, leaving due dates and tag limits intact.
+
+#### 简体中文
+
+**遇见本 → 例句听力理解**从 `#lex-listening` 打开 `#view-listening`。`src-tauri/src/listening.rs` 每轮最多出 10 题，到期词优先。`listening/material.rs` 从遇见记录及词典例句对的原文中选取原词恰好出现一次的句子。三个词均须在学、未归档、词性明确且一致，按分号拆分的义项不能重复，干扰词不能已出现在原句中。选词义时提示目标词，选缺失词时给出挖空的句子。
+
+只有播放请求返回完整原句。`ui/lib/listening.js` 复用 `ui/lib/speech.js` 队列，每次播放可指定语速，重播不换题。朗读不可用、失败、超时或用户主动切换时，页面标明文本模拟。收起原句后才可点击或按 1–3 选择。后端要求本题已请求播放，并校验题序、原词条和选项。答案及最近一次回执只驻内存。两种通道均按题型将成绩写入 `lexicon.json` 的 `listening_scores`。答错时取原到期时间和当前时间中较早者，成绩与排程同写，失败一起回滚。重发上一题相同选项返回原回执，不重复计分，不产生回响评分。
+
+**遇见本 → 复习负荷预测**从 `#lex-planner` 打开 `#view-planner`。`ui/lib/review-planner.js` 初始预算为 5 分钟。`src-tauri/src/review_planner.rs` 复用 `review_load::due_offset`，统计今天及之后 13 个 UTC 日。每个未归档且未掌握的词只按下次到期日计一次，往日逾期词并入今天并计入 `overdue`。每日返回 `date`、`due`、`high_risk`、`current_backlog`、`suggested_backlog`。沿用 `retention::high_risk`，连续错至少两次，或复习至少两次且遗忘次数过半，计为易忘。
+
+时间容量为 ⌊分钟数 × 60 / 9⌋。仅当今天仍有到期词时，今天的需求才加上已完成次数。取 14 天需求峰值，最低 5，最高取 100 和时间容量中的较小值。没有到期词时返回 `suggested_goal: null`。分别按当前目标和建议目标计算，今天可用名额扣除已完成次数，最低为零。剩余积压逐日结转，未用名额不结转，不模拟未来评分。应用时回传整份预览，在词库锁内重新计算并比对。预览失效或目标不变时返回 `plannerChanged`。`set_goal_at` 同步保存 `daily_goal` 和打卡台账，不改到期日或标签上限。
+
+#### 繁體中文
+
+**遇見本 → 例句聽力理解**從 `#lex-listening` 開啟 `#view-listening`。`src-tauri/src/listening.rs` 每輪最多出 10 題，到期詞優先。`listening/material.rs` 從遇見紀錄及詞典例句對的原文中選取原詞恰好出現一次的句子。三個詞都須仍在學習、未封存、詞性明確且一致，按分號拆分的義項不能重複，干擾詞不能已出現在原句中。選詞義時提示目標詞，選缺失詞時給出挖空的句子。
+
+只有播放請求傳回完整原句。`ui/lib/listening.js` 共用 `ui/lib/speech.js` 佇列，每次播放可指定語速，重播不換題。朗讀無法使用、失敗、逾時或使用者主動切換時，頁面標明文字模擬。收起原句後才可點選或按 1–3 選擇。後端要求本題已請求播放，並驗證題序、原詞條與選項。答案與最近一次結果只保留在記憶體中。兩種管道都按題型將成績寫入 `lexicon.json` 的 `listening_scores`。答錯時取原到期時間與目前時間中較早者，成績與排程一起儲存，失敗時一併還原。重送上一題相同選項會傳回原結果，不重複計分，不產生回響評分。
+
+**遇見本 → 複習負荷預測**從 `#lex-planner` 開啟 `#view-planner`。`ui/lib/review-planner.js` 初始預算為 5 分鐘。`src-tauri/src/review_planner.rs` 共用 `review_load::due_offset`，統計今天及之後 13 個 UTC 日。每個未封存且未掌握的詞只按下次到期日計一次，往日逾期詞併入今天並計入 `overdue`。每日傳回 `date`、`due`、`high_risk`、`current_backlog`、`suggested_backlog`。沿用 `retention::high_risk`，連續答錯至少兩次，或複習至少兩次且遺忘次數過半，計為易忘。
+
+時間容量為 ⌊分鐘數 × 60 / 9⌋。只有今天仍有到期詞時，今天的需求才加上已完成次數。取 14 天需求峰值，最低 5，最高取 100 與時間容量中的較小值。沒有到期詞時傳回 `suggested_goal: null`。分別按目前目標和建議目標計算，今天可用名額扣除已完成次數，最低為零。剩餘積壓逐日結轉，未用名額不結轉，不模擬未來評分。套用時送回整份預覽，在詞庫鎖內重新計算並比對。預覽失效或目標不變時傳回 `plannerChanged`。`set_goal_at` 同步儲存 `daily_goal` 與打卡紀錄，不改到期日或標籤上限。
+
+#### Focused tests · 定向测试 · 定向測試
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml -j 1 -- lexicon::listening:: lexicon::review_planner:: --test-threads=1
+node --single-threaded --test --test-concurrency=1 --test-isolation=none --test-name-pattern='sentence listening|review planner|three complete locales|all three pages' tests/listening.test.js tests/review-planner.test.js tests/readme.test.js tests/i18n.test.js
+```
 
 <a id="wordbook-practice"></a>
 

@@ -578,6 +578,82 @@ function practiceSection(file, i, key, button, view) {
   return section;
 }
 
+test('sentence listening guides match the modes, playback controls, text simulation and queue', () => {
+  const labels = require('../ui/lib/messages.js');
+  const source = read('src-tauri/src/listening.rs');
+  const limit = source.match(/const LIMIT: usize = (\d+);/)[1];
+  for (const [i, file] of practiceGuides.entries()) {
+    const section = practiceSection(file, i, 'listeningTitle', 'lex-listening', 'view-listening');
+    for (const key of ['listeningMeaning', 'listeningMissing', 'listeningPlay', 'listeningReplay',
+      'listeningNoSound', 'listeningSimulation', 'listeningReady', 'queueTitle', 'queueRefresh', 'tomorrowRetry']) {
+      assert.ok(section.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const speed of ['Slow', 'Normal', 'Fast']) {
+      const rate = Number(source.match(new RegExp('Speed::' + speed + ' => ([0-9.]+)'))[1]);
+      const label = labels['listening' + speed][i];
+      assert.ok(label.includes(rate + '×') && section.includes('**' + label + '**'), file + ' ' + speed);
+    }
+    for (const example of [limit, '1–3', 'At dawn, we reached the harbor.', '`n. sheltered port`', '`blanket`']) {
+      assert.ok(section.includes(example), file + ' ' + example);
+    }
+    assert.match(section, /no Echo rating|不产生回响评分|不產生回響評分/);
+  }
+});
+
+test('review planner guides tie the time budget and preview to the saved daily goal in all locales', () => {
+  const labels = require('../ui/lib/messages.js');
+  const seconds = Number(read('src-tauri/src/review_planner.rs').match(/const SECONDS_PER_REVIEW: u32 = (\d+);/)[1]);
+  const input = read('ui/index.html').match(/<input id="planner-minutes"[^>]*>/)[0];
+  const bounds = input.match(/min="(\d+)" max="(\d+)"/).slice(1).join('–');
+  const example = Math.min(29, Math.floor(3 * 60 / seconds));
+  for (const [i, file] of practiceGuides.entries()) {
+    const section = practiceSection(file, i, 'plannerTitle', 'lex-planner', 'view-planner');
+    for (const key of ['plannerMinutes', 'plannerPreview', 'plannerRisk', 'plannerBefore', 'plannerAfter']) {
+      assert.ok(section.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    const path = ['book', 'statsButton', 'reviewGoalEdit'].map(k => labels[k][i]).join(' → ');
+    assert.ok(section.includes('**' + path + '**'), file);
+    assert.ok(section.includes('**' + labels.plannerApply[i].replace('{goal}', example) + '**'), file);
+    for (const item of [bounds, '5–100', '14', 'UTC', 'Enter', '29', String(seconds)]) {
+      assert.ok(section.includes(item), file + ' ' + item);
+    }
+    assert.match(section, /Due dates and tag limits stay unchanged|到期日和标签上限保持不变|到期日和標籤上限保持不變/);
+  }
+});
+
+test('sentence listening and review planner developer notes match registered commands and storage', () => {
+  const labels = require('../ui/lib/messages.js');
+  const path = 'docs/ARCHITECTURE.md';
+  const notes = read(path).split('<a id="listening-and-planning"></a>')[1]?.split('<a id="wordbook-practice"></a>')[0];
+  assert.ok(notes);
+  const sections = notes.split('\n#### ').slice(1, 4);
+  for (const [i, file] of practiceGuides.entries()) {
+    assert.ok(read(file).includes('](' + path + '#listening-and-planning)'), file);
+    for (const key of ['listeningTitle', 'plannerTitle']) {
+      assert.ok(sections[i].includes('**' + labels.book[i] + ' → ' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const key of ['listening_scores', 'daily_goal', 'set_goal_at', 'current_backlog', 'suggested_backlog',
+      'review_load::due_offset', 'retention::high_risk', 'plannerChanged']) {
+      assert.ok(sections[i].includes('`' + key + '`'), file + ' ' + key);
+    }
+  }
+  const main = read('src-tauri/src/main.rs');
+  for (const [script, commands] of [
+    ['listening', ['listening_round', 'listening_playback', 'answer_listening']],
+    ['review-planner', ['review_goal_forecast', 'apply_review_goal']],
+  ]) {
+    const client = read('ui/lib/' + script + '.js');
+    for (const command of commands) {
+      assert.ok(notes.includes('| `' + command + '` |'), command);
+      assert.ok(main.includes('#[tauri::command]\nfn ' + command + '('), command);
+      assert.ok(main.includes('\n            ' + command + ','), command);
+      assert.ok(client.includes("invoke('" + command + "'"), command);
+    }
+  }
+  assert.match(read('src-tauri/src/lexicon.rs'), /listening_scores: self\.listening_scores\.clone\(\)/);
+  assert.ok(read('src-tauri/src/review_planner.rs').includes('self.set_goal_at(goal, ts)'));
+});
+
 test('collocation cloze guides match the three choices, level labels, round limit and queue actions', () => {
   const labels = require('../ui/lib/messages.js');
   const limit = read('src-tauri/src/collocations.rs').match(/const LIMIT: usize = (\d+);/)[1];

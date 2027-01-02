@@ -164,7 +164,13 @@
       return latest;
     }
 
-    function stop() {
+    function notify(job, reason) {
+      onChange(job.channel);
+      if (job.onFinish) job.onFinish(reason);
+      else if (reason === 'failed') onError();
+    }
+
+    function stop(reason = 'canceled') {
       if (!active) return;
       const job = active;
       active = null; // cancel() can fire error or end synchronously.
@@ -172,7 +178,7 @@
         job.current.onend = job.current.onerror = null;
         try { job.synth.cancel(); } catch { /* Keep navigation usable if speech is unavailable. */ }
       }
-      onChange(job.channel);
+      notify(job, reason);
     }
 
     function finish(job, utterance, failed) {
@@ -181,8 +187,7 @@
       job.current = null;
       if (failed) {
         active = null;
-        onChange(job.channel);
-        onError();
+        notify(job, 'failed');
       } else {
         // Leave the native callback before submitting the next utterance.
         tick.then(job.advance);
@@ -195,11 +200,12 @@
         const part = nextPart(job, guessLanguage);
         if (!part) {
           active = null;
-          onChange(job.channel);
+          notify(job, 'ended');
           return;
         }
         const utterance = new host.SpeechSynthesisUtterance(part.text);
         utterance.lang = speechLanguage(part, job.voice);
+        if (job.rate !== undefined) utterance.rate = job.rate;
         job.current = utterance;
         utterance.onend = () => finish(job, utterance, false);
         utterance.onerror = () => finish(job, utterance, true);
@@ -207,18 +213,17 @@
       } catch {
         // A synchronous error callback may have already ended or replaced this job.
         if (active !== job) return;
-        stop();
-        onError();
+        stop('failed');
       }
     }
 
     return {
       get speaking() { return active !== null; },
       get channel() { return active?.channel; },
-      start(text, { channel = 'source', targetLang } = {}) {
+      start(text, { channel = 'source', targetLang, rate, onFinish } = {}) {
         stop();
         const job = {
-          synth: host.speechSynthesis, current: null, channel, voice: targetVoice(targetLang),
+          synth: host.speechSynthesis, current: null, channel, voice: targetVoice(targetLang), rate, onFinish,
           // Keep the job shape stable while leaving grapheme indexing lazy.
           text, saved: cachedParts(text), graphemes: undefined, start: 0, index: 0,
           advance: () => advance(job),

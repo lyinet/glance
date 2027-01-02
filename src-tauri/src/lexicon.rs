@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 pub mod wordbook;
 #[path = "review_load.rs"]
 pub mod review_load;
+#[path = "review_planner.rs"]
+pub mod review_planner;
 #[path = "review_decks.rs"]
 pub mod review_decks;
 #[path = "review_focus.rs"]
@@ -22,6 +24,8 @@ pub mod word_parts;
 pub mod spelling_race;
 #[path = "collocations.rs"]
 pub mod collocations;
+#[path = "listening.rs"]
+pub mod listening;
 #[path = "check_ins.rs"]
 pub mod check_ins;
 #[path = "backlog.rs"]
@@ -816,6 +820,8 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     spelling_races: spelling_race::History,
     #[serde(skip_serializing_if = "collocations::Scores::is_empty")]
     collocation_scores: collocations::Scores,
+    #[serde(skip_serializing_if = "listening::Scores::is_empty")]
+    listening_scores: listening::Scores,
     #[serde(skip_serializing_if = "check_ins::Ledger::is_empty")]
     check_ins: check_ins::Ledger,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -843,6 +849,7 @@ impl<T, Counts: Default, Batches, Sessions, Undo> Default for LexiconData<T, Cou
             dictations: None,
             spelling_races: Default::default(),
             collocation_scores: Default::default(),
+            listening_scores: Default::default(),
             check_ins: Default::default(),
             backlog_undo: None,
             streak_prefix: None,
@@ -1414,6 +1421,8 @@ pub struct Lexicon {
     race_run: Option<spelling_race::Run>,
     collocation_scores: collocations::Scores,
     collocation_run: Option<collocations::Run>,
+    listening_scores: listening::Scores,
+    listening_run: Option<listening::Run>,
     check_ins: check_ins::Ledger,
     grade_revision: u64,
     last_grade: Option<GradeUndo>,
@@ -1457,6 +1466,8 @@ impl Default for Lexicon {
             race_run: None,
             collocation_scores: Default::default(),
             collocation_run: None,
+            listening_scores: Default::default(),
+            listening_run: None,
             check_ins: Default::default(),
             grade_revision: 0,
             last_grade: None,
@@ -1607,6 +1618,8 @@ impl Lexicon {
             race_run: None,
             collocation_scores: data.collocation_scores,
             collocation_run: None,
+            listening_scores: data.listening_scores,
+            listening_run: None,
             check_ins: data.check_ins,
             backlog_preview: None,
             backlog_undo: data.backlog_undo,
@@ -1848,6 +1861,7 @@ impl Lexicon {
             dictations: (!self.dictations.is_empty()).then_some(&self.dictations),
             spelling_races: self.spelling_races.clone(),
             collocation_scores: self.collocation_scores.clone(),
+            listening_scores: self.listening_scores.clone(),
             check_ins: self.check_ins.clone(),
             backlog_undo: self.backlog_undo.as_ref(),
             streak_prefix: self.streak_prefix,
@@ -7965,6 +7979,7 @@ mod tests {
             dictations: None,
             spelling_races: Default::default(),
             collocation_scores: Default::default(),
+            listening_scores: Default::default(),
             check_ins: l.check_ins.clone(),
             backlog_undo: None,
             streak_prefix: l.streak_prefix,

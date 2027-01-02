@@ -1533,6 +1533,32 @@ fn grade_word_part(
 }
 
 #[tauri::command]
+fn listening_round(
+    state: State<AppState>, mode: lexicon::listening::Mode,
+) -> lexicon::listening::Round {
+    state.lexicon.lock().listening_round(mode)
+}
+
+#[tauri::command]
+fn listening_playback(
+    state: State<AppState>, id: String, index: usize, speed: lexicon::listening::Speed,
+) -> Result<lexicon::listening::Playback, &'static str> {
+    state.lexicon.lock().listening_playback(&id, index, speed)
+}
+
+#[tauri::command]
+fn answer_listening(
+    app: AppHandle, state: State<AppState>, id: String, index: usize, choice: usize,
+) -> Result<lexicon::listening::Receipt, &'static str> {
+    let receipt = state.lexicon.lock().answer_listening(&id, index, choice)?;
+    if !receipt.correct {
+        let due = state.lexicon.lock().due_count();
+        publish_review_badge(&app, due);
+    }
+    Ok(receipt)
+}
+
+#[tauri::command]
 fn collocation_round(
     state: State<AppState>, level: lexicon::collocations::Level,
 ) -> lexicon::collocations::Round {
@@ -1758,6 +1784,20 @@ fn tag_plans(state: State<AppState>) -> Vec<lexicon::TagPlanProgress> {
 #[tauri::command]
 fn review_workload(state: State<AppState>) -> lexicon::review_load::HomeForecast {
     state.lexicon.lock().review_workload()
+}
+
+#[tauri::command]
+fn review_goal_forecast(
+    state: State<AppState>, minutes: u32,
+) -> Result<lexicon::review_planner::Forecast, &'static str> {
+    state.lexicon.lock().review_goal_forecast(minutes, lexicon::now())
+}
+
+#[tauri::command]
+fn apply_review_goal(
+    state: State<AppState>, preview: lexicon::review_planner::Forecast,
+) -> Result<lexicon::EchoStats, &'static str> {
+    state.lexicon.lock().apply_review_goal(&preview, lexicon::now())
 }
 
 #[tauri::command]
@@ -2520,6 +2560,9 @@ fn main() {
             spelling_race_overview,
             collocation_round,
             answer_collocation,
+            listening_round,
+            listening_playback,
+            answer_listening,
             start_spelling_race,
             answer_spelling_race,
             sentence_round,
@@ -2548,6 +2591,8 @@ fn main() {
             echo_stats,
             tag_plans,
             review_workload,
+            review_goal_forecast,
+            apply_review_goal,
             apply_load_suggestion,
             preview_backlog,
             discard_backlog,

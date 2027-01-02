@@ -588,6 +588,8 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'partsLoadFailed', 'partsChanged',
     'raceLoadFailed', 'raceChanged', 'raceInterrupted', 'raceSaveFailed',
     'collocationLoadFailed', 'collocationChanged', 'collocationInterrupted', 'collocationSaveFailed',
+    'listeningLoadFailed', 'listeningPlayFailed', 'listeningChanged', 'listeningInterrupted', 'listeningSaveFailed',
+    'plannerInvalid', 'plannerLoadFailed', 'plannerChanged', 'plannerUnconfirmed',
     'checkInLoadFailed', 'checkInSaveFailed', 'checkInChanged', 'checkInLimit', 'checkInUnconfirmed',
     'weakReviewTitle', 'overdueReviewTitle', 'overdueReturning', 'overdueReturnFailed',
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',

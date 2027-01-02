@@ -174,9 +174,11 @@
       </div>
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
+      <button id="lex-planner" class="ghost" data-i18n="plannerTitle" aria-controls="view-planner">Review planner</button>
       <button id="lex-decks" class="ghost" data-i18n="deckTitle" aria-expanded="false" aria-controls="review-decks">Review decks</button>
       <button id="lex-parts" class="ghost" data-i18n="partsTitle" aria-controls="view-parts">Roots and affixes</button>
       <button id="lex-sentence" class="ghost" data-i18n="sentenceTitle" aria-controls="view-sentence">Sentence practice</button>
+      <button id="lex-listening" class="ghost" data-i18n="listeningTitle" aria-controls="view-listening">Sentence listening</button>
       <button id="lex-collocation" class="ghost" data-i18n="collocationTitle" aria-controls="view-collocation">Collocation cloze</button>
       <button id="lex-race" class="ghost" data-i18n="raceTitle" aria-controls="view-race">Spelling race</button>
       <button id="lex-tomorrow" class="ghost" data-i18n="tomorrowTitle" aria-controls="view-tomorrow">Due tomorrow</button>
@@ -502,6 +504,60 @@
     </div>
   </section>
 
+  <section id="view-planner" class="view wrong-book" aria-label="Review planner" data-i18n-aria-label="plannerTitle" hidden>
+    <div class="rv-top">
+      <button id="planner-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="plannerTitle">Review planner</h2>
+      <span id="planner-range"></span>
+    </div>
+    <div class="planner-body">
+      <div class="planner-budget">
+        <label for="planner-minutes" data-i18n="plannerMinutes">Minutes per day</label>
+        <input id="planner-minutes" type="number" min="1" max="1440" step="1" value="5" inputmode="numeric" required aria-describedby="planner-status planner-estimate" />
+        <button id="planner-preview" class="ghost" data-i18n="plannerPreview" aria-controls="planner-data">Update forecast</button>
+      </div>
+      <p id="planner-status" class="rv-status" role="status" aria-atomic="true" tabindex="-1"></p>
+      <div id="planner-data" hidden>
+        <div class="planner-advice">
+          <div class="planner-comparison">
+            <div>
+              <span data-i18n="plannerCurrent">Current daily goal</span>
+              <strong id="planner-current"></strong>
+              <p id="planner-current-risk"></p>
+            </div>
+            <div>
+              <span data-i18n="plannerSuggested">Suggested daily goal</span>
+              <strong id="planner-suggested"></strong>
+              <p id="planner-suggested-risk"></p>
+            </div>
+          </div>
+          <p id="planner-estimate"></p>
+          <p id="planner-reason"></p>
+          <button id="planner-apply" class="pill primary" aria-describedby="planner-reason planner-effect" hidden disabled></button>
+          <p id="planner-effect" data-i18n="plannerEffect">Applying a goal updates daily progress and check-ins. Due dates stay the same.</p>
+        </div>
+        <h3 id="planner-heading" data-i18n="loadTitle">14-day review load (UTC)</h3>
+        <p id="planner-totals"></p>
+        <p id="planner-key" data-i18n="plannerKey">Bars show words due. The last two columns show the backlog at day’s end under each goal.</p>
+        <div class="planner-scroll" role="region" aria-labelledby="planner-heading" tabindex="0">
+          <table aria-labelledby="planner-heading" aria-describedby="planner-key planner-rules">
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="statsDate">Date (UTC)</th>
+                <th scope="col" data-i18n="plannerDue">Due</th>
+                <th scope="col" data-i18n="plannerRisk">At risk</th>
+                <th scope="col" data-i18n="plannerBefore">Current</th>
+                <th scope="col" data-i18n="plannerAfter">Suggested</th>
+              </tr>
+            </thead>
+            <tbody id="planner-days"></tbody>
+          </table>
+        </div>
+        <p id="planner-rules" data-i18n="plannerRules">Each active word counts once at its next due date. Today includes overdue words. At-risk words have repeated misses or a high lapse rate. Estimates assume you reach the goal when enough words are due.</p>
+      </div>
+    </div>
+  </section>
+
   <section id="view-check-in" class="view wrong-book" aria-label="Check-in calendar" data-i18n-aria-label="checkInTitle" hidden>
     <div class="rv-top">
       <button id="check-in-back" class="ghost" data-i18n="back">Back</button>
@@ -535,6 +591,55 @@
         </div>
         <p id="check-in-help" data-i18n="checkInHelp">Select a day or use the arrow keys to see your progress.</p>
         <p id="check-in-rules"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-listening" class="view wrong-book" aria-label="Sentence listening" data-i18n-aria-label="listeningTitle" hidden>
+    <div class="rv-top">
+      <button id="listening-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="listeningTitle">Sentence listening</h2>
+      <button id="listening-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div class="listening-body">
+      <div class="listening-modes" role="group" aria-label="Question type" data-i18n-aria-label="listeningType">
+        <button id="listening-meaning" aria-pressed="true" data-i18n="listeningMeaning">Choose the meaning</button>
+        <button id="listening-missing" aria-pressed="false" data-i18n="listeningMissing">Find the missing word</button>
+      </div>
+      <div class="listening-summary">
+        <strong id="listening-progress"></strong>
+        <span id="listening-total"></span>
+      </div>
+      <div id="listening-card" hidden>
+        <div class="listening-player">
+          <div class="listening-speeds" role="group" aria-labelledby="listening-speed">
+            <span id="listening-speed" data-i18n="listeningSpeed">Playback speed</span>
+            <button id="listening-slow" aria-pressed="false" data-i18n="listeningSlow">Slow 0.75×</button>
+            <button id="listening-normal" aria-pressed="true" data-i18n="listeningNormal">Normal 1×</button>
+            <button id="listening-fast" aria-pressed="false" data-i18n="listeningFast">Fast 1.25×</button>
+          </div>
+          <p id="listening-task"></p>
+          <p id="listening-gap" dir="auto"></p>
+          <p id="listening-channel" role="status"></p>
+          <p id="listening-transcript" dir="auto"></p>
+          <div class="sentence-actions">
+            <button id="listening-play" class="pill primary" aria-describedby="listening-task listening-channel"></button>
+            <button id="listening-text" class="ghost" data-i18n="listeningNoSound">No sound? Use text</button>
+            <button id="listening-ready" class="pill primary" aria-describedby="listening-transcript" data-i18n="listeningReady" hidden>Hide sentence and choose</button>
+          </div>
+        </div>
+        <div id="listening-choices" class="listening-choices" role="group" aria-labelledby="listening-task" aria-describedby="listening-gap" hidden>
+          <button id="listening-0" aria-keyshortcuts="1"></button>
+          <button id="listening-1" aria-keyshortcuts="2"></button>
+          <button id="listening-2" aria-keyshortcuts="3"></button>
+        </div>
+      </div>
+      <p id="listening-status" class="rv-status" role="status" aria-atomic="true"></p>
+      <strong id="listening-score" tabindex="-1" hidden></strong>
+      <div class="sentence-actions">
+        <button id="listening-retry" class="pill" data-i18n="tomorrowRetry" hidden>Retry</button>
+        <button id="listening-next" class="pill primary" hidden></button>
+        <button id="listening-queue" class="pill" data-i18n="queueTitle" aria-controls="view-review" hidden>Today’s queue</button>
       </div>
     </div>
   </section>
@@ -1647,9 +1752,11 @@
 <script src="lib/word-parts.js"></script>
 <script src="lib/spelling-race.js"></script>
 <script src="lib/collocations.js"></script>
+<script src="lib/listening.js"></script>
 <script src="lib/check-ins.js"></script>
 <script src="lib/sentence-practice.js"></script>
 <script src="lib/review-load.js"></script>
+<script src="lib/review-planner.js"></script>
 <script src="lib/retention.js"></script>
 <script src="lib/backlog.js"></script>
 <script src="lib/dictation-history.js"></script>

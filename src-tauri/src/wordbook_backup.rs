@@ -412,6 +412,7 @@ impl Lexicon {
             dictations: self.dictations.clone(),
             spelling_races: self.spelling_races.clone(),
             collocation_scores: self.collocation_scores.clone(),
+            listening_scores: self.listening_scores.clone(),
             check_ins,
             ..Default::default()
         };
