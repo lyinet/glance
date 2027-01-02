@@ -3401,6 +3401,7 @@ tomorrowCopy.onclick = async () => {
 const masteredSearch = $('#mastered-search'), masteredSort = $('#mastered-sort');
 const masteredRows = groups => groups.flatMap(group => group.entries);
 const masteredGroupsCsv = groups => masteredCsv(masteredRows(groups));
+const masteredGroupsTsv = groups => masteredTsv(masteredRows(groups));
 const masteredExportActions = [
   { button: $('#mastered-copy'), serialize: masteredGroupsMarkdown,
     success: 'reviewReceiptCopied', failed: 'reviewReceiptCopyFailed' },
@@ -3418,8 +3419,11 @@ const masteredExportActions = [
   { button: $('#mastered-csv-download'), serialize: masteredGroupsCsv,
     download: { command: 'export_mastered_csv', field: 'csv', prefix: '\uFEFF' },
     pending: 'masteredCsvDownloading', success: 'masteredCsvDownloaded', failed: 'masteredCsvDownloadFailed' },
-  { button: $('#mastered-tsv-copy'), serialize: groups => masteredTsv(masteredRows(groups)),
+  { button: $('#mastered-tsv-copy'), serialize: masteredGroupsTsv,
     pending: 'masteredTsvCopying', success: 'masteredTsvCopied', failed: 'masteredTsvCopyFailed' },
+  { button: $('#mastered-tsv-download'), serialize: masteredGroupsTsv,
+    download: { command: 'export_mastered_tsv', field: 'tsv' },
+    pending: 'masteredTsvDownloading', success: 'masteredTsvDownloaded', failed: 'masteredTsvDownloadFailed' },
 ];
 const masteredClearFilters = $('#mastered-clear-filters');
 const masteredRanges = Object.entries({

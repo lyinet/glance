@@ -576,6 +576,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'masteredCsvCopying', 'masteredCsvCopied', 'masteredCsvCopyFailed',
     'masteredCsvDownloading', 'masteredCsvDownloaded', 'masteredCsvDownloadFailed',
     'masteredTsvCopying', 'masteredTsvCopied', 'masteredTsvCopyFailed',
+    'masteredTsvDownloading', 'masteredTsvDownloaded', 'masteredTsvDownloadFailed',
   ];
   const scripts = [...files].map(read).join('\n');
   auditCalls(scripts, used);

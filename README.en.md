@@ -192,7 +192,7 @@ By default, groups use the first recorded local mastery date, newest first. **Ea
 
 The ranges update at local midnight. **Refresh** keeps your filters and sort. These choices are temporary. Leaving and reopening **Mastered** restores the defaults. After a time zone change or an overnight sleep, check the updated list when prompted before retrying the copy or download.
 
-The summary shows the visible count. All six copy buttons and the two download buttons use only the words shown after filtering and searching, in the order shown. Glance tells you whether the list is empty or no words match your filters. In either case, it creates no file and leaves the clipboard unchanged.
+The summary shows the visible count. All six copy buttons and the three download buttons use only the words shown after filtering and searching, in the order shown. Glance tells you whether the list is empty or no words match your filters. In either case, it creates no file and leaves the clipboard unchanged.
 
 - **Copy Markdown** keeps the date groups, meanings and examples. **Word A–Z** omits date headings.
 - **Copy Markdown table** puts one word per row under four headers (`word`, `masteredAtUtc`, `meaning`, `note`). Dates use ISO 8601 UTC. Missing values leave cells blank. Glance escapes pipes as `\|` and replaces line breaks with spaces.
@@ -202,6 +202,7 @@ The summary shows the visible count. All six copy buttons and the two download b
 - **Copy CSV** starts with `word,masteredAtUtc,meaning,note` and uses the same UTC dates as JSON. Missing values leave cells blank. Quoted fields keep commas, double quotes and line breaks in one cell. Glance prefixes formula-like values with an apostrophe (`'`).
 - **Download CSV** saves `Glance-mastered.csv` in Downloads without changing the clipboard. The UTF-8 file starts with a BOM and uses the same header and escaping as **Copy CSV**. If the name is taken, Glance adds a number such as `-2`.
 - **Copy TSV** starts with a tab-separated header (`word`, `masteredAtUtc`, `meaning`, `note`). UTC dates, blank cells and formula protection follow the CSV rules. Each word takes one line. Within cells, tabs, carriage returns, line feeds and backslashes appear as `\t`, `\r`, `\n` and `\\`. For Anki imports, choose **Copy Anki TSV**.
+- **Download TSV** saves `Glance-mastered.tsv` in Downloads without changing the clipboard. The UTF-8 file has no BOM and matches **Copy TSV** exactly, including the four columns and escaping. If the name is taken, Glance saves `Glance-mastered-2.tsv`, then `Glance-mastered-3.tsv`, and so on.
 
 ## Mistakes and dictation
 

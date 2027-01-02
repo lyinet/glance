@@ -19,7 +19,7 @@ const wordRows = id => bodies(id).flatMap(body => body.children.filter(row => ro
 const words = id => wordRows(id).map(row => row.firstElementChild.firstElementChild.textContent);
 const copyButtons = id => [id('mastered-copy'), id('mastered-markdown-table-copy'), id('mastered-anki-copy'),
   id('mastered-json-copy'), id('mastered-csv-copy'), id('mastered-tsv-copy')];
-const downloadButtons = id => [id('mastered-markdown-table-download'), id('mastered-csv-download')];
+const downloadButtons = id => [id('mastered-markdown-table-download'), id('mastered-csv-download'), id('mastered-tsv-download')];
 const markdownHeader = '| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n';
 const csvHeader = 'word,masteredAtUtc,meaning,note\r\n';
 const tsvHeader = 'word\tmasteredAtUtc\tmeaning\tnote\n';
@@ -305,6 +305,11 @@ test('mastered TSV keeps four columns per line and distinguishes literal escapes
   assert.deepEqual(entries, original);
 });
 
+test('mastered TSV uses the same word whitespace rules as the native download', () => {
+  assert.equal(masteredTsv([{ word: 'apple' }, { word: ' \uFEFF\u3000' }]), '');
+  assert.equal(masteredTsv([{ word: '\u0085' }]), tsvHeader + '\u0085\t\t\t\n');
+});
+
 test('mastered TSV protects formula-like cells without changing punctuation or literal escape sequences', () => {
   assert.equal(masteredTsv([
     { word: '  =1', gloss: '+2', note: '-3' },
@@ -409,32 +414,37 @@ test('repeated JSON clicks and a late JSON reply after refresh write once and ca
 });
 
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
-  test(locale + ' · Markdown and CSV downloads follow all five filters and each visible sort', async () => {
+  test(locale + ' · Markdown, CSV and TSV downloads follow all five filters and each visible sort', async () => {
     const noted = (...args) => ({ ...dated(...args), note: '備忘' });
     const entries = [
       { ...noted('apple', 0, '=match, "紅"\r\n果'), note: '@備忘' },
-      { ...noted('apricot', -1, ''), definition: 'Match 🍑', note: 'a, "b"\n第二行' },
+      { ...noted('apricot', -1, ''), definition: 'Match 🍑', note: 'a, "b"\n第二行\t\\t' },
       noted('almond', -6),
       noted('amaze', 0, 'skip'), noted('aster', -7), noted('berry', 0), dated('amber', 0), noted('ant', 0),
       { ...noted('almost', 0), stage: 7 }, { ...noted('archived', 0), archived: true },
     ];
     const path = 'Downloads/Glance-mastered-2.csv', markdownPath = 'Downloads/Glance-mastered-2.md';
-    const downloads = [], markdownDownloads = [], copies = [];
+    const tsvPath = 'Downloads/Glance-mastered-2.tsv';
+    const downloads = [], markdownDownloads = [], tsvDownloads = [], copies = [];
     let reads = 0;
     const { id } = await openDated({
       lexicon_list: () => { reads++; return entries; },
       export_mastered_csv: ({ csv }) => { downloads.push(csv); return path; },
       export_mastered_markdown: ({ markdown }) => { markdownDownloads.push(markdown); return markdownPath; },
+      export_mastered_tsv: ({ tsv }) => { tsvDownloads.push(tsv); return tsvPath; },
       copy: ({ text }) => copies.push(text),
     }, locale);
     const download = id('mastered-csv-download'), markdownDownload = id('mastered-markdown-table-download');
-    const sort = id('mastered-sort');
+    const tsvDownload = id('mastered-tsv-download'), sort = id('mastered-sort');
     assert.equal(download.textContent, messages.masteredCsvDownload[i]);
     assert.equal(download.title, messages.masteredCsvDownloadTip[i]);
     assert.equal(download.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
     assert.equal(markdownDownload.textContent, messages.masteredMarkdownTableDownload[i]);
     assert.equal(markdownDownload.title, messages.masteredMarkdownTableDownloadTip[i]);
     assert.equal(markdownDownload.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
+    assert.equal(tsvDownload.textContent, messages.masteredTsvDownload[i]);
+    assert.equal(tsvDownload.title, messages.masteredTsvDownloadTip[i]);
+    assert.equal(tsvDownload.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
     search(id, ' MATCH ');
     id('mastered-range-week').click();
     initial(id, 'A').click();
@@ -443,8 +453,13 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const iso = offset => new Date(day(offset) * 1000).toISOString();
     const lines = {
       apple: '"apple","' + iso(0) + '","\'=match, ""紅""\r\n果","\'@備忘"\r\n',
-      apricot: '"apricot","' + iso(-1) + '","Match 🍑","a, ""b""\n第二行"\r\n',
+      apricot: '"apricot","' + iso(-1) + '","Match 🍑","a, ""b""\n第二行\t\\t"\r\n',
       almond: '"almond","' + iso(-6) + '","match","備忘"\r\n',
+    };
+    const tsvLines = {
+      apple: 'apple\t' + iso(0) + '\t\'=match, "紅"\\r\\n果\t\'@備忘\n',
+      apricot: 'apricot\t' + iso(-1) + '\tMatch 🍑\ta, "b"\\n第二行\\t\\\\t\n',
+      almond: 'almond\t' + iso(-6) + '\tmatch\t備忘\n',
     };
     for (const [mode, expected] of [
       ['recent', ['apple', 'apricot', 'almond']],
@@ -454,22 +469,32 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       sort.value = mode;
       sort.onchange();
       assert.deepEqual(words(id), expected);
-      assert.equal(download.disabled, false);
-      assert.equal(markdownDownload.disabled, false);
-      const before = copies.length;
-      const beforeMarkdown = markdownDownloads.length;
+      assert.ok(downloadButtons(id).every(button => !button.disabled));
+      const visible = expected.map(word => entries.find(entry => entry.word === word));
+      const before = downloads.length, beforeCopy = copies.length;
+      const beforeMarkdown = markdownDownloads.length, beforeTsv = tsvDownloads.length;
       await markdownDownload.click();
-      assert.equal(copies.length, before);
+      assert.equal(copies.length, beforeCopy);
       assert.equal(markdownDownloads.length, beforeMarkdown + 1);
-      assert.equal(markdownDownloads.at(-1), masteredMarkdownTable(expected.map(word => entries.find(entry => entry.word === word))));
+      assert.equal(markdownDownloads.at(-1), masteredMarkdownTable(visible));
       assert.equal(id('mastered-status').textContent,
         messages.masteredMarkdownTableDownloaded[i].replace('{count}', 3).replace('{path}', markdownPath));
       await download.click();
-      assert.equal(copies.length, before);
+      assert.equal(copies.length, beforeCopy);
       assert.equal(downloads.length, before + 1);
       assert.equal(downloads.at(-1), '\uFEFF' + csvHeader + expected.map(word => lines[word]).join(''));
       assert.equal(id('mastered-status').textContent,
         messages.masteredCsvDownloaded[i].replace('{count}', 3).replace('{path}', path));
+      await tsvDownload.click();
+      assert.equal(copies.length, beforeCopy);
+      assert.equal(tsvDownloads.length, beforeTsv + 1);
+      assert.equal(tsvDownloads.at(-1), tsvHeader + expected.map(word => tsvLines[word]).join(''));
+      assert.equal(id('mastered-status').textContent,
+        messages.masteredTsvDownloaded[i].replace('{count}', 3).replace('{path}', tsvPath));
+      await id('mastered-tsv-copy').click();
+      assert.equal(copies.length, beforeCopy + 1);
+      assert.equal(tsvDownloads.length, beforeTsv + 1);
+      assert.equal(tsvDownloads.at(-1), copies.at(-1));
       await id('mastered-csv-copy').click();
       assert.equal(downloads.length, before + 1);
       assert.equal(downloads.at(-1), '\uFEFF' + copies.at(-1));
@@ -511,15 +536,53 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.equal(payloads[1], expected);
   });
 
-  test(locale + ' · empty book and each zero-match reason block both downloads and clipboard writes', async () => {
+  test(locale + ' · TSV download locks exports, allows retry and discards stale feedback', async () => {
+    const files = [], entries = [dated('apple', 0), dated('banana', -1)];
+    let writes = 0;
+    const { id } = await openDated({
+      lexicon_list: () => entries,
+      export_mastered_tsv: ({ tsv }) => new Promise((resolve, reject) => files.push({ tsv, resolve, reject })),
+      copy: () => writes++, export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++,
+    }, locale);
+    const download = id('mastered-tsv-download'), status = id('mastered-status');
+    const first = download.click();
+    assert.equal(status.textContent, messages.masteredTsvDownloading[i]);
+    for (const button of [...copyButtons(id), ...downloadButtons(id)]) {
+      assert.equal(button.disabled, true);
+      await button.onclick();
+    }
+    assert.equal(files.length, 1);
+    assert.equal(files[0].tsv, masteredTsv(entries));
+    files[0].reject(new Error('synthetic failure'));
+    await first;
+    assert.equal(status.textContent, messages.masteredTsvDownloadFailed[i]);
+    assert.ok(status.classList.contains('error'));
+    assert.equal(download.disabled, false);
+    const retry = download.click();
+    assert.equal(files[1].tsv, files[0].tsv);
+    search(id, 'banana');
+    files[1].resolve('Glance-mastered.tsv');
+    await retry;
+    assert.equal(status.hidden, true);
+    assert.equal(status.classList.contains('error'), false);
+    const fresh = download.click();
+    assert.equal(files[2].tsv, masteredTsv([entries[1]]));
+    files[2].resolve('Glance-mastered-2.tsv');
+    await fresh;
+    assert.equal(status.textContent, messages.masteredTsvDownloaded[i].replace('{count}', 1).replace('{path}', 'Glance-mastered-2.tsv'));
+    assert.equal(writes, 0);
+  });
+
+  test(locale + ' · empty book and each zero-match reason block all downloads and clipboard writes', async () => {
     let entries = [], writes = 0;
     const { id } = await openDated({
-      lexicon_list: () => entries, export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++, copy: () => writes++,
+      lexicon_list: () => entries, copy: () => writes++,
+      export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++, export_mastered_tsv: () => writes++,
     }, locale);
     const downloads = downloadButtons(id);
     async function blocked(reason) {
       assert.ok(downloads.every(button => button.disabled));
-      for (const button of downloads) await button.onclick();
+      for (const button of [...downloads, ...copyButtons(id)]) await button.onclick();
       assert.equal(writes, 0);
       assert.equal(id('mastered-status').textContent, reason);
       assert.equal(id('mastered-copy-empty').hidden, false);
@@ -1194,6 +1257,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
     assert.match(section, /Clear filters.*search.*all four|清除筛选.*搜索.*四组|清除篩選.*搜尋.*四組/);
     assert.match(section, /All six copy buttons.*filtering and searching.*order shown|六个复制按钮.*显示顺序.*筛选和搜索后可见|六個複製按鈕.*顯示順序.*篩選和搜尋後可見/);
+    assert.match(section, /three download buttons|三个下载按钮|三個下載按鈕/);
     const table = section.split('\n').find(line => line.startsWith('- **' + messages.masteredMarkdownTableCopy[i] + '**'));
     assert.match(table, /ISO 8601 UTC/);
     assert.match(table, /blank.*pipes.*line breaks.*spaces|留空.*竖线.*换行.*空格|留空.*直線符號.*換行.*空格/);
@@ -1210,6 +1274,12 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.deepEqual([...tsv.matchAll(/`([^`]+)`/g)].map(match => match[1]),
       [...tsvHeader.trimEnd().split('\t'), '\\t', '\\r', '\\n', '\\\\']);
     assert.ok(tsv.includes(messages.statsCopyAnki[i]));
+    const tsvDownload = section.split('\n').find(line => line.startsWith('- **' + messages.masteredTsvDownload[i] + '**'));
+    for (const term of ['Glance-mastered.tsv', 'Glance-mastered-2.tsv', 'UTF-8', messages.masteredTsvCopy[i]]) {
+      assert.ok(tsvDownload?.includes(term), page + ' ' + term);
+    }
+    assert.match(tsvDownload, /without changing the clipboard|不改变剪贴板|不變更剪貼簿/);
+    assert.match(tsvDownload, /no BOM|不带 BOM|不含 BOM/);
     assert.match(section, /local midnight|本地午夜|本機午夜/);
     assert.match(section, /time zone change|切换时区|切換時區/);
     assert.match(section, /retrying the copy or download|核对更新后的清单再复制或下载|核對更新後的清單再複製或下載/);
@@ -1994,6 +2064,7 @@ test('default English and all 85 words are available without pagination, grading
     lexicon_list: () => entries,
     copy: ({ text }) => { output = text; },
     export_mastered_csv: ({ csv }) => { file = csv; return 'Glance-mastered.csv'; },
+    export_mastered_tsv: ({ tsv }) => { file = tsv; return 'Glance-mastered.tsv'; },
   }, undefined, 'trace(window.__TAURI__.core);\n' + read('main.js'), {
     trace(core) {
       const invoke = core.invoke;
@@ -2020,13 +2091,16 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(id('mastered-tsv-copy').textContent, 'Copy TSV');
   await id('mastered-tsv-copy').click();
   assert.equal(output, tsvHeader + words(id).map(word => word + '\t\t\t\n').join(''));
+  assert.equal(id('mastered-tsv-download').textContent, 'Download TSV');
+  await id('mastered-tsv-download').click();
+  assert.equal(file, output);
   assert.equal(id('mastered-markdown-table-copy').textContent, 'Copy Markdown table');
   await id('mastered-markdown-table-copy').click();
   assert.equal(output, markdownHeader + words(id).map(word => '| ' + word.replace('-', '\\-') + ' |  |  |  |\n').join(''));
   assert.equal(id('mastered-csv-download').textContent, 'Download CSV');
   await id('mastered-csv-download').click();
   assert.equal(file, '\uFEFF' + csvHeader + words(id).map(word => '"' + word + '","","",""\r\n').join(''));
-  assert.deepEqual(calls, ['lexicon_list', 'copy', 'copy', 'copy', 'export_mastered_csv']);
+  assert.deepEqual(calls, ['lexicon_list', 'copy', 'copy', 'export_mastered_tsv', 'copy', 'export_mastered_csv']);
 });
 
 test('loading and errors block exports, late refreshes cannot replace newer data, Back clears the search on reentry', async () => {
@@ -2042,12 +2116,12 @@ test('loading and errors block exports, late refreshes cannot replace newer data
   await id('lex-mastered').click();
   assert.equal(id('mastered-status').textContent, messages.masteredLoadFailed[0]);
   assert.equal(id('mastered-copy-empty').hidden, true);
-  for (const button of [...copyButtons(id), id('mastered-csv-download')]) assert.equal(button.disabled, true);
+  for (const button of [...copyButtons(id), ...downloadButtons(id)]) assert.equal(button.disabled, true);
   assert.equal(document.activeElement, id('mastered-refresh'));
   const first = id('mastered-refresh').click();
   assert.equal(id('mastered-status').textContent, messages.masteredLoading[0]);
   assert.equal(id('mastered-copy-empty').hidden, true);
-  for (const button of [...copyButtons(id), id('mastered-csv-download')]) assert.equal(button.disabled, true);
+  for (const button of [...copyButtons(id), ...downloadButtons(id)]) assert.equal(button.disabled, true);
   await id('mastered-refresh').click();
   search(id, 'alpha');
   await id('mastered-refresh').click();

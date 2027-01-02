@@ -2909,6 +2909,28 @@ pub fn export_mastered_csv(path: &std::path::Path, csv: &str) -> std::io::Result
     crate::storage::atomic_write_unique(path, csv.as_bytes(), true)
 }
 
+/// The UI escapes tabs and line breaks inside cells. Check the shape without
+/// re-encoding the text so the file matches Copy TSV byte for byte.
+pub fn export_mastered_tsv(path: &std::path::Path, tsv: &str) -> std::io::Result<PathBuf> {
+    const HEADER: &str = "word\tmasteredAtUtc\tmeaning\tnote\n";
+    let Some(rows) = tsv.strip_prefix(HEADER).and_then(|s| s.strip_suffix('\n')) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    for row in rows.split('\n') {
+        let mut fields = row.split('\t');
+        let word = fields.next().unwrap_or_default();
+        // Match String.trim() in masteredExportRows, including its two
+        // differences from Rust's Unicode whitespace set.
+        let blank = word
+            .chars()
+            .all(|c| c == '\u{feff}' || (c != '\u{85}' && c.is_whitespace()));
+        if blank || fields.count() != 3 || row.contains('\r') {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+    }
+    crate::storage::atomic_write_unique(path, tsv.as_bytes(), true)
+}
+
 /// Preserve the visible Markdown table snapshot and never replace an existing file.
 pub fn export_mastered_markdown(path: &std::path::Path, markdown: &str) -> std::io::Result<PathBuf> {
     const HEADER: &str = "| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n";
@@ -5444,6 +5466,53 @@ mod tests {
         ] {
             let result = export_mastered_csv(&path, &format!("{header}{records}"));
             assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn mastered_tsv_preserves_visible_bytes_and_never_replaces_an_existing_file() {
+        let path = tmp_csv("mastered").with_extension("tsv");
+        let header = "word\tmasteredAtUtc\tmeaning\tnote\n";
+        let tsv = format!("{header}apple\t2025-01-04T06:07:08.000Z\t蘋果\\t🍎\t'=1\\r\\n\\\\t\n");
+        let other = format!("{tsv}pear\t\t\t\n\u{85}\t\t\t\n");
+        assert_eq!(export_mastered_tsv(&path, &tsv).unwrap(), path);
+        let next = export_mastered_tsv(&path, &other).unwrap();
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        assert_eq!(next, path.with_file_name(format!("{stem}-2.tsv")));
+        assert_eq!(std::fs::read(&path).unwrap(), tsv.as_bytes());
+        assert_eq!(std::fs::read(&next).unwrap(), other.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&next).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(next).unwrap();
+    }
+
+    #[test]
+    fn mastered_tsv_rejects_empty_or_malformed_snapshots_before_writing() {
+        let path = tmp_csv("mastered-invalid").with_extension("tsv");
+        let header = "word\tmasteredAtUtc\tmeaning\tnote\n";
+        for invalid in [
+            String::new(),
+            header.to_owned(),
+            format!("{header}\n"),
+            format!("\u{feff}{header}apple\t\t\t\n"),
+            format!("{header}apple\t\t\t"),
+            format!("{header} \t\t\t\n"),
+            format!("{header} \u{feff}\u{3000}\t\t\t\n"),
+            format!("{header}apple\t\t\t\n\u{feff}\t\t\t\n"),
+            format!("{header}apple\t\t\t\npear\t\t\n"),
+            format!("{header}apple\t\t\t\textra\n"),
+            format!("{header}apple\t\t\tmemo\r\n"),
+        ] {
+            let error = export_mastered_tsv(&path, &invalid).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
             assert!(!path.exists());
         }
     }
