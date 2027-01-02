@@ -573,6 +573,10 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   // Give status callbacks, native error identifiers and other indirect
   // choices a name so deleting a row also fails.
   const indirect = [
+    ...require('../ui/lib/roleplay-scenes.js').flatMap(scene => [
+      ...scene.endings,
+      ...scene.turns.flatMap(turn => [turn.meaning, ...turn.prompts, ...turn.choices.map(choice => choice.line)]),
+    ]),
     'wordAdded', 'fileImported', 'mergeDefault', 'mergeEmpty', 'mergeFailed', 'mergeInvalid', 'mergeMissing', 'mergeSaved',
     'permissionStillDenied', 'checkFailed', 'permOpened', 'resume', 'resumeLens', 'unpinTip',
     'shortcutReleaseFailed', 'hotkeyRestoreFailed', 'hotkeyUnavailable',

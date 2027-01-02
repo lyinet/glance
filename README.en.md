@@ -300,6 +300,22 @@ For example, read “Two lanterns lit the path. Maya crossed the frozen bridge. 
 
 A miss saves the tested word with up to 220 characters of context and makes it due in **Today’s queue**. The queue and review card show **Reading quiz** until your next rating. A word that was already overdue keeps its earlier due time. Quiz answers do not change review grades or count toward your daily goal. If saving fails, choose **Retry saving**.
 
+### Shadowing
+
+Open **Wordbook → Shadowing** with an active word that has a saved example. Choose **Slow 0.75×**, **Normal 1×** or **Fast 1.25×**, then **Play segment** and speak along. If speech is unavailable, follow the highlighted words. You can switch to this mode with **No sound? Use text**.
+
+After playback, choose **Fluent**, **Stumbled** or **Couldn’t keep up**. The last two mark the segment as difficult and bring its word into **Today’s queue** without grading it. Finish up to 12 segments, then choose **Repeat difficult segments**. Reopen the lesson to resume. This device keeps your speed, progress and last 50 ratings.
+
+[How it works](docs/ARCHITECTURE.md#shadowing-en) · [Verification steps](docs/QA.md#shadowing-en)
+
+### Role-play
+
+Open **Wordbook → Role-play** and choose one of seven scenes, from **Ordering dinner · Diner** to **Project meeting · Team lead**. Each scene lasts three turns. Pick a reply or write in English and choose **Send reply**. Your response changes the next prompt. Use the hints to try all three target words.
+
+The summary shows turns completed, distinct targets used in your replies and words to try next. Add individual words or all new words to Wordbook with the supplied examples. Reopen a scene to continue or view its summary. For written replies, only the branch and matched target words are saved on this device.
+
+[How it works](docs/ARCHITECTURE.md#roleplay-en) · [Verification steps](docs/QA.md#roleplay-en)
+
 ### Sentence listening
 
 Open **Wordbook → Sentence listening** and choose a question type. With “At dawn, we reached the harbor.”, **Choose the meaning** asks what `harbor` means in context. **Find the missing word** plays the full sentence, then shows “At dawn, we reached the ____.” Select one of three answers with the mouse or keys 1–3. No typing is needed.

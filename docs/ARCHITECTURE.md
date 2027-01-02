@@ -639,6 +639,58 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+### Shadowing · 影子跟读 · 影子跟讀
+
+<a id="shadowing-en"></a>
+
+#### English
+
+`ui/lib/shadowing.js` takes the latest usable sighting of each active, unmastered word. It splits at punctuation and line breaks, limits each part to 12 spoken units and builds rounds of up to 12 parts. `GlanceListening.playClip` in `ui/lib/listening.js` shares the speech queue and timeout with Sentence listening. Missing, failed or stalled speech switches to text highlighting at 400 ms per beat divided by the selected speed.
+
+`glance.shadowing.v1` in local storage holds speed, round references, ratings and the latest 50 history entries. The word, card creation time, sighting time and part number identify each segment. Reopening resolves the references against the current Wordbook. For either difficult rating, the controller checks the `queue_writing_miss` receipt before advancing. The command moves the word’s due time forward without a review grade. The lesson keeps the specific parts for repetition.
+
+<a id="shadowing-zh-cn"></a>
+
+#### 简体中文
+
+`ui/lib/shadowing.js` 取未归档、未掌握词卡最近可用的遇见例句，按标点和换行分段，每段最多 12 个朗读单元，每轮最多 12 段。`ui/lib/listening.js` 的 `GlanceListening.playClip` 与例句听力共用语音队列和超时处理。语音缺失、出错或超时会切换为文字高亮，每拍时长为 400 毫秒除以所选倍速。
+
+本机存储的 `glance.shadowing.v1` 保留语速、本轮引用、自评和最近 50 条历史。引用由单词、建卡时间、遇见时间和段号组成，重开时从当前遇见本恢复。两种难段自评均在核对 `queue_writing_miss` 回执后推进。该命令提前词卡到期时间，不计复习评分。跟读页保留具体难段供重练。
+
+<a id="shadowing-zh-tw"></a>
+
+#### 繁體中文
+
+`ui/lib/shadowing.js` 取未封存、未掌握詞卡最近可用的遇見例句，依標點和換行分段，每段最多 12 個朗讀單元，每輪最多 12 段。`ui/lib/listening.js` 的 `GlanceListening.playClip` 與例句聽力共用語音佇列和逾時處理。語音缺失、出錯或逾時會切換為文字醒目提示，每拍時長為 400 毫秒除以所選倍速。
+
+本機儲存的 `glance.shadowing.v1` 保留語速、本輪參照、自評和最近 50 筆歷史。參照由單字、建卡時間、遇見時間和段號組成，重開時從目前的遇見本還原。兩種難段自評均在核對 `queue_writing_miss` 回傳結果後推進。該命令提前詞卡到期時間，不計複習評分。跟讀頁保留具體難段供重練。
+
+### Role-play · 情境对话 · 情境對話
+
+<a id="roleplay-en"></a>
+
+#### English
+
+`ui/lib/roleplay-scenes.js` defines seven three-turn scripts. `ui/lib/roleplay.js` routes a selected reply directly. A typed reply follows a branch when its cues match exactly one option. Otherwise the next prompt is neutral. `GlanceWritingChecks.match` checks the learner’s English replies for target words and inflections. Completion counts submitted turns. Coverage counts distinct targets used, each at most once.
+
+`glance.roleplay.v1` stores the latest run per scene locally. A choice saves its index. A typed reply saves the branch and matched targets. Reopening rebuilds prompts in the current language. For single or bulk adds, `add_reading_word` receives the target, localized meaning and scripted English example one word at a time. Confirmed cards update `rememberWord`. Existing schedules stay intact and failed additions remain available for retry.
+
+<a id="roleplay-zh-cn"></a>
+
+#### 简体中文
+
+`ui/lib/roleplay-scenes.js` 定义七个三轮脚本。`ui/lib/roleplay.js` 按选项直接进入分支。自填回应的关键词只匹配一个选项时走对应分支，否则使用中性问句。`GlanceWritingChecks.match` 检测学习者英文回应中的目标词及词形变化。完成度按已提交轮数计算，覆盖率按命中的不同目标词计算，每词只计一次。
+
+本机的 `glance.roleplay.v1` 按情境保留最近一轮。选择题保存选项编号，自填回应仅保存分支和命中词。重开时按当前语言重建提示。单词和批量入本均逐词调用 `add_reading_word`，传入目标词、本地化释义和预设英文例句。回执确认后调用 `rememberWord`。已有词的复习安排保持不变，失败项可重试。
+
+<a id="roleplay-zh-tw"></a>
+
+#### 繁體中文
+
+`ui/lib/roleplay-scenes.js` 定義七個三輪腳本。`ui/lib/roleplay.js` 依選項直接進入分支。自填回應的關鍵字只符合一個選項時走對應分支，否則使用中性問句。`GlanceWritingChecks.match` 偵測學習者英文回應中的目標詞及詞形變化。完成度依已送出輪數計算，涵蓋率依命中的不同目標詞計算，每詞只計一次。
+
+本機的 `glance.roleplay.v1` 依情境保留最近一輪。選擇題儲存選項編號，自填回應僅儲存分支和命中詞。重開時依目前語言重建提示。單字和批次加入遇見本均逐詞呼叫 `add_reading_word`，傳入目標詞、在地化釋義和預設英文例句。確認成功後呼叫 `rememberWord`。已有詞的複習安排維持不變，失敗項目可重試。
+
 ### Mistakes by cause · 错因分析与补练 · 錯因分析與補練
 
 <a id="cause-practice-en"></a>

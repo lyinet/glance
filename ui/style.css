@@ -683,6 +683,47 @@ button.solid:hover { filter: brightness(1.15); }
 #listening-gap, #listening-transcript { font-size: 17px; white-space: pre-wrap; }
 #listening-transcript { user-select: text; }
 #listening-score { margin: 8px auto; }
+#shadow-meter { display: block; width: 100%; height: 7px; margin: 8px auto 14px; accent-color: var(--ink); }
+#shadow-mode, #shadow-word { color: var(--fg-2); }
+#shadow-storage { color: var(--danger); }
+#shadow-line { font-size: 20px; line-height: 1.6; user-select: text; white-space: pre-wrap; }
+#shadow-line .read { color: var(--on-ink); background: var(--ink); border-radius: 4px; }
+#shadow-rule, #shadow-recent { font-size: 12px; color: var(--fg-2); }
+#shadow-recent { margin-top: 16px; text-align: start; padding: 10px 0; border-top: 1px solid var(--line); }
+#shadow-recent summary { cursor: pointer; }
+#shadow-history { padding-inline-start: 24px; line-height: 1.8; }
+.role-body { width: min(100%, 560px); margin: 0 auto; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.role-body p, .role-body h3, .role-body h4 { margin: 8px 0; }
+.role-body p:empty { display: none; }
+#role-pick { margin-inline-start: auto; }
+.role-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 204px), 1fr)); gap: 8px; margin: 6px 0 14px; }
+.role-grid button { text-align: start; border: 1px solid var(--line); border-radius: 12px; padding: 12px;
+  min-height: 54px; white-space: normal; line-height: 1.45; background: var(--chip); }
+.role-grid button:enabled:hover { border-color: var(--ink); }
+#role-menu .role-progress { border-inline-start: 3px solid var(--hot); }
+#role-menu .role-complete { border-inline-start: 3px solid var(--ok); }
+#role-menu button small { display: block; margin-top: 4px; }
+#role-hint { color: var(--hot); font-weight: 600; }
+#role-completion { color: var(--ok); }
+#role-private, #role-restart { color: var(--fg-2); font-size: 12px; margin-top: 12px; }
+#role-storage { color: var(--danger); }
+#role-scene { font-size: 15px; }
+#role-coverage, #role-examples, .role-body small { font-size: 12px; color: var(--fg-2); }
+#role-targets, #role-words, #role-log { list-style: none; padding: 0; margin: 6px 0 12px; }
+#role-targets { display: flex; flex-wrap: wrap; gap: 5px; }
+#role-targets li { background: var(--chip); font-size: 12px; padding: 4px 8px; border-radius: 10px; }
+#role-targets .used, #role-words .role-known { font-weight: 600; color: var(--ok); }
+#role-prompt { margin: 10px 0; padding: 12px 14px; font-size: 16px; border-radius: 4px 14px 14px;
+  background: var(--hot-soft); user-select: text; }
+.role-pair small { display: block; margin-top: 2px; }
+.role-input-row { display: flex; gap: 8px; margin-top: 4px; }
+#role-input { flex: 1; min-width: 0; }
+#role-invalid { color: var(--danger); }
+#role-transcript { margin-top: 14px; }
+#role-transcript summary { cursor: pointer; }
+#role-log li, #role-words li { display: grid; align-items: baseline; gap: 5px 12px;
+  grid-template-columns: auto minmax(0, 1fr); border-top: 1px solid var(--line); padding-block: 8px; user-select: text; }
+#role-words li > :nth-child(n+3) { grid-column: 1 / -1; justify-self: start; }
 .listening-choices { display: grid; gap: 6px; margin: 12px 0; }
 .listening-choices button { display: flex; align-items: center; gap: 10px; text-align: start;
   border: 1px solid var(--line); border-radius: 12px; padding: 9px 12px; overflow-wrap: anywhere; }

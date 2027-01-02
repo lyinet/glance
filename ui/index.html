@@ -203,6 +203,8 @@
       <button id="lex-guess" class="ghost" data-i18n="guessTitle" aria-controls="view-guess">Guess from context</button>
       <button id="lex-sentence" class="ghost" data-i18n="sentenceTitle" aria-controls="view-sentence">Sentence practice</button>
       <button id="lex-listening" class="ghost" data-i18n="listeningTitle" aria-controls="view-listening">Sentence listening</button>
+      <button id="lex-shadow" class="ghost" data-i18n="shadowTitle" aria-controls="view-shadow">Shadowing</button>
+      <button id="lex-role" class="ghost" data-i18n="roleTitle" aria-controls="view-role">Role-play</button>
       <button id="lex-collocation" class="ghost" data-i18n="collocationTitle" aria-controls="view-collocation">Collocation cloze</button>
       <button id="lex-race" class="ghost" data-i18n="raceTitle" aria-controls="view-race">Spelling race</button>
       <button id="lex-tomorrow" class="ghost" data-i18n="tomorrowTitle" aria-controls="view-tomorrow">Due tomorrow</button>
@@ -998,6 +1000,120 @@
         </div>
         <p id="quiz-rule" data-i18n="quizRule">Questions use this article and local meanings. Missed words are saved with their sentence and added to today’s queue. Quiz answers do not count as review grades.</p>
       </div>
+    </div>
+  </section>
+
+  <section id="view-role" class="view wrong-book" aria-label="Role-play" data-i18n-aria-label="roleTitle" hidden>
+    <div class="rv-top">
+      <button id="role-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="roleTitle">Role-play</h2>
+      <button id="role-pick" class="ghost" data-i18n="rolePick" hidden>Choose a scene</button>
+    </div>
+    <div class="role-body">
+      <div id="role-menu">
+        <h3 data-i18n="rolePick">Choose a scene</h3>
+        <p data-i18n="roleIntro">Choose a reply or write your own in English. Your replies shape the conversation. Try to use all three target words.</p>
+        <h4 data-i18n="roleLife">Everyday life</h4>
+        <div class="role-grid">
+          <button id="role-restaurant" data-i18n="roleRestaurant">Ordering dinner · Diner</button>
+          <button id="role-directions" data-i18n="roleDirections">Asking for directions · Visitor</button>
+          <button id="role-clinic" data-i18n="roleClinic">Clinic check-in · Patient</button>
+          <button id="role-cafe" data-i18n="roleCafe">At the café · Customer</button>
+          <button id="role-hotel" data-i18n="roleHotel">Hotel check-in · Guest</button>
+        </div>
+        <h4 data-i18n="roleWork">At work</h4>
+        <div class="role-grid">
+          <button id="role-project" data-i18n="roleProject">Project meeting · Team lead</button>
+          <button id="role-support" data-i18n="roleSupport">Order support · Purchasing assistant</button>
+        </div>
+      </div>
+      <div id="role-session" hidden>
+        <div class="listening-summary">
+          <strong id="role-scene"></strong>
+          <span id="role-turn" aria-live="polite"></span>
+        </div>
+        <span id="role-coverage" aria-live="polite"></span>
+        <ul id="role-targets" aria-labelledby="role-coverage"></ul>
+        <blockquote id="role-prompt" tabindex="-1" aria-describedby="role-turn"></blockquote>
+        <div id="role-compose">
+          <p id="role-hint" aria-live="polite"></p>
+          <strong id="role-label" data-i18n="roleReply">Choose a reply</strong>
+          <div id="role-choices" class="role-grid" role="group" aria-labelledby="role-label"></div>
+          <label for="role-input" data-i18n="roleOwn">Or write your own in English</label>
+          <div class="role-input-row">
+            <input id="role-input" type="text" maxlength="220" autocomplete="off" aria-describedby="role-invalid">
+            <button id="role-submit" class="pill primary" data-i18n="roleSubmit">Send reply</button>
+          </div>
+          <p id="role-invalid" role="alert"></p>
+          <button id="role-restart" class="ghost" data-i18n="roleRestart" hidden>Start this scene over</button>
+        </div>
+        <div id="role-result" hidden>
+          <strong id="role-completion"></strong>
+          <p id="role-score"></p>
+          <p id="role-tip"></p>
+          <p id="role-examples" data-i18n="roleExamples">Save new words with the example replies below. Your own text stays out of the word cards.</p>
+          <ul id="role-words" aria-labelledby="role-examples"></ul>
+          <div class="sentence-actions">
+            <button id="role-all" class="pill primary"></button>
+            <button id="role-again" class="pill" data-i18n="confusionAgain">Practice again</button>
+          </div>
+        </div>
+        <details id="role-transcript" hidden>
+          <summary data-i18n="roleTranscript">Conversation so far</summary>
+          <ol id="role-log"></ol>
+        </details>
+      </div>
+      <p id="role-status" class="rv-status" role="status"></p>
+      <p id="role-storage" role="status"></p>
+      <p id="role-private" data-i18n="rolePrivate">Progress is saved on this device after each turn. Written replies are kept only while the scene is open.</p>
+    </div>
+  </section>
+
+  <section id="view-shadow" class="view wrong-book" aria-label="Shadowing" data-i18n-aria-label="shadowTitle" hidden>
+    <div class="rv-top">
+      <button id="shadow-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="shadowTitle">Shadowing</h2>
+    </div>
+    <div class="listening-body">
+      <strong id="shadow-progress" tabindex="-1" aria-live="polite"></strong>
+      <progress id="shadow-meter" aria-labelledby="shadow-progress" hidden></progress>
+      <div id="shadow-card" hidden>
+        <div class="listening-player">
+          <div class="listening-summary">
+            <strong id="shadow-word" dir="auto"></strong>
+            <span id="shadow-mode" role="status"></span>
+          </div>
+          <p id="shadow-line" dir="auto"></p>
+          <div class="listening-speeds" role="group" aria-labelledby="shadow-speed">
+            <span id="shadow-speed" data-i18n="listeningSpeed">Playback speed</span>
+            <button id="shadow-slow" aria-pressed="false" data-i18n="listeningSlow">Slow 0.75×</button>
+            <button id="shadow-normal" aria-pressed="true" data-i18n="listeningNormal">Normal 1×</button>
+            <button id="shadow-fast" aria-pressed="false" data-i18n="listeningFast">Fast 1.25×</button>
+          </div>
+          <div class="sentence-actions">
+            <button id="shadow-play" class="pill primary" aria-describedby="shadow-line shadow-mode"></button>
+            <button id="shadow-text" class="ghost" data-i18n="listeningNoSound">No sound? Use text</button>
+          </div>
+        </div>
+        <p id="shadow-rule" data-i18n="shadowRule">Speak along, then rate yourself. If you stumble or fall behind, the word goes into today’s queue and you can repeat the segment at the end.</p>
+        <div class="sentence-actions" role="group" aria-labelledby="shadow-rule">
+          <button id="shadow-smooth" class="pill" data-i18n="shadowSmooth">Fluent</button>
+          <button id="shadow-stumble" class="pill" data-i18n="shadowStumble">Stumbled</button>
+          <button id="shadow-behind" class="pill" data-i18n="shadowBehind">Couldn’t keep up</button>
+        </div>
+      </div>
+      <p id="shadow-status" class="rv-status" role="status"></p>
+      <p id="shadow-storage" role="status"></p>
+      <div class="sentence-actions">
+        <button id="shadow-retry" class="pill" data-i18n="quizRetry" hidden>Retry saving</button>
+        <button id="shadow-difficult" class="pill primary" data-i18n="shadowDifficult" hidden>Repeat difficult segments</button>
+        <button id="shadow-again" class="pill" data-i18n="collocationAgain" hidden>New round</button>
+        <button id="shadow-queue" class="pill" data-i18n="queueTitle" aria-controls="view-review" hidden>Today’s queue</button>
+      </div>
+      <details id="shadow-recent" hidden>
+        <summary data-i18n="shadowHistory">Shadowing history · Last 50 ratings on this device</summary>
+        <ol id="shadow-history"></ol>
+      </details>
     </div>
   </section>
 
@@ -2282,6 +2398,7 @@
 <script src="lib/spelling-race.js"></script>
 <script src="lib/collocations.js"></script>
 <script src="lib/listening.js"></script>
+<script src="lib/shadowing.js"></script>
 <script src="lib/reader-article.js"></script>
 <script src="lib/article-analysis.js"></script>
 <script src="lib/paragraph-analysis.js"></script>
@@ -2294,6 +2411,8 @@
 <script src="lib/achievements.js"></script>
 <script src="lib/check-ins.js"></script>
 <script src="lib/writing-checks.js"></script>
+<script src="lib/roleplay-scenes.js"></script>
+<script src="lib/roleplay.js"></script>
 <script src="lib/writing.js"></script>
 <script src="lib/context-questions.js"></script>
 <script src="lib/context-guess.js"></script>

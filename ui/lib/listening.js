@@ -8,7 +8,7 @@ window.GlanceListening = function ({ mistakes, $, elem, msg, invoke, speech, sho
   const modes = ['meaning', 'missing'], speeds = ['slow', 'normal', 'fast'];
   const buttons = [0, 1, 2].map(get);
   let mode = 'meaning', speed = 'normal', generation = 0;
-  let round, index, misses, phase, transcript, simulation, pending, last, failure, returning, timer;
+  let round, index, misses, phase, transcript, simulation, pending, last, failure, returning;
   const current = () => round?.questions[index];
   const changed = () => failure === 'listeningChanged';
   const busy = () => returning || ['loading', 'request', 'saving'].includes(phase);
@@ -96,7 +96,6 @@ window.GlanceListening = function ({ mistakes, $, elem, msg, invoke, speech, sho
   }
 
   function resetQuestion() {
-    clearTimeout(timer);
     phase = 'idle';
     if (speech.channel === 'listening') speech.stop();
     transcript = failure = '';
@@ -136,7 +135,6 @@ window.GlanceListening = function ({ mistakes, $, elem, msg, invoke, speech, sho
   }
 
   function showText() {
-    clearTimeout(timer);
     simulation = true;
     phase = 'reading';
     if (speech.channel === 'listening') speech.stop();
@@ -146,7 +144,6 @@ window.GlanceListening = function ({ mistakes, $, elem, msg, invoke, speech, sho
 
   function finishSpeech(reason) {
     if (phase !== 'speaking') return;
-    clearTimeout(timer);
     if (reason === 'failed') return showText();
     phase = reason === 'ended' ? 'ready' : 'idle';
     render();
@@ -173,9 +170,7 @@ window.GlanceListening = function ({ mistakes, $, elem, msg, invoke, speech, sho
       phase = 'speaking';
       render();
       play.focus();
-      // A speech engine may accept a job without ever firing an event.
-      timer = setTimeout(showText, 10000 + transcript.length * 200 / clip.rate);
-      speech.start(transcript, { channel: 'listening', rate: clip.rate, onFinish: finishSpeech });
+      window.GlanceListening.playClip(speech, 'listening', clip, finishSpeech);
     } catch (err) {
       if (request !== generation) return;
       if (phase === 'speaking') return showText();
@@ -260,4 +255,18 @@ window.GlanceListening = function ({ mistakes, $, elem, msg, invoke, speech, sho
       (changed() ? reload : pending ? retry : exit).focus();
     },
   };
+};
+
+// Both lessons use the native speech queue. A silent engine can accept a
+// request without firing any events, so retire that job and enter text mode.
+window.GlanceListening.playClip = function (speech, channel, { text, rate }, finish) {
+  let active = true;
+  const timer = setTimeout(() => {
+    if (active && speech.channel === channel) speech.stop('failed');
+  }, 10000 + text.length * 200 / rate);
+  speech.start(text, { channel, rate, onFinish(reason) {
+    active = false;
+    clearTimeout(timer);
+    finish(reason);
+  } });
 };
