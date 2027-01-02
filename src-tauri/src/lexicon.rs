@@ -2968,6 +2968,23 @@ pub fn export_mastered_tsv(path: &std::path::Path, tsv: &str) -> std::io::Result
     crate::storage::atomic_write_unique(path, tsv.as_bytes(), true)
 }
 
+/// Preserve the exact Copy plain text bytes. Reject a partial or non-canonical
+/// list before creating the download directory or a temporary file.
+pub fn export_mastered_plain_text(path: &std::path::Path, text: &str) -> std::io::Result<PathBuf> {
+    let Some(body) = text.strip_suffix('\n') else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    for word in body.split('\n') {
+        if word.is_empty()
+            || word.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') != word
+            || word.contains(|c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+    }
+    crate::storage::atomic_write_unique(path, text.as_bytes(), true)
+}
+
 /// A–Z is a flat list. Date sorts add localized headings and a blank line
 /// before each group of words. Keep the exact bytes produced by Copy Markdown.
 pub fn export_mastered_markdown_list(
@@ -5674,6 +5691,66 @@ mod tests {
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
             assert!(!path.exists());
         }
+    }
+
+    #[test]
+    fn mastered_plain_text_preserves_bytes_and_uses_the_next_available_name() {
+        let dir = tmp_dir("mastered-plain-text");
+        let path = dir.join("Glance-mastered.txt");
+        let files = [
+            ("Glance-mastered.txt", "ice cream\nA&B\n学習🍎\n"),
+            ("Glance-mastered-2.txt", "=+a_*|<b>\ncafé\ncafé\n"),
+            ("Glance-mastered-3.txt", "one  word\n"),
+        ];
+        for (name, text) in files {
+            assert_eq!(
+                export_mastered_plain_text(&path, text).unwrap(),
+                dir.join(name)
+            );
+        }
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), files.len());
+        for (name, text) in files {
+            let saved = dir.join(name);
+            assert_eq!(std::fs::read(&saved).unwrap(), text.as_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&saved).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+            std::fs::remove_file(saved).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn mastered_plain_text_rejects_invalid_rows_before_creating_downloads() {
+        let dir = tmp_dir("mastered-plain-text-invalid");
+        let downloads = dir.join("Downloads");
+        let path = downloads.join("Glance-mastered.txt");
+        for invalid in [
+            "",
+            "\n",
+            "word",
+            "\u{feff}word\n",
+            " word\n",
+            "word \n",
+            "one\n\nlast\n",
+            "one\n\u{a0}\nlast\n",
+            "one\ntwo\n\n",
+            "word\r\n",
+            "word\tmeaning\n",
+            "a\0b\n",
+            "a\u{85}b\n",
+            "a\u{9f}b\n",
+            "a\u{2028}b\n",
+            "a\u{2029}b\n",
+        ] {
+            let error = export_mastered_plain_text(&path, invalid).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!downloads.exists());
+        }
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

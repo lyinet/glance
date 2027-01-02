@@ -527,6 +527,19 @@
     }));
   }
 
+  // One visible word per line. Never drop a row or let a word create extra rows.
+  function masteredPlainText(entries) {
+    if (!Array.isArray(entries) || !entries.length) return '';
+    const lines = [];
+    for (const entry of entries) {
+      if (typeof entry?.word !== 'string') return '';
+      const word = entry.word.replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim();
+      if (!word) return '';
+      lines.push(word);
+    }
+    return lines.join('\n') + '\n';
+  }
+
   // Keep each field on one line. Escape Markdown punctuation before inserting HTML entities.
   function markdownText(value) {
     const line = (value || '').replace(/[\x00-\x1f\x7f\u0085\u2028\u2029]+/g, ' ').trim();
@@ -1376,7 +1389,7 @@
     TAG_MAX_COUNT, TAG_MAX_LEN, parseTagsInput, normalizeTags, UNTAGGED, lexiconAllTags, tagMasteryRows,
     lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries, groupLexiconByTag, lexiconMarkdown, markdownText, markdownTable,
     MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
-    groupMasteredByDay, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
+    groupMasteredByDay, masteredPlainText, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
     tomorrowPreview, tomorrowMarkdown,
     localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,

@@ -10,7 +10,7 @@ const {
   TAG_MAX_LEN, TAG_MAX_COUNT, parseTagsInput, lexiconAllTags, lexiconFilterEntries, lexiconDueMatches, lexiconSortEntries,
   groupLexiconByTag, lexiconMarkdown, markdownText, markdownTable, normalizeTags, UNTAGGED, tagMasteryRows,
   MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
-  groupMasteredByDay, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
+  groupMasteredByDay, masteredPlainText, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
   tomorrowPreview, tomorrowMarkdown,
   weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
@@ -3400,6 +3400,7 @@ tomorrowCopy.onclick = async () => {
 // ---------- 已掌握词毕业册（只读，不进入专注复习） ----------
 const masteredSearch = $('#mastered-search'), masteredSort = $('#mastered-sort');
 const masteredRows = groups => groups.flatMap(group => group.entries);
+const masteredGroupsPlainText = groups => masteredPlainText(masteredRows(groups));
 const masteredGroupsJson = groups => masteredJson(masteredRows(groups));
 const masteredGroupsCsv = groups => masteredCsv(masteredRows(groups));
 const masteredGroupsTsv = groups => masteredTsv(masteredRows(groups));
@@ -3409,6 +3410,11 @@ const masteredExportActions = [
   { button: $('#mastered-markdown-list-download'), serialize: masteredGroupsMarkdown,
     download: { command: 'export_mastered_markdown_list', field: 'markdown' },
     pending: 'masteredMarkdownListDownloading', success: 'masteredMarkdownListDownloaded', failed: 'masteredMarkdownListDownloadFailed' },
+  { button: $('#mastered-plain-text-copy'), serialize: masteredGroupsPlainText,
+    pending: 'masteredPlainTextCopying', success: 'masteredPlainTextCopied', failed: 'masteredPlainTextCopyFailed' },
+  { button: $('#mastered-plain-text-download'), serialize: masteredGroupsPlainText,
+    download: { command: 'export_mastered_plain_text', field: 'text' },
+    pending: 'masteredPlainTextDownloading', success: 'masteredPlainTextDownloaded', failed: 'masteredPlainTextDownloadFailed' },
   { button: $('#mastered-markdown-table-copy'), serialize: groups => masteredMarkdownTable(masteredRows(groups)),
     pending: 'masteredMarkdownTableCopying', success: 'masteredMarkdownTableCopied', failed: 'masteredMarkdownTableCopyFailed' },
   { button: $('#mastered-markdown-table-download'), serialize: groups => masteredMarkdownTable(masteredRows(groups)),

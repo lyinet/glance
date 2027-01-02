@@ -4,7 +4,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { start, flush, read } = require('./ui-harness.js');
 const { masteredEntries, masteredSortEntries, searchMastered, masteredRangeMatches, groupMasteredByDay,
-  masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv } = require('../ui/lib/helpers.js');
+  masteredPlainText, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv } = require('../ui/lib/helpers.js');
 const messages = require('../ui/lib/messages.js');
 // lexicon.rs checks this same snapshot against vocabulary_stats_at and today_queue_at.
 const sample = require('./fixtures/mastered.json');
@@ -18,9 +18,9 @@ const headings = id => bodies(id).map(body => body.firstElementChild.firstElemen
 const wordRows = id => bodies(id).flatMap(body => body.children.filter(row => row.firstElementChild?.tagName === 'TD'));
 const words = id => wordRows(id).map(row => row.firstElementChild.firstElementChild.textContent);
 const copyButtons = id => [id('mastered-copy'), id('mastered-markdown-table-copy'), id('mastered-anki-copy'),
-  id('mastered-json-copy'), id('mastered-csv-copy'), id('mastered-tsv-copy')];
+  id('mastered-json-copy'), id('mastered-csv-copy'), id('mastered-tsv-copy'), id('mastered-plain-text-copy')];
 const downloadButtons = id => [id('mastered-markdown-list-download'), id('mastered-markdown-table-download'),
-  id('mastered-json-download'), id('mastered-csv-download'), id('mastered-tsv-download')];
+  id('mastered-json-download'), id('mastered-csv-download'), id('mastered-tsv-download'), id('mastered-plain-text-download')];
 const markdownHeader = '| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n';
 const csvHeader = 'word,masteredAtUtc,meaning,note\r\n';
 const tsvHeader = 'word\tmasteredAtUtc\tmeaning\tnote\n';
@@ -414,8 +414,90 @@ test('repeated JSON clicks and a late JSON reply after refresh write once and ca
   assert.equal(json.disabled, false);
 });
 
+test('plain text preserves literal words, duplicates and order with exactly one LF per row', () => {
+  const entries = [
+    { word: ' \uFEFF=+A_*|<b>&"\\  B ', gloss: 'omitted', note: 'omitted' },
+    { word: '学\r\n习\t中\u0085文\u2028a\u2029b\x00\x7f\u009fc' },
+    { word: 'café' }, { word: 'café' },
+  ];
+  const before = structuredClone(entries);
+  assert.equal(masteredPlainText(entries), '=+A_*|<b>&"\\  B\n学 习 中 文 a b c\ncafé\ncafé\n');
+  assert.deepEqual(entries, before);
+  for (const input of [null, {}, []]) assert.equal(masteredPlainText(input), '');
+  for (const row of [null, {}, { word: 1 }, { word: '' }, { word: '\uFEFF \t\x00\u0085' }]) {
+    assert.equal(masteredPlainText([entries[0], row, entries[1]]), '');
+  }
+});
+
 for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
-  test(locale + ' · Markdown, JSON, CSV and TSV downloads follow all five filters and each visible sort', async () => {
+  test(locale + ' · plain text keeps equal-count filters separate when mastery timestamps tie', async () => {
+    const copies = [], files = [];
+    let finish;
+    const { id } = await openDated({
+      lexicon_list: () => [
+        dated('ray10', 0, 'first'), dated('bay10', 0, 'second'),
+        dated('bay2', 0, 'second'), dated('ray2', 0, 'first'),
+      ],
+      copy: ({ text }) => copies.push(text),
+      export_mastered_plain_text: ({ text }) => {
+        files.push(text);
+        if (files.length === 1) return new Promise(resolve => { finish = resolve; });
+        return 'Glance-mastered-2.txt';
+      },
+    }, locale);
+    const save = id('mastered-plain-text-download'), status = id('mastered-status');
+    search(id, 'first');
+    assert.deepEqual(words(id), ['ray2', 'ray10']);
+    const pending = save.click();
+    search(id, 'second');
+    assert.deepEqual(words(id), ['bay2', 'bay10']);
+    finish('Glance-mastered.txt');
+    await pending;
+    assert.equal(status.hidden, true);
+    assert.deepEqual(files, ['ray2\nray10\n']);
+    assert.deepEqual(copies, []);
+    assert.equal(id('mastered-summary').textContent,
+      messages.masteredMatches[i].replace('{count}', 2).replace('{total}', 4));
+    await id('mastered-plain-text-copy').click();
+    assert.equal(status.textContent, messages.masteredPlainTextCopied[i].replace('{count}', 2));
+    await save.click();
+    assert.deepEqual(copies, ['bay2\nbay10\n']);
+    assert.deepEqual(files, ['ray2\nray10\n', 'bay2\nbay10\n']);
+    assert.equal(status.textContent, messages.masteredPlainTextDownloaded[i]
+      .replace('{count}', 2).replace('{path}', 'Glance-mastered-2.txt'));
+  });
+
+  test(locale + ' · plain text actions block a blank word and recover when it is filtered out', async () => {
+    const copies = [], files = [];
+    const { id } = await openDated({
+      lexicon_list: () => [dated('ice\r\ncream', 0, 'keep'), dated('\uFEFF\u0085\x00', -1), dated('A&B', null, 'keep')],
+      copy: ({ text }) => copies.push(text),
+      export_mastered_plain_text: ({ text }) => { files.push(text); return 'Glance-mastered.txt'; },
+    }, locale);
+    const copy = id('mastered-plain-text-copy'), status = id('mastered-status');
+    const download = id('mastered-plain-text-download');
+    assert.equal(copy.textContent, messages.masteredPlainTextCopy[i]);
+    assert.equal(copy.title, messages.masteredPlainTextCopyTip[i]);
+    assert.equal(copy.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
+    await copy.click();
+    assert.deepEqual(copies, []);
+    assert.equal(status.textContent, messages.masteredPlainTextCopyFailed[i]);
+    await download.click();
+    assert.deepEqual(files, []);
+    assert.equal(status.textContent, messages.masteredPlainTextDownloadFailed[i]);
+    search(id, 'keep');
+    assert.deepEqual(words(id), ['ice\r\ncream', 'A&B']);
+    await copy.click();
+    assert.deepEqual(copies, ['ice cream\nA&B\n']);
+    assert.equal(status.textContent, messages.masteredPlainTextCopied[i].replace('{count}', 2));
+    await download.click();
+    assert.deepEqual(files, copies);
+    assert.equal(copies.length, 1);
+    assert.equal(status.textContent,
+      messages.masteredPlainTextDownloaded[i].replace('{count}', 2).replace('{path}', 'Glance-mastered.txt'));
+  });
+
+  test(locale + ' · plain text, Markdown, JSON, CSV and TSV downloads follow all five filters and each visible sort', async () => {
     const noted = (...args) => ({ ...dated(...args), note: '備忘' });
     const entries = [
       { ...noted('apple', 0, '=match, "紅"\r\n果'), note: '@備忘', definition: 'A & B',
@@ -427,6 +509,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     ];
     const path = 'Downloads/Glance-mastered-2.csv', markdownPath = 'Downloads/Glance-mastered-2.md';
     const listPath = 'Downloads/Glance-mastered-list-2.md', listDownloads = [];
+    const textPath = 'Downloads/Glance-mastered-2.txt', textDownloads = [];
     const tsvPath = 'Downloads/Glance-mastered-2.tsv';
     const jsonPath = 'Downloads/Glance-mastered-2.json';
     const downloads = [], markdownDownloads = [], jsonDownloads = [], tsvDownloads = [], copies = [];
@@ -434,6 +517,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const { id } = await openDated({
       lexicon_list: () => { reads++; return entries; },
       export_mastered_csv: ({ csv }) => { downloads.push(csv); return path; },
+      export_mastered_plain_text: ({ text }) => { textDownloads.push(text); return textPath; },
       export_mastered_markdown_list: ({ markdown }) => { listDownloads.push(markdown); return listPath; },
       export_mastered_markdown: ({ markdown }) => { markdownDownloads.push(markdown); return markdownPath; },
       export_mastered_json: ({ json }) => { jsonDownloads.push(json); return jsonPath; },
@@ -444,6 +528,10 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const tsvDownload = id('mastered-tsv-download'), sort = id('mastered-sort');
     const jsonDownload = id('mastered-json-download');
     const listDownload = id('mastered-markdown-list-download');
+    const textDownload = id('mastered-plain-text-download');
+    assert.equal(textDownload.textContent, messages.masteredPlainTextDownload[i]);
+    assert.equal(textDownload.title, messages.masteredPlainTextDownloadTip[i]);
+    assert.equal(textDownload.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
     assert.equal(listDownload.textContent, messages.masteredMarkdownListDownload[i]);
     assert.equal(listDownload.title, messages.masteredMarkdownListDownloadTip[i]);
     assert.equal(listDownload.getAttribute('aria-describedby'), 'mastered-summary mastered-status');
@@ -504,6 +592,13 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       const beforeMarkdown = markdownDownloads.length, beforeTsv = tsvDownloads.length;
       const beforeJson = jsonDownloads.length;
       const beforeList = listDownloads.length;
+      const beforeText = textDownloads.length;
+      await textDownload.click();
+      assert.equal(copies.length, beforeCopy);
+      assert.equal(textDownloads.length, beforeText + 1);
+      assert.equal(textDownloads.at(-1), expected.join('\n') + '\n');
+      assert.equal(id('mastered-status').textContent,
+        messages.masteredPlainTextDownloaded[i].replace('{count}', 3).replace('{path}', textPath));
       await listDownload.click();
       assert.equal(copies.length, beforeCopy);
       assert.equal(listDownloads.length, beforeList + 1);
@@ -551,6 +646,10 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       assert.equal(copies.length, beforeCopy + 4);
       assert.equal(listDownloads.length, beforeList + 1);
       assert.equal(listDownloads.at(-1), copies.at(-1));
+      await id('mastered-plain-text-copy').click();
+      assert.equal(copies.length, beforeCopy + 5);
+      assert.equal(textDownloads.length, beforeText + 1);
+      assert.equal(textDownloads.at(-1), copies.at(-1));
     }
     assert.equal(reads, 1);
   });
@@ -630,6 +729,45 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     }
   });
 
+  test(locale + ' · plain text download counts recover after zero matches and a delayed midnight refresh', async () => {
+    const files = [];
+    let copies = 0;
+    const { id, clock } = await openDated({
+      lexicon_list: () => [dated('old', -6), dated('banana', 0), dated('apple', 0)],
+      export_mastered_plain_text: ({ text }) => { files.push(text); return 'list-' + files.length + '.txt'; },
+      copy: () => copies++,
+    }, locale);
+    id('mastered-range-week').click();
+    const save = id('mastered-plain-text-download'), status = id('mastered-status');
+    async function check(visible) {
+      assert.deepEqual(words(id), visible);
+      const before = files.length;
+      await save.click();
+      assert.equal(files.length, before + 1);
+      assert.equal(files.at(-1), visible.join('\n') + '\n');
+      assert.equal(status.textContent, messages.masteredPlainTextDownloaded[i]
+        .replace('{count}', visible.length).replace('{path}', 'list-' + files.length + '.txt'));
+    }
+    await check(['apple', 'banana', 'old']);
+    search(id, 'missing');
+    await save.onclick();
+    assert.equal(status.textContent, messages.noMatches[i]);
+    search(id, '');
+    clock.now = day(1) * 1000;
+    await save.click();
+    assert.equal(status.textContent, messages.masteredRangeUpdated[i]);
+    assert.equal(files.length, 1);
+    await check(['apple', 'banana']);
+    search(id, 'apple');
+    await check(['apple']);
+    clock.now = day(7) * 1000;
+    await save.click();
+    assert.equal(status.textContent, messages.masteredRangeEmpty[i]);
+    assert.equal(save.disabled, true);
+    assert.equal(files.length, 3);
+    assert.equal(copies, 0);
+  });
+
   test(locale + ' · a Markdown list download rechecks midnight and counts words within a single date group', async () => {
     const files = [], path = 'Downloads/Glance-mastered-list.md';
     let copies = 0;
@@ -692,6 +830,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
   });
 
   for (const [format, prefix, serialize, field, path] of [
+    ['plain-text', 'masteredPlainText', masteredPlainText, 'text', 'Glance-mastered-2.txt'],
     ['tsv', 'masteredTsv', masteredTsv, 'tsv', 'Glance-mastered-2.tsv'],
     ['json', 'masteredJson', masteredJson, 'json', 'Glance-mastered-2.json'],
     ['markdown-list', 'masteredMarkdownList', masteredMarkdown, 'markdown', 'Glance-mastered-list-2.md'],
@@ -703,6 +842,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
         lexicon_list: () => entries,
         copy: () => writes++, export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++,
         export_mastered_markdown_list: () => writes++,
+        export_mastered_plain_text: () => writes++,
         export_mastered_json: () => writes++, export_mastered_tsv: () => writes++,
         ['export_mastered_' + format.replace('-', '_')]: payload => new Promise((resolve, reject) =>
           files.push({ text: payload[field], resolve, reject })),
@@ -744,13 +884,16 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const { id } = await openDated({
       lexicon_list: () => entries, copy: () => writes++,
       export_mastered_markdown_list: () => writes++,
+      export_mastered_plain_text: () => writes++,
       export_mastered_json: () => writes++,
       export_mastered_csv: () => writes++, export_mastered_markdown: () => writes++, export_mastered_tsv: () => writes++,
     }, locale);
     const downloads = downloadButtons(id);
     async function blocked(reason) {
-      assert.ok(downloads.every(button => button.disabled));
-      for (const button of [...downloads, ...copyButtons(id)]) await button.onclick();
+      for (const button of [...downloads, ...copyButtons(id)]) {
+        assert.equal(button.disabled, true);
+        await button.onclick();
+      }
       assert.equal(writes, 0);
       assert.equal(id('mastered-status').textContent, reason);
       assert.equal(id('mastered-copy-empty').hidden, false);
@@ -775,6 +918,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
 
   for (const [format, prefix] of [
     ['csv', 'masteredCsv'], ['tsv', 'masteredTsv'], ['markdown-table', 'masteredMarkdownTable'],
+    ['plain-text', 'masteredPlainText'],
   ]) {
     test(locale + ' · ' + format + ' reports failures, locks all formats during retry and ignores late replies', async () => {
       let resolve, reject;
@@ -895,7 +1039,8 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
         assert.equal(status.textContent, messages.masteredJsonCopied[i].replace('{count}', 2));
       }
     }
-    const [list, table, anki, json, csv, tsv] = copies;
+    const [list, table, anki, json, csv, tsv, plainText] = copies;
+    assert.equal(plainText, 'a2\na10\n');
     assert.equal(list, '- **a2** — two\n- **a10**\n');
     assert.equal(table, markdownHeader +
       '| a2 | ' + new Date(day(-2) * 1000).toISOString() + ' | two | both |\n' +
@@ -911,7 +1056,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     id('mastered-scroll').scrollTop = 15;
     option('note').click();
     assert.equal(id('mastered-scroll').scrollTop, 15);
-    assert.equal(status.textContent, messages.masteredTsvCopied[i].replace('{count}', 2));
+    assert.equal(status.textContent, messages.masteredPlainTextCopied[i].replace('{count}', 2));
     option('all').click();
     assert.deepEqual(words(id), ['a2', 'a10', 'able', 'axis']);
     assert.equal(id('mastered-search').value, ' A ');
@@ -1047,8 +1192,11 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
       assert.equal(copies.at(-1), tsvHeader + rows.map(([word, iso]) =>
         word + '\t' + iso + '\tmatch\tmemo\\t1|2\\r\\n3\\\\t\n').join(''));
       assert.equal(status.textContent, messages.masteredTsvCopied[i].replace('{count}', 2));
+      await id('mastered-plain-text-copy').click();
+      assert.equal(copies.at(-1), words(id).join('\n') + '\n');
+      assert.equal(status.textContent, messages.masteredPlainTextCopied[i].replace('{count}', 2));
     }
-    assert.equal(copies.length, 12);
+    assert.equal(copies.length, 15);
     assert.equal(option('long').disabled, false);
     option('long').click();
     assert.equal(status.textContent, messages.masteredLengthEmpty[i]);
@@ -1424,8 +1572,16 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.match(section, /temporary.*restores the defaults|临时生效.*恢复默认|暫時生效.*恢復預設/);
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
     assert.match(section, /Clear filters.*search.*all four|清除筛选.*搜索.*四组|清除篩選.*搜尋.*四組/);
-    assert.match(section, /All six copy buttons.*filtering and searching.*order shown|六个复制按钮.*显示顺序.*筛选和搜索后可见|六個複製按鈕.*顯示順序.*篩選和搜尋後可見/);
-    assert.match(section, /five download buttons|五个下载按钮|五個下載按鈕/);
+    assert.match(section, /All seven copy buttons.*filtering and searching.*order shown|七个复制按钮.*显示顺序.*筛选和搜索后可见|七個複製按鈕.*顯示順序.*篩選和搜尋後可見/);
+    assert.match(section, /six download buttons|六个下载按钮|六個下載按鈕/);
+    const textCopy = section.split('\n').find(line => line.startsWith('- **' + messages.masteredPlainTextCopy[i] + '**'));
+    assert.match(textCopy, /one word per line.*control characters|每行一词.*控制字符|每行一詞.*控制字元/);
+    const textDownload = section.split('\n').find(line => line.startsWith('- **' + messages.masteredPlainTextDownload[i] + '**'));
+    for (const term of ['Glance-mastered.txt', 'Glance-mastered-2.txt', 'Glance-mastered-3.txt', 'UTF-8', 'LF', messages.masteredPlainTextCopy[i]]) {
+      assert.ok(textDownload?.includes(term), page + ' ' + term);
+    }
+    assert.match(textDownload, /without changing the clipboard|不改变剪贴板|不變更剪貼簿/);
+    assert.match(textDownload, /no BOM.*final newline|不带 BOM.*末尾换行|不含 BOM.*結尾的換行/);
     const listDownload = section.split('\n').find(line => line.startsWith('- **' + messages.masteredMarkdownListDownload[i] + '**'));
     for (const term of ['Glance-mastered-list.md', 'Glance-mastered-list-2.md', 'Glance-mastered-list-3.md', 'UTF-8', messages.statsCopyMarkdown[i]]) {
       assert.ok(listDownload?.includes(term), page + ' ' + term);
@@ -1968,6 +2124,7 @@ for (const [format, expected] of [
   ['csv', iso => csvHeader + '"new","' + iso + '","match",""\r\n'],
   ['tsv', iso => tsvHeader + 'new\t' + iso + '\tmatch\t\n'],
   ['markdown-table', iso => markdownHeader + '| new | ' + iso + ' | match |  |\n'],
+  ['plain-text', () => 'new\n'],
 ]) {
   test(format + ' rechecks the date range before copying and cannot overwrite the clipboard with just a header', async () => {
     const copies = [];
@@ -2244,6 +2401,7 @@ test('default English and all 85 words are available without pagination, grading
   const { id, locale } = await start('index', {}, {
     lexicon_list: () => entries,
     copy: ({ text }) => { output = text; },
+    export_mastered_plain_text: ({ text }) => { file = text; return 'Glance-mastered.txt'; },
     export_mastered_markdown_list: ({ markdown }) => { file = markdown; return 'Glance-mastered-list.md'; },
     export_mastered_json: ({ json }) => { file = json; return 'Glance-mastered.json'; },
     export_mastered_csv: ({ csv }) => { file = csv; return 'Glance-mastered.csv'; },
@@ -2292,8 +2450,15 @@ test('default English and all 85 words are available without pagination, grading
   assert.equal(id('mastered-csv-download').textContent, 'Download CSV');
   await id('mastered-csv-download').click();
   assert.equal(file, '\uFEFF' + csvHeader + words(id).map(word => '"' + word + '","","",""\r\n').join(''));
+  assert.equal(id('mastered-plain-text-copy').textContent, 'Copy plain text');
+  assert.equal(id('mastered-plain-text-download').textContent, 'Download plain text');
+  await id('mastered-plain-text-copy').click();
+  assert.equal(output, words(id).join('\n') + '\n');
+  await id('mastered-plain-text-download').click();
+  assert.equal(file, output);
+  assert.equal(id('mastered-status').textContent, 'Plain text saved to Glance-mastered.txt · 85 mastered');
   assert.deepEqual(calls, ['lexicon_list', 'copy', 'export_mastered_markdown_list', 'copy', 'export_mastered_json',
-    'copy', 'export_mastered_tsv', 'copy', 'export_mastered_csv']);
+    'copy', 'export_mastered_tsv', 'copy', 'export_mastered_csv', 'copy', 'export_mastered_plain_text']);
 });
 
 test('loading and errors block exports, late refreshes cannot replace newer data, Back clears the search on reentry', async () => {
