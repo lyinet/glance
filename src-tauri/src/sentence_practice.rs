@@ -141,7 +141,7 @@ impl Lexicon {
             ReviewGrade::Again
         };
         let stats = self
-            .apply_grade(&check.word, grade, GradeMode::Sentence)
+            .apply_grade(&check.word, grade, GradeMode::Practice)
             .map_err(|err| match err {
                 super::GradeError::Stale => "sentenceChanged",
                 super::GradeError::Save => "sentenceSaveFailed",

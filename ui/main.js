@@ -36,7 +36,7 @@ const el = {
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
-  sentence: $('#view-sentence'),
+  sentence: $('#view-sentence'), parts: $('#view-parts'), race: $('#view-race'),
   mastered: $('#view-mastered'), tomorrow: $('#view-tomorrow'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
@@ -1154,6 +1154,10 @@ shortcutDocument.addEventListener('keydown', (e) => {
 
 function handleViewKey(e, active, activeTag, meta) {
   const k = e.key.toLowerCase();
+  if ((curView === 'parts' || curView === 'race') && e.repeat && (k === 'enter' || k === ' ')) {
+    e.preventDefault();
+    return;
+  }
   // Holding Enter to preview must not also activate the newly focused Add button.
   if (curView === 'lexicon' && e.repeat && (k === 'enter' || k === ' ') && active === $('#word-apply')) {
     e.preventDefault();
@@ -1181,6 +1185,8 @@ function handleViewKey(e, active, activeTag, meta) {
       $('#rv-quit').click();
       return;
     }
+    if (curView === 'parts') return wordParts.back();
+    if (curView === 'race') return spellingRace.back();
     if (curView === 'wrong' || curView === 'mastered' || curView === 'tomorrow' || curView === 'sentence') {
       openLexicon();
       return;
@@ -1308,6 +1314,8 @@ function showView(v) {
   }
   if (previous === 'review' && v !== previous) clearReview();
   if (previous === 'sentence' && v !== previous) sentencePractice.leave();
+  if (previous === 'parts' && v !== previous) wordParts.leave();
+  if (previous === 'race' && v !== previous) spellingRace.leave();
   if (previous === 'tomorrow' && v !== previous) {
     tomorrowBook = null;
     $('#tomorrow-rows').replaceChildren();
@@ -1329,8 +1337,8 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  for (const k of ['main', 'settings', 'lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'review', 'report', 'stats']) el[k].hidden = v !== k;
-  const inBook = v === 'lexicon' || v === 'wrong' || v === 'mastered' || v === 'tomorrow' || v === 'sentence';
+  for (const k of ['main', 'settings', 'lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race', 'review', 'report', 'stats']) el[k].hidden = v !== k;
+  const inBook = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race'].includes(v);
   $('#btn-book').classList.toggle('on', inBook);
   $('#btn-book').setAttribute('aria-pressed', String(inBook));
   $('#btn-settings').setAttribute('aria-pressed', String(v === 'settings'));
@@ -3236,7 +3244,8 @@ function createWordDetails(e) {
 }
 
 async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
-  if (curView === 'sentence' && !sentencePractice.beginReturn()) return;
+  const lesson = curView === 'race' ? spellingRace : curView === 'parts' ? wordParts : curView === 'sentence' ? sentencePractice : null;
+  if (lesson && !lesson.beginReturn()) return;
   const fromOverdue = curView === 'review' && rvOverdue;
   const fromDeck = curView === 'review' && rvDeck;
   if ((fromOverdue || fromDeck) && rvGrading) {
@@ -3277,11 +3286,11 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
     if (navigation !== navigationId) return;
     if (mutation !== lexMutationRevision) {
       // Keep the requested destination, even if the invalidated read failed.
-      if (from === 'stats' || from === 'sentence' || fromOverdue || fromDeck) continue;
+      if (from === 'stats' || lesson || fromOverdue || fromDeck) continue;
       return;
     }
     if (failure) {
-      if (from === 'sentence') return sentencePractice.returnFailed();
+      if (lesson) return lesson.returnFailed();
       if (fromOverdue) return reviewStatus('overdueReturnFailed', true);
       if (fromDeck) return reviewStatus('deckReturnFailed', true);
       if (tagJump) {
@@ -3311,6 +3320,8 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   renderLexicon({ page: tagJump ? 0 : page ?? 0 });
   if (tagJump) el.lexTag.focus();
   else if (fromDeck) return reviewDecks.open(fromDeck.name);
+  else if (from === 'parts') $('#lex-parts').focus();
+  else if (from === 'race') $('#lex-race').focus();
   else if (from === 'sentence') $('#lex-sentence').focus();
   else if (from === 'report') $('#lex-report').focus();
   else if (from === 'stats') $('#lex-stats-open').focus();
@@ -4954,6 +4965,13 @@ const reviewDecks = window.GlanceReviewDecks({
   $, msg, invoke, tagLabel,
   tags: () => lexiconAllTags(lexEntries, { includeUntagged: true }),
   start: deck => openReview({ deck }),
+});
+const wordParts = window.GlanceWordParts({
+  $, elem, msg, invoke, show: () => showView('parts'), back: openLexicon, refresh: refreshRatingViews,
+});
+const spellingRace = window.GlanceSpellingRace({
+  $, elem, msg, invoke, queueTime, show: () => showView('race'), back: openLexicon,
+  queue: () => openReview({ today: true }), refresh: refreshRatingViews,
 });
 const sentencePractice = window.GlanceSentencePractice({
   $, elem, msg, invoke, show: () => showView('sentence'), back: openLexicon,
@@ -7799,6 +7817,8 @@ function applyLanguage(code) {
   }
   if (curView === 'review' && !rvPlan) relabelScopedReview();
   if (curView === 'sentence') sentencePractice.relabel();
+  if (curView === 'parts') wordParts.relabel();
+  if (curView === 'race') spellingRace.relabel();
   if (rvPlan) renderQueueContent(rvPage);
   if (curView === 'tomorrow') renderTomorrowLabels();
   if (curView === 'mastered') {

@@ -406,6 +406,7 @@ impl Lexicon {
             study_plans: incoming.study_plans,
             import_batches: self.import_batches.clone(),
             dictations: self.dictations.clone(),
+            spelling_races: self.spelling_races.clone(),
             ..Default::default()
         };
         next.close_import_undo();

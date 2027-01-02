@@ -175,7 +175,9 @@
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
       <button id="lex-decks" class="ghost" data-i18n="deckTitle" aria-expanded="false" aria-controls="review-decks">Review decks</button>
+      <button id="lex-parts" class="ghost" data-i18n="partsTitle" aria-controls="view-parts">Roots and affixes</button>
       <button id="lex-sentence" class="ghost" data-i18n="sentenceTitle" aria-controls="view-sentence">Sentence practice</button>
+      <button id="lex-race" class="ghost" data-i18n="raceTitle" aria-controls="view-race">Spelling race</button>
       <button id="lex-tomorrow" class="ghost" data-i18n="tomorrowTitle" aria-controls="view-tomorrow">Due tomorrow</button>
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
       <button id="lex-wrong" class="ghost" data-i18n="wrongBook" aria-controls="view-wrong">Wrong answers</button>
@@ -447,6 +449,105 @@
     <div id="lex-empty" class="empty" hidden>
       <p data-i18n="emptyBook">Your wordbook is empty</p>
       <p class="sub" data-i18n="emptyBookHint">Look up a word to save it here. Glance remembers each time it appears and the sentence you saw it in.</p>
+    </div>
+  </section>
+
+  <section id="view-parts" class="view wrong-book" aria-label="Roots and affixes" data-i18n-aria-label="partsTitle" hidden>
+    <div class="rv-top">
+      <button id="parts-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="partsTitle">Roots and affixes</h2>
+      <button id="parts-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <p id="parts-status" class="rv-status" role="status" aria-atomic="true"></p>
+    <div id="parts-overview" hidden>
+      <strong id="parts-summary"></strong>
+      <p id="parts-guide" data-i18n="partsGuide">A word can belong to several groups. The total counts it once. Archived words are excluded.</p>
+      <div id="parts-groups"></div>
+    </div>
+    <div id="parts-detail" hidden>
+      <div class="part-lesson">
+        <h3 id="parts-heading" tabindex="-1"></h3>
+        <p id="parts-model"></p>
+        <div class="part-controls">
+          <strong id="parts-count"></strong>
+          <button id="parts-start" class="pill primary" data-i18n="partsStart">Practice this group</button>
+        </div>
+        <p id="parts-availability"></p>
+      </div>
+      <div id="parts-list"></div>
+      <div id="parts-pages" class="part-controls" hidden>
+        <button id="parts-prev" class="ghost" data-i18n="prevPage">Previous page</button>
+        <span id="parts-page" role="status"></span>
+        <button id="parts-next" class="ghost" data-i18n="nextPage">Next page</button>
+      </div>
+    </div>
+    <div id="parts-round" hidden>
+      <p id="parts-progress"></p>
+      <div class="part-lesson">
+        <h3 id="parts-word" tabindex="-1" lang="en"></h3>
+        <p id="parts-prompt" data-i18n="partsPrompt">What do the highlighted part and the whole word mean?</p>
+        <div id="parts-answer" hidden></div>
+      </div>
+      <div class="part-controls">
+        <button id="parts-reveal" class="pill primary" data-i18n="showAnswer">Show answer</button>
+        <button id="parts-skip" class="ghost" data-i18n="dictationSkip">Skip</button>
+        <button id="parts-again" class="pill" data-i18n="again" hidden>Again</button>
+        <button id="parts-good" class="pill primary" data-i18n="good" hidden>Good</button>
+        <button id="parts-advance" class="pill primary" hidden></button>
+        <button id="parts-undo" class="ghost" data-i18n="reviewUndo" hidden>Undo last rating</button>
+      </div>
+      <p class="rv-note" data-i18n="partsRules">Good keeps an early word’s due date. Again sends it to today’s queue. Skipping leaves it unchanged.</p>
+    </div>
+  </section>
+
+  <section id="view-race" class="view wrong-book" aria-label="Spelling race" data-i18n-aria-label="raceTitle" hidden>
+    <div class="rv-top">
+      <button id="race-back" class="ghost"></button>
+      <h2 data-i18n="raceTitle">Spelling race</h2>
+      <button id="race-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div class="race-body">
+      <p id="race-status" class="rv-status" role="status" aria-atomic="true"></p>
+      <button id="race-retry" class="pill" data-i18n="tomorrowRetry" hidden>Retry</button>
+      <div id="race-result" tabindex="-1" hidden>
+        <h3 id="race-result-title"></h3>
+        <strong id="race-result-score"></strong>
+        <p id="race-misses"></p>
+        <button id="race-queue" class="pill primary" data-i18n="queueTitle" aria-controls="view-review" hidden>Today’s queue</button>
+      </div>
+      <div id="race-setup" hidden>
+        <h3 id="race-difficulty" data-i18n="raceDifficulty">Difficulty</h3>
+        <div class="race-levels" role="group" aria-labelledby="race-difficulty">
+          <button id="race-easy" aria-pressed="false"></button>
+          <button id="race-normal" aria-pressed="true"></button>
+          <button id="race-hard" aria-pressed="false"></button>
+        </div>
+        <p class="rv-note" data-i18n="raceRules">Spell up to 10 words from their meanings. Earn 10 points per word plus 5 for each prior hit in a streak, up to 35 per word. A miss or timeout breaks the streak.</p>
+        <p class="rv-note" data-i18n="raceSaveRule">Finish to save your score and make missed words due now. Leaving early discards the round.</p>
+        <button id="race-start" class="pill primary" data-i18n="raceStart">Start race</button>
+        <h3 data-i18n="raceHistory">Recent races</h3>
+        <p class="race-muted" data-i18n="raceRetention">Last 20 finishes in UTC. Personal bests are kept for each level.</p>
+        <div id="race-history"></div>
+      </div>
+      <div id="race-play" hidden>
+        <div class="race-row">
+          <b id="race-progress"></b>
+          <strong id="race-clock" role="timer"></strong>
+        </div>
+        <progress id="race-time" aria-hidden="true"></progress>
+        <div class="race-clue">
+          <span class="race-muted" data-i18n="dictationMeaning">Meaning</span>
+          <div id="race-meaning" dir="auto"></div>
+          <div id="race-hint"></div>
+        </div>
+        <label for="race-input" data-i18n="dictationInput">Type the spelling</label>
+        <div class="race-row">
+          <input id="race-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" maxlength="64"
+            aria-describedby="race-meaning race-hint race-progress race-status" />
+          <button id="race-check" class="pill primary" data-i18n="dictationCheck">Check spelling</button>
+        </div>
+        <p id="race-live"></p>
+      </div>
     </div>
   </section>
 
@@ -1462,6 +1563,8 @@
 <script src="lib/review-summary.js"></script>
 <script src="lib/review-focus.js"></script>
 <script src="lib/review-decks.js"></script>
+<script src="lib/word-parts.js"></script>
+<script src="lib/spelling-race.js"></script>
 <script src="lib/sentence-practice.js"></script>
 <script src="lib/review-load.js"></script>
 <script src="lib/retention.js"></script>

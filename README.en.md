@@ -187,6 +187,14 @@ The preview shows matches and how many fit today’s tag limits. Choose **Save d
 
 Saved filters survive restarts and pick up changes to the wordbook. Select a deck to edit or rename it and save again. Names ignore case and surrounding spaces. **Delete deck** asks for confirmation and keeps the words and ratings.
 
+### Roots and affixes
+
+Open **Wordbook → Roots and affixes**. Glance uses a built-in word list and spelling rules to recognize 36 common word parts. Choose a group under **Roots**, **Prefixes** or **Suffixes** to see its meaning, a sample sentence and your matching words. Each entry shows its definition, Echo stage and most recent usable example when available. If the list is empty, save a word such as `prediction` and choose **Refresh**.
+
+`prediction` belongs to `pre-`, `dict` and `-tion`. It counts once in the overall total and once in each matching group. The mastery percentage is the share of words at Echo stage 8. Archived words are excluded. Mastered words remain visible in the group.
+
+Choose **Practice this group** for up to 30 unmastered words, due words first, within daily tag limits. Recall the highlighted part and the whole word, then choose **Show answer**. **Good** keeps the original due date for early practice. **Again** makes the word due immediately in **Today’s queue**. **Skip** leaves progress unchanged. Use **Undo last rating** before moving on. If a save fails, retry the rating. If a word or group changed, choose **Refresh**.
+
 ### Sentence practice
 
 Open **Wordbook → Sentence practice**. Each round uses up to 30 active words with usable examples, starting with due words and respecting daily tag limits. Glance picks the latest example with a single clear answer. If none qualify, add a sentence containing the word to an active entry and choose **Refresh**.
@@ -196,6 +204,22 @@ Type the form that appeared in the sentence. For the entry `run` and the example
 A correct answer counts as **Good** and keeps the original due date when you practise early. A miss counts as **Again** and puts the word back in **Today’s queue** immediately. Use **Undo last rating** before **Next word** or **Finish practice**. The summary shows correct, missed and skipped counts. If you missed any words, open the queue from the summary to review them.
 
 If saving fails, your input stays in place for another try. If the entry or example changes, choose **Refresh** to start a new round.
+
+### Spelling race
+
+Open **Wordbook → Spelling race**. A round draws up to 10 active, unmastered words. Each needs 3–24 English letters and a definition that still gives a clue after the word itself is hidden. If no words qualify, add a word and its meaning, then choose **Refresh**.
+
+| Difficulty | Seconds per word | Clues |
+| --- | ---: | --- |
+| **Easy** | 15 | Meaning, first letter and length |
+| **Standard** (default) | 10 | Meaning and length |
+| **Expert** | 6 | Meaning only |
+
+Choose **Start race**, type the word and press Enter or choose **Check spelling**. Capitalization and surrounding spaces are ignored. Each correct answer in a streak earns 5 more points than the last, up to 35 per word (`10 → 15 → 20 → 25 → 30 → 35`). A mistake or timeout earns zero and resets the streak. The next word starts automatically.
+
+Finishing saves the score and makes missed or timed-out words due immediately. Open **Today’s queue** from the result to review them within your daily tag limits. Correct words keep their schedule. Racing does not count as an Echo rating. **Quit race** discards an unfinished round.
+
+**Recent races** shows the last 20 finishes in UTC, including scores, accuracy, timeouts and longest streaks. Each difficulty keeps its all-time best. Typed answers are never saved. If saving fails, choose **Retry** to save the same result. If the words or round changed, choose **Refresh** before starting again.
 
 ### Focus session
 

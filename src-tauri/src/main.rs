@@ -1510,6 +1510,53 @@ fn echo_deck_grade(
 }
 
 #[tauri::command]
+fn word_parts(state: State<AppState>) -> lexicon::word_parts::Overview {
+    state.lexicon.lock().word_parts()
+}
+
+#[tauri::command]
+fn word_part_detail(
+    state: State<AppState>, part: String,
+) -> Result<lexicon::word_parts::Detail, &'static str> {
+    state.lexicon.lock().word_part_detail(&part).ok_or("partsChanged")
+}
+
+#[tauri::command]
+fn grade_word_part(
+    app: AppHandle, state: State<AppState>, part: String,
+    card: lexicon::word_parts::Card, remembered: bool,
+) -> Result<lexicon::EchoStats, &'static str> {
+    let stats = state.lexicon.lock().grade_word_part(&part, card, remembered)
+        .map_err(|err| grade_error(err, "partsChanged"))?;
+    publish_review_badge(&app, stats.due_count);
+    Ok(stats)
+}
+
+#[tauri::command]
+fn spelling_race_overview(state: State<AppState>) -> lexicon::spelling_race::Overview {
+    state.lexicon.lock().spelling_race_overview()
+}
+
+#[tauri::command]
+fn start_spelling_race(
+    state: State<AppState>, level: lexicon::spelling_race::Level,
+) -> Result<lexicon::spelling_race::Start, &'static str> {
+    state.lexicon.lock().start_spelling_race(level)
+}
+
+#[tauri::command]
+fn answer_spelling_race(
+    app: AppHandle, state: State<AppState>, id: String, index: usize, answer: Option<String>,
+) -> Result<lexicon::spelling_race::Step, &'static str> {
+    let step = state.lexicon.lock().answer_spelling_race(&id, index, answer.as_deref())?;
+    if step.finished.is_some() {
+        let due = state.lexicon.lock().due_count();
+        publish_review_badge(&app, due);
+    }
+    Ok(step)
+}
+
+#[tauri::command]
 fn sentence_round(state: State<AppState>) -> lexicon::sentence_practice::Round {
     state.lexicon.lock().sentence_round()
 }
@@ -2434,6 +2481,12 @@ fn main() {
             preview_review_deck,
             echo_deck,
             echo_deck_grade,
+            word_parts,
+            word_part_detail,
+            grade_word_part,
+            spelling_race_overview,
+            start_spelling_race,
+            answer_spelling_race,
             sentence_round,
             answer_sentence,
             echo_focus_session,

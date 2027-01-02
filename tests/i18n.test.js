@@ -116,6 +116,21 @@ test('three complete locales, matching parameters and literal substitution for e
   }
 });
 
+test('word parts examples pair the English sentence with both Chinese translations', () => {
+  const examples = Object.keys(messages).filter(key => /^part[A-Z]\w*Example$/.test(key));
+  assert.equal(examples.length, 36);
+  for (const key of examples) {
+    const hint = key.slice(0, -'Example'.length);
+    assert.ok(messages[hint], hint);
+    const [english, ...translated] = messages[key];
+    assert.ok(english.toLowerCase().includes(hint.slice('part'.length).toLowerCase()), key);
+    for (const line of translated) {
+      assert.ok(line.startsWith(english), key);
+      assert.match(line.slice(english.length), /\p{Script=Han}/u, key);
+    }
+  }
+});
+
 test('reusing templates never reuses values, interpolates inherited fields or expands user text', (t) => {
   t.after(() => i18n.apply('en'));
   const args = Object.create({ total: 'inherited' });
@@ -570,6 +585,8 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'deckDuplicate', 'deckInvalidFilter', 'deckChanged', 'deckSaveFailed', 'deckCardChanged',
     'deckSessionChanged', 'deckReturnFailed',
     'sentenceBlank', 'sentenceChanged', 'sentenceSaveFailed', 'sentenceReturnFailed',
+    'partsLoadFailed', 'partsChanged',
+    'raceLoadFailed', 'raceChanged', 'raceInterrupted', 'raceSaveFailed',
     'weakReviewTitle', 'overdueReviewTitle', 'overdueReturning', 'overdueReturnFailed',
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',
     'badRequest', 'authError', 'notFound', 'rateLimit', 'serviceError', 'canceled',

@@ -516,6 +516,39 @@ test('review deck guides cover the real entry, filters, schedule, management and
   }
 });
 
+test('word parts guides match group navigation, overlapping membership, mastery and practice controls', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(file).split('### ' + messages.partsTitle[i] + '\n')[1]?.split('\n### ')[0];
+    assert.ok(section?.includes('**' + messages.book[i] + ' → ' + messages.partsTitle[i] + '**'), file);
+    for (const key of ['partsRoots', 'partsPrefixes', 'partsSuffixes', 'partsStart', 'showAnswer', 'good',
+      'again', 'reviewUndo', 'dictationSkip', 'queueRefresh', 'queueTitle']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), file + ' ' + key);
+    }
+    for (const word of ['prediction', 'pre-', 'dict', '-tion']) assert.ok(section.includes('`' + word + '`'), file);
+    assert.match(section, /36[\s\S]*8[\s\S]*30/);
+  }
+});
+
+test('spelling race guides match level timers, streak scoring, retention and review actions', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(file).split('### ' + messages.raceTitle[i] + '\n')[1]?.split('\n### ')[0];
+    assert.ok(section?.includes('**' + messages.book[i] + ' → ' + messages.raceTitle[i] + '**'), file);
+    for (const key of ['raceStart', 'dictationCheck', 'raceQuit', 'raceHistory', 'queueTitle', 'tomorrowRetry', 'queueRefresh']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), file + ' ' + key);
+    }
+    for (const [key, seconds] of [['raceEasy', 15], ['raceNormal', 10], ['raceHard', 6]]) {
+      const row = section.split('\n').find(line => line.includes('**' + messages[key][i] + '**'));
+      assert.ok(row?.includes(String(seconds)), file + ' ' + key);
+    }
+    assert.match(section, /3[–-]24/);
+    assert.match(section, /Enter/);
+    assert.match(section, /10[ +→]+15[ +→]+20[ +→]+25[ +→]+30[ +→]+35/);
+    assert.match(section, /20.*UTC/);
+  }
+});
+
 test('sentence practice guides match the entry, typed answer, grading and return to today’s queue', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

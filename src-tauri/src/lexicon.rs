@@ -16,6 +16,10 @@ pub mod review_decks;
 pub mod review_focus;
 #[path = "sentence_practice.rs"]
 pub mod sentence_practice;
+#[path = "word_parts.rs"]
+pub mod word_parts;
+#[path = "spelling_race.rs"]
+pub mod spelling_race;
 #[path = "backlog.rs"]
 pub mod backlog;
 #[path = "retention.rs"]
@@ -421,7 +425,7 @@ impl ReviewMarker {
 
 enum GradeMode {
     Deck(review_decks::Deck, ReviewMarker),
-    Sentence,
+    Practice,
     Due,
     Any,
     Repeat(RepeatCheck),
@@ -804,6 +808,8 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     import_batches: Option<Batches>,
     #[serde(skip_serializing_if = "Option::is_none")]
     dictations: Option<Sessions>,
+    #[serde(skip_serializing_if = "spelling_race::History::is_empty")]
+    spelling_races: spelling_race::History,
     #[serde(skip_serializing_if = "Option::is_none")]
     backlog_undo: Option<Undo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -827,6 +833,7 @@ impl<T, Counts: Default, Batches, Sessions, Undo> Default for LexiconData<T, Cou
             study_plans: StudyPlans::default(),
             import_batches: None,
             dictations: None,
+            spelling_races: Default::default(),
             backlog_undo: None,
             streak_prefix: None,
             best_streak: 0,
@@ -1393,6 +1400,8 @@ pub struct Lexicon {
     backlog_undo: Option<backlog::Receipt>,
     import_batches: Vec<wordbook::imports::Record>,
     dictations: Vec<dictation::Session>,
+    spelling_races: spelling_race::History,
+    race_run: Option<spelling_race::Run>,
     grade_revision: u64,
     last_grade: Option<GradeUndo>,
     study_plans: StudyPlans,
@@ -1431,6 +1440,8 @@ impl Default for Lexicon {
             backlog_undo: None,
             import_batches: Vec::new(),
             dictations: Vec::new(),
+            spelling_races: Default::default(),
+            race_run: None,
             grade_revision: 0,
             last_grade: None,
             study_plans: StudyPlans::default(),
@@ -1576,6 +1587,8 @@ impl Lexicon {
             study_plans: data.study_plans,
             import_batches: data.import_batches.unwrap_or_default(),
             dictations: data.dictations.unwrap_or_default(),
+            spelling_races: data.spelling_races,
+            race_run: None,
             backlog_preview: None,
             backlog_undo: data.backlog_undo,
             word_revision: 0,
@@ -1814,6 +1827,7 @@ impl Lexicon {
             study_plans: self.study_plans.clone(),
             import_batches: (!self.import_batches.is_empty()).then_some(&self.import_batches),
             dictations: (!self.dictations.is_empty()).then_some(&self.dictations),
+            spelling_races: self.spelling_races.clone(),
             backlog_undo: self.backlog_undo.as_ref(),
             streak_prefix: self.streak_prefix,
             best_streak: self.best_streak,
@@ -2620,9 +2634,9 @@ impl Lexicon {
         let t = now();
         let k = key(word);
         let e = self.entries.get_mut(&k).ok_or(GradeError::Stale)?;
-        let requeue = matches!(mode, GradeMode::Sentence) && grade == ReviewGrade::Again;
+        let requeue = matches!(mode, GradeMode::Practice) && grade == ReviewGrade::Again;
         let keep_schedule = match mode {
-            GradeMode::Sentence => grade == ReviewGrade::Good && e.due > t,
+            GradeMode::Practice => grade == ReviewGrade::Good && e.due > t,
             GradeMode::Deck(deck, marker) => {
                 if !self.review_decks.contains(&deck) || !marker.matches(e) || !deck.filter.matches(e, t) {
                     return Err(GradeError::Stale);
@@ -2653,7 +2667,7 @@ impl Lexicon {
             rows.counts.tally(e, |n| *n -= 1);
         }
         let event = Self::rate_entry(e, grade, t, keep_schedule);
-        // A missed blank is due in Echo immediately. Include the new due time
+        // A missed practice card is due in Echo immediately. Include the new due time
         // in the same cache update, atomic write and undo as the Again rating.
         if requeue {
             e.due = t;
@@ -7919,6 +7933,7 @@ mod tests {
             study_plans: l.study_plans.clone(),
             import_batches: None,
             dictations: None,
+            spelling_races: Default::default(),
             backlog_undo: None,
             streak_prefix: l.streak_prefix,
             best_streak: l.best_streak,
