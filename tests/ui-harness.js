@@ -233,7 +233,7 @@ async function start(page, state, overrides = {}, lensListenerReady, scripts, br
     ...overrides,
   };
   const context = vm.createContext({
-    document, URL, console, performance, localStorage: { getItem: () => null, setItem() {} },
+    document, URL, console, performance, TextEncoder, TextDecoder, localStorage: { getItem: () => null, setItem() {} },
     ...browser,
     Option: function (label, value) { return element({ value }, label); },
     setTimeout: browser.setTimeout ?? (() => 1), clearTimeout: browser.clearTimeout ?? (() => {}), focus() {},

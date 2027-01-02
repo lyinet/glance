@@ -12,6 +12,8 @@ pub mod wordbook;
 pub mod review_load;
 #[path = "review_planner.rs"]
 pub mod review_planner;
+#[path = "review_reminder.rs"]
+pub mod review_reminder;
 #[path = "review_decks.rs"]
 pub mod review_decks;
 #[path = "review_focus.rs"]
@@ -26,6 +28,8 @@ pub mod spelling_race;
 pub mod collocations;
 #[path = "listening.rs"]
 pub mod listening;
+#[path = "reading.rs"]
+pub mod reading;
 #[path = "check_ins.rs"]
 pub mod check_ins;
 #[path = "backlog.rs"]

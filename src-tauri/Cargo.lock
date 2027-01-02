@@ -1345,6 +1345,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "futures-util",
+ "libc",
  "log",
  "memchr",
  "objc2",

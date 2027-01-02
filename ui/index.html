@@ -36,6 +36,15 @@
     </button>
   </header>
 
+  <aside id="reminder-alert" hidden aria-labelledby="reminder-title">
+    <div role="status" aria-atomic="true">
+      <strong id="reminder-title" data-i18n="reminderTitle">Glance · Review reminder</strong>
+      <div id="reminder-body"></div>
+    </div>
+    <button id="reminder-queue" class="ghost primary" data-i18n="queueTitle" aria-controls="view-review">Today’s queue</button>
+    <button id="reminder-dismiss" class="ghost" data-i18n="reminderDismiss">Dismiss</button>
+  </aside>
+
   <!-- 主视图 -->
   <section id="view-main" aria-label="Translation" data-i18n-aria-label="translation" class="view">
     <div id="empty" class="empty">
@@ -174,6 +183,7 @@
       </div>
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
+      <button id="lex-reader" class="ghost" data-i18n="readerTitle" aria-controls="view-reader">Article reader</button>
       <button id="lex-planner" class="ghost" data-i18n="plannerTitle" aria-controls="view-planner">Review planner</button>
       <button id="lex-decks" class="ghost" data-i18n="deckTitle" aria-expanded="false" aria-controls="review-decks">Review decks</button>
       <button id="lex-parts" class="ghost" data-i18n="partsTitle" aria-controls="view-parts">Roots and affixes</button>
@@ -508,9 +518,53 @@
     <div class="rv-top">
       <button id="planner-back" class="ghost" data-i18n="back">Back</button>
       <h2 data-i18n="plannerTitle">Review planner</h2>
+      <button id="planner-reminder" class="ghost" data-i18n="reminderPlan" aria-expanded="false" aria-controls="reminder-panel">Review reminders</button>
       <span id="planner-range"></span>
     </div>
     <div class="planner-body">
+      <section id="reminder-panel" aria-labelledby="planner-reminder" hidden>
+        <div class="reminder-line">
+          <label class="reminder-toggle">
+            <input id="reminder-enabled" type="checkbox" />
+            <span data-i18n="reminderEnable">Enable daily reminders</span>
+          </label>
+          <button id="reminder-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+        </div>
+        <div id="reminder-fields">
+          <div class="reminder-pair">
+            <label><span data-i18n="reminderTime">Daily time (local)</span>
+              <input id="reminder-time" type="time" step="60" required aria-describedby="reminder-status" />
+            </label>
+            <label><span data-i18n="reminderThreshold">Minimum words due</span>
+              <input id="reminder-threshold" type="number" min="1" max="9999" step="1" inputmode="numeric" required aria-describedby="reminder-status" />
+            </label>
+          </div>
+          <label class="reminder-toggle">
+            <input id="reminder-quiet" type="checkbox" aria-controls="reminder-hours" />
+            <span data-i18n="reminderQuiet">Do not disturb</span>
+          </label>
+          <div id="reminder-hours" class="reminder-pair">
+            <label><span data-i18n="reminderFrom">Quiet from</span>
+              <input id="reminder-from" type="time" step="60" aria-describedby="reminder-status" />
+            </label>
+            <label><span data-i18n="reminderUntil">Quiet until</span>
+              <input id="reminder-until" type="time" step="60" aria-describedby="reminder-status" />
+            </label>
+          </div>
+          <div id="reminder-preview" hidden>
+            <strong data-i18n="reminderPreview">Message preview</strong>
+            <div id="reminder-message"></div>
+            <p id="reminder-check"></p>
+            <p id="reminder-load"></p>
+          </div>
+          <p id="reminder-rules" data-i18n="reminderRules">While Glance is running, it checks from the daily time onward. You’ll get at most one alert per local day when the threshold is met. A reminder scheduled during quiet hours moves to the end of that period. macOS may silence notifications.</p>
+        </div>
+        <p id="reminder-status" class="rv-status" role="status" aria-atomic="true"></p>
+        <div class="reminder-line">
+          <button id="reminder-cancel" class="ghost" data-i18n="cancel">Cancel</button>
+          <button id="reminder-save" class="pill primary" data-i18n="reminderSave" disabled>Save reminder plan</button>
+        </div>
+      </section>
       <div class="planner-budget">
         <label for="planner-minutes" data-i18n="plannerMinutes">Minutes per day</label>
         <input id="planner-minutes" type="number" min="1" max="1440" step="1" value="5" inputmode="numeric" required aria-describedby="planner-status planner-estimate" />
@@ -591,6 +645,50 @@
         </div>
         <p id="check-in-help" data-i18n="checkInHelp">Select a day or use the arrow keys to see your progress.</p>
         <p id="check-in-rules"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-reader" class="view wrong-book" aria-label="Article reader" data-i18n-aria-label="readerTitle" hidden>
+    <div class="rv-top">
+      <button id="reader-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="readerTitle">Article reader</h2>
+      <button id="reader-new" class="ghost" data-i18n="readerNew" hidden>New article</button>
+      <button id="reader-clear" class="ghost" data-i18n="readerClear" hidden>Clear article</button>
+    </div>
+    <div class="reader-body">
+      <p id="reader-warning" role="alert"></p>
+      <div id="reader-editor">
+        <label for="reader-input" data-i18n="readerPaste">Paste an English article or open a UTF-8 text file.</label>
+        <textarea id="reader-input" rows="8" spellcheck="false" aria-describedby="reader-limit"></textarea>
+        <p id="reader-limit" data-i18n="readerLimit">Up to 128 KiB. Starting a new article replaces the one saved on this device.</p>
+        <div class="reader-actions">
+          <input id="reader-file" type="file" accept=".txt,text/plain" aria-label="Open text file" data-i18n-aria-label="readerFile" hidden />
+          <button id="reader-open" class="ghost" data-i18n="readerFile">Open text file</button>
+          <button id="reader-start" class="pill primary" data-i18n="readerStart">Start reading</button>
+          <button id="reader-cancel" class="ghost" data-i18n="cancel" hidden>Cancel</button>
+        </div>
+      </div>
+      <div id="reader-page" hidden>
+        <div class="reader-actions">
+          <button id="reader-prev" class="ghost" data-i18n="prevPage">Previous page</button>
+          <strong id="reader-progress" aria-live="polite"></strong>
+          <button id="reader-next" class="ghost" data-i18n="nextPage">Next page</button>
+          <button id="reader-finish" class="ghost primary" hidden></button>
+        </div>
+        <div id="reader-stats" aria-live="polite"></div>
+        <p id="reader-help" data-i18n="readerHelp">Highlighted words are new. Dotted underlines mark words in progress. Select a word to see its meaning or use the arrow keys and Enter.</p>
+        <div id="reader-text" role="group" aria-label="Article text" data-i18n-aria-label="readerText" aria-describedby="reader-help"></div>
+        <div id="reader-card" hidden>
+          <div class="reader-actions">
+            <strong id="reader-word"></strong>
+            <span id="reader-state"></span>
+            <button id="reader-add" class="pill primary" data-i18n="readerAdd" hidden>Add to Wordbook</button>
+          </div>
+          <div id="reader-meaning" dir="auto" role="status"></div>
+          <input id="reader-manual" type="text" maxlength="500" placeholder="Enter a meaning" data-i18n-placeholder="readerManual" aria-label="Enter a meaning" data-i18n-aria-label="readerManual" hidden />
+        </div>
+        <p id="reader-privacy" data-i18n="readerPrivacy">The latest article and progress stay on this device. If allowed, your translation service may receive the selected word only. Saving a word includes up to 220 characters of context.</p>
       </div>
     </div>
   </section>
@@ -1753,9 +1851,12 @@
 <script src="lib/spelling-race.js"></script>
 <script src="lib/collocations.js"></script>
 <script src="lib/listening.js"></script>
+<script src="lib/reader-article.js"></script>
+<script src="lib/reader.js"></script>
 <script src="lib/check-ins.js"></script>
 <script src="lib/sentence-practice.js"></script>
 <script src="lib/review-load.js"></script>
+<script src="lib/review-reminder.js"></script>
 <script src="lib/review-planner.js"></script>
 <script src="lib/retention.js"></script>
 <script src="lib/backlog.js"></script>

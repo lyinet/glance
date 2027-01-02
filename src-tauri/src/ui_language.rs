@@ -58,6 +58,22 @@ pub fn labels(code: &str) -> &'static Labels {
 }
 
 impl Labels {
+    pub fn reminder_title(&self) -> &'static str {
+        match self.code {
+            "zh-CN" => "Glance · 复习提醒",
+            "zh-TW" => "Glance · 複習提醒",
+            _ => "Glance · Review reminder",
+        }
+    }
+
+    pub fn reminder_body(&self, due: usize, goal: u32) -> String {
+        match self.code {
+            "zh-CN" => format!("当前到期 {due} 词，每日目标 {goal} 词。打开今日队列开始复习。"),
+            "zh-TW" => format!("目前到期 {due} 詞，每日目標 {goal} 詞。開啟今日佇列開始複習。"),
+            _ => format!("{due} due now. Your daily goal is {goal}. Open today’s queue to review."),
+        }
+    }
+
     pub fn review_title(&self, n: usize) -> String {
         if n == 0 {
             self.review.into()

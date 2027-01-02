@@ -639,6 +639,60 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+<a id="reading-and-reminders"></a>
+
+### Article reading and review reminders · 阅读标生词与复习提醒计划 · 閱讀標生詞與複習提醒計畫
+
+| Tauri command / 命令 / 指令 | Input / 输入 / 輸入 | Output / 输出 / 輸出 |
+| --- | --- | --- |
+| `reading_lookup` | `word` | `String` |
+| `add_reading_word` | `word`, `definition`, `sentence` | `{entry, added}` |
+| `review_reminder` | `draft: Plan` / `null` | `Preview` |
+| `save_review_reminder` | `plan: Plan` | `Preview` |
+
+`Plan = {enabled, minute, quiet, quiet_start, quiet_end, threshold}`
+
+`Preview = {plan, local_date, effective_minute, status, due, goal}`
+
+`status = off | sent | tomorrow | quiet | waiting | below | ready`
+
+#### English
+
+**Wordbook → Article reader** opens `#view-reader` via `#lex-reader`. `ui/lib/reader-article.js` preserves offsets, normalizes apostrophes and hyphens, and checks exact entries before `clozeForms`. Archived entries take precedence over mastery (stage ≥ 8). `ui/lib/reader.js` stores the latest text, token index, scroll offset, completion, counts and distinct looked-up and added forms in WebView localStorage under `glance.reader.v1`. Reopening reclassifies the article against the full Wordbook.
+
+Lookup uses the saved definition or gloss, then the offline dictionary. Only the selected token can reach the cache or configured provider when allowed. No automatic collection, history write or clipboard update occurs. `src-tauri/src/reading.rs` validates a single English token, keeps existing cards intact and saves the definition and up to 220 characters of context with the new card. A failed write rolls back the insertion.
+
+**Wordbook → Review planner → Review reminders** opens `#reminder-panel` via `#planner-reminder`. `ui/lib/review-reminder.js` requests the saved plan with `null` or previews a draft without writing. Times are local minutes from midnight (0–1439). The threshold is 1–9999. `review_goal_forecast` supplies 14 UTC days for comparison. The preview uses the live daily goal. Only `due_count_at` at the current instant determines eligibility, excluding mastered and archived entries.
+
+`src-tauri/src/reminder_clock.rs` uses `localtime_r`. While running, the app checks about every 15 seconds. Quiet hours include the start and exclude the end. A time inside them moves to the end, possibly the next day. `src-tauri/src/review_reminder.rs` atomically stores the plan, `first_day` and `last_day` in `review-reminders.json` beside the lexicon. Recording the local day before emitting `review-reminder` prevents repeats across restarts or clock rollback. A failed write suppresses delivery until a later check. The app shows a queue shortcut and requests a macOS notification via `osascript`. Delivery by macOS is not guaranteed.
+
+#### 简体中文
+
+**遇见本 → 阅读标生词**从 `#lex-reader` 打开 `#view-reader`。`ui/lib/reader-article.js` 保留偏移，统一撇号和连字符，先匹配原词，再试 `clozeForms`。已归档优先于已掌握（阶段 ≥ 8）。`ui/lib/reader.js` 在 WebView localStorage 的 `glance.reader.v1` 中保存最近一篇正文、词序号、滚动位置、读完标记、统计及去重的已查和已收词形。重新打开时按完整遇见本重新分类。
+
+查义先用已存释义或摘要，再查离线词典。允许时只有选中的词会进入缓存或翻译服务查询。查义不自动收词、不写历史、不更新剪贴板。`src-tauri/src/reading.rs` 校验单个英文词，保留已有词条，新词连同释义和最多 220 个字符的上下文一起保存，写入失败时撤回新增词条。
+
+**遇见本 → 复习负荷预测 → 复习提醒计划**从 `#planner-reminder` 打开 `#reminder-panel`。`ui/lib/review-reminder.js` 传 `null` 读取已保存的计划，传草稿只预览。时间为本地午夜起的分钟数（0–1439），阈值为 1–9999。`review_goal_forecast` 提供 14 天 UTC 预测供对照。预览使用当前每日目标，触发只看 `due_count_at` 计算的实际到期量，排除已掌握和已归档词。
+
+`src-tauri/src/reminder_clock.rs` 通过 `localtime_r` 读取本地时间。应用运行时约每 15 秒检查一次。免打扰含起点、不含终点，落在其中的提醒顺延到结束时刻，可能跨日。`src-tauri/src/review_reminder.rs` 将计划、`first_day` 和 `last_day` 原子写入词库旁的 `review-reminders.json`。发送 `review-reminder` 前先记录本地日期，避免重启或时钟回拨后重复触发。写入失败则本次不发送，留待下次检查。应用内显示队列入口，并通过 `osascript` 请求 macOS 通知。系统可能静默通知。
+
+#### 繁體中文
+
+**遇見本 → 閱讀標生詞**從 `#lex-reader` 開啟 `#view-reader`。`ui/lib/reader-article.js` 保留位置，統一撇號和連字號，先比對原詞，再試 `clozeForms`。已封存優先於已掌握（階段 ≥ 8）。`ui/lib/reader.js` 在 WebView localStorage 的 `glance.reader.v1` 中儲存最近一篇內文、單字序號、捲動位置、讀完標記、統計及去重的已查和已收詞形。重新開啟時依完整遇見本重新分類。
+
+查義先用已存釋義或摘要，再查離線詞典。允許時只有選取的單字會進入快取或翻譯服務查詢。查義不自動收詞、不寫歷史、不更新剪貼簿。`src-tauri/src/reading.rs` 驗證單一英文單字，保留既有詞條，新詞連同釋義和最多 220 個字元的上下文一起儲存，寫入失敗時復原新增詞條。
+
+**遇見本 → 複習負荷預測 → 複習提醒計畫**從 `#planner-reminder` 開啟 `#reminder-panel`。`ui/lib/review-reminder.js` 傳入 `null` 讀取已儲存的計畫，傳入草稿只預覽。時間為本地午夜起的分鐘數（0–1439），門檻為 1–9999。`review_goal_forecast` 提供 14 天 UTC 預測供對照。預覽使用目前每日目標，觸發只看 `due_count_at` 計算的實際到期量，排除已掌握和已封存詞。
+
+`src-tauri/src/reminder_clock.rs` 透過 `localtime_r` 讀取本地時間。應用程式執行時約每 15 秒檢查一次。勿擾時段含起點、不含終點，落在其中的提醒順延至結束時刻，可能跨日。`src-tauri/src/review_reminder.rs` 將計畫、`first_day` 和 `last_day` 以原子方式寫入詞庫旁的 `review-reminders.json`。傳送 `review-reminder` 前先記錄本地日期，避免重新啟動或時鐘回撥後重複觸發。寫入失敗則本次不傳送，留待下次檢查。應用程式內顯示佇列入口，並透過 `osascript` 要求 macOS 發送通知。系統可能將通知靜音。
+
+#### Focused tests · 定向测试 · 定向測試
+
+```bash
+node --single-threaded --test --test-concurrency=1 --test-isolation=none tests/reader.test.js tests/review-reminder.test.js
+cargo test --manifest-path src-tauri/Cargo.toml -j 1 -- --test-threads=1 lexicon::reading:: lexicon::review_reminder::
+```
+
 <a id="listening-and-planning"></a>
 
 ### Sentence listening and review planning · 例句听力与复习负荷预测 · 例句聽力與複習負荷預測

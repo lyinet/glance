@@ -714,3 +714,56 @@ test('wordbook practice developer notes link all three guides to registered comm
     assert.equal(notes.split('`' + key + '`').length - 1, 3, key);
   }
 });
+
+test('article reader and review reminder guides match the controls and limits in all three languages', () => {
+  const labels = require('../ui/lib/messages.js');
+  const html = read('ui/index.html');
+  const limits = html.match(/<input id="reminder-threshold"[^>]+min="(\d+)" max="(\d+)"/).slice(1).join('–');
+  assert.match(html, /id="planner-reminder"[^>]*data-i18n="reminderPlan"[^>]*aria-controls="reminder-panel"/);
+  for (const [i, file] of practiceGuides.entries()) {
+    const reader = practiceSection(file, i, 'readerTitle', 'lex-reader', 'view-reader');
+    for (const key of ['readerFile', 'readerStart', 'readerAdd', 'readerFinish', 'readerClear']) {
+      assert.ok(reader.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const example of ['UTF-8', '128 KiB', '100', '220', 'Enter', 'A lantern shines. The lantern swings.']) {
+      assert.ok(reader.includes(example), file + ' ' + example);
+    }
+    const section = read(file).split('### ' + labels.reminderPlan[i] + '\n')[1]?.split('\n### ')[0];
+    const path = ['book', 'plannerTitle', 'reminderPlan'].map(k => labels[k][i]).join(' → ');
+    assert.ok(section?.includes('**' + path + '**'), file);
+    for (const key of ['reminderEnable', 'reminderTime', 'reminderThreshold', 'reminderQuiet',
+      'reminderPreview', 'reminderSave', 'queueTitle']) {
+      assert.ok(section.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const value of [limits, '09:00', '22:00–07:00', '23:00', '14', 'UTC', 'macOS']) {
+      assert.ok(section.includes(value), file + ' ' + value);
+    }
+  }
+});
+
+test('article reader and reminder developer notes match storage, routes and Tauri commands', () => {
+  const path = 'docs/ARCHITECTURE.md';
+  const notes = read(path).split('<a id="reading-and-reminders"></a>')[1]?.split('<a id="listening-and-planning"></a>')[0];
+  const sections = notes.split('\n#### ').slice(1, 4);
+  for (const [i, file] of practiceGuides.entries()) {
+    assert.ok(read(file).includes('](' + path + '#reading-and-reminders)'), file);
+    for (const value of ['glance.reader.v1', 'review-reminders.json', 'due_count_at', 'review_goal_forecast',
+      'first_day', 'last_day', 'review-reminder', '#lex-reader', '#planner-reminder', 'localtime_r', 'osascript']) {
+      assert.ok(sections[i].includes(value), file + ' ' + value);
+    }
+  }
+  const main = read('src-tauri/src/main.rs');
+  for (const [script, commands] of [
+    ['reader', ['reading_lookup', 'add_reading_word']],
+    ['review-reminder', ['review_reminder', 'save_review_reminder']],
+  ]) {
+    const client = read('ui/lib/' + script + '.js');
+    for (const name of commands) {
+      assert.ok(notes.includes('| `' + name + '` |'), name);
+      assert.ok(main.includes('\n            ' + name + ','), name);
+      assert.ok(client.includes("invoke('" + name + "'"), name);
+    }
+  }
+  assert.ok(read('ui/lib/reader.js').includes('glance.reader.v1'));
+  assert.ok(read('src-tauri/src/review_reminder.rs').includes('review-reminders.json'));
+});

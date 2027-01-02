@@ -20,6 +20,7 @@ tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["raw_value"] }
 memchr = "2"
+libc = "0.2"
 semver = "1"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 futures-util = "0.3"

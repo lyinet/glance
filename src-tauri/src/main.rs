@@ -17,9 +17,11 @@ mod history;
 mod lens;
 mod lexicon;
 use lexicon::wordbook;
+use lexicon::review_reminder;
 mod logging;
 mod ocr;
 mod platform;
+mod reminder_clock;
 mod selection;
 mod settings;
 mod storage;
@@ -80,6 +82,7 @@ pub struct AppState {
     update_session: tokio::sync::Mutex<UpdateSession>,
     dictionary: tokio::sync::Mutex<Option<Arc<dictionary::Loaded>>>,
     pub lexicon: Mutex<lexicon::Lexicon>,
+    reminders: Mutex<review_reminder::Store>,
     pending_wordbook: Mutex<wordbook::Pending>,
     /// 最近一次截图时的前台应用（遇见本记录「在哪里遇见」）
     last_app: Mutex<String>,
@@ -1787,6 +1790,60 @@ fn review_workload(state: State<AppState>) -> lexicon::review_load::HomeForecast
 }
 
 #[tauri::command]
+fn review_reminder(
+    state: State<AppState>, draft: Option<review_reminder::Plan>,
+) -> Result<review_reminder::Preview, &'static str> {
+    let store = state.reminders.lock();
+    let mut book = state.lexicon.lock();
+    store.preview(draft, reminder_clock::local(lexicon::now())?, &mut book)
+}
+
+#[tauri::command]
+fn save_review_reminder(
+    state: State<AppState>, plan: review_reminder::Plan,
+) -> Result<review_reminder::Preview, &'static str> {
+    let mut store = state.reminders.lock();
+    let clock = reminder_clock::local(lexicon::now())?;
+    store.save(plan, clock)?;
+    store.preview(None, clock, &mut state.lexicon.lock())
+}
+
+fn take_review_reminder(state: &AppState) -> Result<Option<review_reminder::Notice>, &'static str> {
+    let mut store = state.reminders.lock();
+    if !store.enabled() {
+        return Ok(None);
+    }
+    let mut book = state.lexicon.lock();
+    store.poll(reminder_clock::local(lexicon::now())?, &mut book)
+}
+
+async fn check_review_reminder(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let notice = match take_review_reminder(&state) {
+        Ok(Some(notice)) => notice,
+        Ok(None) => return,
+        Err(_) => {
+            log::warn!("Could not check or record the review reminder");
+            return;
+        }
+    };
+    let _ = app.emit_to("main", "review-reminder", notice);
+    let labels = ui_language::labels(&state.config.lock().ui_lang);
+    // Fixed AppleScript. Pass only localized labels and counts as arguments.
+    // The in-app notice remains available if macOS suppresses notifications.
+    let mut command = tokio::process::Command::new("/usr/bin/osascript");
+    command.kill_on_drop(true)
+        .arg("-e")
+        .arg("on run argv\ndisplay notification (item 1 of argv) with title (item 2 of argv)\nend run")
+        .arg(labels.reminder_body(notice.due, notice.goal))
+        .arg(labels.reminder_title());
+    let sent = tokio::time::timeout(Duration::from_secs(5), command.output()).await;
+    if !matches!(sent, Ok(Ok(output)) if output.status.success()) {
+        log::warn!("Could not post the macOS review reminder");
+    }
+}
+
+#[tauri::command]
 fn review_goal_forecast(
     state: State<AppState>, minutes: u32,
 ) -> Result<lexicon::review_planner::Forecast, &'static str> {
@@ -2114,7 +2171,48 @@ fn history_batch(
     Ok(report)
 }
 
-/// 手动收词：结果页「收词」按钮——划词选中的短语或整条短原文直接进遇见本
+/// Only the selected token may leave the reader. Do not trigger the result
+/// window's auto-collect, history, clipboard or stream events.
+#[tauri::command]
+async fn reading_lookup(state: State<'_, AppState>, word: String) -> Result<String, &'static str> {
+    let word = lexicon::reading::term(&word)?;
+    let cfg = Arc::clone(&state.config.lock());
+    let target = textproc::resolve_target_lang(&word, &cfg.target_lang);
+    let pack = state.dictionary_pack(false).await;
+    if let Some(hit) = dictionary::resolve(&pack, target, &word, cfg.offline_dictionary_only)? {
+        return Ok(hit.to_owned());
+    }
+    let mode = translate::Mode::Dictionary { context: None };
+    let (tag, cached) = state.cached_translation(&cfg, &mode, target, &word, "dict");
+    if let Some((hit, _)) = cached {
+        return Ok(hit);
+    }
+    let mut result = String::new();
+    let end = translate::stream(&cfg, &word, mode, target, translate::STREAM_TIMEOUT, || false, |delta| {
+        result.push_str(delta);
+        true
+    }).await;
+    translate::completed(end, &result).map_err(|_| "readerLookupFailed")?;
+    state.cache.lock().put_borrowed(tag, &word, &result);
+    Ok(result)
+}
+
+#[tauri::command]
+fn add_reading_word(
+    handle: AppHandle,
+    state: State<AppState>,
+    word: String,
+    definition: String,
+    sentence: String,
+) -> Result<lexicon::reading::Addition, &'static str> {
+    let result = state.lexicon.lock().add_reading_word(&word, &definition, &sentence)?;
+    if result.added {
+        refresh_review_badge(&handle);
+    }
+    Ok(result)
+}
+
+/// 手动收词：结果页「收词」按钮——划词选中的短语或短原文直接进遇见本
 #[tauri::command]
 fn lexicon_add_manual(
     handle: AppHandle,
@@ -2471,6 +2569,7 @@ fn main() {
             update_session: tokio::sync::Mutex::default(),
             dictionary: tokio::sync::Mutex::new(None),
             lexicon: Mutex::new(lexicon::Lexicon::load()),
+            reminders: Mutex::new(review_reminder::Store::load()),
             pending_wordbook: Mutex::new(wordbook::Pending::default()),
             last_app: Mutex::new(String::new()),
             lens: lens::LensState::default(),
@@ -2592,6 +2691,8 @@ fn main() {
             tag_plans,
             review_workload,
             review_goal_forecast,
+            review_reminder,
+            save_review_reminder,
             apply_review_goal,
             apply_load_suggestion,
             preview_backlog,
@@ -2629,6 +2730,8 @@ fn main() {
             history_export,
             history_batch,
             lexicon_add_manual,
+            reading_lookup,
+            add_reading_word,
             save_report,
             get_diagnostics,
             check_for_updates,
@@ -2705,12 +2808,18 @@ fn main() {
             });
             refresh_review_badge(&handle);
             apply_autostart(&handle, config.launch_at_login);
-            // 每 30 分钟刷新一次待回响数量（只是数一下，几乎不耗资源）
+            // Keep local reminders running even while the WebView is hidden.
+            // The menu count keeps its independent half-hour cadence.
             let h2 = handle.clone();
             tauri::async_runtime::spawn(async move {
+                let mut last_badge = Instant::now();
                 loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(1800)).await;
-                    refresh_review_badge(&h2);
+                    tokio::time::sleep(Duration::from_secs(15)).await;
+                    check_review_reminder(&h2).await;
+                    if last_badge.elapsed() >= Duration::from_secs(1800) {
+                        refresh_review_badge(&h2);
+                        last_badge = Instant::now();
+                    }
                 }
             });
             // 遇见本节流写盘的兜底：每 5 秒看一眼脏标记，到间隔就落盘

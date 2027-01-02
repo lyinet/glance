@@ -1453,7 +1453,7 @@
 
   const GlanceHelpers = {
     clamp, parseNumber, parseTemperature, escapeHtml, joinStatus,
-    WORD_RE, wordTokens, lemmas, isKnownWord, sentenceAt, wordRangeIn, cloze,
+    WORD_RE, wordTokens, lemmas, clozeForms, isKnownWord, sentenceAt, wordRangeIn, cloze,
     ago, todayStr,
     isValidEndpoint, isValidModel, isValidHotkey, normalizeHotkey, inspectHotkeys, hotkeyIssues, recordedHotkey, validateSettings, endpointUrlError,
     OCR_LANGUAGE_CODES, TARGET_LANGUAGE_CODES,

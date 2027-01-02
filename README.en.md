@@ -205,6 +205,14 @@ A correct answer counts as **Good** and keeps the original due date when you pra
 
 If saving fails, your input stays in place for another try. If the entry or example changes, choose **Refresh** to start a new round.
 
+### Article reader
+
+Open **Wordbook → Article reader**. Paste an English article or choose **Open text file** for a UTF-8 .txt file up to 128 KiB. Choose **Start reading**. For example, in “A lantern shines. The lantern swings.”, an unlisted `lantern` counts as one new word with two occurrences.
+
+Highlighted words are missing from your full Wordbook. Dotted underlines mark words in progress. Mastered and archived words have neither mark. Select a word or use Left and Right followed by Enter. Glance checks saved meanings and the offline dictionary first. If online lookup is allowed, only the selected word may go to your translation service. You can enter a meaning if lookup fails. **Add to Wordbook** saves the word, its meaning and up to 220 characters around that occurrence.
+
+The reader saves the latest article on this device, 100 words per page. Reopen it to restore your position, lookup and addition counts, and highlights based on current mastery. Choose **Mark as read** on the last page. Starting a new article replaces the previous one. Confirm **Clear article** to remove the article and its progress. Saved words stay in Wordbook.
+
 ### Sentence listening
 
 Open **Wordbook → Sentence listening** and choose a question type. With “At dawn, we reached the harbor.”, **Choose the meaning** asks what `harbor` means in context. **Find the missing word** plays the full sentence, then shows “At dawn, we reached the ____.” Select one of three answers with the mouse or keys 1–3. No typing is needed.
@@ -390,6 +398,14 @@ The suggestion aims to cover the busiest day within the 5–100 goal range and y
 
 No button appears if nothing is due or the suggestion matches your goal. If the date, schedule or goal changes, update the forecast before applying.
 
+### Review reminders
+
+Open **Wordbook → Review planner → Review reminders**. Reminders start off. Select **Enable daily reminders**, set **Daily time (local)** and **Minimum words due** (1–9999, whole numbers). The defaults are 09:00 and 5 words. **Do not disturb** defaults to 22:00–07:00. Set different start and end times or turn quiet hours off.
+
+Check **Message preview** for the current due count, daily goal and check time. Choose **Save reminder plan** to apply it on this device. For example, a 23:00 reminder during 22:00–07:00 quiet hours moves to 07:00 the next day. If only 4 words are due then, a threshold of 5 waits for the fifth word. Glance checks while running, including when its window is hidden, and alerts at most once per local day. macOS may silence notifications. Use **Today’s queue** in the in-app reminder to start reviewing.
+
+While the panel is open, green marks highlight days meeting the threshold in the 14-day UTC forecast. Those totals include later reviews. The reminder counts only words already due. Changing the daily goal updates the preview. Saving a reminder leaves your review schedule intact.
+
 ### 14-day review load (UTC)
 
 Home and **Wordbook → Stats** show today and the next 13 UTC days. Each active, unmastered word contributes only its next due date. Overdue words count today. A square marks a day above the dashed daily goal. The summary gives the peak date and count. Empty days count as zero.
@@ -563,6 +579,8 @@ In **Shortcuts**, record or clear the three global shortcuts. Click **Save** to 
 - **Wordbook import** accepts up to 20 MiB and 20,000 entries per file. Anki TSV is export-only. Use **Restore** for a full backup.
 
 ## Development and license
+
+See [article reading and review reminders](docs/ARCHITECTURE.md#reading-and-reminders) for the local data formats and scheduling rules.
 
 See the developer notes on [sentence listening and the review planner](docs/ARCHITECTURE.md#listening-and-planning) and [collocations and check-ins](docs/ARCHITECTURE.md#wordbook-practice) for command inputs, storage and focused tests.
 

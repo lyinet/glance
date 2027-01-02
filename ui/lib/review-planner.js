@@ -1,12 +1,15 @@
 'use strict';
 
-window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, show, back, validReviewDays, midnight, locale }) {
+window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, listen, queue, show, back, validReviewDays, midnight, locale }) {
   const get = name => $('#planner-' + name);
   const exit = get('back'), input = get('minutes'), preview = get('preview'), apply = get('apply');
   const status = get('status'), rows = get('days');
   let data = null, request = 0, timer, failure = '';
   let reading = false, saving = false, returning = false, saved = false, dirty = false;
-  const busy = () => reading || saving || returning;
+  const reminders = window.GlanceReviewReminder({
+    $, msg, invoke, listen, queue, rows, onSaving: () => { render(); schedule(); },
+  });
+  const busy = () => reading || saving || returning || reminders.writing();
   const minutes = () => /^[1-9]\d{0,3}$/.test(input.value) && Number(input.value) <= 1440 ? Number(input.value) : null;
   const count = n => Number.isSafeInteger(n) && n >= 0;
   const goal = n => count(n) && n >= 5 && n <= 100;
@@ -71,7 +74,7 @@ window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, show, back, valid
   }
 
   function render() {
-    exit.disabled = input.disabled = saving || returning;
+    exit.disabled = input.disabled = saving || returning || reminders.writing();
     input.setAttribute('aria-invalid', String(failure === 'plannerInvalid'));
     preview.disabled = busy();
     status.classList.toggle('error', !!failure);
@@ -83,6 +86,7 @@ window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, show, back, valid
     get('range').textContent = data ? data.days[0].date + ' – ' + data.days[13].date : '';
     if (!data) {
       rows.replaceChildren();
+      reminders.sync(null, saving || returning);
       return;
     }
     const { current_goal: goal, suggested_goal: suggestion, days, overdue, today_reviewed: done } = data;
@@ -100,9 +104,11 @@ window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, show, back, valid
     const total = days.reduce((n, day) => n + day.due, 0);
     get('totals').textContent = msg('plannerTotals', { total, overdue, done });
     drawDays();
+    reminders.sync(data, saving || returning);
   }
 
   function leave() {
+    reminders.close();
     ++request;
     clearTimeout(timer);
     data = null;
@@ -193,7 +199,7 @@ window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, show, back, valid
   preview.onclick = () => load();
   apply.onclick = save;
   input.oninput = () => {
-    if (saving || returning) return;
+    if (saving || returning || reminders.writing()) return;
     ++request;
     clearTimeout(timer);
     data = null;
@@ -209,9 +215,9 @@ window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, show, back, valid
   };
   window.addEventListener('focus', checkDay);
   return {
-    leave, relabel: render,
+    leave, relabel: render, relabelReminder: reminders.relabelAlert,
     beginReturn() {
-      if (saving || returning) return false;
+      if (saving || returning || reminders.writing()) return false;
       returning = true;
       render();
       return true;
