@@ -2,7 +2,9 @@
 
 // The editor and the home view use the same saved UTC counters. Queue
 // selection and the final limit check both belong to the native wordbook.
-window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, openStats, start }) {
+window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, openStats, start, validReviewDays }) {
+  const load = window.GlanceReviewLoad({ $, msg, elem, midnight, validReviewDays });
+  const apply = $('#load-apply');
   const tag = $('#plan-tag'), fresh = $('#plan-new'), review = $('#plan-review');
   const save = $('#plan-save'), remove = $('#plan-remove'), status = $('#plan-status');
   const home = $('#home-plans'), panel = $('#stats-plans');
@@ -66,10 +68,16 @@ window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, open
     $('#home-plan-error').hidden = valid;
     $('#home-plan-empty').hidden = !valid || !!rows.length;
     $('#home-plan-list').hidden = true;
-    if (!valid) return;
-    plans = rows;
-    renderList($('#home-plan-list'), true);
-    if (plans.length) homeTimer = setTimeout(refreshHome, Math.max(0, end - Date.now()));
+    if (valid) {
+      plans = rows;
+      renderList($('#home-plan-list'), true);
+    }
+    const forecast = await invoke('review_workload').catch(() => null);
+    if (request !== homeRequest || view() !== 'main') return;
+    if (end !== midnight()) return refreshHome();
+    const loaded = load.home(forecast);
+    $('#home-load-refresh').hidden = loaded || !valid;
+    if (loaded || (valid && plans.length)) homeTimer = setTimeout(refreshHome, Math.max(0, end - Date.now()));
   }
 
   function showNotice(getText = null, error = false) {
@@ -83,7 +91,9 @@ window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, open
     tag.disabled = writing;
     fresh.disabled = review.disabled = save.disabled = writing || missing;
     remove.disabled = writing;
-    remove.hidden = !plans.some(p => p.tag === tag.value);
+    const current = plans.find(p => p.tag === tag.value);
+    remove.hidden = !current;
+    load.renderTag(tag.value, current, writing, missing);
     $('#plan-missing').hidden = !missing;
   }
 
@@ -112,6 +122,7 @@ window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, open
   }
 
   function loadStats(stats, revision) {
+    load.stats(stats);
     tags = new Set(Object.keys(stats.tags ?? {}));
     if (revision === writeRevision) {
       if (!validPlans(stats.tag_plans ?? [])) {
@@ -126,11 +137,16 @@ window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, open
     renderEditor();
   }
 
-  async function change(deleting) {
+  async function change(deleting, suggested = false) {
     const name = tag.value;
     if (writing || view() !== 'stats' || panel.hidden || !name ||
-        (deleting ? remove.hidden : save.disabled)) return;
-    if (!deleting) {
+        (deleting ? remove.hidden : save.disabled) || (suggested && apply.disabled)) return;
+    const advice = suggested && load.suggestion(name);
+    if (suggested && (!advice || midnight(Date.parse(advice.date)) !== midnight())) {
+      apply.disabled = true;
+      return showNotice(() => msg('loadChanged'), true);
+    }
+    if (!deleting && !suggested) {
       const invalid = [fresh, review].find(input => !/^\d+$/.test(input.value) || Number(input.value) > 999);
       if (invalid) {
         invalid.setAttribute('aria-invalid', 'true');
@@ -139,14 +155,21 @@ window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, open
         return;
       }
     }
-    const limits = deleting ? null : { new_limit: Number(fresh.value), review_limit: Number(review.value) };
+    const limits = deleting ? null : suggested ? advice.limits
+      : { new_limit: Number(fresh.value), review_limit: Number(review.value) };
+    const current = plans.find(p => p.tag === name);
     writing = true;
     lockEditor();
     renderList($('#stats-plan-list'), false);
     showNotice(() => msg('planSaving'));
     try {
-      const rows = await invoke('set_tag_plan', { tag: name, limits });
+      const rows = suggested ? await invoke('apply_load_suggestion', {
+        tag: name, date: advice.date, limits,
+        previous: current ? { new_limit: current.new_limit, review_limit: current.review_limit } : null,
+      }) : await invoke('set_tag_plan', { tag: name, limits });
       if (!validPlans(rows)) throw new Error();
+      if (suggested && !rows.some(p => p.tag === name && p.new_limit === limits.new_limit &&
+          p.review_limit === limits.review_limit)) throw 'loadChanged';
       writeRevision++;
       plans = rows;
       dirty = false;
@@ -155,12 +178,17 @@ window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, open
         renderEditor();
         showNotice(() => msg(deleting ? 'planRemoved' : 'planSaved'));
         if (deleting) (tag.value ? tag : $('#stats-refresh')).focus();
+        if (suggested) tag.focus();
       } else if (view() === 'main') return refreshHome();
     } catch (err) {
       writing = false;
       if (view() !== 'stats') return;
       lockEditor();
       renderList($('#stats-plan-list'), false);
+      if (err === 'loadChanged') {
+        apply.disabled = true;
+        return showNotice(() => msg('loadChanged'), true);
+      }
       showNotice(() => msg(err === 'planTagMissing' ? 'planTagMissing' : 'planSaveFailed'), true);
     }
   }
@@ -179,8 +207,10 @@ window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, open
     };
   }
   save.onclick = () => change(false);
+  apply.onclick = () => change(false, true);
   remove.onclick = () => change(true);
   $('#home-plan-refresh').onclick = refreshHome;
+  $('#home-load-refresh').onclick = refreshHome;
   $('#home-plan-manage').onclick = async () => {
     await openStats();
     if (view() === 'stats' && !panel.hidden && !$('#plan-editor').hidden) tag.focus();
@@ -191,8 +221,10 @@ window.GlanceStudyPlans = function ({ $, msg, elem, invoke, view, midnight, open
     get revision() { return writeRevision; },
     leaveStats() { dirty = false; },
     relabel() {
+      load.relabel();
       if (!home.hidden && $('#home-plan-error').hidden) renderList($('#home-plan-list'), true);
       if (!panel.hidden) {
+        load.renderTag(tag.value, plans.find(p => p.tag === tag.value), writing, !tags.has(tag.value));
         renderList($('#stats-plan-list'), false);
         status.textContent = notice?.() ?? '';
       }

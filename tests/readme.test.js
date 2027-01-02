@@ -342,3 +342,48 @@ test('batch tag instructions cover all pages, unique words and the localized act
     assert.match(section, /1–24[\s\S]+10/);
   }
 });
+
+test('wordbook backup guides connect localized restore policies, file limits and rollback', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('\n\n').find(p => p.includes('**' + messages.bookBackup[i] + '**') &&
+      p.includes('**' + messages.bookSkip[i] + '**'));
+    assert.ok(section, page);
+    for (const key of ['book', 'restore', 'bookSkip', 'bookOverwrite']) assert.ok(section.includes('**' + messages[key][i] + '**'), key);
+    const full = read(page).split('\n\n').find(p => p.includes('**' + messages.merge[i] + '**'));
+    for (const key of ['restore', 'backup', 'replace']) assert.ok(full.includes('**' + messages[key][i] + '**'), key);
+    assert.match(full, /omits tag plans|不含标签计划|不含標籤計畫/);
+    assert.match(section, /20 MiB.*20,000.*(unchanged|保持原样|保持原樣)/);
+  }
+});
+
+test('14-day load guides describe overload and one-click tag limits in each language', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('### ' + messages.loadTitle[i] + '\n')[1]?.split('\n## ')[0];
+    assert.ok(section, page);
+    for (const key of ['planManage', 'planTag', 'loadApply', 'queueRefresh']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), key);
+    }
+    assert.match(section, /13 .*UTC/);
+    assert.ok(section.includes('**' + messages.book[i] + ' → ' + messages.statsButton[i] + '**'));
+    assert.match(section, /square|方点|方點/);
+    assert.match(section, /14.*(round up|向上取整|無條件進位)/);
+  }
+});
+
+test('import history guides cover the two undo steps, protected words and local snapshots', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('### ' + messages.batchHistory[i] + '\n')[1]?.split('\n## ')[0];
+    assert.ok(section, page);
+    for (const key of ['batchPreview', 'batchUndo', 'cancel']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), key);
+    }
+    assert.match(section, /20 .*?(page|词|詞)/);
+    assert.ok(section.includes('**' + messages.book[i] + ' → ' + messages.batchHistory[i] + '**'));
+    assert.match(section, /reviewed|已复习|已複習/);
+    assert.match(section, /automatic Echoes|自然回响|自然回響/);
+    assert.match(section, /snapshots|快照/);
+  }
+});

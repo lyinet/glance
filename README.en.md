@@ -147,6 +147,14 @@ The table preview shows the first 10 valid records, up to 10 invalid row numbers
 
 Only **Confirm import** writes changes. Cancel leaves the wordbook untouched. The result counts additions, merged rows, skipped duplicates and invalid rows. New table entries start a fresh schedule.
 
+### Import history
+
+In **Wordbook → Import history**, select a file or paste batch to see its time, source, additions, merged rows, skipped duplicates and invalid rows. The details show the affected words and how meanings changed, 20 words per page. Multiple rows can merge into one word. Undo counts that word once. Only imports that change the wordbook create a record.
+
+For the latest batch, choose **Preview undo**. Check how many words will be removed and how many meanings will be restored, then choose **Confirm undo** or **Cancel**. Words reviewed or changed since import, including automatic Echoes, are kept. Deleted words stay deleted. If nothing can be undone safely, confirmation is disabled. If the book changes after preview, refresh history and preview again.
+
+Undo works once for the latest batch. Earlier batches remain available to inspect. Local snapshots stay in the wordbook file even after undo and are excluded from exported backups. Restoring a backup that changes the book closes the previous undo.
+
 ## SRS review
 
 Glance uses spaced repetition (SRS). A word you save for the first time is due one day later. Your ratings determine subsequent intervals. Archived and mastered words stay out of the regular queue.
@@ -253,6 +261,12 @@ Choose **Start review** or **Start dictation**. Up to 30 due words follow **Toda
 On the home screen, choose **Manage plans**, or open **Wordbook → Stats → Daily tag plans (UTC)**. Select a **Study tag**, set **New word limit** and **Review limit** to whole numbers from 0 to 999, then choose **Save plan**. Zero pauses that category. If the list is empty, add a tag to a word in the Wordbook.
 
 Home shows saved ratings against each limit. Choose **Start review** beside a tag. A word with no prior rating or automatic Echo counts as new. Other ratings count as reviews. Each saved rating uses one slot for each tag the word had at the time. If any matching plan shows **Limit reached**, that category waits until midnight UTC or a limit change, including in dictation and focused rounds. Due dates and exports stay intact. Undo returns the slot. Editing or using **Remove plan** and adding it back keeps today’s counts.
+
+### 14-day review load (UTC)
+
+Home and **Wordbook → Stats** show today and the next 13 UTC days. Each active, unmastered word contributes only its next due date. Overdue words count today. A square marks a day above the dashed daily goal. The summary gives the peak date and count. Empty days count as zero.
+
+Choose **Manage plans** and select a **Study tag**. **Apply and save limits** saves the suggested limits for that tag only, keeping ratings already counted today. The whole-book suggestion is for reference. Each tag uses its own 14-day totals, and a tag with no words due has no suggestion. Divide new words and reviews separately by 14 and round up. Reserve room for reviews first, with at least one slot. Fit the daily new words into the remaining goal and assign the rest to reviews. A new limit of 0 pauses new words until you change it. If the forecast or plan has changed, choose **Refresh** before applying.
 
 ## Anki and study lists
 
@@ -366,10 +380,13 @@ Press **⌘4** to open **History**. Search or filter by **Pinned**, **Words** or
 | --- | --- | --- |
 | **Export words JSON** | Entries, notes, tags, examples and per-word review progress | Use **Import words…** to add missing words. |
 | **Export CSV** | A table for a spreadsheet | Use JSON to preserve schedules. |
+| **Back up wordbook** | All words including archived ones, notes, schedules, tags, tag plans, daily goal and review progress | Choose **Restore** to preview a wordbook backup. |
 | **Full backup** | Wordbook, history and redacted settings | **Restore** applies the wordbook and history only. |
 | **Export settings** | Language, OCR, translation style, behavior and subtitle preferences | Use **Import settings…** to preview the changes. |
 
-Before restoring, keep a separate backup. **Merge (recommended)** combines records. **Replace** replaces your local wordbook and history. A word export does not include daily review totals.
+In **Wordbook**, **Back up wordbook** saves a JSON file in Downloads without translation history or settings. Add a word first. Choose **Restore** to check the word and plan counts, conflicts and daily goal. **Skip conflicts** keeps local matches and the local goal in an existing book. **Overwrite conflicts** takes the saved versions and goal. Both keep local-only items. Progress is combined when any words or plans are applied. If you skip every item, nothing changes. A fresh book takes the saved goal. Files are limited to 20 MiB and the resulting book to 20,000 words. A failed write leaves the entire book unchanged. If the book changes after preview, select the file again.
+
+Before restoring, keep a separate backup. The same **Restore** button also opens a **Full backup**. This older format omits tag plans, daily goals and daily review totals. **Merge (recommended)** combines records. **Replace** replaces your local wordbook and history. A word export does not include daily review totals.
 
 Set up service profiles and shortcuts separately on the new Mac. API keys are stored in macOS Keychain. Local data lives under `~/Library/Application Support/Glance/`.
 

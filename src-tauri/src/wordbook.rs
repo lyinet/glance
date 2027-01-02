@@ -14,6 +14,8 @@ use std::time::Instant;
 
 #[path = "wordbook_backup.rs"]
 pub mod backup;
+#[path = "wordbook_imports.rs"]
+pub mod imports;
 
 const FORMAT: &str = "glance-wordbook";
 const VERSION: u32 = 1;
@@ -152,7 +154,7 @@ struct FileSample {
     merge: bool,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileReport {
     pub added: usize,
     pub skipped: usize,
@@ -170,8 +172,9 @@ impl Import {
         match self {
             Self::Table(table) => table.apply(book, merge),
             Self::Classic(batch) if !merge => {
+                let invalid = batch.invalid;
                 let report = batch.apply(book)?;
-                Ok(FileReport { added: report.added, skipped: report.skipped, merged: 0, invalid: 0 })
+                Ok(FileReport { added: report.added, skipped: report.skipped, merged: 0, invalid })
             }
             Self::Classic(_) => Err(Error::Invalid),
         }
@@ -247,15 +250,19 @@ impl Lexicon {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Source {
     Json,
     Csv,
+    Tsv,
     Paste,
 }
 
 pub struct Batch {
     entries: Vec<Entry>,
     total: usize,
+    invalid: usize,
     source: Source,
 }
 
@@ -299,6 +306,7 @@ impl Batch {
         Ok(Self {
             entries,
             total,
+            invalid: 0,
             source: if json { Source::Json } else { Source::Csv },
         })
     }
@@ -342,7 +350,8 @@ impl Batch {
                     }
                 }
             }
-            book.save_with(&self.entries).map_err(|_| Error::Save)?;
+            let counts = FileReport { added, skipped: self.total - added, merged: 0, invalid: self.invalid };
+            book.save_import(self.source, counts, &self.entries, &[])?;
             book.index_import(&self.entries);
             // The exact number of new keys is known after the local check.
             book.entries.reserve(added);
@@ -914,12 +923,16 @@ impl TableBatch {
                 }
             }
         }
-        // One atomic snapshot for additions and changed meanings together.
-        if book.save_with(&self.additions).is_err() {
+        let counts = FileReport {
+            added: self.added, merged, skipped: self.valid - self.added - merged, invalid: self.invalid.len(),
+        };
+        let source = if self.format == "TSV" { Source::Tsv } else { Source::Csv };
+        // One atomic snapshot for additions, changed meanings and the receipt.
+        if let Err(error) = book.save_import(source, counts, &self.additions, &previous) {
             for (word, gloss) in previous {
                 book.entries.get_mut(&word).unwrap().gloss = gloss;
             }
-            return Err(Error::Save);
+            return Err(error);
         }
         if !self.additions.is_empty() {
             book.index_import(&self.additions);
@@ -931,9 +944,7 @@ impl TableBatch {
         }
         book.dirty = false;
         book.last_flushed = Some(Instant::now());
-        Ok(FileReport {
-            added: self.added, merged, skipped: self.valid - self.added - merged, invalid: self.invalid.len(),
-        })
+        Ok(counts)
     }
 }
 
@@ -1095,6 +1106,7 @@ impl Paste {
             batch: Batch {
                 entries,
                 total,
+                invalid: errors.len(),
                 source: Source::Paste,
             },
             errors,

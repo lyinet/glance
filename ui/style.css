@@ -118,7 +118,28 @@ button.icon.round svg { width: 15px; height: 15px; }
 .due-banner b { color: var(--hot); font-weight: 700; }
 .due-banner:hover { transform: translateY(-1px); }
 #home-plans { flex: none; margin: 0 18px 6px; padding: 8px 12px; border-radius: 14px; background: var(--chip);
-  font-size: 12px; max-height: min(28vh, 170px); overflow-y: auto; }
+  font-size: 12px; max-height: min(35vh, 230px); overflow-y: auto; }
+.review-load { margin: 8px 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.load-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 2px 10px; }
+.load-heading span, .review-load p { color: var(--fg-2); }
+.review-load p { margin: 4px 0 0; overflow-wrap: anywhere; }
+.review-load .warning, .load-chart .over { color: var(--hot); font-weight: 600; }
+.load-plot { overflow-x: auto; font-size: 11px; }
+.load-chart { position: relative; margin: 18px 0 16px; min-width: calc(14 * (var(--load-digits) * 1ch + 6px)); height: 58px; }
+#home-load .load-chart { height: 36px; }
+.load-chart svg, .load-chart ol { position: absolute; inset: 0; width: 100%; height: 100%; }
+.load-chart svg { color: var(--fg-2); }
+.load-chart line { stroke: var(--fg-3); stroke-width: 1; stroke-dasharray: 3 4; }
+.load-chart ol { display: grid; grid-template-columns: repeat(14, 1fr); margin: 0; padding: 0; list-style: none; }
+.load-chart li { position: relative; text-align: center; }
+.load-chart li:hover { background: var(--line); }
+.load-chart b, .load-chart time { position: absolute; inset-inline: 0; line-height: 15px; }
+.load-chart b { bottom: 100%; }
+.load-chart time { top: 100%; color: var(--fg-3); font-weight: 400; }
+.load-marker { position: absolute; left: 50%; transform: translate(-50%, -50%); width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.over .load-marker { border-radius: 1px; width: 7px; height: 7px; }
+#load-tag { margin-top: 8px; font-size: 12px; overflow-wrap: anywhere; }
+#load-tag-advice { flex: 1 1 170px; }
 .plan-heading, .plan-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .plan-heading { justify-content: space-between; }
 .plan-heading h3 { margin: 0; font-size: 13px; font-weight: 600; }
@@ -369,6 +390,21 @@ button.solid:hover { filter: brightness(1.15); }
 .dictation-feedback.bad { color: var(--danger); }
 .dictation-feedback.good { color: var(--ok); }
 .lexicon #lex-panel { min-height: 64px; }
+#batch-history { margin: 0 4px 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px;
+  max-height: 44vh; min-height: 90px; overflow-y: auto; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+#batch-history .plan-heading { justify-content: flex-start; gap: 4px; margin-bottom: 6px; }
+#batch-history h3 { flex: auto; }
+#batch-history p { margin: 4px 0; color: var(--fg-2); }
+#batch-history p:empty { display: none; }
+#batch-history #batch-status.err { color: var(--danger); }
+#batch-history ol { margin: 0; padding: 0; list-style: none; }
+#batch-history li + li { border-top: 1px solid var(--line); }
+#batch-list button { display: block; width: 100%; height: auto; padding: 7px 5px; text-align: start; white-space: normal; }
+#batch-list button span, #batch-items span { display: block; color: var(--fg-2); font-size: 12px; }
+#batch-items { user-select: text; }
+#batch-items li { padding: 6px 4px; white-space: pre-wrap; }
+#batch-items small { margin-inline-start: 8px; color: var(--hot); }
+#batch-confirm { padding: 6px 8px; border-radius: 8px; background: var(--hot-soft); }
 #paste-panel { margin: 0 4px 6px; padding: 10px; border: 1px solid var(--line); border-radius: 12px; line-height: 1.5; }
 #paste-panel label, #paste-summary { color: var(--fg); font-weight: 600; }
 #paste-hint, #paste-results { flex-basis: 100%; min-width: 0; }
@@ -492,6 +528,9 @@ button.solid:hover { filter: brightness(1.15); }
 .anki-options .check { display: inline-flex; align-items: center; gap: 4px; margin-right: 12px; }
 .restore-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 4px 8px; font-size: 12px; color: var(--fg-2); animation: fadein .2s ease; }
 .restore-bar .ghost { height: 24px; padding: 0 10px; font-size: 12px; }
+#book-restore-details { flex-basis: 100%; overflow-wrap: anywhere; line-height: 1.45; }
+#book-restore-details p { margin: 3px 0 0; }
+#restore-bar { max-height: 42vh; overflow-y: auto; flex-shrink: 0; }
 
 /* 词条：星标 / 归档 / 标签 / 行内编辑 */
 .lex-item .star { display: none; color: var(--hot); font-size: 13px; flex: none; }

@@ -1265,7 +1265,68 @@ async fn import_wordbook(
 ) -> Result<wordbook::FileReport, wordbook::Error> {
     let batch = state.pending_wordbook.lock().take_import(id)?;
     let report = batch.apply(&mut state.lexicon.lock(), merge.unwrap_or(false))?;
+    if report.added + report.merged > 0 {
+        state.invalidate_translations();
+    }
     if report.added > 0 {
+        refresh_review_badge(&app);
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+fn wordbook_import_history(state: State<AppState>) -> Vec<wordbook::imports::Info> {
+    state.lexicon.lock().import_history()
+}
+
+#[tauri::command]
+fn wordbook_import_details(
+    state: State<AppState>, id: u64, offset: usize,
+) -> Result<wordbook::imports::Details, wordbook::Error> {
+    state.lexicon.lock().import_details(id, offset)
+}
+
+#[tauri::command]
+async fn preview_import_undo(
+    state: State<'_, AppState>, id: u64,
+) -> Result<wordbook::imports::UndoPreview, wordbook::Error> {
+    state.lexicon.lock().preview_import_undo(id)
+}
+
+#[tauri::command]
+async fn undo_wordbook_import(
+    app: AppHandle, state: State<'_, AppState>, id: u64, revision: String,
+) -> Result<wordbook::imports::Impact, wordbook::Error> {
+    let result = state.lexicon.lock().undo_import(id, &revision)?;
+    state.invalidate_translations();
+    refresh_review_badge(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+async fn export_wordbook_backup(state: State<'_, AppState>) -> Result<String, wordbook::backup::Error> {
+    let data = state.lexicon.lock().backup_json()?;
+    let name = format!("Glance-wordbook-backup-{}.json", lexicon::timestamp_utc(lexicon::now()));
+    write_download(&name, |path| {
+        storage::atomic_write_unique(path, &data, true).map_err(|_| wordbook::Error::Export)
+    }).map_err(|_| wordbook::backup::Error::Save)
+}
+
+#[tauri::command]
+async fn preview_wordbook_backup(
+    state: State<'_, AppState>, content: String,
+) -> Result<Option<wordbook::backup::Preview>, wordbook::backup::Error> {
+    state.lexicon.lock().preview_restore(&content)
+}
+
+#[tauri::command]
+async fn restore_wordbook_backup(
+    app: AppHandle, state: State<'_, AppState>, content: String,
+    mode: wordbook::backup::Mode, expected: String, current: String,
+) -> Result<wordbook::backup::Report, wordbook::backup::Error> {
+    let report = state.lexicon.lock().restore_backup(&content, mode, &expected, &current)?;
+    if report.added + report.updated + report.plans_applied > 0 {
+        state.invalidate_translations();
         refresh_review_badge(&app);
     }
     Ok(report)
@@ -1466,6 +1527,19 @@ fn stubborn_review_grade(
 #[tauri::command]
 fn tag_plans(state: State<AppState>) -> Vec<lexicon::TagPlanProgress> {
     state.lexicon.lock().tag_plans()
+}
+
+#[tauri::command]
+fn review_workload(state: State<AppState>) -> lexicon::review_load::HomeForecast {
+    state.lexicon.lock().review_workload()
+}
+
+#[tauri::command]
+fn apply_load_suggestion(
+    state: State<AppState>, tag: String, date: String, limits: lexicon::TagLimits,
+    previous: Option<lexicon::TagLimits>,
+) -> Result<Vec<lexicon::TagPlanProgress>, &'static str> {
+    state.lexicon.lock().apply_load_suggestion(tag, date, limits, previous)
 }
 
 #[tauri::command]
@@ -2139,6 +2213,13 @@ fn main() {
             pasted_words_page,
             discard_wordbook,
             import_wordbook,
+            wordbook_import_history,
+            wordbook_import_details,
+            preview_import_undo,
+            undo_wordbook_import,
+            export_wordbook_backup,
+            preview_wordbook_backup,
+            restore_wordbook_backup,
             export_backup,
             import_backup,
             lens_toggle,
@@ -2170,6 +2251,8 @@ fn main() {
             wrong_review_grade,
             echo_stats,
             tag_plans,
+            review_workload,
+            apply_load_suggestion,
             set_tag_plan,
             vocabulary_stats,
             export_mastered_json,

@@ -125,6 +125,24 @@
         <h3 id="home-plans-title" data-i18n="planTitle">Daily tag plans (UTC)</h3>
         <button id="home-plan-manage" class="ghost" data-i18n="planManage" aria-controls="view-stats">Manage plans</button>
       </div>
+      <div id="home-load" class="review-load" role="group" aria-labelledby="home-load-title" hidden>
+        <div class="load-heading">
+          <strong id="home-load-title" data-i18n="loadTitle">14-day review load (UTC)</strong>
+          <span id="home-load-range"></span>
+        </div>
+        <div id="home-load-plot" class="load-plot" hidden>
+          <div class="load-chart">
+            <svg viewBox="0 0 140 100" preserveAspectRatio="none" aria-hidden="true">
+              <line id="home-load-goal" x1="0" x2="140" vector-effect="non-scaling-stroke"/>
+              <polyline id="home-load-curve" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <ol id="home-load-days" aria-labelledby="home-load-title" role="list"></ol>
+          </div>
+        </div>
+        <p id="home-load-summary" role="status" aria-atomic="true"></p>
+        <p id="home-load-advice" hidden></p>
+        <button id="home-load-refresh" class="ghost" data-i18n="queueRefresh" hidden>Refresh</button>
+      </div>
       <p id="home-plan-empty" class="stats-note" data-i18n="planEmpty" hidden>No daily plans yet. Choose a tag to set limits.</p>
       <div id="home-plan-error" hidden>
         <span role="status" data-i18n="planLoadFailed">Couldn’t load today’s plans.</span>
@@ -232,6 +250,7 @@
     <div class="lex-data" id="lex-data">
       <button id="lex-import" class="ghost primary" title="Preview wordbook JSON, CSV or TSV before importing" data-i18n-title="wordImportTip" data-i18n="wordImport" aria-controls="word-preview">Import words…</button>
       <button id="lex-paste" class="ghost" data-i18n="pasteWords" aria-controls="paste-panel" aria-expanded="false">Paste words…</button>
+      <button id="lex-import-history" class="ghost" data-i18n="batchHistory" aria-controls="batch-history" aria-expanded="false">Import history</button>
       <input type="file" id="word-file" accept=".json,.csv,.tsv,application/json,text/csv,text/tab-separated-values" hidden />
       <button id="lex-export-json" class="ghost" title="Save all words, notes, examples and review progress" data-i18n-title="wordExportTip" data-i18n="wordExport">Export words JSON</button>
       <button id="lex-export" class="ghost" title="Export all words to CSV for use in a spreadsheet" data-i18n-title="csvTip" data-i18n="csv">Export CSV</button>
@@ -244,10 +263,39 @@
         <label class="check"><input id="anki-include-tags" type="checkbox" checked /> <span data-i18n="ankiIncludeTags">Include tags</span></label>
       </details>
       <button id="lex-copy" class="ghost" title="Copy Markdown in the current order. In list view, this includes matching words from all pages." data-i18n-title="lexCopyTip" data-i18n="statsCopyMarkdown" disabled>Copy Markdown</button>
+      <button id="lex-book-backup" class="ghost" title="Save all words, schedules, tags, study plans and review progress" data-i18n-title="bookBackupTip" data-i18n="bookBackup">Back up wordbook</button>
       <button id="lex-backup" class="ghost" title="Back up your wordbook, history and redacted settings" data-i18n-title="backupTip" data-i18n="backup">Full backup</button>
-      <button id="lex-restore" class="ghost" title="Restore from a Glance JSON backup" data-i18n-title="restoreTip" data-i18n="restore">Restore</button>
+      <button id="lex-restore" class="ghost" title="Restore from a Glance JSON backup" data-i18n-title="restoreTip" data-i18n="restore" aria-controls="restore-bar">Restore</button>
       <input type="file" id="restore-file" accept=".json,application/json" hidden />
     </div>
+    <section id="batch-history" aria-labelledby="batch-title" hidden>
+      <div class="plan-heading">
+        <h3 id="batch-title" data-i18n="batchHistory">Import history</h3>
+        <button id="batch-back" class="ghost" data-i18n="back" hidden>Back</button>
+        <button id="batch-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+        <button id="batch-close" class="ghost" data-i18n="batchClose">Close history</button>
+      </div>
+      <p id="batch-status" role="status" aria-atomic="true"></p>
+      <ol id="batch-list" role="list"></ol>
+      <div id="batch-details" hidden>
+        <strong id="batch-heading"></strong>
+        <p id="batch-counts"></p>
+        <p id="batch-state"></p>
+        <button id="batch-preview" class="ghost" data-i18n="batchPreview" aria-controls="batch-confirm" hidden>Preview undo</button>
+        <div id="batch-confirm" hidden>
+          <p id="batch-impact" role="status"></p>
+          <p id="batch-policy" data-i18n="batchPolicy">Words with new ratings, automatic Echoes or edits stay as they are. Deleted words stay deleted. You can’t redo this import.</p>
+          <button id="batch-cancel" class="ghost" data-i18n="cancel">Cancel</button>
+          <button id="batch-undo" class="ghost primary" aria-describedby="batch-impact batch-policy" data-i18n="batchUndo" disabled>Confirm undo</button>
+        </div>
+        <ol id="batch-items" role="list"></ol>
+        <div id="batch-pages" class="rv-goal-row" hidden>
+          <button id="batch-prev" class="ghost" aria-controls="batch-items" data-i18n="prevPage">Previous page</button>
+          <span id="batch-range" role="status"></span>
+          <button id="batch-next" class="ghost" aria-controls="batch-items" data-i18n="nextPage">Next page</button>
+        </div>
+      </div>
+    </section>
     <div id="paste-panel" class="restore-bar" hidden>
       <label for="paste-text" data-i18n="pasteText">TSV or CSV words</label>
       <span id="paste-hint" data-i18n="pasteHint">Enter a word, a meaning and an optional example on each line. Separate fields with tabs or commas. In CSV, wrap fields containing commas in double quotes. Preview before adding words.</span>
@@ -283,7 +331,14 @@
     </div>
     <div id="word-message" role="status" class="lex-stats" hidden></div>
     <div id="restore-bar" class="restore-bar" hidden>
-      <span data-i18n="restoreMode">Restore mode</span>
+      <div id="book-restore-details" hidden>
+        <strong id="book-restore-summary" role="status"></strong>
+        <p id="book-restore-goals"></p>
+        <p data-i18n="bookRestoreHelp">Both options keep local-only words and plans. Overwrite replaces matching words, their schedules and matching tag limits.</p>
+      </div>
+      <button id="book-restore-skip" class="ghost primary" data-i18n="bookSkip" aria-describedby="book-restore-details" hidden>Skip conflicts</button>
+      <button id="book-restore-overwrite" class="ghost" data-i18n="bookOverwrite" aria-describedby="book-restore-details" hidden>Overwrite conflicts</button>
+      <span id="restore-mode" data-i18n="restoreMode">Full backup · Replace removes local words and history before restoring.</span>
       <button id="restore-merge" class="ghost primary" data-i18n="merge">Merge (recommended)</button>
       <button id="restore-replace" class="ghost" data-i18n="replace">Replace</button>
       <button id="restore-cancel" class="ghost" data-i18n="cancel">Cancel</button>
@@ -627,6 +682,24 @@
     </div>
     <section id="stats-plans" class="stats-card" aria-labelledby="plans-title" hidden>
       <h3 id="plans-title" data-i18n="planTitle">Daily tag plans (UTC)</h3>
+      <div id="stats-load" class="review-load" role="group" aria-labelledby="stats-load-title" hidden>
+        <div class="load-heading">
+          <strong id="stats-load-title" data-i18n="loadTitle">14-day review load (UTC)</strong>
+          <span id="stats-load-range"></span>
+        </div>
+        <div id="stats-load-plot" class="load-plot" hidden>
+          <div class="load-chart">
+            <svg viewBox="0 0 140 100" preserveAspectRatio="none" aria-hidden="true">
+              <line id="stats-load-goal" x1="0" x2="140" vector-effect="non-scaling-stroke"/>
+              <polyline id="stats-load-curve" vector-effect="non-scaling-stroke"/>
+            </svg>
+            <ol id="stats-load-days" aria-labelledby="stats-load-title" role="list"></ol>
+          </div>
+        </div>
+        <p id="stats-load-summary" role="status" aria-atomic="true"></p>
+        <p id="stats-load-advice" hidden></p>
+      </div>
+      <p id="load-note" class="stats-note" data-i18n="loadNote">Today includes overdue words. Each word counts once. The dashed line marks your daily goal. Suggested limits prioritize reviews and spread new words over 14 days.</p>
       <p id="plan-no-tags" class="stats-note" data-i18n="tagReviewEmpty" hidden>No tags yet. Edit a word in the Wordbook to add a tag.</p>
       <p id="plan-empty" class="stats-note" data-i18n="planEmpty" hidden>No daily plans yet. Choose a tag to set limits.</p>
       <div id="plan-editor" hidden>
@@ -634,6 +707,10 @@
           <label><span data-i18n="planTag">Study tag</span><select id="plan-tag" aria-describedby="plan-hint"></select></label>
           <label><span data-i18n="planNewLimit">New word limit</span><input id="plan-new" type="number" inputmode="numeric" min="0" max="999" step="1" required aria-describedby="plan-hint plan-status" /></label>
           <label><span data-i18n="planReviewLimit">Review limit</span><input id="plan-review" type="number" inputmode="numeric" min="0" max="999" step="1" required aria-describedby="plan-hint plan-status" /></label>
+        </div>
+        <div id="load-tag" class="rv-goal-row" hidden>
+          <span id="load-tag-advice" role="status"></span>
+          <button id="load-apply" class="ghost" aria-describedby="load-tag-advice plan-hint" data-i18n="loadApply" disabled>Apply and save limits</button>
         </div>
         <p id="plan-hint" class="stats-note" data-i18n="planHint">Set each limit from 0 to 999. Zero pauses that category. A rating counts toward every tag on the word.</p>
         <p id="plan-missing" class="stats-note" data-i18n="planOrphan" hidden>This tag has no words left. You can remove its plan.</p>
@@ -1114,6 +1191,8 @@
 <script src="lib/i18n.js"></script>
 <script src="lib/helpers.js"></script>
 <script src="lib/review-summary.js"></script>
+<script src="lib/review-load.js"></script>
+<script src="lib/import-history.js"></script>
 <script src="lib/study-plans.js"></script>
 <script src="lib/speech.js"></script>
 <script src="lib/settings-search.js"></script>

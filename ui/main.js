@@ -1188,6 +1188,7 @@ function handleViewKey(e, active, activeTag, meta) {
       else disarmHistClear();
       return;
     }
+    if (curView === 'lexicon' && importHistory.escape()) return;
     if (curView === 'lexicon' && (pendingWordId !== null || filePreview || !pastePanel.hidden)) {
       $('#word-cancel').click();
       return;
@@ -3866,7 +3867,7 @@ function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
 
 // ---------- 词汇统计 ----------
 const studyPlans = window.GlanceStudyPlans({
-  $, msg, elem, invoke, view: () => curView, midnight: reviewMidnight, openStats,
+  $, msg, elem, invoke, view: () => curView, midnight: reviewMidnight, openStats, validReviewDays,
   start: tag => openReview({ tag, start: true }),
 });
 let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
@@ -6499,6 +6500,10 @@ $('#report-save').onclick = async () => {
 const sayLex = (msg) => { el.lexStats.textContent = msg; };
 // The native side holds one validated batch. Only its one-use ID stays in the UI.
 let bookRequest = 0, pendingWordId = null, bookWriting = false;
+const importHistory = window.GlanceImportHistory({
+  $, msg, elem, invoke, locale: () => i18n.locale, busy: () => bookWriting,
+  begin: clearBookTransfer, commit: undoWordbookImport,
+});
 const wordExports = [
   ['#lex-export-json', 'lexicon_export_json'],
   ['#lex-export', 'lexicon_export'],
@@ -6590,6 +6595,7 @@ function resetWordPreview() {
   return ++bookRequest;
 }
 function clearBookTransfer() {
+  importHistory.close();
   pastePanel.hidden = true;
   pasteText.value = '';
   $('#lex-paste').setAttribute('aria-expanded', 'false');
@@ -6606,7 +6612,7 @@ function setBookWriting(on) {
   bookWriting = on;
   if (lexBatch) lexExportSelected.disabled = on || lexCopySelected.disabled;
   for (const input of ankiOptionInputs) input.disabled = on;
-  for (const id of ['#lex-import', '#lex-paste', '#lex-restore', '#lex-backup', ...wordExports.map(([id]) => id)]) {
+  for (const id of ['#lex-import', '#lex-paste', '#lex-import-history', '#lex-restore', '#lex-book-backup', '#lex-backup', ...wordExports.map(([id]) => id)]) {
     $(id).setAttribute('aria-disabled', String(on));
   }
 }
@@ -6792,6 +6798,47 @@ $('#paste-close').onclick = $('#word-cancel').onclick = () => {
   clearBookTransfer();
   trigger.focus();
 };
+async function reloadImportedWords(navigation) {
+  refreshVisibleStats();
+  const mutation = lexMutationRevision;
+  const entries = await invoke('lexicon_list');
+  if (navigation !== navigationId || mutation !== lexMutationRevision) {
+    refreshWindow();
+    return false;
+  }
+  known = new Set(entries.map(entry => entry.word));
+  knownChanged();
+  if (curView === 'lexicon') {
+    resetTagSelection();
+    lexEntries = entries;
+    if (lexTab === 'words') renderLexicon();
+  }
+  return true;
+}
+async function undoWordbookImport(receipt) {
+  if (bookWriting || curView !== 'lexicon' || lexTab !== 'words') return;
+  const request = clearBookTransfer();
+  const navigation = navigationId;
+  setBookWriting(true);
+  $('#lex-import-history').focus();
+  bookMessage(msg('wordSaving'));
+  lexMutationRevision++;
+  let saved = false;
+  try {
+    const report = await invoke('undo_wordbook_import', receipt);
+    saved = true;
+    if (curView === 'main') studyPlans.refreshHome();
+    if (!await reloadImportedWords(navigation)) return;
+    refreshWindow();
+    if (request === bookRequest) bookMessage(msg('batchResult', report));
+  } catch (err) {
+    if (saved) refreshWindow();
+    if (request !== bookRequest) return;
+    const text = saved ? msg('batchReloadFailed') : err === 'expired' ? msg('batchChanged')
+      : err === 'empty' ? msg('batchNoUndo') : msg('batchUndoFailed');
+    bookMessage(text, true);
+  } finally { setBookWriting(false); }
+}
 $('#word-apply').onclick = async () => {
   if (pendingWordId === null || bookWriting || $('#word-apply').disabled) return;
   const id = pendingWordId;
@@ -6811,20 +6858,7 @@ $('#word-apply').onclick = async () => {
   try {
     const report = await invoke('import_wordbook', table ? { id, merge } : { id });
     saved = true;
-    refreshVisibleStats();
-    const mutation = lexMutationRevision;
-    const entries = await invoke('lexicon_list');
-    if (navigation !== navigationId || mutation !== lexMutationRevision) {
-      refreshWindow();
-      return;
-    }
-    known = new Set(entries.map(entry => entry.word));
-    knownChanged();
-    if (curView === 'lexicon') {
-      resetTagSelection();
-      lexEntries = entries;
-      if (lexTab === 'words') renderLexicon();
-    }
+    if (!await reloadImportedWords(navigation)) return;
     if (request === bookRequest) bookMessage(msg(table ? 'fileImported' : 'wordAdded', report));
   } catch (err) {
     if (request === bookRequest) {
@@ -6850,35 +6884,112 @@ $('#lex-backup').onclick = async () => {
     if (feedback === lexFeedbackRequest) sayLex(errorText(err));
   }
 };
-// 恢复备份：隐藏 file input 选 JSON → 合并/覆盖二选一 → 导入
+$('#lex-book-backup').onclick = async () => {
+  if (bookWriting) return;
+  const request = clearBookTransfer();
+  setBookWriting(true);
+  bookMessage(msg('wordSaving'));
+  try {
+    const path = await invoke('export_wordbook_backup');
+    if (request === bookRequest) bookMessage(msg('backupSaved', { path }));
+  } catch (err) {
+    if (request === bookRequest) bookMessage(err === 'empty' ? msg('bookBackupEmpty')
+      : err === 'limit' ? msg('bookBackupLimit') : msg('wordExportError'), true);
+  } finally { setBookWriting(false); }
+};
+
+function restoreError(err) {
+  switch (err) {
+    case 'empty': return msg('bookRestoreEmpty');
+    case 'version': return msg('bookRestoreVersion');
+    case 'checksum': return msg('bookRestoreChecksum');
+    case 'changed': return msg('bookRestoreChanged');
+    case 'limit': return msg('bookBackupLimit');
+    case 'save': return msg('bookRestoreFailed');
+    default: return msg('bookRestoreInvalid');
+  }
+}
+function renderRestorePreview() {
+  if (!pendingRestore) return;
+  const { preview } = pendingRestore;
+  for (const id of ['#restore-mode', '#restore-merge', '#restore-replace']) $(id).hidden = !!preview;
+  for (const id of ['#book-restore-details', '#book-restore-skip', '#book-restore-overwrite']) $(id).hidden = !preview;
+  if (preview) {
+    $('#book-restore-summary').textContent = msg('bookRestorePreview', preview);
+    $('#book-restore-goals').textContent = msg('bookRestoreGoals', preview);
+  }
+  el.restoreBar.hidden = false;
+}
 $('#lex-restore').onclick = () => {
   if (bookWriting) return;
   clearBookTransfer();
   el.restoreFile.click();
 };
-el.restoreFile.addEventListener('change', async (ev) => {
-  const f = ev.target.files && ev.target.files[0];
-  ev.target.value = '';
-  if (!f || bookWriting || curView !== 'lexicon' || lexTab !== 'words') return;
+el.restoreFile.onchange = async ({ target }) => {
+  const file = target.files?.[0];
+  target.value = '';
+  if (bookWriting || curView !== 'lexicon' || lexTab !== 'words') return;
   const request = clearBookTransfer();
+  if (!file) return;
+  if (!file.size) return bookMessage(msg('bookRestoreEmpty'), true);
+  if (file.size > 20 * 1024 * 1024) return bookMessage(msg('bookBackupLimit'), true);
+  bookMessage(msg('wordChecking'));
+  let content;
   try {
-    const json = await f.text();
-    if (request !== bookRequest) return;
-    pendingRestore = json;
-    el.restoreBar.hidden = false;
-    $('#restore-merge').focus();
-  } catch (err) {
-    if (request === bookRequest) sayLex(msg('fileFailed', { error: errorText(err) }));
+    content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+  } catch {
+    if (request === bookRequest) bookMessage(msg('fileFailed'), true);
+    return;
   }
-});
+  if (request !== bookRequest) return;
+  try {
+    const preview = await invoke('preview_wordbook_backup', { content });
+    if (request !== bookRequest) return;
+    // null alone identifies a validated legacy full backup.
+    if (preview !== null && (!preview?.words || !preview.checksum || !preview.current)) {
+      return bookMessage(msg('bookRestoreInvalid'), true);
+    }
+    pendingRestore = { content, preview };
+    bookMessage('');
+    renderRestorePreview();
+    $(preview ? '#book-restore-skip' : '#restore-merge').focus();
+  } catch (err) {
+    if (request === bookRequest) bookMessage(restoreError(err), true);
+  }
+};
 $('#restore-cancel').onclick = () => {
-  pendingRestore = null;
-  el.restoreBar.hidden = true;
+  clearBookTransfer();
   $('#lex-restore').focus();
 };
+async function restoreWordbook(mode) {
+  if (!pendingRestore?.preview || bookWriting) return;
+  const { content, preview: { checksum: expected, current } } = pendingRestore;
+  const request = clearBookTransfer();
+  const navigation = navigationId;
+  setBookWriting(true);
+  $('#lex-restore').focus();
+  bookMessage(msg('wordSaving'));
+  lexMutationRevision++;
+  let saved = false;
+  try {
+    const report = await invoke('restore_wordbook_backup', { content, mode, expected, current });
+    saved = true;
+    if (report.added || report.updated || report.plans_applied) {
+      if (curView === 'main') studyPlans.refreshHome();
+      if (!await reloadImportedWords(navigation)) return;
+      refreshWindow();
+    }
+    if (request === bookRequest) bookMessage(msg('bookRestoreResult', report));
+  } catch (err) {
+    if (saved) refreshWindow();
+    if (request === bookRequest) bookMessage(saved ? msg('wordReloadError') : restoreError(err), true);
+  } finally { setBookWriting(false); }
+}
+$('#book-restore-skip').onclick = () => restoreWordbook('skip');
+$('#book-restore-overwrite').onclick = () => restoreWordbook('overwrite');
 const doRestore = async (merge) => {
-  if (pendingRestore == null || bookWriting) return;
-  const json = pendingRestore;
+  if (pendingRestore?.preview !== null || bookWriting) return;
+  const json = pendingRestore.content;
   setBookWriting(true);
   pendingRestore = null;
   el.restoreBar.hidden = true;
@@ -7186,7 +7297,9 @@ function applyLanguage(code) {
   if (lastDiagnostics) renderDiagnosticLabels(lastDiagnostics);
   renderUpdates();
   studyPlans.relabel();
+  importHistory.relabel();
   renderFilePreview();
+  renderRestorePreview();
   if (packStatus) renderDictionaryLabel();
   if (curView === 'wrong') renderFocusBook();
   if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });

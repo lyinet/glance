@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 #[path = "wordbook.rs"]
 pub mod wordbook;
+#[path = "review_load.rs"]
+pub mod review_load;
 
 const MAX_SIGHTINGS: usize = 6;
 /// 每条词条最多 10 个标签、每个标签最多 24 字符
@@ -17,7 +19,7 @@ const MAX_TAG_LEN: usize = 24;
 /// 留给后台检查/隐藏窗口/退出时兜底，免得字幕镜每秒刷盘
 const FLUSH_INTERVAL: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Sighting {
     pub sentence: String,
     pub app: String,
@@ -31,7 +33,7 @@ pub struct ReviewEvent {
     pub correct: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default)]
 pub struct Entry {
     pub word: String,
@@ -380,7 +382,7 @@ pub enum GradeError {
     ReviewLimit,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TagLimits {
     pub new_limit: u32,
     pub review_limit: u32,
@@ -506,9 +508,10 @@ pub struct VocabularyStats {
     pub review_heatmap: [ReviewDay; 30],
     /// 含今天的 30 个 UTC 日，记录新增、首次掌握和复习事件。
     pub activity_trend: [ActivityTrendDay; 30],
-    /// 从 UTC 今天起，前 7 天用于预报，全部 14 天用于日历。逾期并入今天。
+    /// 从 UTC 今天起，14 天用于负荷曲线与日历，前 7 天用于周预报。逾期并入今天。
     /// 每个未归档、未掌握的词只计下一次到期。
     pub forecast: [ForecastDay; FORECAST_DAYS],
+    pub workload: review_load::Summary,
     pub tags: BTreeMap<String, TagCounts>,
     pub untagged: TagCounts,
 }
@@ -691,7 +694,7 @@ struct StreakPrefix {
 /// 靠下面的 parse_lexicon_bytes 按形态显式识别升级。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct LexiconData<T = Entry, Counts = HashMap<String, u32>> {
+struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordbook::imports::Record>> {
     /// 信封版本：v0.8.5 起恒写 1；磁盘侧版本判定走
     /// storage::detect_schema_version，字段本身读侧不需要读。
     #[allow(dead_code)]
@@ -703,6 +706,8 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>> {
     #[serde(skip_serializing_if = "StudyPlans::is_empty")]
     study_plans: StudyPlans,
     #[serde(skip_serializing_if = "Option::is_none")]
+    import_batches: Option<Batches>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     streak_prefix: Option<StreakPrefix>,
     /// 历史最长连续复习天数（高水位线，断了也不降）
     best_streak: u32,
@@ -711,7 +716,7 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>> {
     review_events: Option<Vec<ReviewEvent>>,
 }
 
-impl<T, Counts: Default> Default for LexiconData<T, Counts> {
+impl<T, Counts: Default, Batches> Default for LexiconData<T, Counts, Batches> {
     fn default() -> Self {
         Self {
             schema_version: 0,
@@ -719,6 +724,7 @@ impl<T, Counts: Default> Default for LexiconData<T, Counts> {
             daily_goal: DEFAULT_GOAL,
             daily_counts: Counts::default(),
             study_plans: StudyPlans::default(),
+            import_batches: None,
             streak_prefix: None,
             best_streak: 0,
             review_events: None,
@@ -1271,6 +1277,7 @@ struct GradeUndo {
 
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
+    import_batches: Vec<wordbook::imports::Record>,
     grade_revision: u64,
     last_grade: Option<GradeUndo>,
     study_plans: StudyPlans,
@@ -1303,6 +1310,7 @@ impl Default for Lexicon {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            import_batches: Vec::new(),
             grade_revision: 0,
             last_grade: None,
             study_plans: StudyPlans::default(),
@@ -1444,6 +1452,7 @@ impl Lexicon {
             grade_revision: 0,
             last_grade: None,
             study_plans: data.study_plans,
+            import_batches: data.import_batches.unwrap_or_default(),
             word_revision: 0,
             due_cache: None,
             review_cache: ReviewCache::Cold,
@@ -1490,7 +1499,11 @@ impl Lexicon {
 
     /// 由词条表重建短语索引：多词词条按首词分桶，桶内长词在前（贪心先长后短）
     fn rebuild_index(&mut self) {
-        self.last_grade = None;
+        // Like index_remove, keep the receipt for a surviving card. undo_grade
+        // still verifies its revision and complete post-rating schedule.
+        if self.last_grade.as_ref().is_some_and(|undo| !self.entries.contains_key(&undo.key)) {
+            self.last_grade = None;
+        }
         self.invalidate_word_caches();
         let mut idx: HashMap<String, Vec<String>> = HashMap::new();
         for k in self.entries.keys() {
@@ -1663,13 +1676,14 @@ impl Lexicon {
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
-    fn snapshot<T>(&self, entries: Vec<T>) -> LexiconData<T, &HashMap<String, u32>> {
+    fn snapshot<T>(&self, entries: Vec<T>) -> LexiconData<T, &HashMap<String, u32>, &[wordbook::imports::Record]> {
         LexiconData {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             entries,
             daily_goal: self.daily_goal,
             daily_counts: &self.daily_counts,
             study_plans: self.study_plans.clone(),
+            import_batches: (!self.import_batches.is_empty()).then_some(&self.import_batches),
             streak_prefix: self.streak_prefix,
             best_streak: self.best_streak,
             review_events: self.review_events.clone(),
@@ -2799,10 +2813,6 @@ impl Lexicon {
             daily_goal: progress.daily_goal,
             current_streak: progress.current_streak,
             best_streak: self.best_streak_at(today as i64, progress.current_streak),
-            forecast: std::array::from_fn(|i| ForecastDay {
-                date: day_key(t.saturating_add(i as u64 * DAY)),
-                due: 0,
-            }),
             activity_trend: std::array::from_fn(|age| ActivityTrendDay {
                 date: key_of_day_num(today as i64 - age as i64),
                 ..Default::default()
@@ -2810,24 +2820,19 @@ impl Lexicon {
             ..Default::default()
         };
         let mut counts = ReviewCounts::empty(t);
+        let mut load = review_load::LoadBuilder::new(t);
         let mut trend_added = [0usize; 30];
         let mut trend_mastered = [0usize; 30];
         for e in self.entries.values() {
             counts.tally(e, |n| *n += 1);
             stats.archived += usize::from(e.archived);
             let tags = normalize_tags(&e.tags);
+            load.tally(e, &tags);
             if tags.is_empty() {
                 stats.untagged.tally(e, t);
             }
             for tag in tags {
                 stats.tags.entry(tag).or_default().tally(e, t);
-            }
-            // 与今日队列同口径。先按 UTC 划日，再算偏移，避免把明天零点算进今天。
-            if !e.archived && !e.mastered() {
-                let offset = (e.due / DAY).saturating_sub(today);
-                if offset < stats.forecast.len() as u64 {
-                    stats.forecast[offset as usize].due += 1;
-                }
             }
             // 新增按当前词本的首次收录时间统计，含归档，跳过未知及未来时间。
             if e.added > 0 && e.added <= t {
@@ -2846,6 +2851,7 @@ impl Lexicon {
                 }
             }
         }
+        (stats.forecast, stats.workload) = load.finish(stats.total, stats.daily_goal).into_stats();
         stats.mastered = counts.mastered;
         stats.due = counts.due.count;
         stats.weak_queue = WeakSnapshot {
@@ -3044,6 +3050,9 @@ impl Lexicon {
     /// 备份恢复：merge=true 并入（计数取大、遇见记录并集去重），false 整体替换。
     /// 返回 (新增词条数, 合并/覆盖的既有词条数)。
     pub fn import_entries(&mut self, list: Vec<Entry>, merge: bool) -> (usize, usize) {
+        if !merge || !list.is_empty() {
+            self.close_import_undo();
+        }
         if !merge {
             self.entries.clear();
         }
@@ -3072,6 +3081,8 @@ impl Lexicon {
                 }
             }
         }
+        // A full backup can replace the graded entry even under the same key.
+        self.last_grade = None;
         // 覆盖式导入会先清空词条表：无论 merge/replace 统一重建索引
         self.rebuild_index();
         self.mark_dirty();
@@ -7547,6 +7558,7 @@ mod tests {
             daily_goal: l.daily_goal,
             daily_counts: l.daily_counts.clone(),
             study_plans: l.study_plans.clone(),
+            import_batches: None,
             streak_prefix: l.streak_prefix,
             best_streak: l.best_streak,
             review_events: l.review_events.clone(),
