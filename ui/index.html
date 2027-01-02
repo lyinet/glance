@@ -191,6 +191,8 @@
       </div>
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
+      <button id="lex-grammar" class="ghost" data-i18n="grammarTitle" aria-controls="view-grammar">Grammar practice</button>
+      <button id="lex-stories" class="ghost" data-i18n="storyTitle" aria-controls="view-stories">Etymology cards</button>
       <button id="lex-reader" class="ghost" data-i18n="readerTitle" aria-controls="view-reader">Article reader</button>
       <button id="lex-timed" class="ghost" data-i18n="timedTitle" aria-controls="view-timed">Timed reading</button>
       <button id="lex-article" class="ghost" data-i18n="articleTitle" aria-controls="view-article">Article preview</button>
@@ -484,6 +486,46 @@
     <div id="lex-empty" class="empty" hidden>
       <p data-i18n="emptyBook">Your wordbook is empty</p>
       <p class="sub" data-i18n="emptyBookHint">Look up a word to save it here. Glance remembers each time it appears and the sentence you saw it in.</p>
+    </div>
+  </section>
+
+  <section id="view-stories" class="view wrong-book" aria-label="Etymology cards" data-i18n-aria-label="storyTitle" hidden>
+    <div class="rv-top">
+      <button id="stories-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="storyTitle">Etymology cards</h2>
+      <button id="stories-all" class="ghost" data-i18n="storyBrowse" hidden>All roots</button>
+    </div>
+    <div class="stories-body">
+      <p id="stories-guide" data-i18n="storyGuide">Explore roots and word families in your Wordbook. These spelling clues are memory aids and may leave out parts of a word’s history.</p>
+      <p id="stories-cache" role="status"></p>
+      <p id="stories-error" role="alert"></p>
+      <div id="stories-index">
+        <h3 data-i18n="storyBrowse">All roots</h3>
+        <div id="stories-list" class="part-grid"></div>
+      </div>
+      <div id="stories-detail" hidden>
+        <div class="part-lesson">
+          <h3 id="stories-heading" lang="en" tabindex="-1"></h3>
+          <p id="stories-example"></p>
+          <ul id="stories-split"></ul>
+          <p id="stories-unknown" data-i18n="storyUnknown" hidden>No reliable split for this word yet. Browse all roots to explore other families.</p>
+          <div id="stories-memory">
+            <strong id="stories-meaning"></strong>
+            <p id="stories-tip"></p>
+          </div>
+        </div>
+        <div id="stories-family">
+          <h3 id="stories-count"></h3>
+          <p id="stories-empty" data-i18n="storyEmpty" hidden>No other words with this root in your Wordbook yet.</p>
+          <div id="stories-words" role="group" aria-labelledby="stories-count"></div>
+          <p id="stories-rule" data-i18n="storyRule">Archived words are excluded. Adding a family makes future reviews due now without grading. Mastered words and words already due stay unchanged.</p>
+          <div class="sentence-actions">
+            <button id="stories-add" class="pill primary" aria-describedby="stories-rule"></button>
+            <button id="stories-queue" class="ghost" data-i18n="queueTitle" aria-controls="view-review">Today’s queue</button>
+          </div>
+          <p id="stories-status" role="status" aria-atomic="true"></p>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -1128,6 +1170,52 @@
       <p id="role-status" class="rv-status" role="status"></p>
       <p id="role-storage" role="status"></p>
       <p id="role-private" data-i18n="rolePrivate">Progress is saved on this device after each turn. Written replies are kept only while the scene is open.</p>
+    </div>
+  </section>
+
+  <section id="view-grammar" class="view wrong-book" aria-label="Grammar practice" data-i18n-aria-label="grammarTitle" hidden>
+    <div class="rv-top">
+      <button id="grammar-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="grammarTitle">Grammar practice</h2>
+    </div>
+    <div class="listening-body">
+      <div class="sentence-actions" role="group" aria-describedby="grammar-rule">
+        <button id="grammar-mixed" class="ghost" aria-pressed="true" data-i18n="grammarMixed">All topics</button>
+        <button id="grammar-weak" class="ghost" aria-pressed="false" data-i18n="grammarWeak" disabled>Weak topics only</button>
+      </div>
+      <p id="grammar-rule" data-i18n="grammarRule">Topics below 80% accuracy count as weak after the first answer. Switching starts a new round and keeps your stats.</p>
+      <strong id="grammar-progress" aria-live="polite"></strong>
+      <progress id="grammar-meter" aria-labelledby="grammar-progress"></progress>
+      <div class="listening-player">
+        <strong id="grammar-topic"></strong>
+        <p id="grammar-prompt" lang="en" aria-live="polite"></p>
+        <p id="grammar-translation"></p>
+        <div id="grammar-choices" class="listening-choices" lang="en" role="group" aria-labelledby="grammar-prompt"></div>
+        <div id="grammar-fill" hidden>
+          <label id="grammar-hint" for="grammar-input"></label>
+          <div class="sentence-actions">
+            <input id="grammar-input" lang="en" maxlength="60" autocomplete="off" autocapitalize="off" autocorrect="off"
+              spellcheck="false" aria-describedby="grammar-prompt grammar-feedback" />
+            <button id="grammar-check" class="pill primary" data-i18n="sentenceCheck">Check answer</button>
+          </div>
+        </div>
+        <button id="grammar-toggle" class="ghost" data-i18n="grammarType">Type an answer</button>
+        <div role="status" aria-atomic="true">
+          <p id="grammar-feedback"></p>
+          <p id="grammar-explanation" lang="en"></p>
+          <p id="grammar-local"></p>
+        </div>
+        <button id="grammar-next" class="pill primary" hidden></button>
+      </div>
+      <p id="grammar-error" role="alert"></p>
+      <p id="grammar-storage" role="status"></p>
+      <button id="grammar-retry" class="ghost" data-i18n="quizRetry" hidden>Retry saving</button>
+      <h3 data-i18n="grammarStats">Accuracy by topic</h3>
+      <ul id="grammar-stats"></ul>
+      <details id="grammar-recent" hidden>
+        <summary data-i18n="grammarHistory">Last 20 completed rounds on this device</summary>
+        <ol id="grammar-history"></ol>
+      </details>
     </div>
   </section>
 
@@ -2494,6 +2582,9 @@
 <script src="lib/review-decks.js"></script>
 <script src="lib/mistake-causes.js"></script>
 <script src="lib/word-parts.js"></script>
+<script src="lib/root-table.js"></script>
+<script src="lib/root-analysis.js"></script>
+<script src="lib/root-stories.js"></script>
 <script src="lib/spelling-race.js"></script>
 <script src="lib/collocations.js"></script>
 <script src="lib/listening.js"></script>
@@ -2506,6 +2597,8 @@
 <script src="lib/reading-guide.js"></script>
 <script src="lib/article-preview.js"></script>
 <script src="lib/quiz-tools.js"></script>
+<script src="lib/grammar.js"></script>
+<script src="lib/grammar-practice.js"></script>
 <script src="lib/reading-quiz.js"></script>
 <script src="lib/reader-quiz.js"></script>
 <script src="lib/timed-passages.js"></script>

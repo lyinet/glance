@@ -424,6 +424,27 @@ button.solid:hover { filter: brightness(1.15); }
 #parts-overview, #parts-detail, #parts-round { width: min(100%, 680px); margin: 0 auto; }
 #view-parts #parts-guide, #view-parts #parts-availability { margin-top: 4px; color: var(--fg-2); }
 #parts-groups h3 { font-size: 13px; margin: 14px 0 6px; }
+#stories-all { margin-inline-start: auto; }
+.stories-body { width: min(100%, 620px); margin: 0 auto; font-size: 13px; line-height: 1.55; overflow-wrap: anywhere; }
+.stories-body p, .stories-body h3 { margin: 8px 0; }
+.stories-body p:empty { display: none; }
+#stories-guide, #stories-rule, #stories-example, #stories-empty { color: var(--fg-2); }
+#stories-rule { font-size: 12px; }
+#stories-error, #stories-cache, #stories-status.warn { color: var(--danger); }
+#stories-heading { font-size: 22px; user-select: text; }
+#stories-split, #stories-words { display: flex; align-items: stretch; flex-wrap: wrap; gap: 8px; list-style: none; margin: 12px 0; padding: 0; }
+#stories-split li, #stories-words button { min-width: 0; max-width: 100%; }
+#stories-split .piece, #stories-words button { display: flex; flex-direction: column; padding: 8px 12px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--chip-2); align-items: center; height: 100%; }
+#stories-split b { font-size: 17px; }
+#stories-split small, #stories-words small { color: var(--fg-2); font-size: 12px; }
+#stories-split [aria-pressed="true"] { border-color: var(--ink); color: var(--ink); }
+#stories-split button:enabled:hover, #stories-words button:enabled:hover { border-color: var(--hot); }
+#stories-memory { padding: 10px 12px; border-inline-start: 3px solid var(--ink); text-align: start; user-select: text; }
+#stories-tip { margin-bottom: 0; }
+#stories-family { margin-top: 16px; }
+#stories-add { white-space: normal; min-height: 40px; height: auto; max-width: 100%; }
+#stories-status { text-align: center; }
 .part-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); gap: 8px; }
 .part-group, .part-lesson { background: var(--chip); border: 1px solid var(--line); border-radius: 14px; }
 .part-group { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 10px 12px;
@@ -711,6 +732,27 @@ button.solid:hover { filter: brightness(1.15); }
 #timed-history button { text-align: start; max-width: 100%; font-size: 12px; }
 #timed-history progress { height: 5px; accent-color: var(--ok); }
 #timed-recent { margin-top: 18px; }
+#grammar-meter { display: block; width: 100%; height: 7px; margin: 8px auto 14px; accent-color: var(--ink); }
+#grammar-rule, #grammar-translation, #grammar-hint, #grammar-stats span { color: var(--fg-2); font-size: 12px; }
+#grammar-weak:disabled[aria-pressed="false"] { opacity: .55; }
+#grammar-topic { color: var(--hot); }
+#grammar-prompt { font-size: 19px; line-height: 1.5; user-select: text; }
+#grammar-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#grammar-choices button { height: auto; min-height: 40px; justify-content: center; text-align: center;
+  white-space: normal; background: var(--chip-2); font-size: 15px; }
+#grammar-input { min-width: 0; flex: 1 1 120px; font-size: 16px; }
+#grammar-feedback { font-weight: 650; }
+#grammar-feedback.correct { color: var(--ok); }
+#grammar-feedback.missed, #grammar-error, #grammar-storage { color: var(--danger); }
+#grammar-explanation, #grammar-local { text-align: start; user-select: text; }
+#grammar-next, #grammar-toggle { margin-top: 6px; }
+#grammar-stats { list-style: none; padding: 0; margin: 8px 0 16px; text-align: start; }
+#grammar-stats li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; padding: 7px 0; border-top: 1px solid var(--line); }
+#grammar-stats strong { color: var(--hot); font-size: 12px; }
+#grammar-stats span { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
+#grammar-recent { text-align: start; font-size: 12px; }
+#grammar-recent summary { cursor: pointer; }
+#grammar-history { padding-inline-start: 24px; line-height: 1.8; }
 #pairs-prompt { font-size: 16px; font-weight: 600; }
 #pairs-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #pairs-choices button { flex-wrap: wrap; justify-content: center; gap: 4px 8px; font-size: 17px; background: var(--chip-2); }

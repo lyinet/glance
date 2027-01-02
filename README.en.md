@@ -300,6 +300,22 @@ For example, read “Two lanterns lit the path. Maya crossed the frozen bridge. 
 
 A miss saves the tested word with up to 220 characters of context and makes it due in **Today’s queue**. The queue and review card show **Reading quiz** until your next rating. A word that was already overdue keeps its earlier due time. Quiz answers do not change review grades or count toward your daily goal. If saving fails, choose **Retry saving**.
 
+### Grammar practice
+
+Open **Wordbook → Grammar practice**, even with an empty Wordbook. Try 24 original sentences on verb tenses, prepositions, articles and subject–verb agreement. Choose an option or select **Type an answer** and **Check answer**. Each answer reveals the completed sentence and an English explanation. The Chinese interfaces also show a translation and a localized explanation.
+
+**All topics** gives you two questions per topic. **Accuracy by topic** shows totals and mistakes. **Weak topics only** starts a new round for attempted topics below 80% accuracy. Switching keeps your stats. Reopen to resume and see your last 20 completed rounds on this device.
+
+[How it works](docs/ARCHITECTURE.md#grammar-practice-en) · [Verification steps](docs/QA.md#grammar-practice-en)
+
+### Etymology cards
+
+Open **Wordbook → Etymology cards** to browse 28 roots and stems, or expand a word and select **Etymology card**. For example, `transport` combines `trans` (across) and `port` (carry). Read the memory tip and explore related words in your Wordbook. Choose **All roots** to return to the catalog.
+
+**Add to today’s queue** brings eligible family members forward without grading. A word card excludes the word you opened. Archived words stay out of matches. Mastered and already due words keep their schedules. Glance caches spelling splits locally and flags words it cannot reliably split.
+
+[How it works](docs/ARCHITECTURE.md#etymology-cards-en) · [Verification steps](docs/QA.md#etymology-cards-en)
+
 ### Minimal pairs
 
 Open **Wordbook → Minimal pairs**. You can start with an empty Wordbook. Choose **Play word**, wait for the audio to finish, then click a word or press **1** or **2**. Try listening for the vowel in `ship/sheep` or the first sound in `rice/lice` and `think/sink`. With **No sound? Use text**, match a phonetic transcription such as `/ʃiːp/` to a word. Glance also switches to this mode if playback fails.

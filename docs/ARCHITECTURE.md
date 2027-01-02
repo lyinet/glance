@@ -639,6 +639,58 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+### Grammar practice · 语法专项训练 · 語法專項訓練
+
+<a id="grammar-practice-en"></a>
+
+#### English
+
+`#lex-grammar` opens `#view-grammar`. In `ui/lib/grammar.js`, `deal` draws without replacement from 24 local questions. A mixed round covers four topics twice each. A focused round uses the topics with attempts and fewer than 80% correct at the start. It has six questions for a single topic and eight otherwise. Crossing 80% during practice leaves that round intact.
+
+`ui/lib/grammar-practice.js` shows English prompts in every locale. `answer` ignores case and extra whitespace, rejects empty input and locks the question after grading. `glance.grammar.v1` stores question IDs, picks (−1 for an unmatched answer), feedback state, cumulative counts and the last 20 completed scores. It omits typed text. Switching scope retains the counts. Unreadable data stays untouched.
+
+<a id="grammar-practice-zh-cn"></a>
+
+#### 简体中文
+
+`#lex-grammar` 打开 `#view-grammar`。`ui/lib/grammar.js` 的 `deal` 从 24 道本地题中不重复抽题。综合练习四类各两题。薄弱练习在开局时选取已作答且累计正确率低于 80% 的类别。只有一类时出六题，多类时出八题。中途达到 80% 仍可完成本轮。
+
+`ui/lib/grammar-practice.js` 在三种语言下都展示英文题干。`answer` 忽略大小写和多余空白，拒绝空答案，判分后锁定题目。`glance.grammar.v1` 保存题目 ID、选项序号（未匹配记为 −1）、反馈状态、累计计数和最近 20 轮完整成绩，不保存填空原文。切换范围保留计数，读取失败时不覆盖旧记录。
+
+<a id="grammar-practice-zh-tw"></a>
+
+#### 繁體中文
+
+`#lex-grammar` 開啟 `#view-grammar`。`ui/lib/grammar.js` 的 `deal` 從 24 道本機題目中不重複抽題。綜合練習四類各兩題。薄弱練習在開局時選取已作答且累計正確率低於 80% 的類別。只有一類時出六題，多類時出八題。中途達到 80% 仍可完成本輪。
+
+`ui/lib/grammar-practice.js` 在三種語言下都顯示英文題幹。`answer` 忽略大小寫和多餘空白，拒絕空答案，評分後鎖定題目。`glance.grammar.v1` 儲存題目 ID、選項序號（未匹配記為 −1）、回饋狀態、累計次數和最近 20 輪完整成績，不儲存填空原文。切換範圍保留統計，讀取失敗時不覆寫舊紀錄。
+
+### Etymology cards · 词源故事卡 · 詞源故事卡
+
+<a id="etymology-cards-en"></a>
+
+#### English
+
+`#lex-stories` and `.e-story` open `#view-stories`. The 28 families in `ui/lib/root-table.js` define 276 teaching splits. In `ui/lib/root-analysis.js`, `analyze` recognizes listed spellings and selected regular endings. `indexBook` validates cached splits in `glance.rootStories.v1` and rebuilds families using current, unarchived entries. A card can belong to two families. These splits are memory aids with limited coverage.
+
+`ui/lib/root-stories.js` excludes the open word from its relatives. `enqueue` skips mastered and due entries, then calls `queue_writing_miss` sequentially with word, added, due and reviews. Each verified receipt updates the due time without grading. A retry skips confirmed and changed entries. The cache holds no definitions, notes or schedule data.
+
+<a id="etymology-cards-zh-cn"></a>
+
+#### 简体中文
+
+`#lex-stories` 和 `.e-story` 打开 `#view-stories`。`ui/lib/root-table.js` 收录 28 个词族、276 个教学拆解。`ui/lib/root-analysis.js` 的 `analyze` 识别表内拼写和部分规则词尾。`indexBook` 校验 `glance.rootStories.v1` 中的拆解，用当前未归档词条重建分组。一词可归入两个词族。拆解用于辅助记忆，覆盖范围有限。
+
+`ui/lib/root-stories.js` 从同根词中排除当前词。`enqueue` 跳过已掌握和已到期词，按顺序携带 word、added、due、reviews 调用 `queue_writing_miss`。逐项校验回执后更新到期时间，不评分。重试跳过已确认及已变更词条。缓存不含释义、笔记和排期。
+
+<a id="etymology-cards-zh-tw"></a>
+
+#### 繁體中文
+
+`#lex-stories` 和 `.e-story` 開啟 `#view-stories`。`ui/lib/root-table.js` 收錄 28 個詞族、276 個教學拆解。`ui/lib/root-analysis.js` 的 `analyze` 辨識表內拼字與部分規則字尾。`indexBook` 檢查 `glance.rootStories.v1` 中的拆解，用目前未封存的詞條重建群組。一個詞可歸入兩個詞族。拆解用於輔助記憶，涵蓋範圍有限。
+
+`ui/lib/root-stories.js` 從同根詞中排除目前的單字。`enqueue` 跳過已掌握和已到期詞，依序帶入 word、added、due、reviews 呼叫 `queue_writing_miss`。逐項核對回傳結果後更新到期時間，不評分。重試時跳過已確認及已變更的詞條。快取不含釋義、筆記和排程。
+
 ### Minimal pairs · 最小对立对听辨 · 最小對立對聽辨
 
 <a id="minimal-pairs-en"></a>

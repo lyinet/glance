@@ -4,6 +4,20 @@
 
 Use an isolated profile with synthetic cards and a local dictionary. Start without a language preference and verify English. Save Simplified Chinese, then Traditional Chinese, reopening after each save to check persistence. Cancel a language change and confirm the previous choice remains.
 
+<a id="grammar-practice-en"></a>
+
+### Grammar practice
+
+1. Start with an empty Wordbook and fresh practice data as in `tests/grammar-practice.test.js`. Open **Wordbook → Grammar practice**. Select **Type an answer**. Check that a blank answer does not count, then submit `zzz`. Expect the solution, an English explanation and one miss.
+2. Select **Weak topics only**. Answer four questions correctly to reach 4/5. Finish both remaining questions. Expect 6/6 for this round and 6/7 (86%) for that topic. Reopen and verify the score and feedback. Choose **New mixed round** and check for two questions per topic.
+
+<a id="etymology-cards-en"></a>
+
+### Etymology cards
+
+1. Use the synthetic cards in `tests/root-stories.test.js`. Open **Wordbook → Etymology cards**. Select `port`, then `transport`. Verify the split, the porter memory tip and the absence of `sport` and archived `support`. With `portable` mastered and two future reviews, select **Add to today’s queue (2)**. Only `import` and `export` should move into **Today’s queue**. Reopen and verify there is no duplicate.
+2. Expand `biography` in a book containing `biology` and `photograph`. Type a draft note. Open **Etymology card**. Switch from `bio` to `graph` and verify the related word changes from `biology` to `photograph`. Press Esc and verify the draft survives. Remove a relative and reopen to check that cached splits do not restore it.
+
 <a id="minimal-pairs-en"></a>
 
 ### Minimal pairs
@@ -57,6 +71,20 @@ Use an isolated profile with synthetic cards and a local dictionary. Start witho
 
 使用隔离的测试配置、合成词卡和本地词典。无语言偏好时首次启动应为英文。依次保存简体中文、繁体中文，每次重开核对语言。取消更改后应保留上次选择。
 
+<a id="grammar-practice-zh-cn"></a>
+
+### 语法专项训练
+
+1. 按 `tests/grammar-practice.test.js` 使用空词本和全新练习记录。打开 **遇见本 → 语法专项训练**，点 **改用填空**。确认空答案不计分，再提交 `zzz`。应显示正确答案、英文讲解、简体译文和讲解，错题数为一。
+2. 点 **只练薄弱类别**，连答对四题达到 4/5，再答对剩余两题。本轮应为 6/6，该类累计 6/7（86%）。重开核对成绩和反馈。点 **新一轮综合练习**，检查每类各两题。
+
+<a id="etymology-cards-zh-cn"></a>
+
+### 词源故事卡
+
+1. 使用 `tests/root-stories.test.js` 的合成词卡。打开 **遇见本 → 词源故事卡**，依次选 `port` 和 `transport`。核对拆解和搬运工记忆提示，列表应排除 `sport` 和已归档的 `support`。设 `portable` 已掌握、另两词尚未到期，点 **加入今日复习（2）**。只有 `import` 和 `export` 应进入 **今日队列**。重开确认无重复。
+2. 在含 `biology` 和 `photograph` 的词本中展开 `biography`，输入笔记草稿，点 **词源故事卡**。从 `bio` 切换到 `graph`，同根词应从 `biology` 变为 `photograph`。按 Esc 返回核对草稿。移除一个同根词后重开，确认缓存不会恢复它。
+
 <a id="minimal-pairs-zh-cn"></a>
 
 ### 最小对立对听辨
@@ -109,6 +137,20 @@ Use an isolated profile with synthetic cards and a local dictionary. Start witho
 ## 繁體中文
 
 使用隔離的測試設定、合成詞卡與本機辭典。無語言偏好時首次啟動應為英文。依序儲存簡體中文、繁體中文，每次重開核對語言。取消變更後應保留上次選擇。
+
+<a id="grammar-practice-zh-tw"></a>
+
+### 語法專項訓練
+
+1. 依 `tests/grammar-practice.test.js` 使用空詞本與全新練習紀錄。開啟 **遇見本 → 語法專項訓練**，按 **改用填空**。確認空答案不計分，再送出 `zzz`。應顯示正確答案、英文講解、繁體譯文與講解，錯題數為一。
+2. 按 **只練薄弱類別**，連答對四題達到 4/5，再答對剩餘兩題。本輪應為 6/6，該類累計 6/7（86%）。重開核對成績和回饋。按 **新一輪綜合練習**，檢查每類各兩題。
+
+<a id="etymology-cards-zh-tw"></a>
+
+### 詞源故事卡
+
+1. 使用 `tests/root-stories.test.js` 的合成詞卡。開啟 **遇見本 → 詞源故事卡**，依序選 `port` 和 `transport`。核對拆解和搬運工記憶提示，清單應排除 `sport` 和已封存的 `support`。設 `portable` 已掌握、另兩詞尚未到期，按 **加入今日複習（2）**。只有 `import` 和 `export` 應進入 **今日佇列**。重開確認無重複。
+2. 在含 `biology` 和 `photograph` 的詞本中展開 `biography`，輸入筆記草稿，按 **詞源故事卡**。從 `bio` 切換到 `graph`，同根詞應從 `biology` 變為 `photograph`。按 Esc 返回核對草稿。移除一個同根詞後重開，確認快取不會恢復它。
 
 <a id="minimal-pairs-zh-tw"></a>
 

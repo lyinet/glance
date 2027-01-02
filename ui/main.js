@@ -37,7 +37,8 @@ const el = {
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
   causes: $('#view-causes'), review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
   sentence: $('#view-sentence'), guess: $('#view-guess'), leech: $('#view-leech'), parts: $('#view-parts'), race: $('#view-race'),
-  collocation: $('#view-collocation'), listening: $('#view-listening'), pairs: $('#view-pairs'), shadow: $('#view-shadow'), role: $('#view-role'), checkIn: $('#view-check-in'),
+  stories: $('#view-stories'),
+  grammar: $('#view-grammar'), collocation: $('#view-collocation'), listening: $('#view-listening'), pairs: $('#view-pairs'), shadow: $('#view-shadow'), role: $('#view-role'), checkIn: $('#view-check-in'),
   confusion: $('#view-confusion'), vocab: $('#view-vocab'), exam: $('#view-exam'), writing: $('#view-writing'), planner: $('#view-planner'), reader: $('#view-reader'), timed: $('#view-timed'), article: $('#view-article'), achievements: $('#view-achievements'),
   mastered: $('#view-mastered'), tomorrow: $('#view-tomorrow'),
   form: $('#settings-form'), msg: $('#settings-msg'),
@@ -1167,7 +1168,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (!e.repeat) (curView === 'listening' ? listening : collocations).choose(Number(k) - 1);
     return;
   }
-  if (['parts', 'race', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'reader', 'timed', 'article', 'achievements', 'writing', 'guess', 'leech', 'causes', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
+  if (['parts', 'stories', 'race', 'grammar', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'reader', 'timed', 'article', 'achievements', 'writing', 'guess', 'leech', 'causes', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
     e.preventDefault();
     return;
   }
@@ -1200,9 +1201,10 @@ function handleViewKey(e, active, activeTag, meta) {
       return;
     }
     if (curView === 'parts') return wordParts.back();
+    if (curView === 'stories') return $('#stories-back').click();
     if (curView === 'race') return spellingRace.back();
     if (curView === 'reader') return reader.back();
-    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'timed', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
+    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'grammar', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'timed', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
       openLexicon();
       return;
     }
@@ -1337,7 +1339,9 @@ function showView(v) {
   if (previous === 'guess' && v !== previous) guess.leave();
   if (previous === 'leech' && v !== previous) leech.leave();
   if (previous === 'sentence' && v !== previous) sentencePractice.leave();
+  if (previous === 'grammar' && v !== previous) grammar.leave();
   if (previous === 'parts' && v !== previous) wordParts.leave();
+  if (previous === 'stories' && v !== previous) rootStories.leave();
   if (previous === 'race' && v !== previous) spellingRace.leave();
   if (previous === 'collocation' && v !== previous) collocations.leave();
   if (previous === 'role' && v !== previous) role.leave();
@@ -1372,7 +1376,7 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'parts', 'race', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'reader', 'timed', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
+  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'grammar', 'guess', 'leech', 'causes', 'parts', 'stories', 'race', 'collocation', 'listening', 'pairs', 'shadow', 'role', 'checkIn', 'planner', 'reader', 'timed', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
   for (const k of ['main', 'settings', ...bookViews, 'review', 'report', 'stats']) el[k].hidden = v !== k;
   const inBook = bookViews.includes(v);
   $('#btn-book').classList.toggle('on', inBook);
@@ -3139,7 +3143,11 @@ function createWordDetails(e) {
   eTags.placeholder = msg('tagsHint'); eTags.spellcheck = false;
   tagsLabel.append(msg('tags'), eTags);
   const actions = elem('div', 'edit-actions');
+  const story = elem('button', 'e-story ghost', msg('storyOpen'));
+  story.setAttribute('aria-controls', 'view-stories');
+  story.onclick = () => rootStories.open(e);
   actions.append(
+    story,
     elem('button', 'e-star ghost', msg('star')),
     elem('button', 'e-arch ghost', msg('archive')),
     elem('button', 'e-del ghost', msg('delete')),
@@ -3279,9 +3287,32 @@ function createWordDetails(e) {
   return { nodes: [elem('div', 'def', e.definition), sg, edit], syncFlags };
 }
 
-async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
-  const lesson = { causes: mistakes, race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations,
-    listening, pairs, shadow, role, checkIn: checkIns, planner: reviewPlanner, reader, timed, article, achievements, writing, guess, leech, exam, vocab, confusion }[curView];
+// A story may have discovered a changed schedule while the editor was hidden.
+// Keep local edits only for the same occurrence, never a deleted and re-added word.
+function restoreStoryDrafts(entries, origin) {
+  const previous = new Map();
+  for (const e of lexEntries) {
+    if (e === origin || lexDrafts.has(e)) previous.set(e.word, e);
+  }
+  let reopenItem = null;
+  for (const e of entries) {
+    const old = previous.get(e.word);
+    if (!old || old.added !== e.added) continue;
+    if (old === origin) reopenItem = lexWordViews.get(old)?.owner;
+    const draft = lexDrafts.get(old);
+    if (!draft) continue;
+    lexDrafts.set(e, {
+      gloss: draft.gloss === old.gloss ? e.gloss : draft.gloss,
+      note: draft.note === (old.note ?? '') ? e.note ?? '' : draft.note,
+      tags: draft.tags === (old.tags || []).join(', ') ? (e.tags || []).join(', ') : draft.tags,
+    });
+  }
+  return reopenItem;
+}
+
+async function openLexicon({ retryReturn = false, statsTag = null, page = null, storyOrigin = null } = {}) {
+  const lesson = { causes: mistakes, race: spellingRace, parts: wordParts, stories: rootStories, sentence: sentencePractice, collocation: collocations,
+    grammar, listening, pairs, shadow, role, checkIn: checkIns, planner: reviewPlanner, reader, timed, article, achievements, writing, guess, leech, exam, vocab, confusion }[curView];
   if (lesson && !lesson.beginReturn()) return;
   const fromOverdue = curView === 'review' && rvOverdue;
   const fromDeck = curView === 'review' && rvDeck;
@@ -3345,6 +3376,7 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
     break;
   }
   resetTagSelection();
+  const reopenItem = storyOrigin ? restoreStoryDrafts(entries, storyOrigin) : null;
   if (!useCache) lexEntries = entries;
   if (tagJump) {
     setLexTab('words');
@@ -3354,10 +3386,16 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
     lexTagFromStats = true;
   }
   showView('lexicon');
-  renderLexicon({ page: tagJump ? 0 : page ?? 0 });
+  renderLexicon({ page: tagJump ? 0 : page ?? 0, reopenItem });
   if (tagJump) el.lexTag.focus();
   else if (fromDeck) return reviewDecks.open(fromDeck.name);
   else if (from === 'parts') $('#lex-parts').focus();
+  else if (from === 'stories') {
+    const owner = reopenItem && el.lexList.querySelector('.open');
+    if (owner) selectEntry(owner);
+    (owner?.querySelector('.e-story') || $('#lex-stories')).focus();
+  }
+  else if (from === 'grammar') $('#lex-grammar').focus();
   else if (from === 'race') $('#lex-race').focus();
   else if (from === 'collocation') $('#lex-collocation').focus();
   else if (from === 'role') $('#lex-role').focus();
@@ -5039,6 +5077,20 @@ const mistakes = window.GlanceMistakeCauses.create({
 const wordParts = window.GlanceWordParts({
   mistakes, $, elem, msg, invoke, show: () => showView('parts'), back: openLexicon, refresh: refreshRatingViews,
 });
+const rootStories = window.GlanceRootStories({
+  $, elem, msg, invoke, show: () => showView('stories'), entries: () => lexEntries,
+  queue: () => openReview({ today: true }), refresh: refreshRatingViews,
+  back(origin, changed) {
+    if (!origin || lexTab !== 'words') return openLexicon();
+    if (changed) return openLexicon({ storyOrigin: origin, page: lexPage });
+    // Keep the current editor, including unsaved notes, when returning from its card.
+    showView('lexicon');
+    refreshWordCards();
+    const owner = lexWordViews.get(origin)?.owner;
+    if (owner) selectEntry(owner);
+    (owner?.querySelector('.e-story') || $('#lex-stories')).focus();
+  },
+});
 const spellingRace = window.GlanceSpellingRace({
   mistakes, $, elem, msg, invoke, queueTime, show: () => showView('race'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
@@ -5050,6 +5102,9 @@ const collocations = window.GlanceCollocations({
 const listening = window.GlanceListening({
   mistakes, $, elem, msg, invoke, speech, show: () => showView('listening'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
+});
+const grammar = window.GlanceGrammarPractice({
+  $, elem, msg, show: () => showView('grammar'), back: openLexicon, locale: () => i18n.locale,
 });
 const pairs = window.GlancePairTraining.create({
   $, elem, msg, invoke, speech, show: () => showView('pairs'), back: openLexicon, rememberWord,
@@ -8026,9 +8081,11 @@ function applyLanguage(code) {
   if (curView === 'leech') leech.relabel();
   if (curView === 'sentence') sentencePractice.relabel();
   if (curView === 'parts') wordParts.relabel();
+  if (curView === 'stories') rootStories.relabel();
   if (curView === 'race') spellingRace.relabel();
   if (curView === 'collocation') collocations.relabel();
   if (curView === 'listening') listening.relabel();
+  if (curView === 'grammar') grammar.relabel();
   if (curView === 'pairs') pairs.relabel();
   if (curView === 'shadow') shadow.relabel();
   if (curView === 'role') role.relabel();

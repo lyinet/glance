@@ -572,7 +572,12 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   }
   // Give status callbacks, native error identifiers and other indirect
   // choices a name so deleting a row also fails.
+  const table = require('../ui/lib/root-table.js');
   const indirect = [
+    ...new Set([...table.roots.flatMap(item => [item.meaning, item.hint]),
+      ...Object.values(table.prefixes), ...Object.values(table.suffixes)].filter(key => key.startsWith('story'))),
+    ...require('../ui/lib/grammar.js').topics,
+    ...require('../ui/lib/grammar.js').bank.flatMap(q => [q.line, q.why]),
     ...new Set(require('../ui/lib/timed-passages.js').flatMap(passage => [
       passage.title, ...passage.parts, ...passage.terms.map(term => term.meaning),
       ...passage.questions.flatMap(q => [q.prompt, ...q.options]),
