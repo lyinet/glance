@@ -1253,7 +1253,40 @@ fn pasted_words_page(
 
 #[tauri::command]
 fn discard_wordbook(state: State<'_, AppState>, id: u64) {
-    let _ = state.pending_wordbook.lock().take_import(id);
+    let mut pending = state.pending_wordbook.lock();
+    let _ = pending.take_import(id);
+    let _ = pending.take_merge(id);
+}
+
+#[tauri::command]
+async fn preview_wordbook_merge(
+    state: State<'_, AppState>, first: Option<String>, second: String,
+) -> Result<wordbook::merge::Preview, wordbook::Error> {
+    let id = state.pending_wordbook.lock().begin();
+    let inputs = wordbook::merge::Inputs::decode(first.as_deref(), &second)?;
+    let plan = inputs.plan(&state.lexicon.lock())?;
+    state.pending_wordbook.lock().finish_merge(id, plan)
+}
+
+#[tauri::command]
+fn wordbook_merge_page(
+    state: State<AppState>, id: u64, offset: usize,
+) -> Result<Vec<wordbook::merge::Row>, wordbook::Error> {
+    state.pending_wordbook.lock().merge_page(id, offset)
+}
+
+#[tauri::command]
+async fn apply_wordbook_merge(
+    app: AppHandle, state: State<'_, AppState>, id: u64,
+    policy: wordbook::merge::Policy, overrides: Vec<(usize, wordbook::merge::Policy)>,
+) -> Result<wordbook::FileReport, wordbook::Error> {
+    let plan = state.pending_wordbook.lock().take_merge(id)?;
+    let report = plan.apply(&mut state.lexicon.lock(), policy, overrides)?;
+    if report.added + report.merged > 0 {
+        state.invalidate_translations();
+        refresh_review_badge(&app);
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -1584,6 +1617,36 @@ fn tag_plans(state: State<AppState>) -> Vec<lexicon::TagPlanProgress> {
 #[tauri::command]
 fn review_workload(state: State<AppState>) -> lexicon::review_load::HomeForecast {
     state.lexicon.lock().review_workload()
+}
+
+#[tauri::command]
+fn preview_backlog(
+    state: State<AppState>, limit: usize, days: usize,
+) -> Result<lexicon::backlog::Preview, lexicon::backlog::Error> {
+    state.lexicon.lock().preview_backlog(limit, days)
+}
+
+#[tauri::command]
+fn discard_backlog(state: State<AppState>, id: String) {
+    state.lexicon.lock().discard_backlog(&id);
+}
+
+#[tauri::command]
+fn apply_backlog(
+    app: AppHandle, state: State<AppState>, id: String,
+) -> Result<usize, lexicon::backlog::Error> {
+    let moved = state.lexicon.lock().apply_backlog(&id)?;
+    refresh_review_badge(&app);
+    Ok(moved)
+}
+
+#[tauri::command]
+fn undo_backlog(
+    app: AppHandle, state: State<AppState>, id: String, expected: usize,
+) -> Result<lexicon::backlog::UndoSummary, lexicon::backlog::Error> {
+    let result = state.lexicon.lock().undo_backlog(&id, expected)?;
+    refresh_review_badge(&app);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -2264,6 +2327,9 @@ fn main() {
             preview_pasted_words,
             pasted_words_page,
             discard_wordbook,
+            preview_wordbook_merge,
+            wordbook_merge_page,
+            apply_wordbook_merge,
             import_wordbook,
             wordbook_import_history,
             wordbook_import_details,
@@ -2310,6 +2376,10 @@ fn main() {
             tag_plans,
             review_workload,
             apply_load_suggestion,
+            preview_backlog,
+            discard_backlog,
+            apply_backlog,
+            undo_backlog,
             set_tag_plan,
             vocabulary_stats,
             export_mastered_json,

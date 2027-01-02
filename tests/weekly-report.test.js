@@ -281,3 +281,134 @@ test('load, image and clipboard failures leave a retryable report', async () => 
   assert.equal(id('weekly-report-copy-status').textContent, messages.copyFailed[0]);
   assert.equal(id('weekly-report-copy').disabled, false);
 });
+
+const { weeklyDictation, weeklyGoals, reportingWeek, oldestReportingWeek } = require('../ui/lib/helpers.js');
+const args = (key, i, data) => messages[key][i].replace(/\{(\w+)\}/g, (_, name) => data[name]);
+const period = n => localWeekWindow(fixedNow, n);
+const round = (ts, ...answers) => ({ ts, answers: answers.map(([word, outcome]) => ({ word, outcome })) });
+
+test('weekly history follows local dates across both DST transitions and separates adjacent weeks', () => {
+  const previous = process.env.TZ;
+  try {
+    process.env.TZ = 'America/New_York';
+    for (const [month, day, hours] of [[2, 17, 167], [10, 10, 169]]) {
+      const now = new Date(2024, month, day, 12).getTime();
+      const past = localWeekWindow(now, 1);
+      assert.equal(past.endMs, localWeekWindow(now).startMs);
+      assert.equal((past.endMs - past.startMs) / 3600000, hours);
+      assert.equal(reportingWeek(now, past.startMs), 1);
+      assert.equal(reportingWeek(now, past.startMs - 1), 2);
+      const events = [past.startMs - 1000, past.startMs, past.endMs - 1000, past.endMs]
+        .map((ms, i) => ({ ts: ms / 1000, correct: i !== 1, new_word: i !== 2 }));
+      const result = weeklyReport([], events, now, 1);
+      assert.deepEqual([result.learned, result.reviews, result.correctRate], [1, 2, 0.5]);
+      const spelling = weeklyDictation(events.map(e => round(e.ts, ['Lake', 'skip'])), past);
+      assert.equal(spelling.sessions, 2);
+      assert.equal(oldestReportingWeek([{ added: 0, mastered_at: 0 }], { review_events: events }, now), 2);
+    }
+  } finally {
+    if (previous === undefined) delete process.env.TZ;
+    else process.env.TZ = previous;
+  }
+});
+
+test('weekly goals respect the current cap, missing classifications and retained spelling history', () => {
+  const report = weeklyReport([], [{ ts: stamp, correct: true }, { ts: stamp, correct: false, new_word: true }], fixedNow);
+  assert.deepEqual([report.learned, report.unknown, report.correctRate], [null, 1, 0.5]);
+  const rounds = Array.from({ length: 50 }, () => round(stamp, ['Study   Group', 'again'], ['pond', 'skip']));
+  const spelling = weeklyDictation(rounds, period(0));
+  assert.equal(spelling.limited, true);
+  assert.deepEqual(spelling.weak[0], { word: 'study group', good: 0, wrong: 50, skipped: 0 });
+  assert.equal(weeklyDictation(rounds, period(1)).limited, true);
+  assert.equal(weeklyDictation(rounds, period(1)).sessions, 0);
+  for (const [rate, cap, daily] of [[0.79, 20, 8], [0.8, 20, 11], [1, 6, 6]]) {
+    const goal = weeklyGoals({ dataAvailable: true, reviews: 70, correctRate: rate }, spelling, cap);
+    assert.equal(goal.daily, daily);
+    assert.equal(goal.total, daily * 7);
+    assert.deepEqual(goal.focus, ['study group', 'pond']);
+  }
+  assert.equal(weeklyGoals({ dataAvailable: false }, null).daily, 5);
+});
+
+for (const [i, lang] of [undefined, 'zh-CN', 'zh-TW'].entries()) {
+  test((lang || 'default English') + ' · weekly history renders selected dates, goals and spelling in the view and Markdown', async () => {
+    const past = period(1).startMs / 1000;
+    let copies = [], reads = 0, images = 0;
+    const snapshot = {
+      daily_goal: 10,
+      review_events: [{ ts: stamp, new_word: true, correct: true },
+        { ts: past, new_word: true, correct: false }, { ts: past + 1, new_word: false, correct: true }],
+      dictation_rounds: [round(stamp, ['new', 'good']), round(past, ['<Pond>*', 'again'], ['Lake', 'skip']),
+        round(past + 1, ['<pond>*', 'again'], ['lake', 'good'])],
+    };
+    const { id } = await openBook(lang, {
+      lexicon_list: () => [word, { ...word, added: period(3).startMs / 1000, mastered_at: 0 }],
+      weekly_stats: () => { reads++; return snapshot; },
+      copy: ({ text }) => copies.push(text), save_report: () => images++,
+    });
+    await id('lex-report').click();
+    assert.equal(id('weekly-learned').textContent, '1');
+    assert.equal(id('weekly-later').disabled, true);
+    assert.equal(id('weekly-reason').textContent, messages.weeklySteady[i]);
+    assert.equal(id('weekly-weak-list').textContent, messages.dictationWeakEmpty[i]);
+    id('weekly-earlier').click();
+    assert.equal(id('weekly-jump').value, period(1).end);
+    assert.equal(id('weekly-report-note').textContent, messages.weeklyHistoryNote[i]);
+    assert.equal(id('weekly-report-reviews').textContent, '2');
+    assert.equal(id('weekly-report-rate').textContent, '50%');
+    assert.equal(id('weekly-report-new').textContent, '0');
+    assert.equal(id('weekly-learned').textContent, '1');
+    assert.equal(id('weekly-spelling-counts').textContent, args('weeklySpellingSummary', i,
+      { sessions: 2, good: 1, wrong: 2, skipped: 1 }));
+    assert.equal(id('weekly-weak-list').firstElementChild.textContent, args('weeklyWeakWord', i,
+      { word: '<pond>*', wrong: 2, skipped: 0, good: 0 }));
+    assert.equal(id('weekly-target').textContent, args('weeklyTarget', i, { ...period(0), daily: 5, total: 35 }));
+    assert.equal(id('weekly-reason').textContent, messages.weeklyConsolidate[i]);
+    assert.ok(id('weekly-focus').textContent.includes('<pond>* · lake'));
+    assert.equal(id('report-image').hidden, true);
+    await id('report-save').click();
+    assert.equal(images, 0);
+    await id('weekly-report-copy').click();
+    assert.ok(copies[0].includes(messages.weeklyGoals[i]));
+    assert.ok(copies[0].includes(messages.weeklySpelling[i]));
+    assert.ok(copies[0].includes('&lt;pond&gt;\\*'));
+    assert.ok(!copies[0].includes('<pond>'));
+    id('weekly-jump').value = period(3).start;
+    id('weekly-jump').onchange();
+    assert.equal(id('weekly-earlier').disabled, true);
+    id('weekly-later').click();
+    assert.equal(id('weekly-quiet').hidden, false);
+    assert.equal(id('weekly-spelling-counts').textContent, messages.weeklyNoSpelling[i]);
+    assert.equal(id('weekly-reason').textContent, messages.weeklyStart[i]);
+    assert.equal(reads, 1);
+    await id('weekly-report-refresh').click();
+    assert.equal(id('weekly-jump').value, period(2).end);
+    id('weekly-latest').click();
+    assert.equal(id('weekly-jump').value, period(0).end);
+    assert.equal(id('report-image').hidden, false);
+  });
+}
+
+test('weekly history survives an empty book, invalid spelling stays isolated, stale copy cannot overwrite another week', async () => {
+  let done;
+  const old = period(1).startMs / 1000;
+  const snapshot = { review_events: [{ ts: old, correct: true }], dictation_rounds: [round(old, ['wrong', 'other'])] };
+  const { id, window } = await openBook('en', {
+    lexicon_list: () => [], weekly_stats: () => snapshot, copy: () => new Promise(resolve => { done = resolve; }),
+  });
+  await id('lex-report').click();
+  assert.equal(id('weekly-report-empty').hidden, true);
+  const copying = id('weekly-report-copy').click();
+  id('weekly-earlier').click();
+  done();
+  await copying;
+  assert.equal(id('weekly-report-copy-status').textContent, '');
+  assert.equal(id('weekly-learned').textContent, messages.weeklyReportRateEmpty[0]);
+  assert.equal(id('weekly-report-rate').textContent, '100%');
+  window.applyLanguage('zh-TW');
+  assert.equal(id('weekly-learned-note').textContent, args('weeklyUnclassified', 2, { unknown: 1 }));
+  assert.equal(id('weekly-spelling-counts').textContent, messages.weeklySpellingError[2]);
+  snapshot.dictation_rounds = [round(old, ['lake', 'again'])];
+  await id('weekly-report-refresh').click();
+  assert.ok(id('weekly-weak-list').textContent.includes('lake'));
+});

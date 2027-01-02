@@ -126,14 +126,18 @@ impl Snapshot {
         // Union by multiplicity so restoring the same file twice is idempotent.
         if let Some(events) = &local.review_events {
             let combined = self.review_events.get_or_insert_with(Vec::new);
-            let mut copies = HashMap::new();
-            for event in combined.iter() {
-                *copies.entry((event.ts, event.correct)).or_insert(0usize) += 1;
+            // Pair matching occurrences in saved order. An old backup may
+            // lack classifications that are still known on this device.
+            let mut copies = HashMap::<_, Vec<usize>>::new();
+            for (i, event) in combined.iter().enumerate().rev() {
+                copies.entry((event.ts, event.correct)).or_default().push(i);
             }
             for event in events {
-                let count = copies.entry((event.ts, event.correct)).or_default();
-                if *count > 0 {
-                    *count -= 1;
+                if let Some(i) = copies
+                    .get_mut(&(event.ts, event.correct))
+                    .and_then(Vec::pop)
+                {
+                    combined[i].new_word = combined[i].new_word.or(event.new_word);
                 } else {
                     combined.push(event.clone());
                 }
@@ -511,6 +515,34 @@ mod tests {
             .preview_restore(r#"{"app":"Glance","lexicon":[]}"#)
             .unwrap()
             .is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_backup_keeps_known_new_word_flags_for_same_second_ratings() {
+        let dir = sandbox("legacy-ratings");
+        let mut local = sample(&dir.join("local"), "local", 2);
+        let mut old = sample(&dir.join("old"), "old", 2);
+        let rating = |new_word| ReviewEvent {
+            ts: 123,
+            correct: true,
+            new_word,
+        };
+        local.review_events = Some(vec![rating(Some(true)), rating(Some(false))]);
+        old.review_events = Some(vec![rating(None), rating(None)]);
+        let content = encode(&old);
+        for _ in 0..2 {
+            let p = local.preview_backup(&content).unwrap();
+            local
+                .restore_backup(&content, Mode::Overwrite, &p.checksum, &p.current)
+                .unwrap();
+            let reloaded = Lexicon::load_at(local.path.clone());
+            let events = reloaded.weekly_stats().review_events.unwrap();
+            assert_eq!(
+                events.iter().map(|e| e.new_word).collect::<Vec<_>>(),
+                [Some(true), Some(false)]
+            );
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

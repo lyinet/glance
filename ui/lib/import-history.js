@@ -18,13 +18,14 @@ window.GlanceImportHistory = function ({ $, elem, msg, invoke, locale, busy, beg
   }
   function validInfo(row) {
     return row && count(row.id) && row.id > 0 && count(row.time) && row.time <= 253402300799 &&
-      ['csv', 'tsv', 'json', 'paste'].includes(row.source) &&
+      ['csv', 'tsv', 'json', 'paste', 'merge'].includes(row.source) &&
       [row.added, row.merged, row.skipped, row.invalid, row.words].every(count) &&
       row.words > 0 && row.words <= row.added + row.merged && typeof row.closed === 'boolean' &&
       (row.undone === null || validImpact(row.undone, row.words));
   }
   function label(row) {
-    const source = row.source === 'paste' ? msg('batchPaste') : msg('batchFile', { format: row.source.toUpperCase() });
+    const source = row.source === 'merge' ? msg('bookMerge')
+      : row.source === 'paste' ? msg('batchPaste') : msg('batchFile', { format: row.source.toUpperCase() });
     const time = new Date(row.time * 1000).toLocaleString(locale());
     return msg('batchLabel', { id: row.id, source, time });
   }
@@ -113,6 +114,12 @@ window.GlanceImportHistory = function ({ $, elem, msg, invoke, locale, busy, beg
       if (data.action === 'edited') item.append(elem('small', '', msg('batchEdited')));
       if (data.action === 'missing') item.append(elem('small', '', msg('batchMissing')));
       item.append(elem('span', '', msg(data.before === null ? 'batchAdded' : 'batchMerged', data)));
+      if (data.versions?.length === 2) {
+        const schedules = data.versions.map(v => msg('mergeSchedule', {
+          ...v, due: v.due ? new Date(v.due * 1000).toLocaleString(locale()) : '—',
+        }));
+        item.append(elem('span', '', schedules.join(' → ')));
+      }
       return item;
     }));
     $('#batch-range').textContent = msg('batchRange', { from: offset + 1, to: end, total });

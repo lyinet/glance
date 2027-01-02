@@ -321,6 +321,20 @@ test('the three stats guides cover the all-time record, UTC heatmap, keyboard an
   }
 });
 
+test('weekly study guides link the localized entry, history controls, evidence and next goals', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const path = '**' + messages.book[i] + ' → ' + messages.weekly[i] + '**';
+    const section = read(page).split(path)[1]?.split('\n##')[0];
+    assert.ok(section, page);
+    for (const key of ['weeklyLatest', 'weeklyEarlier', 'weeklyLater', 'weeklyJump', 'weeklyLearned',
+      'weeklySpelling', 'weeklyGoals', 'weeklyReportCopy']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(section, /50.*80%.*110%/);
+  }
+});
+
 test('weekly review guides identify both rolling weeks, counts and signed changes', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
@@ -396,6 +410,22 @@ test('wordbook backup guides connect localized restore policies, file limits and
   }
 });
 
+test('backlog guides cover the path, controls, day boundaries and protected undo in all locales', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('### ' + messages.backlogTitle[i] + '\n')[1]?.split('\n##')[0];
+    const path = [messages.book[i], messages.statsButton[i], messages.backlogTitle[i]].join(' → ');
+    assert.ok(section?.includes('**' + path + '**'), page);
+    for (const key of ['backlogLimit', 'backlogHorizon', 'backlogPreview', 'backlogConfirm',
+      'backlogUndo', 'cancel', 'queueRefresh']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), key);
+    }
+    assert.match(section, /1–999.*2–14/);
+    assert.ok(section.includes('00:00'));
+    assert.match(section, /restarting|重启|重新啟動/);
+  }
+});
+
 test('14-day load guides describe overload and one-click tag limits in each language', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
@@ -424,5 +454,18 @@ test('import history guides cover the two undo steps, protected words and local 
     assert.match(section, /reviewed|已复习|已複習/);
     assert.match(section, /automatic Echoes|自然回响|自然回響/);
     assert.match(section, /snapshots|快照/);
+  }
+});
+
+test('merge wordbooks guides link both input modes, independent policies and undo in all locales', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page).split('### ' + messages.bookMerge[i] + '\n')[1]?.split('\n### ')[0];
+    assert.ok(section?.includes('**' + messages.book[i] + ' → ' + messages.bookMerge[i] + '**'), page);
+    for (const key of ['wordExport', 'mergePreview', 'mergeMeaning', 'mergeProgress', 'mergeApply',
+      'cancel', 'batchHistory', 'batchPreview', 'batchUndo']) {
+      assert.ok(section.includes('**' + messages[key][i] + '**'), key);
+    }
+    assert.match(section, /20 MiB.*20,000/);
   }
 });

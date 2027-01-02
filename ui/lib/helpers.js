@@ -726,9 +726,9 @@
   }
 
   // Construct both local midnights independently, even where DST skips midnight.
-  function localWeekWindow(nowMs = Date.now()) {
+  function localWeekWindow(nowMs = Date.now(), weeksAgo = 0) {
     const now = new Date(nowMs);
-    const midnight = offset => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    const midnight = offset => new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7 * weeksAgo + offset);
     const start = midnight(-6), today = midnight(0), end = midnight(1);
     return {
       startMs: start.getTime(), endMs: end.getTime(), todayMs: today.getTime(),
@@ -736,18 +736,45 @@
     };
   }
 
-  function weeklyReport(entries, events, nowMs = Date.now()) {
+  // Compare calendar dates, not elapsed hours. The selected date may lie in
+  // the middle of an earlier reporting week.
+  function reportingWeek(nowMs, selectedMs) {
+    function day(ms) {
+      const d = new Date(ms);
+      return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+    }
+    return Math.max(0, Math.floor((day(nowMs) - day(selectedMs)) / (7 * 86400000)));
+  }
+
+  function oldestReportingWeek(entries, snapshot, nowMs) {
+    let earliest = nowMs;
+    function include(t) {
+      if (Number.isFinite(t) && t > 0) earliest = Math.min(earliest, t * 1000);
+    }
+    for (const e of entries) {
+      include(e?.added);
+      include(e?.mastered_at);
+    }
+    for (const rows of [snapshot.review_events, snapshot.dictation_rounds]) {
+      if (Array.isArray(rows)) for (const row of rows) include(row?.ts);
+    }
+    return reportingWeek(nowMs, earliest);
+  }
+
+  function weeklyReport(entries, events, nowMs = Date.now(), weeksAgo = 0) {
     const list = Array.isArray(entries) ? entries : [];
-    const window = localWeekWindow(nowMs);
+    const window = localWeekWindow(nowMs, weeksAgo);
     const inWindow = value => Number.isFinite(value) && value * 1000 >= window.startMs && value * 1000 < window.endMs;
     const newWords = list.filter(e => inWindow(Number(e?.added)));
     const masteredWords = list.filter(e => inWindow(Number(e?.mastered_at)) && !e.archived &&
       (e.stage == null || e.stage >= SRS_INTERVALS.length))
       .sort((a, b) => Number(a.mastered_at) - Number(b.mastered_at) || (a.word || '').localeCompare(b.word || ''));
     const available = Array.isArray(events) && events.every(e =>
-      Number.isFinite(e?.ts) && typeof e.correct === 'boolean');
+      Number.isFinite(e?.ts) && e.ts >= 0 && e.ts <= 253402300799 && typeof e.correct === 'boolean');
     const ratings = available ? events.filter(e => inWindow(Number(e?.ts))) : [];
     const correct = ratings.reduce((sum, event) => sum + (event.correct === true ? 1 : 0), 0);
+    const unknown = ratings.filter(event => typeof event.new_word !== 'boolean').length;
+    const learned = ratings.filter(event => event.new_word === true).length;
     const dayKeys = new Set((available ? events : []).map(e => localDayKey(e.ts * 1000)));
     const cursor = new Date(window.todayMs);
     if (!dayKeys.has(todayStr(cursor))) cursor.setDate(cursor.getDate() - 1);
@@ -760,6 +787,8 @@
       start: window.start,
       end: window.end,
       newWords: newWords.length,
+      learned: available && !unknown ? learned : null,
+      unknown,
       reviews: ratings.length,
       correct,
       correctRate: ratings.length ? correct / ratings.length : null,
@@ -770,6 +799,44 @@
     };
   }
 
+  function weeklyDictation(rounds, window) {
+    if (rounds == null) return null;
+    if (!Array.isArray(rounds) || rounds.length > 50) return { error: true };
+    const words = new Map();
+    let sessions = 0, good = 0, wrong = 0, skipped = 0, earliest = Infinity;
+    for (const round of rounds) {
+      if (!Number.isSafeInteger(round?.ts) || round.ts <= 0 || round.ts > 253402300799) return { error: true };
+      const ms = round.ts * 1000;
+      earliest = Math.min(earliest, ms);
+      if (ms < window.startMs || ms >= window.endMs) continue;
+      if (!Array.isArray(round.answers) || !round.answers.length || round.answers.length > 30) return { error: true };
+      sessions++;
+      for (const a of round.answers) {
+        if (typeof a?.word !== 'string' || !a.word.trim()) return { error: true };
+        const word = a.word.trim().replace(/\s+/g, ' ').toLowerCase();
+        const row = words.get(word) || { word, good: 0, wrong: 0, skipped: 0 };
+        if (a.outcome === 'good') { good++; row.good++; }
+        else if (a.outcome === 'again') { wrong++; row.wrong++; }
+        else if (a.outcome === 'skip') { skipped++; row.skipped++; }
+        else return { error: true };
+        words.set(word, row);
+      }
+    }
+    const weak = [...words.values()].filter(w => w.wrong || w.skipped)
+      .sort((a, b) => b.wrong - a.wrong || b.skipped - a.skipped || a.word.localeCompare(b.word));
+    return { sessions, good, wrong, skipped, weak: weak.slice(0, 5),
+      limited: rounds.length === 50 && window.startMs <= earliest };
+  }
+
+  function weeklyGoals(report, spelling, dailyGoal) {
+    const cap = Number.isInteger(dailyGoal) ? clamp(dailyGoal, 5, 100) : 15;
+    const low = report.correctRate != null && report.correctRate < 0.8;
+    const start = !report.reviews || !report.dataAvailable;
+    const daily = start ? 5 : clamp(Math.ceil(report.reviews * (low ? 8 : 11) / 70), 5, cap);
+    const focus = spelling?.weak?.slice(0, 3).map(row => row.word) || [];
+    return { daily, total: 7 * daily, cap, start, low, focus };
+  }
+
   function weeklyReportMarkdown(report, labels) {
     const safe = value => markdownText(String(value ?? ''));
     const lines = [
@@ -777,6 +844,7 @@
       safe(labels.period) + ': ' + safe(report.start) + ' → ' + safe(report.end),
       '',
       '- ' + safe(labels.newWords) + ': ' + safe(report.newWords),
+      ...(labels.learned ? ['- ' + safe(labels.learned) + ': ' + safe(report.learned ?? labels.noRate)] : []),
       '- ' + safe(labels.reviews) + ': ' + safe(report.reviews),
       '- ' + safe(labels.correctRate) + ': ' + safe(report.correctRate == null ? labels.noRate : Math.round(report.correctRate * 100) + '%'),
       '- ' + safe(labels.masteredCount) + ': ' + safe(report.masteredCount),
@@ -791,6 +859,10 @@
       }
     } else {
       lines.push('- ' + safe(labels.masteredEmpty));
+    }
+    for (const section of labels.sections || []) {
+      lines.push('', '## ' + safe(section.title));
+      for (const line of section.lines) lines.push('- ' + safe(line));
     }
     if (labels.note) lines.push('', safe(labels.note));
     return lines.join('\n') + '\n';
@@ -1395,7 +1467,8 @@
     MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
     groupMasteredByDay, masteredPlainText, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
     tomorrowPreview, tomorrowMarkdown,
-    localDayKey, localWeekWindow, weeklyReport, weeklyReportMarkdown,
+    localDayKey, localWeekWindow, reportingWeek, oldestReportingWeek, weeklyReport, weeklyReportMarkdown,
+    weeklyDictation, weeklyGoals,
     HISTORY_FILTERS, isHistoryFilter, filterHistory, createHistorySearch, guessSpeechLang,
     SRS_EASE, SRS_INTERVALS, SRS_CAP, entryIntervalDays, entryEase,
     previewIntervals, formatIntervalDays,

@@ -16,6 +16,8 @@ use std::time::Instant;
 pub mod backup;
 #[path = "wordbook_imports.rs"]
 pub mod imports;
+#[path = "wordbook_merge.rs"]
+pub mod merge;
 
 const FORMAT: &str = "glance-wordbook";
 const VERSION: u32 = 1;
@@ -51,6 +53,7 @@ pub struct Pending {
     generation: u64,
     batch: Option<Batch>,
     table: Option<TableBatch>,
+    merge: Option<merge::Plan>,
 }
 
 impl Pending {
@@ -58,6 +61,7 @@ impl Pending {
         self.generation += 1;
         self.batch = None;
         self.table = None;
+        self.merge = None;
         self.generation
     }
 
@@ -253,6 +257,7 @@ impl Lexicon {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Source {
+    Merge,
     Json,
     Csv,
     Tsv,

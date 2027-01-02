@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 pub mod wordbook;
 #[path = "review_load.rs"]
 pub mod review_load;
+#[path = "backlog.rs"]
+pub mod backlog;
 #[path = "retention.rs"]
 pub mod retention;
 #[path = "dictation.rs"]
@@ -35,6 +37,10 @@ pub struct ReviewEvent {
     pub ts: u64,
     /// Again is the only incorrect rating. Hard, Good and Easy count as correct.
     pub correct: bool,
+    /// Same classification as the study plan, before applying this grade.
+    /// Older ratings cannot be classified from today's card state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_word: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -525,6 +531,7 @@ const FORECAST_DAYS: usize = 14;
 /// 词本快照。已到期的词单列，不与学习中重复计数。
 #[derive(Debug, Default, Serialize)]
 pub struct VocabularyStats {
+    pub backlog_undo: Option<backlog::UndoSummary>,
     pub tag_plans: Vec<TagPlanProgress>,
     pub total: usize,
     pub archived: usize,
@@ -653,6 +660,8 @@ pub struct WeeklyReport {
     pub top_words: Vec<ReportWord>,
     /// None means this book was created before review events were recorded.
     pub review_events: Option<Vec<ReviewEvent>>,
+    pub daily_goal: u32,
+    pub dictation_rounds: Vec<dictation::WeeklyRound>,
 }
 
 /// Unix 秒 → UTC `YYYY-MM-DD`（与 timestamp_utc 同源，不引入 chrono）
@@ -733,7 +742,7 @@ struct StreakPrefix {
 /// 靠下面的 parse_lexicon_bytes 按形态显式识别升级。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordbook::imports::Record>, Sessions = Vec<dictation::Session>> {
+struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordbook::imports::Record>, Sessions = Vec<dictation::Session>, Undo = backlog::Receipt> {
     /// 信封版本：v0.8.5 起恒写 1；磁盘侧版本判定走
     /// storage::detect_schema_version，字段本身读侧不需要读。
     #[allow(dead_code)]
@@ -749,6 +758,8 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     #[serde(skip_serializing_if = "Option::is_none")]
     dictations: Option<Sessions>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    backlog_undo: Option<Undo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     streak_prefix: Option<StreakPrefix>,
     /// 历史最长连续复习天数（高水位线，断了也不降）
     best_streak: u32,
@@ -757,7 +768,7 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     review_events: Option<Vec<ReviewEvent>>,
 }
 
-impl<T, Counts: Default, Batches, Sessions> Default for LexiconData<T, Counts, Batches, Sessions> {
+impl<T, Counts: Default, Batches, Sessions, Undo> Default for LexiconData<T, Counts, Batches, Sessions, Undo> {
     fn default() -> Self {
         Self {
             schema_version: 0,
@@ -767,6 +778,7 @@ impl<T, Counts: Default, Batches, Sessions> Default for LexiconData<T, Counts, B
             study_plans: StudyPlans::default(),
             import_batches: None,
             dictations: None,
+            backlog_undo: None,
             streak_prefix: None,
             best_streak: 0,
             review_events: None,
@@ -1272,7 +1284,7 @@ enum DailyUndo {
 
 // Keep only the fields owned by a rating. A later note, sighting or goal edit
 // must survive undo, while a changed schedule must never be overwritten.
-#[derive(PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
 struct RatingState {
     reviews: u32,
     ease: f32,
@@ -1328,6 +1340,8 @@ struct GradeUndo {
 
 pub struct Lexicon {
     entries: HashMap<String, Entry>,
+    backlog_preview: Option<backlog::Pending>,
+    backlog_undo: Option<backlog::Receipt>,
     import_batches: Vec<wordbook::imports::Record>,
     dictations: Vec<dictation::Session>,
     grade_revision: u64,
@@ -1362,6 +1376,8 @@ impl Default for Lexicon {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
+            backlog_preview: None,
+            backlog_undo: None,
             import_batches: Vec::new(),
             dictations: Vec::new(),
             grade_revision: 0,
@@ -1507,6 +1523,8 @@ impl Lexicon {
             study_plans: data.study_plans,
             import_batches: data.import_batches.unwrap_or_default(),
             dictations: data.dictations.unwrap_or_default(),
+            backlog_preview: None,
+            backlog_undo: data.backlog_undo,
             word_revision: 0,
             due_cache: None,
             review_cache: ReviewCache::Cold,
@@ -1730,7 +1748,7 @@ impl Lexicon {
         crate::storage::atomic_write(&self.path, &json, true)
     }
 
-    fn snapshot<T>(&self, entries: Vec<T>) -> LexiconData<T, &HashMap<String, u32>, &[wordbook::imports::Record], &[dictation::Session]> {
+    fn snapshot<T>(&self, entries: Vec<T>) -> LexiconData<T, &HashMap<String, u32>, &[wordbook::imports::Record], &[dictation::Session], &backlog::Receipt> {
         LexiconData {
             schema_version: crate::storage::CURRENT_SCHEMA_VERSION,
             entries,
@@ -1739,6 +1757,7 @@ impl Lexicon {
             study_plans: self.study_plans.clone(),
             import_batches: (!self.import_batches.is_empty()).then_some(&self.import_batches),
             dictations: (!self.dictations.is_empty()).then_some(&self.dictations),
+            backlog_undo: self.backlog_undo.as_ref(),
             streak_prefix: self.streak_prefix,
             best_streak: self.best_streak,
             review_events: self.review_events.clone(),
@@ -2545,6 +2564,7 @@ impl Lexicon {
         self.review_events.get_or_insert_with(Vec::new).push(ReviewEvent {
             ts: t,
             correct: grade != ReviewGrade::Again,
+            new_word: Some(new),
         });
         if let ReviewCache::Ready(rows) = &mut self.review_cache {
             rows.counts.tally(e, |n| *n += 1);
@@ -2900,6 +2920,7 @@ impl Lexicon {
         let progress = self.progress_at(t);
         let mut stats = VocabularyStats {
             total: self.entries.len(),
+            backlog_undo: self.backlog_summary(),
             retention: retention::Snapshot::new(today),
             dictation: self.dictation_report(),
             tag_plans: self.study_plans.progress(t),
@@ -2993,6 +3014,8 @@ impl Lexicon {
             learning: stats.learning_count,
             new_count: stats.new_count,
             review_events: self.review_events.clone(),
+            daily_goal: self.daily_goal,
+            dictation_rounds: self.weekly_dictations(),
             ..Default::default()
         };
         let mut apps: HashMap<&str, u32> = HashMap::new();
@@ -3144,6 +3167,8 @@ impl Lexicon {
     pub fn import_entries(&mut self, list: Vec<Entry>, merge: bool) -> (usize, usize) {
         if !merge || !list.is_empty() {
             self.close_import_undo();
+            self.backlog_preview = None;
+            self.backlog_undo = None;
         }
         if !merge {
             self.entries.clear();
@@ -7777,6 +7802,7 @@ mod tests {
             study_plans: l.study_plans.clone(),
             import_batches: None,
             dictations: None,
+            backlog_undo: None,
             streak_prefix: l.streak_prefix,
             best_streak: l.best_streak,
             review_events: l.review_events.clone(),

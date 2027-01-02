@@ -147,11 +147,19 @@ The table preview shows the first 10 valid records, up to 10 invalid row numbers
 
 Only **Confirm import** writes changes. Cancel leaves the wordbook untouched. The result counts additions, merged rows, skipped duplicates and invalid rows. New table entries start a fresh schedule.
 
+### Merge wordbooks
+
+Open **Wordbook → Merge wordbooks**. Use the current wordbook as the first book or select a file, then choose the second file. Use distinct **Export words JSON** files (up to 20 MiB each). With two files, existing local words are protected. The combined local book can hold up to 20,000 words for this operation.
+
+Choose **Preview merge**. Matching ignores case and extra whitespace. The first occurrence in each file wins. Compare duplicate words 12 at a time and choose **Meaning** and **Review progress** independently, for all pages or individual words. The first book supplies notes, tags, stars and archive status for shared words. Daily totals and dictation history stay local.
+
+**Confirm merge** writes one batch. **Cancel** leaves the book untouched. For the latest batch, open **Import history** → **Preview undo** → **Confirm undo**. This removes additions and restores original entries and schedules, protecting later ratings and edits.
+
 ### Import history
 
-In **Wordbook → Import history**, select a file or paste batch to see its time, source, additions, merged rows, skipped duplicates and invalid rows. The details show the affected words and how meanings changed, 20 words per page. Multiple rows can merge into one word. Undo counts that word once. Only imports that change the wordbook create a record.
+In **Wordbook → Import history**, select a file, paste or wordbook merge batch to see its time, source, additions, merged rows, skipped duplicates and invalid rows. The details show the affected words and how meanings and schedules changed, 20 words per page. Multiple rows can merge into one word. Undo counts that word once. Only imports that change the wordbook create a record.
 
-For the latest batch, choose **Preview undo**. Check how many words will be removed and how many meanings will be restored, then choose **Confirm undo** or **Cancel**. Words reviewed or changed since import, including automatic Echoes, are kept. Deleted words stay deleted. If nothing can be undone safely, confirmation is disabled. If the book changes after preview, refresh history and preview again.
+For the latest batch, choose **Preview undo**. Check how many words will be removed and how many entries will be restored, then choose **Confirm undo** or **Cancel**. Words reviewed or changed since import, including automatic Echoes, are kept. Deleted words stay deleted. If nothing can be undone safely, confirmation is disabled. If the book changes after preview, refresh history and preview again.
 
 Undo works once for the latest batch. Earlier batches remain available to inspect. Local snapshots stay in the wordbook file even after undo and are excluded from exported backups. Restoring a backup that changes the book closes the previous undo.
 
@@ -284,6 +292,16 @@ Open **Wordbook → Stats → Mastery and forgetting forecast** to see unarchive
 
 The daily bars count high-risk words among those due. The estimate flags 2 or more consecutive misses or a miss rate over 50% across at least 2 ratings. Older books can use lifetime counts. Switching windows leaves the schedule unchanged. Add or unarchive a word if the panel is empty. Select **Refresh** if the forecast is missing or out of date.
 
+### Review backlog plan (UTC)
+
+Open **Wordbook → Stats → Review backlog plan (UTC)**. **Keep due now** starts at your daily goal. Set it to 1–999 words and choose 2–14 **Future days** (default 5). **Preview plan** becomes available when more active words are due now than you chose to keep. Archived and mastered words are excluded. Words due later today stay in place.
+
+The plan keeps high-risk words first, using the rule in the forgetting forecast. Within each risk group, a longer delay relative to the review interval takes priority. The plan fills lighter days first, then assigns the remaining words in risk order from the earliest date. Compare each day's original and final totals, batch size, high-risk count and up to three examples. Daily totals include work already scheduled and can exceed your goal.
+
+Choose **Confirm new dates** to move only the overflow to 00:00 UTC on the listed dates. **Cancel** leaves all dates unchanged. If the preview expires, choose **Refresh** and preview again. Ratings, review intervals, tag limits and goals stay unchanged.
+
+**Undo last plan** restores eligible dates once, even after restarting. Check the counts first. Words reviewed, rescheduled, archived, mastered or removed since confirmation are protected. Saving another plan replaces this undo record. The record stays on this device and is excluded from exported backups.
+
 ### 14-day review load (UTC)
 
 Home and **Wordbook → Stats** show today and the next 13 UTC days. Each active, unmastered word contributes only its next due date. Overdue words count today. A square marks a day above the dashed daily goal. The summary gives the peak date and count. Empty days count as zero.
@@ -370,7 +388,13 @@ The five shades mark zero reviews, then four ranges starting at one review, half
 
 **Weekly review report (UTC)** compares **This week** (the last 7 UTC days including today) with **Last week** (the preceding 7 days). It shows **Reviews completed** and **Days at goal** using the current goal. **Change** subtracts last week from this week, for example +7 reviews, -1 goal day or 0 for no change.
 
-**Wordbook → Weekly** uses the last seven **local calendar days**, including today. It shows new words, reviews, accuracy, newly mastered words and your streak. Choose **Copy Markdown** for the text report.
+**Wordbook → Weekly** opens the **Latest 7 days** in **local calendar days**, including today. **Previous week** and **Next week** move by seven days. Pick a date under **Week containing** to jump to its reporting period. History is reconstructed from retained words, ratings and dictations. Removing a word can change past encounter and mastery totals.
+
+**New words studied** counts ratings on words with no earlier rating or automatic Echo. Simply adding a word counts as an encounter. Each saved rating counts as a review, including first ratings. Hard, Good and Easy count as correct. Older ratings without a new-word marker leave the study count unavailable. Missing rating history also disables **Copy Markdown**.
+
+**Dictation weak points** summarizes correct, incorrect and skipped answers from the last 50 completed rounds saved on this device. Up to five words are ranked by mistakes, then skips. **Suggested goals for the following week** uses the selected week's daily review average, scaled to 80% for accuracy below 80% or 110% otherwise. Round up and keep the daily suggestion between 5 and your current goal. With no ratings, start at 5. Practice up to three weak words in two dictations. These suggestions leave your settings unchanged.
+
+**Copy Markdown** copies the selected period, including its weak words and goals. The share image is only available for the latest period.
 
 The share image below it uses a rolling 168 hours for encounters and UTC days for review counts and streaks. Its totals may differ from the text.
 

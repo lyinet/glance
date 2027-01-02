@@ -2,6 +2,11 @@
 use super::{key_of_day_num, Entry, DAY, REPEAT_MIN_MISSES};
 use serde::Serialize;
 
+// Both the read-only forecast and the backlog scheduler use this rule.
+pub(super) fn high_risk(e: &Entry) -> bool {
+    e.miss_streak >= REPEAT_MIN_MISSES || (e.reviews >= 2 && e.lapses > e.reviews / 2)
+}
+
 #[derive(Default, Debug, Serialize)]
 struct RiskDay {
     date: String,
@@ -50,8 +55,7 @@ impl Snapshot {
         day.due += 1;
         // A transparent heuristic, not a calibrated probability. The historical
         // rule also works on legacy books without per-word streaks.
-        let frequent_misses = e.reviews >= 2 && e.lapses > e.reviews / 2;
-        day.risk += usize::from(e.miss_streak >= REPEAT_MIN_MISSES || frequent_misses);
+        day.risk += usize::from(high_risk(e));
     }
 }
 

@@ -390,9 +390,21 @@ button.solid:hover { filter: brightness(1.15); }
 .dictation-feedback.bad { color: var(--danger); }
 .dictation-feedback.good { color: var(--ok); }
 .lexicon #lex-panel { min-height: 64px; }
-#batch-history { margin: 0 4px 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px;
+#merge-panel, #batch-history { margin: 0 4px 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px;
   max-height: 44vh; min-height: 90px; overflow-y: auto; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 #batch-history .plan-heading { justify-content: flex-start; gap: 4px; margin-bottom: 6px; }
+#merge-panel p { margin: 5px 0; color: var(--fg-2); }
+#merge-panel p:empty { display: none; }
+#merge-panel #merge-status.err { color: var(--danger); }
+.merge-sources { display: flex; flex-wrap: wrap; align-items: end; gap: 6px 12px; margin: 6px 0; }
+.merge-sources label { display: grid; flex: 1 0 135px; gap: 3px; }
+.merge-sources input { min-width: 0; width: 100%; font-size: 12px; }
+#merge-items { list-style: none; padding: 0; margin: 4px 0; user-select: text; }
+#merge-items li { border-top: 1px solid var(--line); padding: 8px 0; }
+#merge-items strong { margin-inline-end: 8px; }
+#merge-items small { font-size: 12px; color: var(--hot); }
+.merge-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); gap: 8px; margin: 5px 0; }
+.merge-pair article { min-width: 0; padding: 6px 8px; background: var(--hot-soft); border-radius: 8px; white-space: pre-wrap; }
 #batch-history h3 { flex: auto; }
 #batch-history p { margin: 4px 0; color: var(--fg-2); }
 #batch-history p:empty { display: none; }
@@ -620,6 +632,16 @@ button.solid:hover { filter: brightness(1.15); }
 .report > * { flex-shrink: 0; }
 .report .stats-note { color: var(--fg-2); line-height: 1.5; margin: 6px 0; }
 .weekly-report-top h2 { flex: 1; margin: 0; font-size: 15px; color: var(--fg); }
+.weekly-nav { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+.weekly-nav label { font-size: 12px; color: var(--fg-2); }
+.weekly-nav input { max-width: 100%; color: var(--fg); background: var(--chip); border: 1px solid var(--line); border-radius: 6px; padding: 4px; }
+.weekly-study { margin: 14px 0; line-height: 1.5; overflow-wrap: anywhere; }
+.weekly-study h3 { font-size: 14px; margin: 0 0 4px; }
+.weekly-study ol { padding-left: 24px; margin: 4px 0; user-select: text; }
+.weekly-study ol:empty, .weekly-study p:empty { display: none; }
+.weekly-study .stats-note.err { color: var(--danger); }
+.weekly-goals { padding: 12px 14px; background: var(--hot-soft); border-radius: 12px; }
+.weekly-goals p { margin: 5px 0; }
 .weekly-report-metrics { margin: 12px 0 0; padding: 14px; border-radius: 14px; background: var(--chip); box-shadow: inset 0 0 0 1px var(--rim); }
 .weekly-report-metrics dd { font-size: 19px; }
 .weekly-report-mastered { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
@@ -665,6 +687,20 @@ button.solid:hover { filter: brightness(1.15); }
 .forecast-track span { display: block; height: 100%; border-radius: inherit; background: var(--fg-2); }
 #stats-forecast-days li:first-child .forecast-track span { background: var(--hot); }
 #retention-title { flex: auto; }
+#stats-backlog p, #backlog-outcome { margin: 6px 0 0; }
+#backlog-status.err, #backlog-replace { color: var(--danger); }
+#backlog-outcome { color: var(--ok); }
+#backlog-summary { font-weight: 600; }
+.backlog-scroll { overflow: auto; max-height: 40vh; margin: 8px 0; border-radius: 8px; }
+.backlog-scroll table { min-width: 395px; margin-top: 0; }
+.backlog-scroll thead th { position: sticky; top: 0; background: var(--heat-empty); }
+.backlog-scroll th:first-child { width: 34%; }
+.backlog-scroll tbody th small { display: block; font-size: 11px; font-weight: 400; user-select: text; }
+.backlog-scroll tbody td:last-child { font-weight: 650; }
+.backlog-scroll tbody tr.over td:last-child { color: var(--hot); }
+.backlog-actions, #backlog-history { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; justify-content: end; margin-top: 10px; }
+#backlog-history { border-top: 1px solid var(--line); padding-top: 6px; }
+#backlog-history p { flex: 1 1 210px; }
 #mastery-bands { display: grid; grid-template-columns: repeat(auto-fit, minmax(88px, 1fr)); gap: 10px; padding: 0; list-style: none; }
 #mastery-bands li { display: grid; gap: 4px; font-size: 12px; color: var(--fg-2); }
 #mastery-bands b { font-size: 18px; color: var(--fg); }

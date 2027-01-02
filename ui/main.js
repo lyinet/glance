@@ -12,7 +12,8 @@ const {
   MASTERED_INITIALS, MASTERED_SORTS, masteredEntries, masteredSortEntries, masteredMeaning, searchMastered, masteredRangeMatches,
   groupMasteredByDay, masteredPlainText, masteredMarkdown, masteredMarkdownTable, masteredAnkiTsv, masteredJson, masteredCsv, masteredTsv,
   tomorrowPreview, tomorrowMarkdown,
-  weeklyReport: buildWeeklyReport, weeklyReportMarkdown,
+  weeklyReport: buildWeeklyReport, weeklyReportMarkdown, localWeekWindow,
+  reportingWeek, oldestReportingWeek, weeklyDictation, weeklyGoals,
   formatIntervalDays, echoModeLabel, nextEchoMode, ECHO_GRADES,
   resolveEscAction, isEditableTarget, shouldSuppressShortcut, viewForShortcut,
   hotkeyGlyphs, inspectHotkeys, normalizeHotkey, recordedHotkey,
@@ -1188,7 +1189,8 @@ function handleViewKey(e, active, activeTag, meta) {
       else disarmHistClear();
       return;
     }
-    if (curView === 'lexicon' && importHistory.escape()) return;
+    if (curView === 'stats' && backlogPanel.escape()) return;
+    if (curView === 'lexicon' && (importHistory.escape() || bookMerge.escape())) return;
     if (curView === 'lexicon' && (pendingWordId !== null || filePreview || !pastePanel.hidden)) {
       $('#word-cancel').click();
       return;
@@ -1312,6 +1314,7 @@ function showView(v) {
     renderMasteredRows([]);
   }
   if (previous === 'stats' && v !== previous) {
+    backlogPanel.leave();
     studyPlans.leaveStats();
     clearTimeout(statsDayTimer);
     clearTimeout(statsQueues?.timer);
@@ -3881,6 +3884,23 @@ let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnigh
 let statsReport = null, statsCalendar = null, statsForecast = null, statsQueues = null, statsExportBusy = false;
 let statsTrendDays = 7, statsTrendData = null;
 const retentionPanel = window.GlanceRetention({ $, msg, elem, midnight: reviewMidnight, validReviewDays, renderStatsDays });
+const backlogPanel = window.GlanceBacklog({
+  $, msg, elem, invoke, midnight: reviewMidnight, validReviewDays,
+  async refresh() {
+    lexMutationRevision++;
+    refreshWindow();
+    if (curView === 'main') studyPlans.refreshHome();
+    if (curView === 'stats') return loadVocabularyStats({ keepEditor: statsGoal.open, waitForUpcoming: false });
+    if (curView === 'lexicon' && lexTab === 'words') {
+      const revision = lexMutationRevision;
+      const entries = await invoke('lexicon_list').catch(() => null);
+      if (Array.isArray(entries) && curView === 'lexicon' && lexTab === 'words' && revision === lexMutationRevision) {
+        lexEntries = entries;
+        renderLexicon({ page: lexPage });
+      }
+    }
+  },
+});
 const dictationHistory = window.GlanceDictationHistory({
   $, msg, elem, queueTime, invoke, formatReviewDuration, openQueue: () => openFocusBook(REPEAT_BOOK),
   refresh: refreshVisibleStats,
@@ -4813,6 +4833,7 @@ async function loadVocabularyStats({
   renderTagMastery();
   $('#stats-mastery-empty').hidden = true;
   clearStatsGoal(keepEditor);
+  backlogPanel.load(null);
   retentionPanel.load(null);
   dictationHistory.load(null);
   $('#stats-weak-review').disabled = true;
@@ -4851,6 +4872,7 @@ async function loadVocabularyStats({
     statsTrendData = stats.activity_trend;
     renderStatsTrend();
     renderReviewForecast(stats, midnight);
+    backlogPanel.load(stats);
     retentionPanel.load(stats);
     dictationHistory.load(stats);
     const upcoming = renderStatsQueueCopies(stats, midnight);
@@ -6333,7 +6355,7 @@ $('#rv-quit').onclick = () => {
 
 // ---------- 遇见周报 v2：连续天数 / 掌握分布 / 来源应用 · 浅深双主题 ----------
 let reportData = '', reportTheme = 'dark', weeklyData = null;
-let weeklyViewData = null, weeklyReportRequest = 0;
+let weeklyViewData = null, weeklyReportRequest = 0, weeklyOffset = 0;
 const today = todayStr;
 const REPORT_THEMES = {
   dark: {
@@ -6452,30 +6474,87 @@ function renderReport() {
   $('#report-img').src = reportData;
 }
 
-function weeklyMarkdownLabels() {
+// The date selector and both arrows reuse a single snapshot. Replacing the
+// view object also prevents a pending clipboard reply from crossing weeks.
+function selectWeeklyPeriod(source, offset) {
+  const { entries, now, oldest } = source;
+  weeklyOffset = Math.max(0, Math.min(oldest, offset));
+  const period = localWeekWindow(now, weeklyOffset);
+  const report = buildWeeklyReport(entries, weeklyData.review_events, now, weeklyOffset);
+  const spelling = weeklyDictation(weeklyData.dictation_rounds, period);
+  const goals = weeklyGoals(report, spelling, weeklyData.daily_goal);
+  const next = localWeekWindow(now, weeklyOffset - 1);
+  weeklyViewData = { source, report, spelling, goals, next, copying: false };
+  $('#report-msg').textContent = '';
+  $('#report-image').hidden = !!weeklyOffset || !reportData;
+  renderWeeklyReportView();
+}
+
+function weeklyText({ report, spelling, goals, next }) {
+  const summary = spelling?.error ? msg('weeklySpellingError')
+    : spelling?.sessions ? msg('weeklySpellingSummary', spelling) : msg('weeklyNoSpelling');
+  const weak = (spelling?.weak || []).map(row => msg('weeklyWeakWord', row));
+  if (spelling?.sessions && !weak.length) weak.push(msg('dictationWeakEmpty'));
+  const target = msg('weeklyTarget', { start: next.start, end: next.end, daily: goals.daily, total: goals.total });
+  const reason = goals.start ? msg('weeklyStart') : goals.low ? msg('weeklyConsolidate') : msg('weeklySteady');
+  const focus = goals.focus.length ? msg('weeklyFocus', { words: goals.focus.join(' · ') }) : '';
+  const cap = msg('weeklyGoalNote', goals);
+  const learnedNote = report.unknown ? msg('weeklyUnclassified', report) : msg('weeklyLearnedNote');
+  const periodNote = weeklyOffset ? msg('weeklyHistoryNote') : msg('weeklyReportNote');
   return {
+    summary, weak, target, reason, focus, cap, learnedNote, periodNote,
     title: msg('weeklyReportTitle'), period: msg('weeklyReportPeriod'),
+    learned: msg('weeklyLearned'),
     newWords: msg('weeklyReportNew'), reviews: msg('weeklyReportReviews'),
     correctRate: msg('weeklyReportCorrectRate'), noRate: msg('weeklyReportRateEmpty'),
-    masteredCount: msg('weeklyReportMastered'), streak: msg('weeklyReportStreak'),
-    masteredTitle: msg('weeklyReportMasteredTitle'), masteredEmpty: msg('weeklyReportMasteredEmpty'),
-    note: msg('weeklyReportNote'),
+    masteredCount: msg('weeklyReportMastered'),
+    streak: weeklyOffset ? msg('weeklyPastStreak') : msg('weeklyReportStreak'),
+    masteredTitle: weeklyOffset ? msg('weeklyPastMastered') : msg('weeklyReportMasteredTitle'),
+    masteredEmpty: msg('weeklyReportMasteredEmpty'),
+    sections: [
+      { title: msg('weeklySpelling'), lines: [summary, ...weak, ...(spelling?.limited ? [msg('weeklySpellingLimit')] : [])] },
+      { title: msg('weeklyGoals'), lines: [target, reason, focus, cap].filter(Boolean) },
+    ],
+    note: periodNote + ' ' + learnedNote,
   };
 }
 
 function renderWeeklyReportView() {
   const view = weeklyViewData;
   if (!view) return;
-  const { report } = view;
+  const { report, spelling, source } = view;
+  const text = weeklyText(view);
   const insufficient = $('#weekly-report-insufficient');
   $('#weekly-report-content').hidden = false;
   const unavailable = msg('weeklyReportRateEmpty');
+  $('#weekly-earlier').disabled = weeklyOffset >= source.oldest;
+  $('#weekly-later').disabled = $('#weekly-latest').disabled = !weeklyOffset;
+  const jump = $('#weekly-jump');
+  jump.min = localWeekWindow(source.now, source.oldest).start;
+  jump.max = localWeekWindow(source.now).end;
+  jump.value = report.end;
+  $('#weekly-streak-label').textContent = text.streak;
+  $('#weekly-report-mastered-title').textContent = text.masteredTitle;
+  $('#weekly-report-note').textContent = text.periodNote;
+  $('#weekly-learned').textContent = String(report.learned ?? unavailable);
+  $('#weekly-learned-note').textContent = text.learnedNote;
+  const quiet = report.dataAvailable && !report.newWords && !report.reviews && !report.masteredCount &&
+    !spelling?.sessions && !spelling?.error && !spelling?.limited;
+  $('#weekly-quiet').hidden = !quiet;
+  $('#weekly-spelling-counts').textContent = text.summary;
+  $('#weekly-spelling-counts').classList.toggle('err', !!spelling?.error);
+  $('#weekly-weak-list').replaceChildren(...text.weak.map(line => elem('li', '', line)));
+  $('#weekly-spelling-limit').hidden = !spelling?.limited;
+  $('#weekly-target').textContent = text.target;
+  $('#weekly-reason').textContent = text.reason;
+  $('#weekly-focus').textContent = text.focus;
+  $('#weekly-cap').textContent = text.cap;
   $('#weekly-report-period').textContent = msg('weeklyReportPeriod') + ': ' + report.start + ' – ' + report.end;
   $('#weekly-report-new').textContent = String(report.newWords);
   $('#weekly-report-reviews').textContent = report.dataAvailable ? String(report.reviews) : unavailable;
   $('#weekly-report-rate').textContent = report.correctRate == null
     ? unavailable : Math.round(report.correctRate * 100) + '%';
-  $('#weekly-report-no-reviews').hidden = !report.dataAvailable || report.reviews > 0;
+  $('#weekly-report-no-reviews').hidden = quiet || !report.dataAvailable || report.reviews > 0;
   $('#weekly-report-mastered').textContent = report.dataAvailable || report.masteredCount
     ? String(report.masteredCount) : unavailable;
   $('#weekly-report-streak').textContent = report.dataAvailable ? String(report.currentStreak) : unavailable;
@@ -6512,34 +6591,58 @@ async function loadWeeklyReport() {
   try {
     const entries = await invoke('lexicon_list');
     if (request !== weeklyReportRequest || curView !== 'report') return;
-    if (!entries.length) {
+    const snapshot = await invoke('weekly_stats');
+    if (request !== weeklyReportRequest || curView !== 'report') return;
+    if (!Array.isArray(entries) || !snapshot || typeof snapshot !== 'object' ||
+        (snapshot.review_events != null && !Array.isArray(snapshot.review_events))) throw new Error();
+    if (!entries.length && !snapshot.review_events?.length && !snapshot.dictation_rounds?.length) {
       $('#weekly-report-empty').hidden = false;
       return;
     }
-    const snapshot = await invoke('weekly_stats');
-    if (request !== weeklyReportRequest || curView !== 'report') return;
-    weeklyViewData = { report: buildWeeklyReport(entries, snapshot?.review_events), copying: false };
     weeklyData = snapshot;
-    renderWeeklyReportView();
+    const now = Date.now();
+    selectWeeklyPeriod({ entries, now, oldest: oldestReportingWeek(entries, snapshot, now) }, weeklyOffset);
     // The optional image must not turn a usable text report into a load error.
     try {
       renderReport();
-      $('#report-image').hidden = !reportData;
+      $('#report-image').hidden = !!weeklyOffset || !reportData;
     } catch (err) {
-      $('#report-msg').textContent = msg('reportFailed', { error: errorText(err) });
+      if (!weeklyOffset) $('#report-msg').textContent = msg('reportFailed', { error: errorText(err) });
     }
-  } catch (err) {
+  } catch {
     if (request === weeklyReportRequest && curView === 'report') {
+      weeklyViewData = weeklyData = null;
+      $('#weekly-report-content').hidden = true;
       $('#weekly-report-insufficient').hidden = false;
-      $('#weekly-report-insufficient').textContent = msg('reportFailed', { error: errorText(err) });
+      $('#weekly-report-insufficient').textContent = msg('weeklyLoadError');
     }
   } finally {
     if (request === weeklyReportRequest) $('#weekly-report-loading').hidden = true;
   }
 }
 
-$('#lex-report').onclick = loadWeeklyReport;
+$('#lex-report').onclick = () => {
+  weeklyOffset = 0;
+  return loadWeeklyReport();
+};
 $('#weekly-report-refresh').onclick = loadWeeklyReport;
+for (const [id, delta] of [['weekly-earlier', 1], ['weekly-later', -1], ['weekly-latest', 0]]) {
+  const button = $('#' + id);
+  button.onclick = () => {
+    if (weeklyViewData && !button.disabled) selectWeeklyPeriod(weeklyViewData.source, delta ? weeklyOffset + delta : 0);
+  };
+}
+$('#weekly-jump').onchange = () => {
+  if (!weeklyViewData) return;
+  const { source, report } = weeklyViewData;
+  const field = $('#weekly-jump');
+  const selected = Date.parse(field.value + 'T12:00:00');
+  if (!Number.isFinite(selected) || field.value < field.min || field.value > field.max) {
+    field.value = report.end;
+    return;
+  }
+  selectWeeklyPeriod(source, reportingWeek(source.now, selected));
+};
 $('#weekly-report-copy').onclick = async () => {
   const view = weeklyViewData;
   if (!view?.report.dataAvailable || view.copying) return;
@@ -6547,7 +6650,7 @@ $('#weekly-report-copy').onclick = async () => {
   button.disabled = view.copying = true;
   $('#weekly-report-copy-status').textContent = '';
   try {
-    await invoke('copy', { text: weeklyReportMarkdown(view.report, weeklyMarkdownLabels()) });
+    await invoke('copy', { text: weeklyReportMarkdown(view.report, weeklyText(view)) });
     view.notice = () => msg('weeklyReportCopied');
   } catch {
     view.notice = () => msg('copyFailed');
@@ -6567,10 +6670,12 @@ $('#report-theme').onclick = () => {
 };
 $('#report-back').onclick = () => openLexicon();
 $('#report-save').onclick = async () => {
+  const view = weeklyViewData;
+  if (!view || weeklyOffset || !reportData) return;
   try {
     const r = await invoke('save_report', { pngBase64: reportData, date: today() });
-    $('#report-msg').textContent = msg(r.copied ? 'imageSaved' : 'imageNotCopied', { path: r.path });
-  } catch (err) { $('#report-msg').textContent = errorText(err); }
+    if (view === weeklyViewData) $('#report-msg').textContent = msg(r.copied ? 'imageSaved' : 'imageNotCopied', { path: r.path });
+  } catch (err) { if (view === weeklyViewData) $('#report-msg').textContent = errorText(err); }
 };
 const sayLex = (msg) => { el.lexStats.textContent = msg; };
 // The native side holds one validated batch. Only its one-use ID stays in the UI.
@@ -6578,6 +6683,11 @@ let bookRequest = 0, pendingWordId = null, bookWriting = false;
 const importHistory = window.GlanceImportHistory({
   $, msg, elem, invoke, locale: () => i18n.locale, busy: () => bookWriting,
   begin: clearBookTransfer, commit: undoWordbookImport,
+});
+const bookMerge = window.GlanceWordbookMerge({
+  $, msg, elem, invoke, locale: () => i18n.locale, busy: () => bookWriting,
+  begin: clearBookTransfer, discard: discardWordPreview,
+  commit: args => saveImportedWords('apply_wordbook_merge', args, 'mergeSaved', '#lex-merge'),
 });
 const wordExports = [
   ['#lex-export-json', 'lexicon_export_json'],
@@ -6671,6 +6781,7 @@ function resetWordPreview() {
 }
 function clearBookTransfer() {
   importHistory.close();
+  bookMerge.close();
   pastePanel.hidden = true;
   pasteText.value = '';
   $('#lex-paste').setAttribute('aria-expanded', 'false');
@@ -6687,7 +6798,7 @@ function setBookWriting(on) {
   bookWriting = on;
   if (lexBatch) lexExportSelected.disabled = on || lexCopySelected.disabled;
   for (const input of ankiOptionInputs) input.disabled = on;
-  for (const id of ['#lex-import', '#lex-paste', '#lex-import-history', '#lex-restore', '#lex-book-backup', '#lex-backup', ...wordExports.map(([id]) => id)]) {
+  for (const id of ['#lex-import', '#lex-paste', '#lex-merge', '#lex-import-history', '#lex-restore', '#lex-book-backup', '#lex-backup', ...wordExports.map(([id]) => id)]) {
     $(id).setAttribute('aria-disabled', String(on));
   }
 }
@@ -6923,21 +7034,26 @@ $('#word-apply').onclick = async () => {
   const pasted = !pastePanel.hidden;
   const draft = pasted ? pasteText.value : '';
   pendingWordId = null;
+  return saveImportedWords('import_wordbook', table ? { id, merge } : { id }, table ? 'fileImported' : 'wordAdded',
+    pasted ? '#lex-paste' : '#lex-import', draft);
+};
+async function saveImportedWords(command, args, success, trigger, draft) {
   const request = clearBookTransfer();
   setBookWriting(true);
-  (pasted ? $('#lex-paste') : $('#lex-import')).focus();
+  $(trigger).focus();
   bookMessage(msg('wordSaving'));
   let saved = false;
   const navigation = navigationId;
   lexMutationRevision++;
   try {
-    const report = await invoke('import_wordbook', table ? { id, merge } : { id });
+    const report = await invoke(command, args);
     saved = true;
+    if (command === 'apply_wordbook_merge') refreshWindow();
     if (!await reloadImportedWords(navigation)) return;
-    if (request === bookRequest) bookMessage(msg(table ? 'fileImported' : 'wordAdded', report));
+    if (request === bookRequest) bookMessage(msg(success, report));
   } catch (err) {
     if (request === bookRequest) {
-      if (pasted && !saved) {
+      if (draft && !saved) {
         pastePanel.hidden = false;
         $('#lex-paste').setAttribute('aria-expanded', 'true');
         pasteText.value = draft;
@@ -6947,7 +7063,7 @@ $('#word-apply').onclick = async () => {
       bookMessage(message, true);
     }
   } finally { setBookWriting(false); }
-};
+}
 $('#lex-backup').onclick = async () => {
   if (bookWriting) return;
   const feedback = ++lexFeedbackRequest;
@@ -7374,6 +7490,7 @@ function applyLanguage(code) {
   renderUpdates();
   studyPlans.relabel();
   importHistory.relabel();
+  bookMerge.relabel();
   renderFilePreview();
   renderRestorePreview();
   if (packStatus) renderDictionaryLabel();
@@ -7381,6 +7498,7 @@ function applyLanguage(code) {
   if (curView === 'lexicon' && lexTab === 'words') renderLexicon({ page: lexPage });
   if (curView === 'stats') {
     renderTagMastery({ relabel: true });
+    backlogPanel.relabel();
     retentionPanel.relabel();
     dictationHistory.relabel();
     for (const format of statsQueueFormats) {
@@ -7403,7 +7521,10 @@ function applyLanguage(code) {
   if (statsCalendarNotice) $('#stats-calendar-message').textContent = statsCalendarNotice();
   if (flashcardsNotice) $('#queue-flashcards-message').textContent = flashcardsNotice();
   if (queueCopy) renderQueueCopyStatus();
-  if (weeklyViewData && curView === 'report') renderWeeklyReportView();
+  if (curView === 'report') {
+    if (weeklyViewData) renderWeeklyReportView();
+    else if (!$('#weekly-report-insufficient').hidden) $('#weekly-report-insufficient').textContent = msg('weeklyLoadError');
+  }
 }
 
 // Creating a profile also persists settings. Apply a pending language choice only on Save.

@@ -28,8 +28,11 @@ pub struct Record {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 struct Change {
     after: Entry,
-    // None identifies an addition. Some("") restores the definition fallback.
+    // A legacy table edit only replaced the gloss. A merge may replace
+    // the definition and schedule too. Neither field means an addition.
     previous_gloss: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_entry: Option<Box<Entry>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +48,8 @@ struct Item {
     before: Option<String>,
     after: String,
     action: Option<Action>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    versions: Option<[super::merge::Version; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -86,7 +91,7 @@ impl Change {
         if current != &self.after {
             return Action::Edited;
         }
-        if self.previous_gloss.is_some() {
+        if self.previous_gloss.is_some() || self.previous_entry.is_some() {
             Action::Restore
         } else {
             Action::Remove
@@ -102,16 +107,11 @@ impl Lexicon {
         additions: &[Entry],
         previous: &[(String, String)],
     ) -> Result<(), Error> {
-        let id = self
-            .import_batches
-            .last()
-            .map_or(0, |r| r.info.id)
-            .checked_add(1)
-            .ok_or(Error::Limit)?;
         let mut changes = Vec::with_capacity(additions.len() + previous.len());
         changes.extend(additions.iter().cloned().map(|after| Change {
             after,
             previous_gloss: None,
+            previous_entry: None,
         }));
         let mut merged: Vec<_> = previous.iter().collect();
         merged.sort_by(|a, b| a.0.cmp(&b.0));
@@ -119,8 +119,62 @@ impl Lexicon {
             changes.push(Change {
                 after: self.entries[word].clone(),
                 previous_gloss: Some(gloss.clone()),
+                previous_entry: None,
             });
         }
+        self.write_receipt(source, counts, &mut changes, additions)
+    }
+
+    pub(super) fn save_merge(
+        &mut self,
+        counts: FileReport,
+        entries: Vec<Entry>,
+    ) -> Result<(), Error> {
+        let mut changes: Vec<_> = entries
+            .into_iter()
+            .map(|after| {
+                let previous_entry = self
+                    .entries
+                    .insert(key(&after.word), after.clone())
+                    .map(Box::new);
+                Change {
+                    after,
+                    previous_entry,
+                    previous_gloss: None,
+                }
+            })
+            .collect();
+        // Keep the original entries until the snapshot and receipt are durable.
+        if let Err(error) = self.write_receipt(Source::Merge, counts, &mut changes, &[]) {
+            for change in changes {
+                let k = key(&change.after.word);
+                if let Some(before) = change.previous_entry {
+                    self.entries.insert(k, *before);
+                } else {
+                    self.entries.remove(&k);
+                }
+            }
+            return Err(error);
+        }
+        self.rebuild_index();
+        self.dirty = false;
+        self.last_flushed = Some(Instant::now());
+        Ok(())
+    }
+
+    fn write_receipt(
+        &mut self,
+        source: Source,
+        counts: FileReport,
+        changes: &mut Vec<Change>,
+        additions: &[Entry],
+    ) -> Result<(), Error> {
+        let id = self
+            .import_batches
+            .last()
+            .map_or(0, |r| r.info.id)
+            .checked_add(1)
+            .ok_or(Error::Limit)?;
         let info = Info {
             id,
             time: now(),
@@ -130,9 +184,12 @@ impl Lexicon {
             closed: false,
             undone: None,
         };
-        self.import_batches.push(Record { info, changes });
+        self.import_batches.push(Record {
+            info,
+            changes: std::mem::take(changes),
+        });
         if self.save_with(additions).is_err() {
-            self.import_batches.pop();
+            *changes = self.import_batches.pop().unwrap().changes;
             return Err(Error::Save);
         }
         Ok(())
@@ -177,17 +234,27 @@ impl Lexicon {
             .take(PAGE_SIZE)
             .map(|change| {
                 let after = &change.after;
-                let before = change.previous_gloss.as_ref().map(|gloss| {
-                    if gloss.trim().is_empty() {
-                        after.definition.trim().to_owned()
-                    } else {
-                        gloss.clone()
-                    }
-                });
+                let before = change
+                    .previous_entry
+                    .as_ref()
+                    .map(|e| e.meaning().to_owned())
+                    .or_else(|| {
+                        change.previous_gloss.as_ref().map(|gloss| {
+                            if gloss.trim().is_empty() {
+                                after.definition.trim().to_owned()
+                            } else {
+                                gloss.clone()
+                            }
+                        })
+                    });
                 Item {
                     word: after.word.clone(),
                     before,
                     after: after.meaning().to_owned(),
+                    versions: change
+                        .previous_entry
+                        .as_deref()
+                        .map(|e| [e.into(), after.into()]),
                     action: active.then(|| change.action(self)),
                 }
             })
@@ -235,7 +302,9 @@ impl Lexicon {
                     next.remove(&word);
                 }
                 Action::Restore => {
-                    if let (Some(entry), Some(gloss)) =
+                    if let Some(before) = &change.previous_entry {
+                        next.insert(word, (**before).clone());
+                    } else if let (Some(entry), Some(gloss)) =
                         (next.get_mut(&word), &change.previous_gloss)
                     {
                         entry.gloss.clone_from(gloss);

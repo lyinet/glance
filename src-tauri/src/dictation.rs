@@ -129,7 +129,40 @@ pub struct Report {
     positions: Vec<Position>,
 }
 
+// Let the UI bucket by local midnight, including DST transitions. Send only
+// the completion time, normalized target words and outcomes for each round.
+#[derive(Debug, Clone, Serialize)]
+pub struct WeeklyRound {
+    ts: u64,
+    answers: Vec<WeeklyAnswer>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct WeeklyAnswer {
+    word: String,
+    outcome: Outcome,
+}
+
 impl Lexicon {
+    pub(super) fn weekly_dictations(&self) -> Vec<WeeklyRound> {
+        self.dictations
+            .iter()
+            .rev()
+            .take(HISTORY_LIMIT)
+            .map(|session| WeeklyRound {
+                ts: session.ts,
+                answers: session
+                    .answers
+                    .iter()
+                    .map(|a| WeeklyAnswer {
+                        word: key(&a.word),
+                        outcome: a.outcome,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     pub(super) fn dictation_report(&self) -> Report {
         let mut scores = Vec::new();
         let mut words = HashMap::new();
@@ -750,6 +783,52 @@ mod tests {
     }
 
     #[test]
+    fn weekly_report_preserves_unknown_markers_and_only_exposes_round_evidence() {
+        let (mut book, path) = legacy("weekly");
+        let old = serde_json::from_str(r#"{"ts":123,"correct":true}"#).unwrap();
+        book.review_events = Some(vec![old]);
+        book.set_goal(21).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(book.weekly_stats().dictation_rounds.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let first = book.grade_due("pond", ReviewGrade::Again).unwrap();
+        book.finish_skipped_dictation(input(
+            "21",
+            &[("pond", Again), ("bay", Skip)],
+            first.undo_id.clone(),
+        ))
+        .unwrap();
+        let snapshot = Lexicon::load_at(path.clone()).weekly_stats();
+        assert_eq!(snapshot.daily_goal, 21);
+        let events = snapshot.review_events.unwrap();
+        assert_eq!(events.len(), 2);
+        assert_eq!((events[0].new_word, events[1].new_word), (None, Some(true)));
+        let rounds = serde_json::to_value(snapshot.dictation_rounds).unwrap();
+        assert_eq!(rounds[0].as_object().unwrap().len(), 2);
+        assert_eq!(
+            rounds[0]["answers"],
+            serde_json::json!([
+                {"word":"pond","outcome":"again"}, {"word":"bay","outcome":"skip"}
+            ])
+        );
+        book.undo_grade("pond", &first.undo_id.unwrap()).unwrap();
+        let after = Lexicon::load_at(path.clone()).weekly_stats();
+        assert!(after.dictation_rounds.is_empty());
+        assert_eq!(after.review_events.unwrap().len(), 1);
+        book.review_grade("pond", ReviewGrade::Good).unwrap();
+        book.review_grade("pond", ReviewGrade::Hard).unwrap();
+        book.entries.get_mut("bay").unwrap().echoes = 1;
+        book.review_grade("bay", ReviewGrade::Good).unwrap();
+        let loaded = Lexicon::load_at(path.clone());
+        let saved = loaded.weekly_stats().review_events.unwrap();
+        assert_eq!(
+            saved.iter().map(|e| e.new_word).collect::<Vec<_>>(),
+            [None, Some(true), Some(false), Some(false)]
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn all_skipped_rounds_are_bounded_and_eviction_is_reversible() {
         let mut book = Lexicon::default();
         book.entries.insert(
@@ -764,6 +843,7 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(book.echo_stats().today_reviewed, 0);
+        assert_eq!(book.weekly_stats().dictation_rounds.len(), HISTORY_LIMIT);
         assert_eq!(
             book.dictation_report().weak[0].counts.skipped,
             HISTORY_LIMIT

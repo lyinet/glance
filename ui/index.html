@@ -181,7 +181,7 @@
       <button id="lex-repeat" class="ghost" data-i18n="repeatBook" aria-controls="view-wrong">Consecutive misses</button>
       <button id="lex-mastered" class="ghost" data-i18n="mastered" aria-controls="view-mastered">Mastered</button>
       <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
-      <button id="lex-report" class="ghost" title="Create a shareable weekly report" data-i18n-title="weeklyTip" data-i18n="weekly">Weekly</button>
+      <button id="lex-report" class="ghost" title="See weekly progress, dictation and suggested goals" data-i18n-title="weeklyTip" data-i18n="weekly" aria-controls="view-report">Weekly</button>
     </div>
     <div class="lex-bar" id="lex-bar">
       <div class="fpills" id="lex-filters">
@@ -251,6 +251,7 @@
     <div class="lex-data" id="lex-data">
       <button id="lex-import" class="ghost primary" title="Preview wordbook JSON, CSV or TSV before importing" data-i18n-title="wordImportTip" data-i18n="wordImport" aria-controls="word-preview">Import words…</button>
       <button id="lex-paste" class="ghost" data-i18n="pasteWords" aria-controls="paste-panel" aria-expanded="false">Paste words…</button>
+      <button id="lex-merge" class="ghost" data-i18n="bookMerge" aria-controls="merge-panel" aria-expanded="false">Merge wordbooks</button>
       <button id="lex-import-history" class="ghost" data-i18n="batchHistory" aria-controls="batch-history" aria-expanded="false">Import history</button>
       <input type="file" id="word-file" accept=".json,.csv,.tsv,application/json,text/csv,text/tab-separated-values" hidden />
       <button id="lex-export-json" class="ghost" title="Save all words, notes, examples and review progress" data-i18n-title="wordExportTip" data-i18n="wordExport">Export words JSON</button>
@@ -269,6 +270,51 @@
       <button id="lex-restore" class="ghost" title="Restore from a Glance JSON backup" data-i18n-title="restoreTip" data-i18n="restore" aria-controls="restore-bar">Restore</button>
       <input type="file" id="restore-file" accept=".json,application/json" hidden />
     </div>
+    <section id="merge-panel" aria-labelledby="merge-title" hidden>
+      <div class="plan-heading">
+        <h3 id="merge-title" data-i18n="bookMerge">Merge wordbooks</h3>
+        <button id="merge-close" class="ghost" data-i18n="cancel">Cancel</button>
+      </div>
+      <p data-i18n="mergeHelp">Choose files made with Export words JSON. With two files, only words missing from this device are added. Undo the latest merge in Import history.</p>
+      <div class="merge-sources">
+        <label><span data-i18n="mergeFirst">First book</span>
+          <select id="merge-source">
+            <option value="local" data-i18n="mergeLocal">Current wordbook</option>
+            <option value="file" data-i18n="mergeFile">JSON file</option>
+          </select>
+          <input type="file" id="merge-first" accept=".json,application/json" data-i18n-aria-label="mergeFirst" aria-label="First book" hidden />
+        </label>
+        <label><span data-i18n="mergeSecond">Second book</span>
+          <input type="file" id="merge-second" accept=".json,application/json" />
+        </label>
+        <button id="merge-check" class="ghost" data-i18n="mergePreview">Preview merge</button>
+      </div>
+      <p id="merge-status" role="status" aria-atomic="true"></p>
+      <div id="merge-results" hidden>
+        <strong id="merge-summary"></strong>
+        <div id="merge-policies">
+          <p data-i18n="mergePolicy">Choose defaults for all pages. Each word can override them. Notes, tags, stars and archive status come from the first book.</p>
+          <div class="merge-sources">
+            <label><span data-i18n="mergeMeaning">Meaning</span>
+              <select id="merge-meaning"><option value="first" data-i18n="mergeFirst">First book</option><option value="second" data-i18n="mergeSecond">Second book</option></select>
+            </label>
+            <label><span data-i18n="mergeProgress">Review progress</span>
+              <select id="merge-progress"><option value="first" data-i18n="mergeFirst">First book</option><option value="second" data-i18n="mergeSecond">Second book</option></select>
+            </label>
+          </div>
+        </div>
+        <div class="plan-heading">
+          <span id="merge-action" role="status"></span>
+          <button id="merge-apply" class="ghost primary" data-i18n="mergeApply" disabled>Confirm merge</button>
+        </div>
+        <ol id="merge-items" role="list"></ol>
+        <div id="merge-pages" class="lex-pages" hidden>
+          <button id="merge-prev" class="ghost" data-i18n="prevPage">Previous page</button>
+          <span id="merge-range" role="status"></span>
+          <button id="merge-next" class="ghost" data-i18n="nextPage">Next page</button>
+        </div>
+      </div>
+    </section>
     <section id="batch-history" aria-labelledby="batch-title" hidden>
       <div class="plan-heading">
         <h3 id="batch-title" data-i18n="batchHistory">Import history</h3>
@@ -726,6 +772,48 @@
         </div>
       </div>
     </section>
+    <p id="backlog-outcome" role="status" aria-atomic="true" hidden></p>
+    <section id="stats-backlog" class="stats-card" aria-labelledby="backlog-title" hidden>
+      <div class="plan-heading">
+        <h3 id="backlog-title" data-i18n="backlogTitle">Review backlog plan (UTC)</h3>
+        <button id="backlog-preview" class="ghost primary" data-i18n="backlogPreview" aria-controls="backlog-plan" aria-expanded="false" disabled>Preview plan</button>
+      </div>
+      <p id="backlog-status" role="status" aria-atomic="true"></p>
+      <div id="backlog-fields" class="plan-fields">
+        <label><span data-i18n="backlogLimit">Keep due now</span>
+          <input id="backlog-limit" type="number" min="1" max="999" step="1" inputmode="numeric" required aria-describedby="backlog-status backlog-help" />
+        </label>
+        <label><span data-i18n="backlogHorizon">Future days</span>
+          <input id="backlog-horizon" type="number" min="2" max="14" step="1" value="5" inputmode="numeric" required aria-describedby="backlog-status backlog-help" />
+        </label>
+      </div>
+      <p id="backlog-help" class="stats-note" data-i18n="backlogHelp">The threshold starts at your daily goal. Keep higher-risk words first and spread the rest across lighter days. Only due dates change.</p>
+      <div id="backlog-plan" hidden>
+        <p id="backlog-summary" role="status"></p>
+        <p class="stats-note" id="backlog-guide" data-i18n="backlogGuide">The batch shows words due now, including the ones kept today. Totals include existing work. Each date lists up to three examples.</p>
+        <div id="backlog-scroll" class="backlog-scroll" tabindex="0" role="region" aria-labelledby="backlog-title">
+          <table aria-labelledby="backlog-title" aria-describedby="backlog-guide">
+            <thead><tr>
+              <th scope="col" data-i18n="backlogDate">Date and examples</th>
+              <th scope="col" data-i18n="backlogBefore">Before</th>
+              <th scope="col" data-i18n="backlogBatch">Batch</th>
+              <th scope="col" data-i18n="backlogHigh">High risk in batch</th>
+              <th scope="col" data-i18n="backlogAfter">After</th>
+            </tr></thead>
+            <tbody id="backlog-rows"></tbody>
+          </table>
+        </div>
+        <p class="stats-note" id="backlog-replace" data-i18n="backlogReplace" hidden>Confirming replaces the previous undo record.</p>
+        <div class="backlog-actions">
+          <button class="ghost" id="backlog-cancel" data-i18n="cancel">Cancel</button>
+          <button class="ghost primary" id="backlog-confirm" data-i18n="backlogConfirm" aria-describedby="backlog-summary backlog-replace" disabled>Confirm new dates</button>
+        </div>
+      </div>
+      <div id="backlog-history" hidden>
+        <p class="stats-note" id="backlog-impact"></p>
+        <button id="backlog-undo" class="ghost" data-i18n="backlogUndo" aria-describedby="backlog-impact" disabled>Undo last plan</button>
+      </div>
+    </section>
     <section id="retention" class="stats-card" aria-labelledby="retention-title" hidden>
       <div class="stats-queue-action">
         <h3 id="retention-title" data-i18n="retentionTitle">Mastery and forgetting forecast</h3>
@@ -987,16 +1075,38 @@
     </div>
     <div id="weekly-report-insufficient" class="rv-status error" role="status" hidden></div>
     <div id="weekly-report-content" hidden>
+      <div class="weekly-nav" role="group" aria-labelledby="weekly-report-title">
+        <button id="weekly-earlier" class="ghost" data-i18n="weeklyEarlier">Previous week</button>
+        <label><span data-i18n="weeklyJump">Week containing</span> <input id="weekly-jump" type="date" /></label>
+        <button id="weekly-later" class="ghost" data-i18n="weeklyLater">Next week</button>
+        <button id="weekly-latest" class="ghost" data-i18n="weeklyLatest">Latest 7 days</button>
+      </div>
       <p id="weekly-report-period" class="stats-note" role="status"></p>
       <p id="weekly-report-note" class="stats-note" data-i18n="weeklyReportNote">Covers the last 7 local calendar days, including today. A saved rating counts as one review. Hard, Good and Easy count as correct. If today has no rating, the streak counts back from yesterday.</p>
+      <p id="weekly-quiet" class="stats-note" data-i18n="weeklyQuiet" hidden>No saved study activity in this period. Choose another week to see more.</p>
       <dl class="stats-counts weekly-report-metrics">
         <div><dt data-i18n="weeklyReportNew">New words encountered</dt><dd id="weekly-report-new"></dd></div>
+        <div><dt data-i18n="weeklyLearned">New words studied</dt><dd id="weekly-learned"></dd></div>
         <div><dt data-i18n="weeklyReportReviews">Reviews</dt><dd id="weekly-report-reviews"></dd></div>
         <div><dt data-i18n="weeklyReportCorrectRate">Correct rate</dt><dd id="weekly-report-rate"></dd></div>
         <div><dt data-i18n="weeklyReportMastered">Newly mastered</dt><dd id="weekly-report-mastered"></dd></div>
-        <div><dt data-i18n="weeklyReportStreak">Current streak (days)</dt><dd id="weekly-report-streak"></dd></div>
+        <div><dt id="weekly-streak-label" data-i18n="weeklyReportStreak">Current streak (days)</dt><dd id="weekly-report-streak"></dd></div>
       </dl>
+      <p id="weekly-learned-note" class="stats-note" data-i18n="weeklyLearnedNote">A word counts as newly studied when rated before any prior rating or automatic Echo. Adding a word only counts as an encounter.</p>
       <p id="weekly-report-no-reviews" class="stats-note" data-i18n="weeklyReportNoReviews" hidden>No saved ratings in this period.</p>
+      <section class="weekly-study" aria-labelledby="weekly-spelling-title">
+        <h3 id="weekly-spelling-title" data-i18n="weeklySpelling">Dictation weak points</h3>
+        <p id="weekly-spelling-counts" class="stats-note" role="status"></p>
+        <ol id="weekly-weak-list" role="list"></ol>
+        <p id="weekly-spelling-limit" class="stats-note" data-i18n="weeklySpellingLimit" hidden>Only the latest 50 completed rounds are kept. This period may be incomplete.</p>
+      </section>
+      <section class="weekly-study weekly-goals" aria-labelledby="weekly-goals-title">
+        <h3 id="weekly-goals-title" data-i18n="weeklyGoals">Suggested goals for the following week</h3>
+        <strong id="weekly-target"></strong>
+        <p id="weekly-reason"></p>
+        <p id="weekly-focus"></p>
+        <p id="weekly-cap" class="stats-note"></p>
+      </section>
       <section class="weekly-report-mastered" aria-labelledby="weekly-report-mastered-title">
         <h3 id="weekly-report-mastered-title" data-i18n="weeklyReportMasteredTitle">Words newly mastered this week</h3>
         <ul id="weekly-report-mastered-list" role="list"></ul>
@@ -1253,8 +1363,10 @@
 <script src="lib/review-summary.js"></script>
 <script src="lib/review-load.js"></script>
 <script src="lib/retention.js"></script>
+<script src="lib/backlog.js"></script>
 <script src="lib/dictation-history.js"></script>
 <script src="lib/import-history.js"></script>
+<script src="lib/wordbook-merge.js"></script>
 <script src="lib/study-plans.js"></script>
 <script src="lib/speech.js"></script>
 <script src="lib/settings-search.js"></script>
