@@ -513,6 +513,27 @@ pub(super) fn valid_mastered_csv(csv: &str) -> bool {
     true
 }
 
+/// Check headerless rows produced by the mastered-word copy action without
+/// normalizing or re-encoding the bytes to be saved.
+pub(super) fn valid_mastered_csv_rows(csv: &str) -> bool {
+    if csv.is_empty() || csv.starts_with('\u{feff}') {
+        return false;
+    }
+    let mut input = csv;
+    let mut fields = [const { String::new() }; 6];
+    while !input.is_empty() {
+        let start = input;
+        if !matches!(row(&mut input, &mut fields, b','), Ok(4)) || fields[0].trim().is_empty() {
+            return false;
+        }
+        let record = &start[..start.len() - input.len()];
+        if !record.starts_with('"') || !record.ends_with("\"\r\n") {
+            return false;
+        }
+    }
+    true
+}
+
 fn csv_entry(word: String, gloss: String) -> Entry {
     Entry {
         word,

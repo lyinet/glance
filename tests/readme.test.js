@@ -164,6 +164,32 @@ test('each Stats guide names both copy actions for the same weak word checklist'
   }
 });
 
+test('Anki README documents the three localized export options and their defaults', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const paragraph = read(page).split('\n\n').find(p => p.includes('**' + messages.ankiOptions[i] + '**'));
+    assert.ok(paragraph, page);
+    for (const key of ['ankiIncludeExamples', 'ankiIncludeNotes', 'ankiIncludeTags']) {
+      assert.ok(paragraph.includes('**' + messages[key][i] + '**'), page + ' ' + key);
+    }
+    assert.match(paragraph, /default|默认|預設/);
+    assert.match(paragraph, /whole-book|整本词本|整本詞簿/);
+    assert.match(paragraph, /Stats queue|统计页的队列|統計頁的佇列/);
+  }
+});
+
+test('Stats README documents the localized vocabulary trend and both ranges', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const section = read(page);
+    assert.ok(section?.includes('**' + messages.statsTrendTitle[i] + '**'), page);
+    assert.ok(section?.includes('**' + messages.statsWeek[i] + '**'), page);
+    assert.ok(section?.includes('**' + messages.statsMonth[i] + '**'), page);
+    assert.match(section, /first added.*first mastered.*saved ratings|首次新增.*首次掌握.*保存的评分|首次新增.*首次掌握.*儲存的評分/);
+    assert.match(section, /empty-data message|空数据提示|空資料提示/);
+  }
+});
+
 test('tag review instructions match the localized controls and round size', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, page] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

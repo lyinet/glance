@@ -222,7 +222,14 @@
       <input type="file" id="word-file" accept=".json,.csv,application/json,text/csv" hidden />
       <button id="lex-export-json" class="ghost" title="Save all words, notes, examples and review progress" data-i18n-title="wordExportTip" data-i18n="wordExport">Export words JSON</button>
       <button id="lex-export" class="ghost" title="Export all words to CSV for use in a spreadsheet" data-i18n-title="csvTip" data-i18n="csv">Export CSV</button>
-      <button id="lex-export-tsv" class="ghost" title="Save all words, including archived words, with meanings, latest examples, notes and tags" data-i18n-title="ankiTip" data-i18n="anki">Export Anki TSV</button>
+      <button id="lex-export-tsv" class="ghost" title="Save all words, including archived words, with meanings and the selected examples, notes and tags" data-i18n-title="ankiTip" data-i18n="anki">Export Anki TSV</button>
+      <details id="anki-options" class="anki-options">
+        <summary data-i18n="ankiOptions">Anki options</summary>
+        <span class="anki-options-help" data-i18n="ankiOptionsHelp">Choose which optional fields to include in Anki exports.</span>
+        <label class="check"><input id="anki-include-examples" type="checkbox" checked /> <span data-i18n="ankiIncludeExamples">Include latest examples</span></label>
+        <label class="check"><input id="anki-include-notes" type="checkbox" checked /> <span data-i18n="ankiIncludeNotes">Include notes</span></label>
+        <label class="check"><input id="anki-include-tags" type="checkbox" checked /> <span data-i18n="ankiIncludeTags">Include tags</span></label>
+      </details>
       <button id="lex-copy" class="ghost" title="Copy Markdown in the current order. In list view, this includes matching words from all pages." data-i18n-title="lexCopyTip" data-i18n="statsCopyMarkdown" disabled>Copy Markdown</button>
       <button id="lex-backup" class="ghost" title="Back up your wordbook, history and redacted settings" data-i18n-title="backupTip" data-i18n="backup">Full backup</button>
       <button id="lex-restore" class="ghost" title="Restore from a Glance JSON backup" data-i18n-title="restoreTip" data-i18n="restore">Restore</button>
@@ -341,12 +348,16 @@
           aria-describedby="mastered-summary mastered-status" title="Copy visible words with UTC mastery dates and meanings or notes as JSON." data-i18n-title="masteredJsonCopyTip">Copy JSON</button>
         <button id="mastered-json-compact-copy" class="pill" data-i18n="masteredJsonCompactCopy" disabled
           aria-describedby="mastered-summary mastered-status" title="Copy visible words in order as a single-line JSON array with the same fields as the download." data-i18n-title="masteredJsonCompactCopyTip">Copy compact JSON</button>
+        <button id="mastered-json-compact-download" class="pill" data-i18n="masteredJsonCompactDownload" disabled
+          aria-describedby="mastered-summary mastered-status" title="Save visible words in the order shown to Downloads as a single-line UTF-8 JSON array. Clipboard unchanged." data-i18n-title="masteredJsonCompactDownloadTip">Download compact JSON</button>
         <button id="mastered-json-download" class="pill" data-i18n="masteredJsonDownload" disabled
           aria-describedby="mastered-summary mastered-status" title="Save visible words in the order shown to Downloads as a UTF-8 JSON file. Clipboard unchanged." data-i18n-title="masteredJsonDownloadTip">Download JSON</button>
         <button id="mastered-csv-copy" class="pill" data-i18n="masteredCsvCopy" disabled
           aria-describedby="mastered-summary mastered-status" title="Copy visible words, UTC mastery dates, meanings and notes as CSV in the order shown." data-i18n-title="masteredCsvCopyTip">Copy CSV</button>
         <button id="mastered-csv-rows-copy" class="pill" data-i18n="masteredCsvRowsCopy" disabled
           aria-describedby="mastered-summary mastered-status" title="Copy visible words, UTC mastery dates, meanings and notes in order as CSV without a header row." data-i18n-title="masteredCsvRowsCopyTip">Copy CSV without header</button>
+        <button id="mastered-csv-rows-download" class="pill" data-i18n="masteredCsvRowsDownload" disabled
+          aria-describedby="mastered-summary mastered-status" title="Save visible words in the order shown to Downloads as a UTF-8 CSV without a header row. Clipboard unchanged." data-i18n-title="masteredCsvRowsDownloadTip">Download CSV without header</button>
         <button id="mastered-csv-download" class="pill" data-i18n="masteredCsvDownload" disabled
           aria-describedby="mastered-summary mastered-status" title="Save visible words in the order shown to Downloads as a UTF-8 CSV with BOM. Clipboard unchanged." data-i18n-title="masteredCsvDownloadTip">Download CSV</button>
         <button id="mastered-tsv-copy" class="pill" data-i18n="masteredTsvCopy" disabled
@@ -744,6 +755,26 @@
       </table>
       <p class="stats-note" data-i18n="statsNote">Learning includes new words that aren’t due yet. Periods include today. Added words include archived entries. Each saved rating counts as one review.</p>
     </div>
+    <section id="stats-trend" class="stats-card" aria-labelledby="stats-trend-title" hidden>
+      <div class="rv-goal-row">
+        <h3 id="stats-trend-title" data-i18n="statsTrendTitle">Vocabulary trend (UTC)</h3>
+        <div class="fpills" role="group" aria-label="Trend range" data-i18n-aria-label="statsTrendRange">
+          <button id="stats-trend-7" class="fpill on" aria-controls="stats-trend-table" aria-pressed="true" data-i18n="statsWeek">Last 7 days</button>
+          <button id="stats-trend-30" class="fpill" aria-controls="stats-trend-table" aria-pressed="false" data-i18n="statsMonth">Last 30 days</button>
+        </div>
+      </div>
+      <p id="stats-trend-empty" class="stats-note" role="status" data-i18n="statsTrendEmpty" hidden>No additions, mastery events or reviews in this period.</p>
+      <table id="stats-trend-table" aria-labelledby="stats-trend-title" hidden>
+        <thead><tr>
+          <th scope="col" data-i18n="statsDate">Date (UTC)</th>
+          <th scope="col" data-i18n="statsAdded">Words added</th>
+          <th scope="col" data-i18n="mastered">Mastered</th>
+          <th scope="col" data-i18n="statsReviewed">Reviews completed</th>
+        </tr></thead>
+        <tbody id="stats-trend-rows"></tbody>
+      </table>
+      <p class="stats-note" data-i18n="statsTrendNote">Each row counts words first added, first mastered and saved ratings on that UTC date.</p>
+    </section>
     <section id="stats-tags" class="stats-card" aria-labelledby="stats-tags-title" hidden>
       <h3 id="stats-tags-title" data-i18n="tagReview">Review by tag</h3>
       <p id="stats-tags-empty" role="status" data-i18n="tagReviewEmpty" hidden>No tags yet. Edit a word in the Wordbook to add a tag.</p>

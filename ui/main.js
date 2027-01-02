@@ -2023,7 +2023,9 @@ async function exportSelectedWords(anki) {
   let notice;
   try {
     if (anki) {
-      const path = await invoke('lexicon_export_selected_tsv', { words: entries.map(e => e.word) });
+      const path = await invoke('lexicon_export_selected_tsv', {
+        words: entries.map(e => e.word), options: getAnkiExportOptions(),
+      });
       notice = () => msg('lexSelectedSaved', { path });
     } else {
       const text = lexiconMarkdown([{ entries }], { includeTags: true, includeDetails: false });
@@ -3426,6 +3428,9 @@ const masteredExportActions = [
     pending: 'masteredJsonCopying', success: 'masteredJsonCopied' },
   { button: $('#mastered-json-compact-copy'), serialize: groups => masteredJson(masteredRows(groups), { compact: true }),
     pending: 'masteredJsonCompactCopying', success: 'masteredJsonCompactCopied', failed: 'masteredJsonCompactCopyFailed' },
+  { button: $('#mastered-json-compact-download'), serialize: groups => masteredJson(masteredRows(groups), { compact: true }),
+    download: { command: 'export_mastered_json_compact', field: 'json' },
+    pending: 'masteredJsonCompactDownloading', success: 'masteredJsonCompactDownloaded', failed: 'masteredJsonCompactDownloadFailed' },
   { button: $('#mastered-json-download'), serialize: masteredGroupsJson,
     download: { command: 'export_mastered_json', field: 'json' },
     pending: 'masteredJsonDownloading', success: 'masteredJsonDownloaded', failed: 'masteredJsonDownloadFailed' },
@@ -3433,6 +3438,9 @@ const masteredExportActions = [
     pending: 'masteredCsvCopying', success: 'masteredCsvCopied', failed: 'masteredCsvCopyFailed' },
   { button: $('#mastered-csv-rows-copy'), serialize: groups => masteredCsv(masteredRows(groups), { includeHeader: false }),
     pending: 'masteredCsvRowsCopying', success: 'masteredCsvRowsCopied', failed: 'masteredCsvRowsCopyFailed' },
+  { button: $('#mastered-csv-rows-download'), serialize: groups => masteredCsv(masteredRows(groups), { includeHeader: false }),
+    download: { command: 'export_mastered_csv_rows', field: 'csv' },
+    pending: 'masteredCsvRowsDownloading', success: 'masteredCsvRowsDownloaded', failed: 'masteredCsvRowsDownloadFailed' },
   { button: $('#mastered-csv-download'), serialize: masteredGroupsCsv,
     download: { command: 'export_mastered_csv', field: 'csv', prefix: '\uFEFF' },
     pending: 'masteredCsvDownloading', success: 'masteredCsvDownloaded', failed: 'masteredCsvDownloadFailed' },
@@ -3854,6 +3862,7 @@ function bindGoalEditor(prefix, readGoal, onSave, onToggle) {
 // ---------- 词汇统计 ----------
 let statsRequest = 0, statsRead = 0, statsDailyGoal, statsDayTimer, statsMidnight = 0;
 let statsReport = null, statsCalendar = null, statsForecast = null, statsQueues = null, statsExportBusy = false;
+let statsTrendDays = 7, statsTrendData = null;
 let statsCalendarNotice = null, statsForecastNotice = null;
 const statsGoal = bindGoalEditor('stats', () => statsDailyGoal, saveStatsGoal, () => {
   scheduleStatsDay();
@@ -4379,6 +4388,12 @@ $('#stats-mastery-copy').onclick = () => exportReviewStats('mastery');
 $('#stats-forecast-copy').onclick = () => exportReviewStats('forecast');
 $('#stats-download-csv').onclick = () => exportReviewStats('csv');
 $('#stats-download-ics').onclick = () => exportReviewStats('ics');
+for (const [range, button] of [[7, $('#stats-trend-7')], [30, $('#stats-trend-30')]]) {
+  button.onclick = () => {
+    statsTrendDays = range;
+    renderStatsTrend();
+  };
+}
 
 function renderWeeklyReport(weeks) {
   const dates = new Intl.DateTimeFormat(i18n.locale, { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -4462,6 +4477,50 @@ function renderReviewHeatmap({ days, goal, month }) {
   $('#stats-heatmap').hidden = false;
 }
 
+function validActivityTrend(days) {
+  if (!Array.isArray(days) || days.length !== 30) return false;
+  let previous;
+  for (const day of days) {
+    if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day.date) ||
+        !Number.isSafeInteger(day.added) || day.added < 0 ||
+        !Number.isSafeInteger(day.mastered) || day.mastered < 0 ||
+        !Number.isSafeInteger(day.reviewed) || day.reviewed < 0) return false;
+    const time = Date.parse(day.date);
+    if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== day.date ||
+        (previous !== undefined && time - previous !== 86_400_000)) return false;
+    previous = time;
+  }
+  return true;
+}
+
+function renderStatsTrend(days = statsTrendData) {
+  const section = $('#stats-trend'), table = $('#stats-trend-table');
+  const empty = $('#stats-trend-empty'), rows = $('#stats-trend-rows');
+  const selected = statsTrendDays === 30 ? 30 : 7;
+  for (const [range, button] of [[7, $('#stats-trend-7')], [30, $('#stats-trend-30')]]) {
+    button.classList.toggle('on', range === selected);
+    button.setAttribute('aria-pressed', String(range === selected));
+  }
+  rows.replaceChildren();
+  section.hidden = false;
+  if (!validActivityTrend(days)) {
+    table.hidden = true;
+    empty.hidden = false;
+    return;
+  }
+  const visible = days.slice(-selected);
+  const hasData = visible.some(day => day.added || day.mastered || day.reviewed);
+  empty.hidden = hasData;
+  table.hidden = !hasData;
+  if (!hasData) return;
+  for (const day of visible) {
+    const row = elem('tr');
+    row.append(elem('td', '', day.date), elem('td', '', String(day.added)),
+      elem('td', '', String(day.mastered)), elem('td', '', String(day.reviewed)));
+    rows.append(row);
+  }
+}
+
 function clearStatsGoal(keepEditor) {
   clearTimeout(statsQueues?.timer);
   statsReport = statsCalendar = statsForecast = statsQueues = null;
@@ -4480,6 +4539,8 @@ function clearStatsGoal(keepEditor) {
   updateStatsExportButtons();
   if (!keepEditor) $('#stats-daily').hidden = true;
   $('#stats-heatmap').hidden = $('#stats-best').hidden = true;
+  $('#stats-trend').hidden = true;
+  $('#stats-trend-rows').replaceChildren();
   $('#stats-weekly').hidden = true;
   $('#stats-weekly-rows').replaceChildren();
   $('#stats-goal-days').replaceChildren();
@@ -4694,7 +4755,7 @@ async function exportTagTsv(tag, sourceButton = null, inReview = false) {
   sourceButton?.setAttribute('aria-disabled', 'true');
   tagExportNotice(msg('wordSaving'), false, inReview);
   try {
-    const path = await invoke('lexicon_export_tag_tsv', { tag });
+    const path = await invoke('lexicon_export_tag_tsv', { tag, options: getAnkiExportOptions() });
     if (request === bookRequest) tagExportNotice(msg('ankiTagSaved', { tag, path }), false, inReview);
   } catch (err) {
     if (request !== bookRequest) return;
@@ -4761,6 +4822,8 @@ async function loadVocabularyStats({
       }
     }
     const report = renderStatsGoal(stats);
+    statsTrendData = stats.activity_trend;
+    renderStatsTrend();
     renderReviewForecast(stats, midnight);
     const upcoming = renderStatsQueueCopies(stats, midnight);
     $('#stats-empty').hidden = stats.total !== 0;
@@ -6297,6 +6360,15 @@ const wordExports = [
   ['#lex-export', 'lexicon_export'],
   ['#lex-export-tsv', 'lexicon_export_tsv'],
 ];
+const ankiOptionInputs = ['#anki-include-examples', '#anki-include-notes', '#anki-include-tags'].map($);
+for (const input of ankiOptionInputs) input.checked = true;
+function getAnkiExportOptions() {
+  return {
+    includeExamples: ankiOptionInputs[0].checked,
+    includeNotes: ankiOptionInputs[1].checked,
+    includeTags: ankiOptionInputs[2].checked,
+  };
+}
 function discardWordPreview(id) {
   if (id != null) invoke('discard_wordbook', { id }).catch(() => {});
 }
@@ -6336,6 +6408,7 @@ function bookMessage(text, error = false) {
 function setBookWriting(on) {
   bookWriting = on;
   if (lexBatch) lexExportSelected.disabled = on || lexCopySelected.disabled;
+  for (const input of ankiOptionInputs) input.disabled = on;
   for (const id of ['#lex-import', '#lex-paste', '#lex-restore', '#lex-backup', ...wordExports.map(([id]) => id)]) {
     $(id).setAttribute('aria-disabled', String(on));
   }
@@ -6348,7 +6421,7 @@ for (const [id, command] of wordExports) {
     setBookWriting(true);
     bookMessage(msg('wordSaving'));
     try {
-      const path = await invoke(command);
+      const path = await invoke(command, anki ? { options: getAnkiExportOptions() } : undefined);
       if (request === bookRequest) {
         bookMessage(anki ? msg('ankiSaved', { path }) : msg('exported', { path }));
       }

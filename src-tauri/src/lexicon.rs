@@ -405,6 +405,8 @@ pub struct VocabularyStats {
     pub recent_reviews: [ReviewDay; 7],
     /// 含今天的 30 个 UTC 日，与 last_30 使用同一组次数。
     pub review_heatmap: [ReviewDay; 30],
+    /// 含今天的 30 个 UTC 日，记录新增、首次掌握和复习事件。
+    pub activity_trend: [ActivityTrendDay; 30],
     /// 从 UTC 今天起，前 7 天用于预报，全部 14 天用于日历。逾期并入今天。
     /// 每个未归档、未掌握的词只计下一次到期。
     pub forecast: [ForecastDay; FORECAST_DAYS],
@@ -454,6 +456,14 @@ pub struct ForecastDay {
 #[derive(Debug, Default, Serialize)]
 pub struct ActivityCounts {
     pub added: usize,
+    pub reviewed: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ActivityTrendDay {
+    pub date: String,
+    pub added: usize,
+    pub mastered: usize,
     pub reviewed: u64,
 }
 
@@ -2537,9 +2547,15 @@ impl Lexicon {
                 date: day_key(t.saturating_add(i as u64 * DAY)),
                 due: 0,
             }),
+            activity_trend: std::array::from_fn(|age| ActivityTrendDay {
+                date: key_of_day_num(today as i64 - age as i64),
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let mut counts = ReviewCounts::empty(t);
+        let mut trend_added = [0usize; 30];
+        let mut trend_mastered = [0usize; 30];
         for e in self.entries.values() {
             counts.tally(e, |n| *n += 1);
             stats.archived += usize::from(e.archived);
@@ -2563,6 +2579,15 @@ impl Lexicon {
                 stats.today.added += usize::from(age == 0);
                 stats.last_7.added += usize::from(age < 7);
                 stats.last_30.added += usize::from(age < 30);
+                if age < trend_added.len() as u64 {
+                    trend_added[age as usize] += 1;
+                }
+            }
+            if e.mastered_at > 0 && e.mastered_at <= t {
+                let age = today - e.mastered_at / DAY;
+                if age < trend_mastered.len() as u64 {
+                    trend_mastered[age as usize] += 1;
+                }
             }
         }
         stats.mastered = counts.mastered;
@@ -2593,6 +2618,11 @@ impl Lexicon {
                 stats.last_7.reviewed += u64::from(reviewed);
             }
             stats.last_30.reviewed += u64::from(reviewed);
+        }
+        for (age, day) in stats.activity_trend.iter_mut().rev().enumerate() {
+            day.added = trend_added[age];
+            day.mastered = trend_mastered[age];
+            day.reviewed = stats.review_heatmap[29 - age].reviewed as u64;
         }
         stats
     }
@@ -2795,7 +2825,15 @@ impl Lexicon {
 
     /// Anki Basic notes. Keep the visible card layout and also export searchable tags.
     pub fn export_tsv(&self, path: &std::path::Path) -> Result<PathBuf, wordbook::Error> {
-        Self::export_tsv_entries(path, self.ordered_entries())
+        self.export_tsv_with_options(path, AnkiExportOptions::default())
+    }
+
+    pub fn export_tsv_with_options(
+        &self,
+        path: &std::path::Path,
+        options: AnkiExportOptions,
+    ) -> Result<PathBuf, wordbook::Error> {
+        Self::export_tsv_entries(path, self.ordered_entries(), options)
     }
 
     /// Export one normalized tag without duplicating a word that carries it once.
@@ -2803,6 +2841,15 @@ impl Lexicon {
         &self,
         path: &std::path::Path,
         tag: &str,
+    ) -> Result<PathBuf, wordbook::Error> {
+        self.export_tsv_for_tag_with_options(path, tag, AnkiExportOptions::default())
+    }
+
+    pub fn export_tsv_for_tag_with_options(
+        &self,
+        path: &std::path::Path,
+        tag: &str,
+        options: AnkiExportOptions,
     ) -> Result<PathBuf, wordbook::Error> {
         let wanted = normalize_tags(&[tag.to_string()])
             .into_iter()
@@ -2812,7 +2859,7 @@ impl Lexicon {
             .ordered_entries()
             .into_iter()
             .filter(|e| normalize_tags(&e.tags).contains(&wanted));
-        Self::export_tsv_entries(path, entries)
+        Self::export_tsv_entries(path, entries, options)
     }
 
     /// Use the requested order and the current saved entries. A missing or
@@ -2822,17 +2869,27 @@ impl Lexicon {
         path: &std::path::Path,
         words: &[String],
     ) -> Result<PathBuf, wordbook::Error> {
+        self.export_tsv_for_words_with_options(path, words, AnkiExportOptions::default())
+    }
+
+    pub fn export_tsv_for_words_with_options(
+        &self,
+        path: &std::path::Path,
+        words: &[String],
+        options: AnkiExportOptions,
+    ) -> Result<PathBuf, wordbook::Error> {
         let mut seen = HashSet::new();
         let entries = words.iter().filter_map(|word| {
             let entry = self.entries.get(&key(word))?;
             seen.insert(entry.word.as_str()).then_some(entry)
         });
-        Self::export_tsv_entries(path, entries)
+        Self::export_tsv_entries(path, entries, options)
     }
 
     fn export_tsv_entries<'a>(
         path: &std::path::Path,
         entries: impl IntoIterator<Item = &'a Entry>,
+        options: AnkiExportOptions,
     ) -> Result<PathBuf, wordbook::Error> {
         let mut out = String::from(ANKI_HEADER);
         for e in entries {
@@ -2840,20 +2897,34 @@ impl Lexicon {
                 continue;
             }
             let mut front = e.word.clone();
-            if let Some(s) = e.sightings.last().filter(|s| !s.sentence.trim().is_empty()) {
-                front.push('\n');
-                front.push_str(&cloze_blank(&s.sentence, &e.word));
+            if options.include_examples {
+                if let Some(s) = e.sightings.last().filter(|s| !s.sentence.trim().is_empty()) {
+                    front.push('\n');
+                    front.push_str(&cloze_blank(&s.sentence, &e.word));
+                }
             }
-            let labels = e.tags.iter()
-                .map(|t| format!("#{t}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let back = [e.meaning(), e.note.trim(), &labels]
+            let labels = if options.include_tags {
+                e.tags.iter()
+                    .map(|t| format!("#{t}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            } else {
+                String::new()
+            };
+            let mut back_parts = vec![e.meaning()];
+            if options.include_notes && !e.note.trim().is_empty() {
+                back_parts.push(e.note.trim());
+            }
+            if !labels.is_empty() {
+                back_parts.push(&labels);
+            }
+            let back = back_parts
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-            push_anki_row(&mut out, &front, &back, &e.tags);
+            let tags = if options.include_tags { e.tags.as_slice() } else { &[] };
+            push_anki_row(&mut out, &front, &back, tags);
         }
         if out.len() == ANKI_HEADER.len() {
             return Err(wordbook::Error::Empty);
@@ -2943,9 +3014,81 @@ pub fn export_mastered_json(path: &std::path::Path, json: &str) -> std::io::Resu
     crate::storage::atomic_write_unique(path, json.as_bytes(), true)
 }
 
+/// Preserve the exact one-line JSON snapshot produced by the compact copy action.
+pub fn export_mastered_json_compact(
+    path: &std::path::Path,
+    json: &str,
+) -> std::io::Result<PathBuf> {
+    use serde_json::{Map, Value};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Row {
+        word: String,
+        mastered_at_utc: Value,
+        #[serde(default, rename = "meaning")]
+        _meaning: String,
+        #[serde(default, rename = "note")]
+        _note: String,
+        #[serde(flatten)]
+        extra: Map<String, Value>,
+    }
+
+    let compact = {
+        let mut in_string = false;
+        let mut escaped = false;
+        let mut valid = true;
+        for ch in json.chars() {
+            if in_string {
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_string = false;
+                } else if matches!(ch, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+                    valid = false;
+                    break;
+                }
+            } else if ch == '"' {
+                in_string = true;
+            } else if ch.is_whitespace() || matches!(ch, '\u{85}' | '\u{2028}' | '\u{2029}') {
+                valid = false;
+                break;
+            }
+        }
+        valid && !in_string && !escaped
+    };
+    if !compact {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let rows: Vec<Row> =
+        serde_json::from_str(json).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    if rows.is_empty() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    for row in rows {
+        if blank_mastered_word(&row.word)
+            || !matches!(row.mastered_at_utc, Value::Null | Value::String(_))
+            || !row.extra.is_empty()
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+    }
+    crate::storage::atomic_write_unique(path, json.as_bytes(), true)
+}
+
 /// Preserve the visible snapshot, including the UI's CSV escaping and formula guards.
 pub fn export_mastered_csv(path: &std::path::Path, csv: &str) -> std::io::Result<PathBuf> {
     if !wordbook::valid_mastered_csv(csv) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    crate::storage::atomic_write_unique(path, csv.as_bytes(), true)
+}
+
+/// Preserve the exact headerless CSV snapshot produced by the mastered-word copy action.
+pub fn export_mastered_csv_rows(path: &std::path::Path, csv: &str) -> std::io::Result<PathBuf> {
+    if !wordbook::valid_mastered_csv_rows(csv) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     crate::storage::atomic_write_unique(path, csv.as_bytes(), true)
@@ -3231,6 +3374,31 @@ fn anki_tsv_entries<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Result<
         push_anki_row(&mut out, &e.word, &back, &e.tags);
     }
     Ok(out)
+}
+
+fn anki_option_default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnkiExportOptions {
+    #[serde(default = "anki_option_default_true")]
+    pub include_examples: bool,
+    #[serde(default = "anki_option_default_true")]
+    pub include_notes: bool,
+    #[serde(default = "anki_option_default_true")]
+    pub include_tags: bool,
+}
+
+impl Default for AnkiExportOptions {
+    fn default() -> Self {
+        Self {
+            include_examples: true,
+            include_notes: true,
+            include_tags: true,
+        }
+    }
 }
 
 const ANKI_HEADER: &str = "#separator:tab\n#html:true\n#tags column:3\n#columns:Front\tBack\tTags\n";
@@ -3677,6 +3845,7 @@ mod tests {
                 added,
                 due,
                 stage: if word == "mastered" { 8 } else { 0 },
+                mastered_at: if word == "mastered" { midnight + 1 } else { 0 },
                 archived: word == "archived",
                 reviews: if word == "reviewed" { 12 } else { 0 },
                 last_seen: t,
@@ -3693,6 +3862,10 @@ mod tests {
         assert_eq!(s.due, book.today_queue_at(t).ready_count);
         assert_eq!((s.today.added, s.last_7.added, s.last_30.added), (2, 3, 5));
         assert_eq!((s.today.reviewed, s.last_7.reviewed, s.last_30.reviewed), (3, 8, 26));
+        assert_eq!(s.activity_trend.len(), 30);
+        assert_eq!(s.activity_trend[29].date, day_key(midnight));
+        assert_eq!((s.activity_trend[29].added, s.activity_trend[29].mastered, s.activity_trend[29].reviewed), (2, 1, 3));
+        assert_eq!((s.activity_trend[23].added, s.activity_trend[23].mastered, s.activity_trend[23].reviewed), (1, 0, 5));
         let later = book.vocabulary_stats_at(t + 1);
         assert_eq!((later.learning, later.due, later.today.added), (2, 3, 3));
     }
@@ -5596,6 +5769,51 @@ mod tests {
     }
 
     #[test]
+    fn mastered_json_compact_preserves_one_line_bytes_and_never_replaces_an_existing_file() {
+        let path = tmp_csv("mastered-compact").with_extension("json");
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        let second = path.with_file_name(format!("{stem}-2.json"));
+        let json = r#"[{"word":"apple","masteredAtUtc":"2025-01-04T06:07:08.000Z","meaning":"蘋果 🍎","note":"a, \"b\"\r\n第二行\t\\t"},{"word":"pear","masteredAtUtc":null}]"#;
+        let other = json.replace("pear", "plum");
+        assert_eq!(export_mastered_json_compact(&path, json).unwrap(), path);
+        assert_eq!(export_mastered_json_compact(&path, &other).unwrap(), second);
+        for (saved, expected) in [(path, json), (second, &other)] {
+            assert_eq!(std::fs::read(&saved).unwrap(), expected.as_bytes());
+            assert!(!expected.ends_with('\n'));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&saved).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            std::fs::remove_file(saved).unwrap();
+        }
+    }
+
+    #[test]
+    fn mastered_json_compact_rejects_pretty_or_malformed_snapshots_before_writing() {
+        let path = tmp_csv("mastered-compact-invalid").with_extension("json");
+        let row = r#"{"word":"apple","masteredAtUtc":null}"#;
+        for invalid in [
+            String::new(),
+            "[]".to_owned(),
+            format!("[{row}]\n"),
+            format!("[ {row} ]"),
+            format!("[{row}] "),
+            format!("[{row},null]"),
+            format!("[{row},{{\"word\":\" \\uFEFF　\",\"masteredAtUtc\":null}}]"),
+            "[{\"word\":\"apple\"}]".to_owned(),
+            "[{\"word\":1,\"masteredAtUtc\":null}]".to_owned(),
+            "[{\"word\":\"apple\",\"masteredAtUtc\":5}]".to_owned(),
+            "[{\"word\":\"apple\",\"masteredAtUtc\":null,\"stage\":8}]".to_owned(),
+            "[{\"word\":\"a\\u2028b\",\"masteredAtUtc\":null}]".to_owned(),
+        ] {
+            let error = export_mastered_json_compact(&path, &invalid).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
     fn mastered_csv_preserves_visible_bytes_and_never_replaces_an_existing_file() {
         let path = tmp_csv("mastered");
         let header = "\u{feff}word,masteredAtUtc,meaning,note\r\n";
@@ -5642,6 +5860,44 @@ mod tests {
         ] {
             let result = export_mastered_csv(&path, &format!("{header}{records}"));
             assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn mastered_csv_rows_preserves_visible_bytes_and_never_replaces_an_existing_file() {
+        let path = tmp_csv("mastered-rows");
+        let rows = "\"apple\",\"2025-01-04T06:07:08.000Z\",\"蘋果, \"\"果\"\",\"memo\"\r\n\"pear\",\"\",\"\",\"\"\r\n";
+        let other = rows.replace("pear", "plum");
+        assert_eq!(export_mastered_csv_rows(&path, rows).unwrap(), path);
+        let second = export_mastered_csv_rows(&path, &other).unwrap();
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        assert_eq!(second, path.with_file_name(format!("{stem}-2.csv")));
+        assert_eq!(std::fs::read(&path).unwrap(), rows.as_bytes());
+        assert_eq!(std::fs::read(&second).unwrap(), other.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&second).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(second).unwrap();
+    }
+
+    #[test]
+    fn mastered_csv_rows_rejects_header_bom_or_malformed_rows_before_writing() {
+        let path = tmp_csv("mastered-rows-invalid");
+        let header = "\u{feff}word,masteredAtUtc,meaning,note\r\n";
+        for invalid in [
+            "",
+            header,
+            "\u{feff}\"apple\",\"\",\"\",\"\"\r\n",
+            "\"apple\",\"\",\"\",\"\"",
+            "\"apple\",\"\",\"\"\r\n",
+            "\" \" ,\"\",\"\",\"\"\r\n",
+        ] {
+            let error = export_mastered_csv_rows(&path, invalid).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
             assert!(!path.exists());
         }
     }
@@ -6244,6 +6500,28 @@ mod tests {
             "tea<br>______ &amp; milk\t茶<br>&quot;&lt;img&gt;<br>A B &amp; C<br>#hot drink\thot_drink",
         ]);
         assert!(book.entries["tea"].archived);
+    }
+
+    #[test]
+    fn anki_tsv_options_omit_examples_notes_and_tags_without_changing_meaning() {
+        let (mut book, path) = persisted_lex("anki-options");
+        book.add_manual("tea", "茶", "Tea & milk", "ExampleApp").unwrap();
+        book.update_entry("tea", "茶", "saved <note>", &["hot drink".into()], false, true)
+            .unwrap();
+        let options = AnkiExportOptions {
+            include_examples: false,
+            include_notes: false,
+            include_tags: false,
+        };
+        let exported = book.export_tsv_with_options(&path, options).unwrap();
+        let out = std::fs::read_to_string(&exported).unwrap();
+        std::fs::remove_file(exported).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let row = out.lines().find(|line| line.starts_with("tea\t")).unwrap();
+        assert_eq!(row, "tea\t茶\t");
+        assert!(!out.contains("Tea &amp; milk"));
+        assert!(!out.contains("saved"));
+        assert!(!out.contains("hot_drink"));
     }
 
     #[test]

@@ -192,7 +192,7 @@ By default, groups use the first recorded local mastery date, newest first. **Ea
 
 The ranges update at local midnight. **Refresh** keeps your filters and sort. These choices are temporary. Leaving and reopening **Mastered** restores the defaults. After a time zone change or an overnight sleep, check the updated list when prompted before retrying the copy or download.
 
-The summary shows the visible count. All nine copy buttons and the six download buttons use only the words shown after filtering and searching, in the order shown. Glance tells you whether the list is empty or no words match your filters. In either case, it creates no file and leaves the clipboard unchanged.
+The summary shows the visible count. All nine copy buttons and the eight download buttons use only the words shown after filtering and searching, in the order shown. Glance tells you whether the list is empty or no words match your filters. In either case, it creates no file and leaves the clipboard unchanged.
 
 - **Copy Markdown** creates a bulleted list with meanings and saved examples. Date sorts keep the date headings. **Word A–Z** omits them.
   If a visible word is blank after formatting, Glance won’t copy or download a partial list. Filter out that entry and try again.
@@ -204,9 +204,11 @@ The summary shows the visible count. All nine copy buttons and the six download 
 - **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes.
 - **Copy JSON** creates an array with `word` and `masteredAtUtc` (ISO 8601 UTC), adding `meaning` and `note` when present. Unknown dates use `null`.
 - **Copy compact JSON** puts the same array as **Download JSON** on a single line with no trailing newline. Line breaks inside fields are escaped so you can paste the array into a single-line input.
+- **Download compact JSON** saves `Glance-mastered-compact.json` in Downloads without changing the clipboard. The UTF-8 file has no BOM, is one line with no trailing newline, and matches **Copy compact JSON** byte for byte. If the name is taken, Glance uses `Glance-mastered-compact-2.json`, then `Glance-mastered-compact-3.json`, and so on.
 - **Download JSON** saves `Glance-mastered.json` in Downloads without changing the clipboard. The UTF-8 file has no BOM and matches **Copy JSON** byte for byte, including the final newline. If the name is taken, Glance saves `Glance-mastered-2.json`, then `Glance-mastered-3.json`, and so on.
 - **Copy CSV** starts with `word,masteredAtUtc,meaning,note` and uses the same UTC dates as JSON. Missing values leave cells blank. Quoted fields keep commas, double quotes and line breaks in one cell. Glance prefixes formula-like values with an apostrophe (`'`).
 - **Copy CSV without header** lets you append rows to an existing CSV. It copies the data rows from **Download CSV** without the BOM or header, preserving quoting, formula protection and CRLF row endings. Each word counts once even if a field spans several lines.
+- **Download CSV without header** saves `Glance-mastered-rows.csv` in Downloads without changing the clipboard. The UTF-8 file has no BOM or header and matches **Copy CSV without header** byte for byte, including CRLF row endings. If the name is taken, Glance uses `Glance-mastered-rows-2.csv`, then `Glance-mastered-rows-3.csv`, and so on.
 - **Download CSV** saves `Glance-mastered.csv` in Downloads without changing the clipboard. The UTF-8 file starts with a BOM and uses the same header and escaping as **Copy CSV**. If the name is taken, Glance adds a number such as `-2`.
 - **Copy TSV** starts with a tab-separated header (`word`, `masteredAtUtc`, `meaning`, `note`). UTC dates, blank cells and formula protection follow the CSV rules. Each word takes one line. Within cells, tabs, carriage returns, line feeds and backslashes appear as `\t`, `\r`, `\n` and `\\`. For Anki imports, choose **Copy Anki TSV**.
 - **Download TSV** saves `Glance-mastered.tsv` in Downloads without changing the clipboard. The UTF-8 file has no BOM and matches **Copy TSV** exactly, including the four columns and escaping. If the name is taken, Glance saves `Glance-mastered-2.tsv`, then `Glance-mastered-3.tsv`, and so on.
@@ -258,6 +260,8 @@ For a clipboard copy, paste the text into a UTF-8 `.tsv` file and keep the heade
 | Front | Word and latest example, with the word blanked where possible | Word |
 | Back | Meaning, note and tag labels | Meaning and latest available example |
 | Tags | Searchable tags | Searchable tags |
+
+Open **Anki options** before a Wordbook export to choose **Include latest examples**, **Include notes** and **Include tags** independently. All three are on by default. The choices apply to whole-book, tag and selected-word TSV files. Stats queue copies keep their queue-specific fields.
 
 ### Copy a due list
 
@@ -311,6 +315,8 @@ One saved rating per UTC day keeps the streak going, even **Again**. Before toda
 **30-day review heatmap (UTC)** covers today and the previous 29 UTC days, including total reviews and **Days at goal**. Press Tab to enter, ← → to inspect a date, Home for the first day or End for today.
 
 The five shades mark zero reviews, then four ranges starting at one review, half the goal, the goal and twice the goal. Changing the current goal updates colors and goal days while keeping the saved counts.
+
+**Vocabulary trend (UTC)** switches between **Last 7 days** and **Last 30 days**. Each row shows words first added, first mastered and saved ratings on that UTC date. If the selected range has no events, Glance shows an empty-data message.
 
 ### Read the two weekly reports
 

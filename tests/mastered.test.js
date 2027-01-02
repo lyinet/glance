@@ -21,7 +21,8 @@ const copyButtons = id => [id('mastered-copy'), id('mastered-markdown-table-copy
   id('mastered-json-copy'), id('mastered-csv-copy'), id('mastered-tsv-copy'),
   id('mastered-csv-rows-copy'), id('mastered-json-compact-copy'), id('mastered-plain-text-copy')];
 const downloadButtons = id => [id('mastered-markdown-list-download'), id('mastered-markdown-table-download'),
-  id('mastered-json-download'), id('mastered-csv-download'), id('mastered-tsv-download'), id('mastered-plain-text-download')];
+  id('mastered-json-download'), id('mastered-json-compact-download'), id('mastered-csv-rows-download'), id('mastered-csv-download'),
+  id('mastered-tsv-download'), id('mastered-plain-text-download')];
 const markdownHeader = '| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n';
 const csvHeader = 'word,masteredAtUtc,meaning,note\r\n';
 const tsvHeader = 'word\tmasteredAtUtc\tmeaning\tnote\n';
@@ -368,6 +369,71 @@ test('headerless CSV keeps the entire first record, duplicate words and spreadsh
   assert.equal(rows, '"\'=a,""b""\r\nc","","\'-2","\'+3"\r\n"word","","","\'@memo"\r\n"word","","",""\r\n');
   assert.equal(masteredCsv(entries), csvHeader + rows);
 });
+
+for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · headerless CSV download matches copy bytes and preserves the visible count', async () => {
+    const files = [], copies = [];
+    const entries = [
+      { ...dated('=apple', 0, 'fruit'), note: 'note' },
+      dated('banana', -1, 'yellow'), dated('banana', null, 'repeat'),
+    ];
+    const path = 'Downloads/Glance-mastered-rows.csv';
+    const { id } = await openDated({
+      lexicon_list: () => entries,
+      export_mastered_csv_rows: ({ csv }) => { files.push(csv); return path; },
+      copy: ({ text }) => copies.push(text),
+    }, locale);
+    const download = id('mastered-csv-rows-download'), status = id('mastered-status');
+    assert.equal(download.textContent, messages.masteredCsvRowsDownload[i]);
+    assert.equal(download.title, messages.masteredCsvRowsDownloadTip[i]);
+    id('mastered-sort').value = 'earliest';
+    id('mastered-sort').onchange();
+    await download.click();
+    await id('mastered-csv-rows-copy').click();
+    assert.equal(files.length, 1);
+    assert.equal(files[0], copies[0]);
+    assert.equal(files[0], masteredCsv([entries[1], entries[0], entries[2]], { includeHeader: false }));
+    assert.doesNotMatch(files[0], /^word,masteredAtUtc,meaning,note/);
+    assert.doesNotMatch(files[0], /^\uFEFF/);
+    assert.equal(status.textContent, messages.masteredCsvRowsCopied[i].replace('{count}', 3));
+    search(id, 'missing');
+    await download.onclick();
+    assert.equal(files.length, 1);
+    assert.equal(status.textContent, messages.noMatches[i]);
+    assert.equal(copies.length, 1);
+  });
+
+  test(locale + ' · compact JSON download matches copy bytes as one line and preserves the visible count', async () => {
+    const files = [], copies = [];
+    const entries = [
+      { ...dated('a"b', 0, 'line\n<&'), note: 'note\t\\' },
+      dated('repeat', -1, 'old'), dated('repeat', null, 'unknown'),
+    ];
+    const path = 'Downloads/Glance-mastered-compact.json';
+    const { id } = await openDated({
+      lexicon_list: () => entries,
+      export_mastered_json_compact: ({ json }) => { files.push(json); return path; },
+      copy: ({ text }) => copies.push(text),
+    }, locale);
+    const download = id('mastered-json-compact-download'), status = id('mastered-status');
+    assert.equal(download.textContent, messages.masteredJsonCompactDownload[i]);
+    assert.equal(download.title, messages.masteredJsonCompactDownloadTip[i]);
+    id('mastered-sort').value = 'alpha';
+    id('mastered-sort').onchange();
+    await download.click();
+    await id('mastered-json-compact-copy').click();
+    assert.equal(files.length, 1);
+    assert.equal(files[0], copies[0]);
+    assert.equal(files[0], masteredJson(entries, { compact: true }));
+    assert.doesNotMatch(files[0], /[\r\n\u0085\u2028\u2029]/);
+    assert.equal(status.textContent, messages.masteredJsonCompactCopied[i].replace('{count}', 3));
+    search(id, 'missing');
+    await download.onclick();
+    assert.equal(files.length, 1);
+    assert.equal(status.textContent, messages.noMatches[i]);
+    assert.equal(copies.length, 1);
+  });
+}
 
 test('empty or invalid mastered rows never produce a header or partial output', () => {
   for (const invalid of [undefined, [], [null], [{ word: 'valid' }, { word: '  ' }], [{ word: 12 }]]) {
@@ -1689,7 +1755,7 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     assert.match(section, /A–Z.*case-insensitive|A–Z.*不区分大小写|A–Z.*不分大小寫/);
     assert.match(section, /Clear filters.*search.*all four|清除筛选.*搜索.*四组|清除篩選.*搜尋.*四組/);
     assert.match(section, /All nine copy buttons.*filtering and searching.*order shown|九个复制按钮.*显示顺序.*筛选和搜索后可见|九個複製按鈕.*顯示順序.*篩選和搜尋後可見/);
-    assert.match(section, /six download buttons|六个下载按钮|六個下載按鈕/);
+    assert.match(section, /eight download buttons|八个下载按钮|八個下載按鈕/);
     const textCopy = section.split('\n').find(line => line.startsWith('- **' + messages.masteredPlainTextCopy[i] + '**'));
     assert.match(textCopy, /one word per line.*control characters|每行一词.*控制字符|每行一詞.*控制字元/);
     const textDownload = section.split('\n').find(line => line.startsWith('- **' + messages.masteredPlainTextDownload[i] + '**'));
@@ -1708,6 +1774,12 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const compact = section.split('\n').find(line => line.startsWith('- **' + messages.masteredJsonCompactCopy[i] + '**'));
     assert.ok(compact?.includes(messages.masteredJsonDownload[i]), page);
     assert.match(compact, /array.*single line.*no trailing newline|数组.*单行.*末尾不换行|陣列.*單行.*結尾不換行/);
+    const compactDownload = section.split('\n').find(line => line.startsWith('- **' + messages.masteredJsonCompactDownload[i] + '**'));
+    for (const term of ['Glance-mastered-compact.json', 'Glance-mastered-compact-2.json', 'Glance-mastered-compact-3.json', 'UTF-8', messages.masteredJsonCompactCopy[i]]) {
+      assert.ok(compactDownload?.includes(term), page + ' ' + term);
+    }
+    assert.match(compactDownload, /without changing the clipboard|不改变剪贴板|不變更剪貼簿/);
+    assert.match(compactDownload, /no BOM.*one line.*no trailing newline|不带 BOM.*一行.*末尾不换行|不含 BOM.*一行.*結尾不換行/);
     const jsonDownload = section.split('\n').find(line => line.startsWith('- **' + messages.masteredJsonDownload[i] + '**'));
     for (const term of ['Glance-mastered.json', 'Glance-mastered-2.json', 'Glance-mastered-3.json', 'UTF-8', messages.masteredJsonCopy[i]]) {
       assert.ok(jsonDownload?.includes(term), page + ' ' + term);
@@ -1723,6 +1795,12 @@ for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
     const csvRows = section.split('\n').find(line => line.startsWith('- **' + messages.masteredCsvRowsCopy[i] + '**'));
     assert.ok(csvRows?.includes(messages.masteredCsvDownload[i]), page);
     assert.match(csvRows, /without the BOM or header.*CRLF.*counts once|省略 BOM 和表头.*CRLF.*只计一次|省略 BOM 和標題列.*CRLF.*只計一次/);
+    const csvRowsDownload = section.split('\n').find(line => line.startsWith('- **' + messages.masteredCsvRowsDownload[i] + '**'));
+    for (const term of ['Glance-mastered-rows.csv', 'Glance-mastered-rows-2.csv', 'Glance-mastered-rows-3.csv', 'UTF-8', messages.masteredCsvRowsCopy[i]]) {
+      assert.ok(csvRowsDownload?.includes(term), page + ' ' + term);
+    }
+    assert.match(csvRowsDownload, /without changing the clipboard|不改变剪贴板|不變更剪貼簿/);
+    assert.match(csvRowsDownload, /no BOM or header.*CRLF|不带 BOM.*不含表头.*CRLF|不含 BOM.*不含標題列.*CRLF/);
     const download = section.split('\n').find(line => line.startsWith('- **' + messages.masteredCsvDownload[i] + '**'));
     for (const term of ['Glance-mastered.csv', 'UTF-8', 'BOM', messages.masteredCsvCopy[i]]) {
       assert.ok(download?.includes(term), page + ' ' + term);

@@ -239,6 +239,31 @@ test('Anki TSV shows localized empty and import guidance with the actual export 
   }
 });
 
+test('Anki export options are localized, default on and sent to the native export', async () => {
+  for (const [i, locale] of locales.entries()) {
+    const calls = [];
+    const { id } = await open({
+      lexicon_list: () => words,
+      lexicon_export_tsv: options => {
+        calls.push(options);
+        return 'Downloads/options.tsv';
+      },
+    }, locale);
+    assert.equal(id('anki-include-examples').checked, true);
+    assert.equal(id('anki-include-notes').checked, true);
+    assert.equal(id('anki-include-tags').checked, true);
+    await id('lex-export-tsv').click();
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0])),
+      { options: { includeExamples: true, includeNotes: true, includeTags: true } });
+    id('anki-include-examples').checked = false;
+    id('anki-include-notes').checked = false;
+    id('anki-include-tags').checked = true;
+    await id('lex-export-tsv').click();
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[1])),
+      { options: { includeExamples: false, includeNotes: false, includeTags: true } });
+  }
+});
+
 test('Anki export ignores repeat clicks and late success after leaving the wordbook', async () => {
   let finish, writes = 0;
   const { id, status } = await open({

@@ -1176,17 +1176,25 @@ async fn lexicon_export(state: State<'_, AppState>) -> Result<String, wordbook::
 }
 
 #[tauri::command]
-async fn lexicon_export_tsv(state: State<'_, AppState>) -> Result<String, wordbook::Error> {
-    write_wordbook(state, "Glance-遇见本-Anki.tsv", lexicon::Lexicon::export_tsv)
+async fn lexicon_export_tsv(
+    state: State<'_, AppState>,
+    options: Option<lexicon::AnkiExportOptions>,
+) -> Result<String, wordbook::Error> {
+    let options = options.unwrap_or_default();
+    write_wordbook(state, "Glance-遇见本-Anki.tsv", move |book, path| {
+        book.export_tsv_with_options(path, options)
+    })
 }
 
 #[tauri::command]
 async fn lexicon_export_selected_tsv(
     state: State<'_, AppState>,
     words: Vec<String>,
+    options: Option<lexicon::AnkiExportOptions>,
 ) -> Result<String, wordbook::Error> {
+    let options = options.unwrap_or_default();
     write_wordbook(state, "Glance-遇见本-Anki-selected.tsv", |book, path| {
-        book.export_tsv_for_words(path, &words)
+        book.export_tsv_for_words_with_options(path, &words, options)
     })
 }
 
@@ -1194,9 +1202,11 @@ async fn lexicon_export_selected_tsv(
 async fn lexicon_export_tag_tsv(
     state: State<'_, AppState>,
     tag: String,
+    options: Option<lexicon::AnkiExportOptions>,
 ) -> Result<String, wordbook::Error> {
+    let options = options.unwrap_or_default();
     write_wordbook(state, "Glance-遇见本-Anki-tag.tsv", |book, path| {
-        book.export_tsv_for_tag(path, &tag)
+        book.export_tsv_for_tag_with_options(path, &tag, options)
     })
 }
 
@@ -1444,9 +1454,23 @@ async fn export_mastered_json(json: String) -> Result<String, wordbook::Error> {
 }
 
 #[tauri::command]
+async fn export_mastered_json_compact(json: String) -> Result<String, wordbook::Error> {
+    write_download("Glance-mastered-compact.json", |path| {
+        lexicon::export_mastered_json_compact(path, &json).map_err(|_| wordbook::Error::Export)
+    })
+}
+
+#[tauri::command]
 async fn export_mastered_csv(csv: String) -> Result<String, wordbook::Error> {
     write_download("Glance-mastered.csv", |path| {
         lexicon::export_mastered_csv(path, &csv).map_err(|_| wordbook::Error::Export)
+    })
+}
+
+#[tauri::command]
+async fn export_mastered_csv_rows(csv: String) -> Result<String, wordbook::Error> {
+    write_download("Glance-mastered-rows.csv", |path| {
+        lexicon::export_mastered_csv_rows(path, &csv).map_err(|_| wordbook::Error::Export)
     })
 }
 
@@ -2112,7 +2136,9 @@ fn main() {
             echo_stats,
             vocabulary_stats,
             export_mastered_json,
+            export_mastered_json_compact,
             export_mastered_csv,
+            export_mastered_csv_rows,
             export_mastered_tsv,
             export_mastered_plain_text,
             export_mastered_markdown_list,

@@ -24,6 +24,38 @@ const app = (read, ui_lang) => start('index', { ui_lang }, {
   lexicon_list: () => [], vocabulary_stats: read,
 });
 
+const trendDays = () => Array.from({ length: 30 }, (_, i) => ({
+  date: new Date(Date.UTC(2026, 11, 1 + i)).toISOString().slice(0, 10),
+  added: i === 24 ? 2 : 0, mastered: i === 28 ? 1 : 0, reviewed: i === 29 ? 3 : 0,
+}));
+
+for (const [i, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
+  test(locale + ' · vocabulary trend switches between 7 and 30 UTC days and explains empty data', async () => {
+    const data = { ...sample, activity_trend: trendDays() };
+    const { id } = await app(() => data, locale);
+    await id('lex-stats-open').click();
+    assert.equal(id('stats-trend-title').textContent, messages.statsTrendTitle[i]);
+    assert.equal(id('stats-trend').hidden, false);
+    assert.equal(id('stats-trend-empty').hidden, true);
+    assert.equal(id('stats-trend-table').hidden, false);
+    assert.equal(id('stats-trend-rows').children.length, 7);
+    assert.equal(id('stats-trend-rows').lastElementChild.children[3].textContent, '3');
+    assert.equal(id('stats-trend-7').getAttribute('aria-pressed'), 'true');
+    id('stats-trend-30').click();
+    assert.equal(id('stats-trend-rows').children.length, 30);
+    assert.equal(id('stats-trend-30').getAttribute('aria-pressed'), 'true');
+    assert.equal(id('stats-trend-7').getAttribute('aria-pressed'), 'false');
+    const emptyData = { ...empty, activity_trend: trendDays().map(day => ({ ...day, added: 0, mastered: 0, reviewed: 0 })) };
+    const reads = [data, emptyData];
+    const refreshed = await app(() => reads.shift(), locale);
+    await refreshed.id('lex-stats-open').click();
+    await refreshed.id('stats-refresh').click();
+    assert.equal(refreshed.id('stats-trend-empty').textContent, messages.statsTrendEmpty[i]);
+    assert.equal(refreshed.id('stats-trend-empty').hidden, false);
+    assert.equal(refreshed.id('stats-trend-table').hidden, true);
+  });
+}
+
 for (const [column, locale] of ['en', 'zh-CN', 'zh-TW'].entries()) {
   test(locale + ' · vocabulary stats use a fresh full snapshot, with keyboard and button return', async () => {
     let reads = 0;
