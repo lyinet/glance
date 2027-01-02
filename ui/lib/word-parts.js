@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceWordParts = function ({ $, elem, msg, invoke, show, back, refresh }) {
+window.GlanceWordParts = function ({ mistakes, $, elem, msg, invoke, show, back, refresh }) {
   // IDs are the actual substrings on the cards. Hyphens distinguish the two affix positions.
   const lessons = {
     'port': () => [msg('partPort'), msg('partPortExample')],
@@ -275,12 +275,13 @@ window.GlanceWordParts = function ({ $, elem, msg, invoke, show, back, refresh }
       if (request !== generation) return;
       if (undoing) {
         if (!Number.isSafeInteger(result?.today_reviewed)) throw 'reviewUndoStale';
+        mistakes.undo(round.receipt.mistake);
         score[round.receipt.bucket]--;
         round.receipt = null;
       } else {
         if (typeof result?.undo_id !== 'string' || !result.undo_id) throw 'partsChanged';
         const bucket = remembered ? 'good' : 'again';
-        round.receipt = { id: result.undo_id, bucket };
+        round.receipt = { id: result.undo_id, bucket, mistake: mistakes.answer(card.word, remembered) };
         score[bucket]++;
       }
     } catch (err) {

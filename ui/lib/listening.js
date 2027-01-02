@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceListening = function ({ $, elem, msg, invoke, speech, show, back, queue, refresh }) {
+window.GlanceListening = function ({ mistakes, $, elem, msg, invoke, speech, show, back, queue, refresh }) {
   const get = name => $('#listening-' + name);
   const play = get('play'), read = get('text'), ready = get('ready'), choices = get('choices');
   const status = get('status'), score = get('score'), next = get('next'), retry = get('retry');
@@ -196,6 +196,7 @@ window.GlanceListening = function ({ $, elem, msg, invoke, speech, show, back, q
       if (request !== generation) return;
       if (!validReceipt(data)) throw 'listeningInterrupted';
       last = data;
+      mistakes.answer(last.word, last.correct);
       round.score = last.score;
       if (!last.correct) ++misses;
       pending = null;

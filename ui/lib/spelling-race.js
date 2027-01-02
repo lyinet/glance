@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceSpellingRace = function ({ $, elem, msg, invoke, queueTime, show, back, queue, refresh }) {
+window.GlanceSpellingRace = function ({ mistakes, $, elem, msg, invoke, queueTime, show, back, queue, refresh }) {
   const exit = $('#race-back'), reload = $('#race-refresh'), retry = $('#race-retry');
   const setup = $('#race-setup'), start = $('#race-start'), history = $('#race-history');
   const status = $('#race-status'), play = $('#race-play'), check = $('#race-check'), input = $('#race-input');
@@ -212,6 +212,7 @@ window.GlanceSpellingRace = function ({ $, elem, msg, invoke, queueTime, show, b
       saving = false;
       pending = null;
       last = data;
+      mistakes.answer(last.word, last.verdict === 'correct');
       if (data.next) return beginTurn(id, total, index + 1, data.next, data.remaining_ms);
       turn = null;
       input.value = $('#race-meaning').textContent = $('#race-hint').textContent = '';

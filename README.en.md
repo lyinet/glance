@@ -195,6 +195,14 @@ Open **Wordbook → Roots and affixes**. Glance uses a built-in word list and sp
 
 Choose **Practice this group** for up to 30 unmastered words, due words first, within daily tag limits. Recall the highlighted part and the whole word, then choose **Show answer**. **Good** keeps the original due date for early practice. **Again** makes the word due immediately in **Today’s queue**. **Skip** leaves progress unchanged. Use **Undo last rating** before moving on. If a save fails, retry the rating. If a word or group changed, choose **Refresh**.
 
+### Mistakes by cause
+
+After a miss, choose **Spelling**, **Meaning**, **Listening** or **Context** under the word. Change the label by choosing another, or select it again to remove it. Open **Wordbook → Mistakes by cause** to see each cause’s share and the most frequent ones. The window keeps up to 1,000 tags and retries on this device.
+
+Choose a cause’s practice button for up to 30 active words, most missed first. Type the spelling, recall a meaning, play the word or fill in the original sentence. If no sentence fits, make your own. Ratings update the review schedule and respect daily limits. **Recent retries** shows whether each word improved. A correct retry removes that word from just that cause’s queue. Skipping leaves it pending.
+
+[How it works](docs/ARCHITECTURE.md#cause-practice-en) · [Verification steps](docs/QA.md#cause-practice-en)
+
 ### Guess from context
 
 Open **Wordbook → Guess from context**. You need four distinct Chinese meanings and at least one word in progress with a usable English example. Glance tries recent encounters first, then dictionary examples. Archived words are excluded. Mastered words can supply distractors.
@@ -273,6 +281,16 @@ Open **Wordbook → Article reader**. Paste an English article or choose **Open 
 Highlighted words are missing from your full Wordbook. Dotted underlines mark words in progress. Mastered and archived words have neither mark. Select a word or use Left and Right followed by Enter. Glance checks saved meanings and the offline dictionary first. If online lookup is allowed, only the selected word may go to your translation service. You can enter a meaning if lookup fails. **Add to Wordbook** saves the word, its meaning and up to 220 characters around that occurrence.
 
 The reader saves the latest article on this device, 100 words per page. Reopen it to restore your position, lookup and addition counts, and highlights based on current mastery. Choose **Mark as read** on the last page. Starting a new article replaces the previous one. Confirm **Clear article** to remove the article and its progress. Saved words stay in Wordbook.
+
+### Reading guide
+
+Open **Wordbook → Article reader → Reading guide** after importing an article. Each line with English words is one paragraph, even across pages. **Recommended order** starts with the easiest. Switch to **Article order** or **Challenging only**, then select a paragraph to jump to it. A vertical bar in the article marks challenging paragraphs.
+
+For example, if you have mastered *tree* and *bud* is new, “Tree bud bud” has 66.7% new word density and 33.3% Wordbook coverage. The score adds one tenth of the share of learning and archived words to the density. A score above 15% marks a challenging paragraph.
+
+Preview frequent words from challenging paragraphs first. Select a word to find its example, choose **Add to Wordbook** for one word, or add the visible page of up to 8 words. The guide uses saved meanings and the local dictionary. Adding a word without a meaning may send that word to your configured translation service. You can type a meaning if the lookup fails. Coverage updates after saving.
+
+[How it works](docs/ARCHITECTURE.md#reading-guide-en) · [Verification steps](docs/QA.md#reading-guide-en)
 
 ### Reading quiz
 

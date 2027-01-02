@@ -1453,6 +1453,22 @@ fn leech_edit(
 }
 
 #[tauri::command]
+fn cause_round(state: State<AppState>, words: Vec<String>) -> lexicon::cause_practice::Batch {
+    state.lexicon.lock().cause_round(words)
+}
+
+#[tauri::command]
+fn cause_review_grade(
+    app: AppHandle, state: State<AppState>, word: String, grade: String, check: lexicon::ReviewMarker,
+) -> Result<lexicon::EchoStats, String> {
+    let grade = lexicon::ReviewGrade::parse(&grade).ok_or("reviewSaveFailed")?;
+    let stats = state.lexicon.lock().cause_grade(&word, grade, check)
+        .map_err(|err| grade_error(err, "reviewChanged"))?;
+    publish_review_badge(&app, stats.due_count);
+    Ok(stats)
+}
+
+#[tauri::command]
 fn leech_round(state: State<AppState>) -> lexicon::ReviewRound {
     state.lexicon.lock().leech_round()
 }
@@ -2791,6 +2807,8 @@ fn main() {
             echo_weak,
             wrong_book,
             wrong_round,
+            cause_round,
+            cause_review_grade,
             stubborn_book,
             stubborn_round,
             stubborn_review_grade,

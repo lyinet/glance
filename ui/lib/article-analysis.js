@@ -22,11 +22,16 @@
     return { stats, rows };
   }
 
-  function metrics({ words, hits, mastered, learning, archived }) {
+  function difficulty({ words, hits, learning, archived }) {
     // Each unmastered Wordbook occurrence contributes a tenth of a new one.
+    return (10 * hits + learning + archived) / (10 * words);
+  }
+
+  function metrics(stats) {
+    const { words, hits, mastered } = stats;
     // Compare before rounding. This is personal reading difficulty, not CEFR.
-    const load = 10 * hits + learning + archived;
-    const level = 2 * load <= words ? 'articleEasy' : 2 * load <= 3 * words ? 'articleModerate' : 'articleHard';
+    const load = difficulty(stats);
+    const level = load <= 0.05 ? 'articleEasy' : load <= 0.15 ? 'articleModerate' : 'articleHard';
     const density = Math.round(hits * 1000 / words);
     return { level, density: density / 10, coverage: (1000 - density) / 10,
       mastery: Math.round(mastered * 1000 / words) / 10 };
@@ -42,7 +47,7 @@
       fresh <= hits && (hits === 0) === (fresh === 0);
   }
 
-  const api = { analyze, metrics, validRecord, historyLimit };
+  const api = { analyze, metrics, difficulty, validRecord, historyLimit };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GlanceArticleAnalysis = api;
 })(globalThis);

@@ -20,6 +20,8 @@ pub mod review_reminder;
 pub mod achievements;
 #[path = "writing.rs"]
 mod writing;
+#[path = "cause_practice.rs"]
+pub mod cause_practice;
 #[path = "leech.rs"]
 pub mod leech;
 #[path = "confusion.rs"]

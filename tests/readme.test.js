@@ -5,6 +5,23 @@ const { join } = require('node:path');
 
 const read = file => readFileSync(join(__dirname, '..', file), 'utf8');
 
+test('cause practice and reading guide instructions match the localized paths and controls', () => {
+  const messages = require('../ui/lib/messages.js');
+  for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {
+    const source = read(file);
+    const section = key => source.split('### ' + messages[key][i] + '\n')[1]?.split('\n### ')[0];
+    for (const [key, path, buttons] of [
+      ['causeTitle', ['book', 'causeTitle'], ['causeSpelling', 'causeMeaning', 'causeListening', 'causeContext', 'causeHistory']],
+      ['guideTitle', ['book', 'readerTitle', 'guideTitle'], ['guideOrder', 'guideOriginal', 'guideHard', 'readerAdd']],
+    ]) {
+      const part = section(key);
+      assert.ok(part?.includes('**' + path.map(k => messages[k][i]).join(' → ') + '**'), file + ' ' + key);
+      for (const button of buttons) assert.ok(part.includes('**' + messages[button][i] + '**'), file + ' ' + button);
+    }
+    assert.match(section('guideTitle'), /66\.7%.*33\.3%.*15%/);
+  }
+});
+
 test('focus session guides match queue entry, timer controls and carry-over rules', () => {
   const messages = require('../ui/lib/messages.js');
   for (const [i, file] of ['README.en.md', 'README.md', 'README.zh-TW.md'].entries()) {

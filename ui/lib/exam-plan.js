@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceExamPlan = function ({ $, elem, msg, invoke, show, back, queue, midnight, validReviewDays, onRating }) {
+window.GlanceExamPlan = function ({ mistakes, $, elem, msg, invoke, show, back, queue, midnight, validReviewDays, onRating }) {
   const get = id => $('#exam-' + id);
   const input = get('date'), target = get('target');
   const validTarget = () => /^[1-9]\d{0,6}$/.test(target.value) && Number(target.value) <= 1000000;
@@ -109,6 +109,7 @@ window.GlanceExamPlan = function ({ $, elem, msg, invoke, show, back, queue, mid
 
   // Keep a draft date on a focus refresh. The saved plan and the card being
   // graded always use the date returned by the native command.
+  let lastMistake;
   async function update(action, value) {
     if (!active || pending || returning) return;
     const id = ++revision;
@@ -130,6 +131,8 @@ window.GlanceExamPlan = function ({ $, elem, msg, invoke, show, back, queue, mid
         if (id !== revision) return;
         if (!count(receipt?.today_reviewed) || (action === 'rate' &&
             (typeof receipt.undo_id !== 'string' || !receipt.undo_id))) throw new Error();
+        if (action === 'rate') lastMistake = mistakes.answer(card.marker.word, value);
+        else mistakes.undo(lastMistake);
         undo = action === 'rate' ? { word: card.marker.word, undoId: receipt.undo_id } : null;
         reading = true;
       }

@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceCollocations = function ({ $, elem, msg, invoke, show, back, queue, refresh }) {
+window.GlanceCollocations = function ({ mistakes, $, elem, msg, invoke, show, back, queue, refresh }) {
   const exit = $('#collocation-back'), reload = $('#collocation-refresh'), retry = $('#collocation-retry');
   const next = $('#collocation-next'), today = $('#collocation-queue'), status = $('#collocation-status');
   const card = $('#collocation-card'), prompt = $('#collocation-prompt'), result = $('#collocation-result');
@@ -144,6 +144,7 @@ window.GlanceCollocations = function ({ $, elem, msg, invoke, show, back, queue,
       if (request !== generation) return;
       if (!validReceipt(data)) throw 'collocationInterrupted';
       last = data;
+      mistakes.answer(last.word, last.correct);
       round.score = data.score;
       if (!last.correct) missed.push(last.word);
       pending = null;

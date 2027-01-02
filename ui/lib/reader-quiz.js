@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceReaderQuiz = function ({ $, elem, msg, invoke, save, resume, queue }) {
+window.GlanceReaderQuiz = function ({ mistakes, $, elem, msg, invoke, save, resume, queue }) {
   const { create, localWords } = window.GlanceReadingQuiz;
   const get = id => $('#quiz-' + id);
   let run;
@@ -38,6 +38,7 @@ window.GlanceReaderQuiz = function ({ $, elem, msg, invoke, save, resume, queue 
     window.GlanceQuizTools.renderChoices(get('choices'), elem, question, choice, i => {
       if (owner !== run || index !== run.index || run.choice !== null) return;
       run.choice = i;
+      mistakes.answer(word, i === expected);
       if (i !== expected) return enqueue();
       run.correct++;
       render();

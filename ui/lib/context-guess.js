@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceContextGuess = function ({ $, elem, msg, invoke, show, back, entries, queue, locale }) {
+window.GlanceContextGuess = function ({ mistakes, $, elem, msg, invoke, show, back, entries, queue, locale }) {
   const { create, question, levelUp } = window.GlanceContextQuestions;
   const { renderChoices } = window.GlanceQuizTools;
   const get = id => $('#guess-' + id);
@@ -109,6 +109,7 @@ window.GlanceContextGuess = function ({ $, elem, msg, invoke, show, back, entrie
     run.elapsed += run.ms;
     run.streak = right ? run.streak + 1 : 0;
     if (right) run.correct++;
+    mistakes.answer(card.marker.word, right);
     record(card.marker.word, right, run.ms);
     render();
     get('next').focus();

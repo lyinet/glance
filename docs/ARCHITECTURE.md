@@ -639,6 +639,58 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+### Mistakes by cause · 错因分析与补练 · 錯因分析與補練
+
+<a id="cause-practice-en"></a>
+
+#### English
+
+`ui/lib/mistake-causes.js` stores the latest 1,000 tags and retries in `glance.mistake-causes.v1`. Changing a label edits the same miss. Distribution counts labeled misses. Each queue deduplicates active words from `lexicon_list`, ranking unresolved misses by frequency, then recency. A successful retry clears earlier misses for that word and cause while preserving the distribution. Skips do not count as attempts.
+
+`src-tauri/src/cause_practice.rs` uses `cause_round` to select up to 30 cards under daily limits. Early cards are eligible. `cause_review_grade` verifies the `ReviewMarker` before applying a rating. Only a confirmed grade updates retry history. A successful `echo_undo_grade` removes the matching record. Native scheduling and webview history are stored separately. When local storage is unavailable, the UI warns that changes last only in this window.
+
+<a id="cause-practice-zh-cn"></a>
+
+#### 简体中文
+
+`ui/lib/mistake-causes.js` 将最近 1,000 条标记和补练存入 `glance.mistake-causes.v1`。改标只修改同一次错误。分布以已标记的错误次数为分母。各队列从 `lexicon_list` 筛出在学词并去重，按未改对的错误次数降序排列，同次数时最近出错的优先。补练答对后消除该词在该错因下先前的待练项，保留历史分布。跳过不计入补练次数。
+
+`src-tauri/src/cause_practice.rs` 的 `cause_round` 在每日限额内选择最多 30 张卡片，可提前复习。`cause_review_grade` 先校验 `ReviewMarker` 再评分。收到成功回执后才更新补练记录，`echo_undo_grade` 成功后移除对应记录。原生排程与网页视图历史分开保存。本地存储不可用时，界面提示更改只在本窗口生效。
+
+<a id="cause-practice-zh-tw"></a>
+
+#### 繁體中文
+
+`ui/lib/mistake-causes.js` 將最近 1,000 筆標記與補練存入 `glance.mistake-causes.v1`。改標只修改同一次錯誤。分佈以已標記的錯誤次數為分母。各佇列從 `lexicon_list` 篩出學習中的單字並去重，依尚未改對的錯誤次數由多到少排列，次數相同時最近答錯的優先。補練答對後清除該字在該錯因下先前的待練項，保留歷史分佈。略過不計入補練次數。
+
+`src-tauri/src/cause_practice.rs` 的 `cause_round` 在每日限額內選擇最多 30 張卡片，可提前複習。`cause_review_grade` 先核對 `ReviewMarker` 再評分。收到成功回覆後才更新補練紀錄，`echo_undo_grade` 成功後移除對應紀錄。原生排程與網頁檢視的歷史分開儲存。本機儲存無法使用時，介面提示變更只在此視窗生效。
+
+### Reading guide · 分级阅读指南 · 分級閱讀指南
+
+<a id="reading-guide-en"></a>
+
+#### English
+
+`ui/lib/paragraph-analysis.js` reads the tokens of the latest article in `glance.reader.v1`. Each source line with English tokens counts as one paragraph across page breaks. Density is the percentage of occurrences outside Wordbook. Coverage is its complement and includes archived words. `article-analysis.js` adds one tenth of the learning and archived share to density. Scores up to 5% are easy, above 5% through 15% moderate, and above 15% challenging. Sort by unrounded score, then source order.
+
+`ui/lib/reading-guide.js` ranks preview words by occurrences in challenging paragraphs, then total occurrences and paragraph count. It waits for saved meanings or local `reading_quiz_glosses` results. Only an explicit add can trigger `reading_lookup` for a missing meaning, sending just the word. `add_reading_word` saves one card at a time with up to 220 characters of local context. Each confirmed save refreshes classification and invalidates cached paragraph measurements. A failed write keeps a manual gloss editable.
+
+<a id="reading-guide-zh-cn"></a>
+
+#### 简体中文
+
+`ui/lib/paragraph-analysis.js` 复用 `glance.reader.v1` 最近一篇文章的分词结果。每行含英文词的原文算一段，跨页不拆段。生词密度是未收录词次占比，覆盖率为其补数，含已归档词。`article-analysis.js` 将学习中和已归档词次占比的十分之一加到密度上。不超过 5% 为轻松，超过 5% 至 15% 为适中，超过 15% 为难段。按未舍入的分数从低到高排序，同分按原文顺序。
+
+`ui/lib/reading-guide.js` 依次按难段词频、全文词频、出现段数排列预习词。优先用已保存的释义，等待本地 `reading_quiz_glosses` 返回。只有主动收词且缺释义时才调用 `reading_lookup`，仅发送单词。`add_reading_word` 逐词保存，最多 220 个字符的上下文留在本机。每次确认保存后更新词形分类，旧段落统计缓存失效。写入失败时仍可修改手填释义。
+
+<a id="reading-guide-zh-tw"></a>
+
+#### 繁體中文
+
+`ui/lib/paragraph-analysis.js` 沿用 `glance.reader.v1` 最近一篇文章的分詞結果。每行含英文單字的原文算一段，跨頁不拆段。生字密度是未收錄詞次佔比，涵蓋率為其補數，含已封存的單字。`article-analysis.js` 將學習中和已封存詞次佔比的十分之一加到密度上。不超過 5% 為輕鬆，超過 5% 至 15% 為適中，超過 15% 為難段。依未四捨五入的分數由低到高排列，同分依原文順序。
+
+`ui/lib/reading-guide.js` 依序按難段詞頻、全文詞頻、出現段數排列預習詞。優先使用已儲存的釋義，等待本機 `reading_quiz_glosses` 回覆。只有主動收詞且缺少釋義時才呼叫 `reading_lookup`，僅傳送單字。`add_reading_word` 逐字儲存，最多 220 個字元的上下文留在本機。每次確認儲存後更新詞形分類，舊段落統計快取失效。寫入失敗時仍可修改手動輸入的釋義。
+
 <a id="context-and-leech"></a>
 
 ### Context questions and leech repair · 语境猜词与顽固词修复 · 語境猜詞與頑固詞修復

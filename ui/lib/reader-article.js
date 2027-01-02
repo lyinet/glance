@@ -75,8 +75,9 @@
   // or a paragraph without punctuation. Slice by code point at the final cut.
   function context(text, { start, raw }) {
     const end = start + raw.length;
-    const before = text.slice(Math.max(0, start - 440), start).split(/[.!?\r\n]/).pop().trimStart();
-    const after = text.slice(end, end + 440).match(/^[^.!?\r\n]*[.!?]*/)[0].trimEnd();
+    // Respect the same source line boundaries as the reading guide.
+    const before = text.slice(Math.max(0, start - 440), start).split(/[.!?\r\n\u2028\u2029]/u).pop().trimStart();
+    const after = text.slice(end, end + 440).match(/^[^.!?\r\n\u2028\u2029]*[.!?]*/u)[0].trimEnd();
     const left = Array.from(before), right = Array.from(after), room = 220 - raw.length;
     const n = Math.min(left.length, Math.max(Math.floor(room / 2), room - right.length));
     return left.slice(left.length - n).join('') + raw + right.slice(0, room - n).join('');

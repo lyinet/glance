@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceVocabulary = function ({ $, elem, msg, invoke, show, back, locale, validReviewDays }) {
+window.GlanceVocabulary = function ({ mistakes, $, elem, msg, invoke, show, back, locale, validReviewDays }) {
   const { bands, total, round, estimate, daily, validLoad, validRecord } = window.GlanceVocabularyTest;
   const get = name => $('#vocab-' + name);
   const storageKey = 'glance.vocabulary.v1';
@@ -110,6 +110,8 @@ window.GlanceVocabulary = function ({ $, elem, msg, invoke, show, back, locale, 
 
   async function answer(card, choice) {
     if (!active || returning || !card || card !== test?.card || verifying !== (choice !== null)) return;
+    if (choice !== null) mistakes.answer(card.target[0], choice === card.target);
+    else mistakes.clear();
     test.answer(choice);
     if (test.card) return next();
     render();

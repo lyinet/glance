@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rememberWord, queue, onFinished }) {
+window.GlanceReader = function ({ mistakes, $, elem, msg, invoke, entries, show, back, rememberWord, queue, onFinished }) {
   const { create, context, limit, pageSize } = window.GlanceArticle;
   const storageKey = 'glance.reader.v1';
   const get = key => $('#reader-' + key);
@@ -8,9 +8,10 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
   const add = get('add'), manual = get('manual'), card = get('card');
   let article, selected, buttons = [], warning = '', storageError = false;
   let returning = false, saving = false, importing = false, confirming = false, fileRequest = 0, scrollTimer;
-  const busy = () => saving || returning;
+  const busy = () => saving || returning || guide.busy;
   const reading = () => article && !get('page').hidden;
-  const quiz = window.GlanceReaderQuiz({ $, elem, msg, invoke, save: saveMiss, resume, queue });
+  const quiz = window.GlanceReaderQuiz({ mistakes, $, elem, msg, invoke, save: saveMiss, resume, queue });
+  const guide = window.GlanceReadingGuide({ $, elem, msg, invoke, save: savePreview, resume: resumeGuide, controls });
   const stateLabel = state => state === 'fresh' ? msg('readerFresh') : state === 'learning' ? msg('learning')
     : state === 'archived' ? msg('archived') : msg('mastered');
 
@@ -35,7 +36,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
     get('clear').textContent = confirming ? msg('readerConfirm') : msg('readerClear');
     get('cancel').hidden = !article;
     get('start').disabled = input.disabled = importing || busy();
-    for (const key of ['new', 'clear', 'next', 'finish', 'open', 'quiz']) get(key).disabled = busy();
+    for (const key of ['new', 'clear', 'next', 'finish', 'open', 'quiz', 'guide']) get(key).disabled = busy();
     get('prev').disabled = busy() || !article?.page;
     get('back').disabled = busy();
     manual.disabled = busy();
@@ -67,10 +68,20 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
   }
 
   function markWords() {
-    for (const { node, token } of buttons) {
+    const { hardAt, hard } = window.GlanceParagraphAnalysis.measure(article);
+    const note = get('difficulty');
+    note.hidden = !hard;
+    note.textContent = hard ? msg('guideMarks', { count: hard }) : '';
+    const first = article.page * pageSize;
+    for (const [offset, { node, token }] of buttons.entries()) {
       const { state } = token.form;
+      const number = hardAt[first + offset];
+      const start = number && (!offset || number !== hardAt[first + offset - 1]);
       node.className = 'reader-token ' + state;
-      node.setAttribute('aria-label', msg('readerWordLabel', { word: token.raw, state: stateLabel(state) }));
+      node.classList.toggle('reader-hard', !!number);
+      node.classList.toggle('reader-hard-start', !!start);
+      const label = msg('readerWordLabel', { word: token.raw, state: stateLabel(state) });
+      node.setAttribute('aria-label', start ? msg('guideHardLabel', { number, label }) : label);
       node.setAttribute('aria-pressed', String(token === selected?.token));
     }
   }
@@ -117,25 +128,43 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
     showCard();
   }
 
+  async function saveWord(token, definition) {
+    const word = token.form.word;
+    const result = await invoke('add_reading_word', { word, definition, sentence: context(article.text, token) });
+    if (result?.entry?.word !== word || typeof result.added !== 'boolean') throw 'readerSaveFailed';
+    rememberWord(word);
+    // A native write can outlive the card or guide. Keep the article locked
+    // until its receipt has updated the bookmark and word states.
+    article.include(result.entry);
+    if (result.added) article.added.add(token.form.key);
+    persist();
+    return result;
+  }
+
+  async function savePreview(token, definition) {
+    if (!guide.active || saving || !article || token.form.entry) throw 'readerSaveFailed';
+    saving = true;
+    try {
+      return (await saveWord(token, definition)).added;
+    } finally {
+      saving = false;
+      if (reading()) { markWords(); summary(); controls(); }
+      else if (!guide.active) article = null;
+    }
+  }
+
   async function collect() {
     if (!selected || selected.token.form.entry || busy()) return;
-    const request = selected, token = request.token, word = token.form.word;
+    const request = selected, token = request.token;
     const definition = request.definition || manual.value.trim();
     if (!definition || add.hidden) return;
     saving = true;
     warning = '';
     controls();
     try {
-      const result = await invoke('add_reading_word', { word, definition, sentence: context(article.text, token) });
-      if (result?.entry?.word !== word || typeof result.added !== 'boolean') throw 'readerSaveFailed';
-      rememberWord(word);
-      // Settings or a capture can hide the reader during a native write.
-      // Its receipt belongs to the article, even after the card is gone.
-      article.include(result.entry);
-      if (result.added) article.added.add(token.form.key);
+      const result = await saveWord(token, definition);
       request.added = result.added;
       request.definition = result.entry.definition || result.entry.gloss || definition;
-      persist();
     } catch {
       warning = 'readerSaveFailed';
     } finally {
@@ -184,6 +213,20 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
     quiz.close();
     drawPage();
     get('quiz').focus({ preventScroll: true });
+  }
+
+  function resumeGuide(index) {
+    if (busy() || !guide.active) return;
+    guide.close();
+    if (index !== undefined) {
+      article.index = index;
+      article.scroll = 0;
+    }
+    drawPage();
+    if (index === undefined) return get('guide').focus({ preventScroll: true });
+    buttons[index % pageSize].node.scrollIntoView({ block: 'center' });
+    article.scroll = text.scrollTop;
+    persist();
   }
 
   function drawPage() {
@@ -330,6 +373,15 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
   };
   get('prev').onclick = () => go(article.page - 1);
   get('next').onclick = () => go(article.page + 1);
+  get('guide').onclick = () => {
+    if (busy() || !reading()) return;
+    resetSelection();
+    warning = '';
+    persist();
+    get('page').hidden = true;
+    controls();
+    return guide.open(article);
+  };
   get('quiz').onclick = () => {
     if (busy() || !reading()) return;
     resetSelection();
@@ -358,6 +410,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
   window.addEventListener('pagehide', () => { if (reading()) persist(); });
   const exit = () => {
     if (busy()) return;
+    if (guide.active) return resumeGuide();
     if (quiz.active) return resume();
     if (article && !reading()) return cancel();
     return back();
@@ -387,6 +440,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
     },
     leave() {
       if (article) persist();
+      guide.close();
       quiz.close();
       stopImport();
       resetSelection();
@@ -398,6 +452,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
       text.replaceChildren();
     },
     relabel() {
+      guide.relabel();
       quiz.relabel();
       if (reading()) { markWords(); summary(); showCard(); }
       controls();

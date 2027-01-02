@@ -208,6 +208,7 @@
       <button id="lex-tomorrow" class="ghost" data-i18n="tomorrowTitle" aria-controls="view-tomorrow">Due tomorrow</button>
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
       <button id="lex-wrong" class="ghost" data-i18n="wrongBook" aria-controls="view-wrong">Wrong answers</button>
+      <button id="lex-causes" class="ghost" data-i18n="causeTitle" aria-controls="view-causes">Mistakes by cause</button>
       <button id="lex-stubborn" class="ghost" data-i18n="stubbornBook" aria-controls="view-wrong">Stubborn words</button>
       <button id="lex-leech" class="ghost" data-i18n="leechTitle" aria-controls="view-leech">Leech repair plan</button>
       <button id="lex-repeat" class="ghost" data-i18n="repeatBook" aria-controls="view-wrong">Consecutive misses</button>
@@ -918,11 +919,13 @@
           <strong id="reader-progress" aria-live="polite"></strong>
           <button id="reader-next" class="ghost" data-i18n="nextPage">Next page</button>
           <button id="reader-finish" class="ghost primary" hidden></button>
+          <button id="reader-guide" class="pill" data-i18n="guideTitle" aria-controls="guide-panel">Reading guide</button>
           <button id="reader-quiz" class="pill primary" data-i18n="quizTitle" aria-controls="quiz-panel">Reading quiz</button>
         </div>
         <div id="reader-stats" aria-live="polite"></div>
         <p id="reader-help" data-i18n="readerHelp">Highlighted words are new. Dotted underlines mark words in progress. Select a word to see its meaning or use the arrow keys and Enter.</p>
-        <div id="reader-text" role="group" aria-label="Article text" data-i18n-aria-label="readerText" aria-describedby="reader-help"></div>
+        <p id="reader-difficulty" hidden></p>
+        <div id="reader-text" role="group" aria-label="Article text" data-i18n-aria-label="readerText" aria-describedby="reader-help reader-difficulty"></div>
         <div id="reader-card" hidden>
           <div class="reader-actions">
             <strong id="reader-word"></strong>
@@ -933,6 +936,43 @@
           <input id="reader-manual" type="text" maxlength="500" placeholder="Enter a meaning" data-i18n-placeholder="readerManual" aria-label="Enter a meaning" data-i18n-aria-label="readerManual" hidden />
         </div>
         <p id="reader-privacy" data-i18n="readerPrivacy">The latest article, progress and up to 128 short lookup meanings stay on this device. If allowed, your translation service may receive the selected word only. Saving a word includes up to 220 characters of context.</p>
+      </div>
+      <div id="guide-panel" role="group" aria-labelledby="guide-title" hidden>
+        <div class="reader-actions">
+          <h3 id="guide-title" data-i18n="guideTitle">Reading guide</h3>
+          <button id="guide-return" class="ghost" data-i18n="quizReturn">Return to article</button>
+        </div>
+        <strong id="guide-summary" tabindex="-1" role="status"></strong>
+        <details>
+          <summary data-i18n="articleMethod">How difficulty is estimated</summary>
+          <p data-i18n="guideLines">Each line with English words counts as a paragraph, even across pages.</p>
+          <p data-i18n="articleFormula">Each occurrence counts. Wordbook coverage includes learning, mastered and archived words. The difficulty score adds one tenth of the learning and archived share to new word density. Up to 5% is easy, up to 15% is moderate and above 15% is challenging.</p>
+        </details>
+        <div class="reader-actions guide-filters" role="group" aria-label="Recommended order" data-i18n-aria-label="guideOrder">
+          <button id="guide-order" class="ghost" data-i18n="guideOrder">Recommended order</button>
+          <button id="guide-original" class="ghost" data-i18n="guideOriginal">Article order</button>
+          <button id="guide-hard" class="ghost" data-i18n="guideHard">Challenging only</button>
+        </div>
+        <p id="guide-rule" data-i18n="guideRule">Start with easier paragraphs. Select a paragraph to read it in the article.</p>
+        <ol id="guide-paragraphs" aria-describedby="guide-rule"></ol>
+        <div id="guide-sections" class="reader-actions">
+          <button id="guide-prev" class="ghost" data-i18n="prevPage">Previous page</button>
+          <span id="guide-page" aria-live="polite"></span>
+          <button id="guide-next" class="ghost" data-i18n="nextPage">Next page</button>
+        </div>
+        <h3 id="guide-heading"></h3>
+        <div id="guide-prep">
+          <p data-i18n="guidePriority">Words that occur most often in challenging paragraphs come first, followed by frequent words across the article. Meanings come from saved lookups or the local dictionary.</p>
+          <ul id="guide-words" aria-labelledby="guide-heading"></ul>
+          <div id="guide-pages" class="reader-actions">
+            <button id="guide-earlier" class="ghost" data-i18n="prevPage">Previous page</button>
+            <span id="guide-position" aria-live="polite"></span>
+            <button id="guide-later" class="ghost" data-i18n="nextPage">Next page</button>
+          </div>
+          <p id="guide-privacy" data-i18n="articlePrivacy">Adding words may send selected words to your translation service. Each card saves up to 220 characters of context locally. The first SRS review is due in one day.</p>
+          <button id="guide-add" class="pill primary" aria-describedby="guide-privacy"></button>
+        </div>
+        <p id="guide-status" role="status" tabindex="-1"></p>
       </div>
       <div id="quiz-panel" role="group" aria-labelledby="quiz-title" hidden>
         <div class="reader-actions">
@@ -1100,6 +1140,24 @@
         </div>
         <p id="race-live"></p>
       </div>
+    </div>
+  </section>
+
+  <section id="view-causes" class="view wrong-book" aria-label="Mistakes by cause" data-i18n-aria-label="causeTitle" hidden>
+    <div class="rv-top">
+      <button id="cause-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="causeTitle">Mistakes by cause</h2>
+      <button id="cause-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div id="cause-status" role="status"></div>
+    <div id="cause-content" hidden>
+      <strong id="cause-weak"></strong>
+      <p data-i18n="causeHint">Based on the last 1,000 tags and retries on this device. Practice uses active words in your wordbook and updates their review dates. A correct retry clears the word for that cause.</p>
+      <div id="cause-list"></div>
+      <section id="cause-history" hidden>
+        <h3 data-i18n="causeHistory">Recent retries</h3>
+        <ol id="cause-records"></ol>
+      </section>
     </div>
   </section>
 
@@ -1461,6 +1519,7 @@
         </span>
       </div>
       <div id="rv-prompt" aria-live="polite" aria-atomic="true" class="rv-prompt"></div>
+      <button id="cause-play" class="pill" data-i18n="causePlay" hidden>Play word</button>
       <div id="rv-dictation" class="rv-dictation" hidden>
         <div class="dictation-meaning" data-i18n="dictationMeaning">Meaning</div>
         <div id="rv-dictation-gloss" class="dictation-gloss"></div>
@@ -2207,6 +2266,10 @@
       </div>
     </form>
   </section>
+  <aside id="cause-bar" hidden>
+    <div role="status"><strong id="cause-question"></strong> <span id="cause-notice"></span></div>
+    <div id="cause-choices" role="group" aria-labelledby="cause-question"></div>
+  </aside>
 </div>
 <script src="lib/messages.js"></script>
 <script src="lib/i18n.js"></script>
@@ -2214,12 +2277,15 @@
 <script src="lib/review-summary.js"></script>
 <script src="lib/review-focus.js"></script>
 <script src="lib/review-decks.js"></script>
+<script src="lib/mistake-causes.js"></script>
 <script src="lib/word-parts.js"></script>
 <script src="lib/spelling-race.js"></script>
 <script src="lib/collocations.js"></script>
 <script src="lib/listening.js"></script>
 <script src="lib/reader-article.js"></script>
 <script src="lib/article-analysis.js"></script>
+<script src="lib/paragraph-analysis.js"></script>
+<script src="lib/reading-guide.js"></script>
 <script src="lib/article-preview.js"></script>
 <script src="lib/quiz-tools.js"></script>
 <script src="lib/reading-quiz.js"></script>

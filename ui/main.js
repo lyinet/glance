@@ -35,7 +35,7 @@ const el = {
   collect: $('#btn-collect'), profileQuick: $('#profile-quick'),
   hits: $('#hits'), collected: $('#collected'),
   main: $('#view-main'), settings: $('#view-settings'), lexicon: $('#view-lexicon'),
-  review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
+  causes: $('#view-causes'), review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
   sentence: $('#view-sentence'), guess: $('#view-guess'), leech: $('#view-leech'), parts: $('#view-parts'), race: $('#view-race'),
   collocation: $('#view-collocation'), listening: $('#view-listening'), checkIn: $('#view-check-in'),
   confusion: $('#view-confusion'), vocab: $('#view-vocab'), exam: $('#view-exam'), writing: $('#view-writing'), planner: $('#view-planner'), reader: $('#view-reader'), article: $('#view-article'), achievements: $('#view-achievements'),
@@ -1162,7 +1162,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (!e.repeat) (curView === 'listening' ? listening : collocations).choose(Number(k) - 1);
     return;
   }
-  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'guess', 'leech', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
+  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'guess', 'leech', 'causes', 'exam', 'vocab', 'confusion'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
     e.preventDefault();
     return;
   }
@@ -1178,7 +1178,8 @@ function handleViewKey(e, active, activeTag, meta) {
       if (!e.repeat) reveal();
       return;
     }
-    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && rvMode === 'cloze' && rvSights.length > 1) {
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+        (rvFocus?.cause ? rvFocus.cause === 'context' : rvMode === 'cloze') && rvSights.length > 1) {
       e.preventDefault(); cycleSight(e.key === 'ArrowRight' ? 1 : -1); return;
     }
     if (rvRevealed && !rvPractice) {
@@ -1196,7 +1197,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (curView === 'parts') return wordParts.back();
     if (curView === 'race') return spellingRace.back();
     if (curView === 'reader') return reader.back();
-    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'collocation', 'listening', 'checkIn', 'planner', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
+    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'collocation', 'listening', 'checkIn', 'planner', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'].includes(curView)) {
       openLexicon();
       return;
     }
@@ -1308,6 +1309,8 @@ let mainReturn = null;
 function showView(v) {
   navigationId++;
   const previous = curView;
+  if (previous !== v) mistakes.clear();
+  if (previous === 'causes' && previous !== v) mistakes.leave();
   if (previous === 'main' && v !== 'main') {
     mainReturn = document.activeElement;
     studyPlans.leaveHome();
@@ -1360,7 +1363,7 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
+  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'guess', 'leech', 'causes', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'article', 'achievements', 'writing', 'exam', 'vocab', 'confusion'];
   for (const k of ['main', 'settings', ...bookViews, 'review', 'report', 'stats']) el[k].hidden = v !== k;
   const inBook = bookViews.includes(v);
   $('#btn-book').classList.toggle('on', inBook);
@@ -3268,12 +3271,12 @@ function createWordDetails(e) {
 }
 
 async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
-  const lesson = { race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations,
+  const lesson = { causes: mistakes, race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations,
     listening, checkIn: checkIns, planner: reviewPlanner, reader, article, achievements, writing, guess, leech, exam, vocab, confusion }[curView];
   if (lesson && !lesson.beginReturn()) return;
   const fromOverdue = curView === 'review' && rvOverdue;
   const fromDeck = curView === 'review' && rvDeck;
-  if ((fromOverdue || fromDeck) && rvGrading) {
+  if ((fromOverdue || fromDeck || rvFocus?.cause) && rvGrading) {
     // Wordbook shortcuts can arrive before the pending rating has committed.
     rvAfterGrade = () => openLexicon({ retryReturn, statsTag, page });
     return;
@@ -3358,6 +3361,7 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   else if (from === 'vocab') $('#lex-vocab').focus();
   else if (from === 'exam') $('#lex-exam').focus();
   else if (from === 'writing') $('#lex-writing').focus();
+  else if (from === 'causes') $('#lex-causes').focus();
   else if (from === 'guess') $('#lex-guess').focus();
   else if (from === 'leech') $('#lex-leech').focus();
   else if (from === 'sentence') $('#lex-sentence').focus();
@@ -5015,26 +5019,30 @@ const reviewDecks = window.GlanceReviewDecks({
   tags: () => lexiconAllTags(lexEntries, { includeUntagged: true }),
   start: deck => openReview({ deck }),
 });
+const mistakes = window.GlanceMistakeCauses.create({
+  $, elem, msg, invoke, show: () => showView('causes'), back: openLexicon, locale: () => i18n.locale,
+  start: focus => openReview({ focus, dictation: focus.cause === 'spelling' }),
+});
 const wordParts = window.GlanceWordParts({
-  $, elem, msg, invoke, show: () => showView('parts'), back: openLexicon, refresh: refreshRatingViews,
+  mistakes, $, elem, msg, invoke, show: () => showView('parts'), back: openLexicon, refresh: refreshRatingViews,
 });
 const spellingRace = window.GlanceSpellingRace({
-  $, elem, msg, invoke, queueTime, show: () => showView('race'), back: openLexicon,
+  mistakes, $, elem, msg, invoke, queueTime, show: () => showView('race'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
 });
 const collocations = window.GlanceCollocations({
-  $, elem, msg, invoke, show: () => showView('collocation'), back: openLexicon,
+  mistakes, $, elem, msg, invoke, show: () => showView('collocation'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
 });
 const listening = window.GlanceListening({
-  $, elem, msg, invoke, speech, show: () => showView('listening'), back: openLexicon,
+  mistakes, $, elem, msg, invoke, speech, show: () => showView('listening'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
 });
 const achievements = window.GlanceAchievements({
   $, elem, msg, invoke, show: () => showView('achievements'), back: openLexicon,
 });
 const reader = window.GlanceReader({
-  $, elem, msg, invoke, show: () => showView('reader'), back: openLexicon,
+  mistakes, $, elem, msg, invoke, show: () => showView('reader'), back: openLexicon,
   entries: () => lexEntries, rememberWord, queue: () => openReview({ today: true }),
   onFinished: achievements.finish,
 });
@@ -5052,19 +5060,19 @@ const reviewPlanner = window.GlanceReviewPlanner({
   validReviewDays, midnight: reviewMidnight, locale: () => i18n.locale,
 });
 const confusion = window.GlanceConfusion({
-  $, elem, msg, invoke, show: () => showView('confusion'), back: openLexicon,
+  mistakes, $, elem, msg, invoke, show: () => showView('confusion'), back: openLexicon,
   entries: () => lexEntries, queue: () => openReview({ today: true }),
 });
 const vocab = window.GlanceVocabulary({
-  $, elem, msg, invoke, show: () => showView('vocab'), back: openLexicon, validReviewDays, locale: () => i18n.locale,
+  mistakes, $, elem, msg, invoke, show: () => showView('vocab'), back: openLexicon, validReviewDays, locale: () => i18n.locale,
 });
 const exam = window.GlanceExamPlan({
-  $, elem, msg, invoke, show: () => showView('exam'), back: openLexicon, validReviewDays,
+  mistakes, $, elem, msg, invoke, show: () => showView('exam'), back: openLexicon, validReviewDays,
   queue: () => openReview({ today: true }), midnight: reviewMidnight,
   onRating: () => { refreshRatingViews(); achievements.refresh(); },
 });
 const writing = window.GlanceWriting({
-  $, elem, msg, invoke, show: () => showView('writing'), back: openLexicon,
+  mistakes, $, elem, msg, invoke, show: () => showView('writing'), back: openLexicon,
   entries: () => lexEntries, queue: () => openReview({ today: true }), locale: () => i18n.locale,
 });
 const leech = window.GlanceLeechPlan({
@@ -5072,11 +5080,11 @@ const leech = window.GlanceLeechPlan({
   start: () => openReview({ focus: LEECH_BOOK }), queue: () => openReview({ today: true }),
 });
 const guess = window.GlanceContextGuess({
-  $, elem, msg, invoke, show: () => showView('guess'), back: openLexicon,
+  mistakes, $, elem, msg, invoke, show: () => showView('guess'), back: openLexicon,
   entries: () => lexEntries, queue: () => openReview({ today: true }), locale: () => i18n.locale,
 });
 const sentencePractice = window.GlanceSentencePractice({
-  $, elem, msg, invoke, show: () => showView('sentence'), back: openLexicon,
+  mistakes, $, elem, msg, invoke, show: () => showView('sentence'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
 });
 
@@ -5115,6 +5123,9 @@ const rvGoal = bindGoalEditor('rv', () => rvEcho.daily_goal, saveGoal, open => {
 let rvDayRefresh = null;
 
 function clearReview({ keepScope = false } = {}) {
+  mistakes.clear();
+  $('#cause-play').hidden = true;
+  if (speech.channel === 'cause') speech.stop();
   ++rvSession; // Late reads and writes must never replace another round or steal focus.
   clearTimeout(rvTimed?.timer);
   rvTimed = null;
@@ -5683,7 +5694,7 @@ function setViewTitle(view, title, key) {
 }
 
 function setReviewTitle(key) {
-  setViewTitle(el.review, $('#rv-title'), rvDeck ? 'deckTitle' : rvTraining ? 'dictationTraining'
+  setViewTitle(el.review, $('#rv-title'), rvFocus?.cause ? rvFocus.review : rvDeck ? 'deckTitle' : rvTraining ? 'dictationTraining'
     : rvOverdue ? 'overdueReviewTitle' : rvWeak ? 'weakReviewTitle' : key);
 }
 
@@ -5691,7 +5702,7 @@ function startRound(round, midnight) {
   clearQueue();
   reviewStatus();
   setReviewTitle(rvTimed ? 'focusTitle' : rvDictation ? 'dictationReview' : rvFocus?.review ?? 'echo');
-  $('#rv-mode').hidden = rvDictation;
+  $('#rv-mode').hidden = rvDictation || !!rvFocus?.cause;
   $('#rv-bar').hidden = false;
   $('#rv-stats').hidden = rvGoal.edit.hidden = !!rvTimed;
   $('#rv-queue').hidden = !rvToday || !!rvTimed;
@@ -5857,16 +5868,26 @@ async function openReview({ tag = null, today = tag !== null, start = false, foc
   showView('review');
   setReviewTitle(dictation ? 'dictationReview' : focus?.review ?? (today ? 'queueTitle' : 'echo'));
   $('#rv-queue').hidden = true;
-  $('#rv-mode').hidden = dictation || today;
+  $('#rv-mode').hidden = dictation || today || !!focus?.cause;
   $('#rv-stats').hidden = $('#rv-bar').hidden = today;
   $('#rv-mode').textContent = echoModeLabel(nextEchoMode(rvMode));
   beginReviewRead('reviewLoading');
   let data, batch;
   try {
     const before = overdue && localMidnight();
-    data = training ? await invoke('dictation_training_round')
+    data = focus?.cause ? await invoke(focus.round, { words: focus.words })
+      : training ? await invoke('dictation_training_round')
       : deck || today || weak ? await readQueue() : await invoke(focus?.round ?? 'echo_round');
     if (session !== rvSession) return;
+    if (focus?.cause) {
+      const { checks, round } = data;
+      const requested = new Set(focus.words);
+      if (!Array.isArray(round?.cards) || !Array.isArray(checks) || checks.length !== round.cards.length ||
+          !round.progress || !round.cards.every((card, i) => card.word === checks[i]?.word &&
+            requested.delete(card.word.toLowerCase()) && Array.isArray(card.sightings))) throw 'reviewLoadFailed';
+      focus.checks = checks;
+      data = round;
+    }
     if (training && !validTrainingRound(data)) throw 'reviewLoadFailed';
     if (overdue) {
       batch = await overdueRound(data, before);
@@ -5894,7 +5915,7 @@ async function openReview({ tag = null, today = tag !== null, start = false, foc
     // The last overdue card may have been graded since the list was shown.
     rvOverdue = rvStartRequested = false;
   }
-  if (focus && !data.cards.length && !limitedRound(data.plan)) return openFocusBook(focus);
+  if (focus && !data.cards.length && !limitedRound(data.plan)) return focus.cause ? mistakes.open() : openFocusBook(focus);
   if (weak) {
     // A stale Stats entry gets an empty state. An exhausted continuation is complete.
     if (start && !data.ready_count) return leaveReview();
@@ -6018,6 +6039,14 @@ function renderDictationPrompt() {
 }
 
 // 只重画题干：翻页遇见记录时不动答案区（揭晓后换句也保持揭晓状态）
+$('#cause-play').onclick = () => {
+  if (rvFocus?.cause !== 'listening' || !rvCur) return;
+  const card = rvCur;
+  speech.start(card.word, { channel: 'cause', targetLang: 'en', onFinish: reason => {
+    if (reason === 'failed' && card === rvCur) reviewStatus('speechFailed');
+  } });
+};
+
 function renderPrompt() {
   const prompt = $('#rv-prompt');
   $('#rv-quiz').hidden = !rvCur.reading_quiz;
@@ -6025,7 +6054,16 @@ function renderPrompt() {
   if (rvDictation) return renderDictationPrompt();
   prompt.textContent = '';
   const nav = $('#rv-nav');
-  if (rvMode === 'recall') {
+  const kind = rvFocus?.cause;
+  if (kind === 'listening' || kind === 'meaning' || (kind === 'context' && !rvSights.length)) {
+    if (kind !== 'listening') prompt.append(elem('b', '', rvCur.word));
+    prompt.append(elem('span', 'hint', msg(kind === 'listening' ? 'causeListenHint'
+      : kind === 'context' ? 'causeNoContext' : 'meaning')));
+    $('#rv-where').textContent = msg('causeTitle');
+    nav.hidden = true;
+    return;
+  }
+  if (rvMode === 'recall' && !kind) {
     // 看释义想词：题干是释义，答案是词
     const mean = document.createElement('span');
     mean.className = 'meaning';
@@ -6086,6 +6124,12 @@ function reviewSummary() {
     title = msg('trainingEmpty');
     big.textContent = '0';
     sub.append(reviewStats());
+  } else if (rvFocus?.cause) {
+    const attempts = rvAnswers.filter(a => !a.skipped).length;
+    const improved = rvAnswers.filter(a => a.correct).length;
+    title = msg('causeGains', { improved, attempts });
+    big.textContent = String(improved);
+    sub.append(msg(rvFocus.review), document.createElement('br'), reviewStats());
   } else if (rvDictation) {
     title = msg(rvTraining ? 'trainingSaved' : 'dictationDone');
     big.textContent = String(n);
@@ -6210,6 +6254,10 @@ function finishReviewReceipt() {
 
 function recordReviewAnswer(grade, position = null) {
   if (rvPractice || !rvCur) return;
+  if (grade) {
+    const event = mistakes.answer(rvCur.word, grade !== 'again', rvFocus?.cause);
+    if (rvUndo) rvUndo.mistake = event;
+  } else mistakes.clear();
   rvAnswers.push({
     grade,
     position,
@@ -6220,7 +6268,7 @@ function recordReviewAnswer(grade, position = null) {
 }
 
 async function refreshScopedRemaining() {
-  if (rvTraining) return; // The atomic completion already returned the remaining weak words.
+  if (rvTraining || rvFocus?.cause) return; // Neither round offers ordinary queue continuation.
   const session = rvSession, before = rvOverdue && localMidnight(), receipt = rvReceipt;
   const request = ++rvRefreshId;
   const current = () => session === rvSession && !rvCur && receipt === rvReceipt && request === rvRefreshId;
@@ -6254,6 +6302,8 @@ function nextCard(endFocus = false) {
   const done = $('#rv-done');
   rvRevealed = false;
   rvCur = endFocus ? null : rvQueue[rvIndex];
+  if (speech.channel === 'cause') speech.stop();
+  $('#cause-play').hidden = !rvCur || rvFocus?.cause !== 'listening';
   if (rvTimed && !rvCur) syncFocus('finish');
   renderRvTop();
   renderUndoButton();
@@ -6287,12 +6337,12 @@ function nextCard(endFocus = false) {
     syncFocus(rvTimed.state?.phase === 'finished' ? 'undo' : 'tick');
     if (rvTimed.state.phase !== 'running') return $('#focus-toggle').focus();
   }
-  (rvDictation ? input : $('#rv-show')).focus();
+  (rvDictation ? input : $('#cause-play').hidden ? $('#rv-show') : $('#cause-play')).focus();
 }
 
 // 翻遇见记录：cloze 模式、多句时可用（←/→ 同效）
 function cycleSight(d) {
-  if (rvMode !== 'cloze' || rvSights.length < 2) return;
+  if ((rvMode !== 'cloze' && rvFocus?.cause !== 'context') || rvSights.length < 2) return;
   rvSightIdx = (rvSightIdx + d + rvSights.length) % rvSights.length;
   renderPrompt();
 }
@@ -6392,6 +6442,7 @@ $('#rv-undo').onclick = async () => {
   // Leaving the view clears rvReceipt while the native write can still succeed.
   // Invalidate only the exact saved comparison, never a newer round.
   if (receipt && rvLastReceipt === receipt) rvLastReceipt = receipt.previous ?? null;
+  mistakes.undo(undo.mistake);
   if (session !== rvSession) return;
   rvEcho = stats;
   rvUndo = null;
@@ -6414,6 +6465,7 @@ $('#rv-undo').onclick = async () => {
 
 async function grade(g) {
   if (!rvCur || !rvRevealed || rvPractice || rvBusy || focusBlocked()) return;
+  const retry = rvFocus?.cause, answeredAt = Date.now();
   const session = rvSession, midnight = reviewMidnight();
   rvGrading = true;
   reviewBusy(true);
@@ -6422,12 +6474,16 @@ async function grade(g) {
     const args = { word: rvCur.word, grade: g };
     if (rvFocus === REPEAT_BOOK) args.check = rvCur.repeat;
     if (rvFocus === LEECH_BOOK) args.check = rvCur.leech_check;
+    if (rvFocus?.cause) args.check = rvFocus.checks[rvIndex];
     if (rvOverdue) args.overdue = { due: rvCur.due, before: localMidnight(), tag: rvTag };
     const stats = rvDeck
       ? await invoke('echo_deck_grade', { ...args, deck: rvDeck, check: rvDeckChecks[rvIndex] })
       : await invoke(rvFocus?.grade ?? 'echo_review_grade', args);
     refreshRatingViews();
-    if (session !== rvSession) return;
+    if (session !== rvSession) {
+      if (retry) mistakes.recordRetry(args.word, g !== 'again', retry, answeredAt);
+      return;
+    }
     rememberRating(stats);
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
@@ -6445,7 +6501,7 @@ async function grade(g) {
     return;
   }
   const navigate = finishGrade(midnight);
-  if (navigate && !rvTimed) return navigate();
+  if (navigate && !rvTimed && !rvFocus?.cause) return navigate();
   if (g === 'again') rvMissed.push(rvCur);
   recordReviewAnswer(g);
   rvIndex++;
@@ -6480,7 +6536,7 @@ function renderDictationFeedback() {
 
 // Only the final card sends a session. The user's typed text stays in the input.
 function dictationCompletion(outcome, position = null) {
-  if (rvIndex + 1 !== rvQueue.length) return null;
+  if (rvFocus?.cause || rvIndex + 1 !== rvQueue.length) return null;
   const answers = rvAnswers.map((answer, i) => ({
     word: rvQueue[i].word, outcome: answer.grade || 'skip', position: answer.position,
   }));
@@ -6570,6 +6626,7 @@ async function checkDictation() {
   const correct = position === null;
   const gradeId = correct ? 'good' : 'again';
   if (rvTraining) return answerTraining(gradeId, position);
+  const retry = rvFocus?.cause, answeredAt = Date.now();
   rvDictationFeedback = { correct, word: rvCur.word };
   renderDictationFeedback();
   input.disabled = true;
@@ -6579,11 +6636,15 @@ async function checkDictation() {
   reviewStatus();
   try {
     const args = { word: rvCur.word, grade: gradeId };
+    if (rvFocus?.cause) args.check = rvFocus.checks[rvIndex];
     const completion = dictationCompletion(gradeId, position);
     if (completion) args.dictation = completion;
     const stats = await invoke(rvFocus?.grade ?? 'echo_review_grade', args);
     refreshRatingViews();
-    if (session !== rvSession) return;
+    if (session !== rvSession) {
+      if (retry) mistakes.recordRetry(args.word, correct, retry, answeredAt);
+      return;
+    }
     rememberRating(stats);
     if (Date.now() < midnight) rvEcho = stats;
   } catch (err) {
@@ -6600,11 +6661,12 @@ async function checkDictation() {
     return;
   }
   const navigate = finishGrade(midnight);
-  if (navigate) return navigate();
+  if (navigate && !rvFocus?.cause) return navigate();
   if (correct) rvDictationCorrect++;
   else rvDictationWrong++;
   recordReviewAnswer(gradeId, position);
   rvIndex++;
+  if (navigate) return navigate();
   nextCard();
 }
 
@@ -6720,6 +6782,7 @@ $('#rv-stats').onclick = () => {
 };
 rvGrades.forEach((b) => (b.onclick = () => grade(b.dataset.grade)));
 function leaveReview() {
+  if (rvFocus?.cause) return mistakes.open();
   if (rvTraining || rvWeak || rvTag !== null) return openStats(rvTag);
   return rvFocus ? openFocusBook(rvFocus) : openLexicon();
 }
@@ -7928,6 +7991,8 @@ function applyLanguage(code) {
   if (curView === 'vocab') vocab.relabel();
   if (curView === 'exam') exam.relabel();
   if (curView === 'writing') writing.relabel();
+  mistakes.relabel();
+  if (curView === 'causes') mistakes.open();
   if (curView === 'guess') guess.relabel();
   if (curView === 'leech') leech.relabel();
   if (curView === 'sentence') sentencePractice.relabel();

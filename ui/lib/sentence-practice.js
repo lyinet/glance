@@ -2,7 +2,7 @@
 
 // Only a successful native rating changes the score. A skipped prompt has no
 // side effects, and undo is available until the user leaves the graded prompt.
-window.GlanceSentencePractice = function ({ $, elem, msg, invoke, show, back, queue, refresh }) {
+window.GlanceSentencePractice = function ({ mistakes, $, elem, msg, invoke, show, back, queue, refresh }) {
   const card = $('#sentence-card'), prompt = $('#sentence-prompt'), input = $('#sentence-input');
   const check = $('#sentence-check'), skip = $('#sentence-skip'), next = $('#sentence-next');
   const undo = $('#sentence-undo'), done = $('#sentence-done'), status = $('#sentence-status');
@@ -147,6 +147,7 @@ window.GlanceSentencePractice = function ({ $, elem, msg, invoke, show, back, qu
       if (id !== session) return;
       if (undoing) {
         if (!Number.isSafeInteger(result?.today_reviewed)) throw 'reviewUndoStale';
+        mistakes.undo(receipt.mistake);
         if (receipt.correct) correct--;
         else missed.pop();
         receipt = null;
@@ -154,7 +155,7 @@ window.GlanceSentencePractice = function ({ $, elem, msg, invoke, show, back, qu
       } else {
         if (typeof result?.correct !== 'boolean' || typeof result.expected !== 'string' || !result.expected.trim() ||
             typeof result.stats?.undo_id !== 'string' || !result.stats.undo_id) throw 'sentenceChanged';
-        receipt = result;
+        receipt = { ...result, mistake: mistakes.answer(word, result.correct) };
         if (receipt.correct) correct++;
         else missed.push(word);
       }

@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceWriting = function ({ $, elem, msg, invoke, show, back, entries, queue, locale }) {
+window.GlanceWriting = function ({ mistakes, $, elem, msg, invoke, show, back, entries, queue, locale }) {
   const { check, targets } = window.GlanceWritingChecks;
   const get = id => $('#writing-' + id);
   const input = get('input');
@@ -123,7 +123,10 @@ window.GlanceWriting = function ({ $, elem, msg, invoke, show, back, entries, qu
     const id = session, entry = pools[source][index];
     const { word, added, due, reviews } = entry;
     const sentence = input.value.trim();
-    attempt ||= { row: { word, sentence, at: Date.now() }, result: check(word, sentence) };
+    if (!attempt) {
+      attempt = { row: { word, sentence, at: Date.now() }, result: check(word, sentence) };
+      mistakes.answer(word, !!attempt.result.form);
+    }
     if (!attempt.saved) {
       try {
         const previous = readHistory();

@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceConfusion = function ({ $, elem, msg, invoke, show, back, entries, queue }) {
+window.GlanceConfusion = function ({ mistakes, $, elem, msg, invoke, show, back, entries, queue }) {
   const { discover, questions, contrast, context, grade, validRecord } = window.GlanceConfusionPairs;
   const storageKey = 'glance.confusion.v1';
   const get = name => $('#confusion-' + name);
@@ -114,6 +114,7 @@ window.GlanceConfusion = function ({ $, elem, msg, invoke, show, back, entries, 
         if (locked() || q !== current() || choice) return;
         choice = card;
         const result = grade(records, q, choice);
+        mistakes.answer(q.target.word, result.right);
         if (!result.right) return enqueue(q);
         record(result);
         correct++;
