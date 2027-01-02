@@ -564,3 +564,77 @@ test('sentence practice guides match the entry, typed answer, grading and return
     assert.match(section, /Enter/);
   }
 });
+
+const practiceGuides = ['README.en.md', 'README.md', 'README.zh-TW.md'];
+function practiceSection(file, i, key, button, view) {
+  const labels = require('../ui/lib/messages.js');
+  const section = read(file).split('### ' + labels[key][i] + '\n')[1]?.split('\n### ')[0];
+  const path = '**' + labels.book[i] + ' → ' + labels[key][i] + '**';
+  assert.ok(section?.includes(path), file + ' ' + path);
+  const html = read('ui/index.html');
+  const tag = html.match(new RegExp('<button id="' + button + '"[^>]*>'))?.[0];
+  assert.ok(tag?.includes('data-i18n="' + key + '"') && tag.includes('aria-controls="' + view + '"'), button);
+  assert.ok(html.includes('id="' + view + '"'), view);
+  return section;
+}
+
+test('collocation cloze guides match the three choices, level labels, round limit and queue actions', () => {
+  const labels = require('../ui/lib/messages.js');
+  const limit = read('src-tauri/src/collocations.rs').match(/const LIMIT: usize = (\d+);/)[1];
+  for (const [i, file] of practiceGuides.entries()) {
+    const section = practiceSection(file, i, 'collocationTitle', 'lex-collocation', 'view-collocation');
+    for (const key of ['raceEasy', 'raceNormal', 'raceHard', 'collocationNext', 'collocationAgain',
+      'queueTitle', 'queueRefresh', 'tomorrowRetry']) {
+      assert.ok(section.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const example of ['1–3', limit, '`make`', '`made a decision`', '`attention`', '`v.`']) {
+      assert.ok(section.includes(example), file + ' ' + example);
+    }
+    assert.match(section, /no Echo rating|不产生回响评分|不產生回響評分/);
+  }
+});
+
+test('check-in calendar guides distinguish the UTC goal streak, make-up quota and Echo reviews', () => {
+  const labels = require('../ui/lib/messages.js');
+  const limit = read('src-tauri/src/check_ins.rs').match(/const MONTHLY_LIMIT: u32 = (\d+);/)[1];
+  for (const [i, file] of practiceGuides.entries()) {
+    const section = practiceSection(file, i, 'checkInTitle', 'lex-check-in', 'view-check-in');
+    const goalPath = ['book', 'statsButton', 'reviewGoalEdit'].map(k => labels[k][i]).join(' → ');
+    assert.ok(section.includes('**' + goalPath + '**'), file);
+    assert.ok(section.includes('**' + labels.checkInApply[i].replace('{date}', '2024-02-28') + '**'), file);
+    for (const key of ['checkInMet', 'checkInMadeUp', 'checkInMissed', 'checkInPrev', 'checkInNext',
+      'checkInLatest', 'queueRefresh']) {
+      assert.ok(section.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    assert.match(section, /UTC[\s\S]*15[\s\S]*5–100/);
+    assert.match(section, /yesterday|昨天/);
+    assert.match(section, /Echo separately|回响另行|回響另外/);
+    const quota = [limit + ' make-ups', '补卡 ' + limit + ' 次', '補卡 ' + limit + ' 次'];
+    assert.ok(section.includes(quota[i]), file);
+    assert.match(section, /without adding reviews|不增加复习次数|不增加複習次數/);
+  }
+});
+
+test('wordbook practice developer notes link all three guides to registered commands and saved fields', () => {
+  const labels = require('../ui/lib/messages.js');
+  const path = 'docs/ARCHITECTURE.md';
+  const notes = read(path).split('<a id="wordbook-practice"></a>')[1]?.split('\n### 遇见本独立导入导出')[0];
+  assert.ok(notes);
+  for (const [i, file] of practiceGuides.entries()) {
+    assert.ok(read(file).includes('](' + path + '#wordbook-practice)'), file);
+    for (const key of ['collocationTitle', 'checkInTitle']) {
+      assert.ok(notes.includes('**' + labels.book[i] + ' → ' + labels[key][i] + '**'), file + ' ' + key);
+    }
+  }
+  const main = read('src-tauri/src/main.rs');
+  for (const command of ['collocation_round', 'answer_collocation', 'check_in_calendar', 'make_up_check_in']) {
+    assert.ok(notes.includes('`' + command + '`'), command);
+    assert.ok(main.includes('#[tauri::command]\nfn ' + command + '('), command);
+    assert.ok(main.includes('\n            ' + command + ','), command);
+  }
+  const lexicon = read('src-tauri/src/lexicon.rs');
+  for (const key of ['collocation_scores', 'check_ins']) {
+    assert.ok(lexicon.includes(key + ': self.' + key + '.clone()'), key);
+    assert.equal(notes.split('`' + key + '`').length - 1, 3, key);
+  }
+});

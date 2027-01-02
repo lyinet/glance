@@ -177,6 +177,7 @@
       <button id="lex-decks" class="ghost" data-i18n="deckTitle" aria-expanded="false" aria-controls="review-decks">Review decks</button>
       <button id="lex-parts" class="ghost" data-i18n="partsTitle" aria-controls="view-parts">Roots and affixes</button>
       <button id="lex-sentence" class="ghost" data-i18n="sentenceTitle" aria-controls="view-sentence">Sentence practice</button>
+      <button id="lex-collocation" class="ghost" data-i18n="collocationTitle" aria-controls="view-collocation">Collocation cloze</button>
       <button id="lex-race" class="ghost" data-i18n="raceTitle" aria-controls="view-race">Spelling race</button>
       <button id="lex-tomorrow" class="ghost" data-i18n="tomorrowTitle" aria-controls="view-tomorrow">Due tomorrow</button>
       <button id="lex-review" class="ghost" data-i18n="echo">Echo</button>
@@ -185,6 +186,7 @@
       <button id="lex-repeat" class="ghost" data-i18n="repeatBook" aria-controls="view-wrong">Consecutive misses</button>
       <button id="lex-mastered" class="ghost" data-i18n="mastered" aria-controls="view-mastered">Mastered</button>
       <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
+      <button id="lex-check-in" class="ghost" data-i18n="checkInTitle" aria-controls="view-check-in">Check-in calendar</button>
       <button id="lex-report" class="ghost" title="See weekly progress, dictation and suggested goals" data-i18n-title="weeklyTip" data-i18n="weekly" aria-controls="view-report">Weekly</button>
     </div>
     <section id="review-decks" aria-labelledby="deck-heading" hidden>
@@ -497,6 +499,85 @@
         <button id="parts-undo" class="ghost" data-i18n="reviewUndo" hidden>Undo last rating</button>
       </div>
       <p class="rv-note" data-i18n="partsRules">Good keeps an early word’s due date. Again sends it to today’s queue. Skipping leaves it unchanged.</p>
+    </div>
+  </section>
+
+  <section id="view-check-in" class="view wrong-book" aria-label="Check-in calendar" data-i18n-aria-label="checkInTitle" hidden>
+    <div class="rv-top">
+      <button id="check-in-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="checkInTitle">Check-in calendar</h2>
+      <button id="check-in-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div class="check-in-body">
+      <p id="check-in-status" class="rv-status" role="status" aria-atomic="true"></p>
+      <div id="check-in-data" hidden>
+        <div class="check-in-streaks">
+          <div><strong id="check-in-current"></strong><span data-i18n="checkInCurrent">Current streak (days)</span></div>
+          <div><strong id="check-in-best"></strong><span data-i18n="checkInBest">Best streak (days)</span></div>
+        </div>
+        <div class="check-in-nav">
+          <button id="check-in-prev" class="ghost" data-i18n="checkInPrev">Previous month</button>
+          <h3 id="check-in-month" aria-live="polite"></h3>
+          <button id="check-in-next" class="ghost" data-i18n="checkInNext">Next month</button>
+        </div>
+        <div id="check-in-totals">
+          <span class="met"><span data-i18n="checkInMet">Goal met</span> <b id="check-in-met"></b></span>
+          <span class="makeup"><span data-i18n="checkInMadeUp">Made up</span> <b id="check-in-made-up"></b></span>
+          <span class="missed"><span data-i18n="checkInMissed">Missed</span> <b id="check-in-missed"></b></span>
+        </div>
+        <div id="check-in-week" aria-hidden="true"></div>
+        <div id="check-in-days" role="group" aria-labelledby="check-in-month" aria-describedby="check-in-help"></div>
+        <div class="check-in-detail">
+          <p id="check-in-detail" aria-live="polite" aria-atomic="true"></p>
+          <p id="check-in-quota"></p>
+          <button id="check-in-apply" class="pill primary" hidden></button>
+          <button id="check-in-latest" class="ghost" data-i18n="checkInLatest" hidden>This month</button>
+        </div>
+        <p id="check-in-help" data-i18n="checkInHelp">Select a day or use the arrow keys to see your progress.</p>
+        <p id="check-in-rules"></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-collocation" class="view wrong-book" aria-label="Collocation cloze" data-i18n-aria-label="collocationTitle" hidden>
+    <div class="rv-top">
+      <button id="collocation-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="collocationTitle">Collocation cloze</h2>
+      <button id="collocation-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div class="collocation-body">
+      <div class="collocation-levels" role="group" aria-label="Difficulty" data-i18n-aria-label="raceDifficulty">
+        <button id="collocation-easy" aria-pressed="false" data-i18n="raceEasy">Easy</button>
+        <button id="collocation-normal" aria-pressed="true" data-i18n="raceNormal">Standard</button>
+        <button id="collocation-hard" aria-pressed="false" data-i18n="raceHard">Expert</button>
+      </div>
+      <p id="collocation-level"></p>
+      <p id="collocation-total"></p>
+      <div id="collocation-card" hidden>
+        <p id="collocation-rules" data-i18n="collocationRules">Choose the base form that pairs with the underlined word in the original sentence.</p>
+        <div class="collocation-example">
+          <div class="collocation-row">
+            <strong id="collocation-progress"></strong>
+            <span id="collocation-hint"></span>
+          </div>
+          <div class="rv-prompt" id="collocation-prompt" dir="auto"></div>
+        </div>
+        <div class="collocation-choices" role="group" aria-labelledby="collocation-rules" aria-describedby="collocation-prompt collocation-hint">
+          <button id="collocation-0" aria-keyshortcuts="1"></button>
+          <button id="collocation-1" aria-keyshortcuts="2"></button>
+          <button id="collocation-2" aria-keyshortcuts="3"></button>
+        </div>
+      </div>
+      <p id="collocation-status" class="rv-status" role="status" aria-atomic="true"></p>
+      <div id="collocation-result" tabindex="-1" hidden>
+        <strong id="collocation-score"></strong>
+        <p id="collocation-misses"></p>
+      </div>
+      <div class="sentence-actions">
+        <button id="collocation-retry" class="pill" data-i18n="tomorrowRetry" hidden>Retry</button>
+        <button id="collocation-next" class="pill primary" hidden></button>
+        <button id="collocation-queue" class="pill" data-i18n="queueTitle" aria-controls="view-review" hidden>Today’s queue</button>
+      </div>
     </div>
   </section>
 
@@ -1565,6 +1646,8 @@
 <script src="lib/review-decks.js"></script>
 <script src="lib/word-parts.js"></script>
 <script src="lib/spelling-race.js"></script>
+<script src="lib/collocations.js"></script>
+<script src="lib/check-ins.js"></script>
 <script src="lib/sentence-practice.js"></script>
 <script src="lib/review-load.js"></script>
 <script src="lib/retention.js"></script>

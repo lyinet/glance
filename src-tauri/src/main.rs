@@ -1533,6 +1533,25 @@ fn grade_word_part(
 }
 
 #[tauri::command]
+fn collocation_round(
+    state: State<AppState>, level: lexicon::collocations::Level,
+) -> lexicon::collocations::Round {
+    state.lexicon.lock().collocation_round(level)
+}
+
+#[tauri::command]
+fn answer_collocation(
+    app: AppHandle, state: State<AppState>, id: String, index: usize, choice: usize,
+) -> Result<lexicon::collocations::Receipt, &'static str> {
+    let receipt = state.lexicon.lock().answer_collocation(&id, index, choice)?;
+    if !receipt.correct {
+        let due = state.lexicon.lock().due_count();
+        publish_review_badge(&app, due);
+    }
+    Ok(receipt)
+}
+
+#[tauri::command]
 fn spelling_race_overview(state: State<AppState>) -> lexicon::spelling_race::Overview {
     state.lexicon.lock().spelling_race_overview()
 }
@@ -1983,6 +2002,20 @@ fn echo_preview(state: State<AppState>, word: String) -> Result<lexicon::Interva
 }
 
 /// 每日复习目标（收敛 5..=100），返回最新学习统计
+#[tauri::command]
+fn check_in_calendar(
+    state: State<AppState>, month: Option<String>,
+) -> Result<lexicon::check_ins::Calendar, &'static str> {
+    state.lexicon.lock().check_in_calendar(month.as_deref(), lexicon::now())
+}
+
+#[tauri::command]
+fn make_up_check_in(
+    state: State<AppState>, date: String, today: String,
+) -> Result<lexicon::check_ins::Calendar, &'static str> {
+    state.lexicon.lock().make_up_check_in(&date, &today, lexicon::now())
+}
+
 #[tauri::command]
 fn echo_set_goal(state: State<AppState>, goal: u32) -> Result<lexicon::EchoStats, String> {
     state.lexicon.lock().set_goal(goal).map_err(|_| "reviewGoalFailed".to_string())
@@ -2485,6 +2518,8 @@ fn main() {
             word_part_detail,
             grade_word_part,
             spelling_race_overview,
+            collocation_round,
+            answer_collocation,
             start_spelling_race,
             answer_spelling_race,
             sentence_round,
@@ -2541,6 +2576,8 @@ fn main() {
             export_review_flashcards,
             echo_preview,
             echo_set_goal,
+            check_in_calendar,
+            make_up_check_in,
             weekly_stats,
             review_count,
             history_list,

@@ -20,6 +20,10 @@ pub mod sentence_practice;
 pub mod word_parts;
 #[path = "spelling_race.rs"]
 pub mod spelling_race;
+#[path = "collocations.rs"]
+pub mod collocations;
+#[path = "check_ins.rs"]
+pub mod check_ins;
 #[path = "backlog.rs"]
 pub mod backlog;
 #[path = "retention.rs"]
@@ -810,6 +814,10 @@ struct LexiconData<T = Entry, Counts = HashMap<String, u32>, Batches = Vec<wordb
     dictations: Option<Sessions>,
     #[serde(skip_serializing_if = "spelling_race::History::is_empty")]
     spelling_races: spelling_race::History,
+    #[serde(skip_serializing_if = "collocations::Scores::is_empty")]
+    collocation_scores: collocations::Scores,
+    #[serde(skip_serializing_if = "check_ins::Ledger::is_empty")]
+    check_ins: check_ins::Ledger,
     #[serde(skip_serializing_if = "Option::is_none")]
     backlog_undo: Option<Undo>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -834,6 +842,8 @@ impl<T, Counts: Default, Batches, Sessions, Undo> Default for LexiconData<T, Cou
             import_batches: None,
             dictations: None,
             spelling_races: Default::default(),
+            collocation_scores: Default::default(),
+            check_ins: Default::default(),
             backlog_undo: None,
             streak_prefix: None,
             best_streak: 0,
@@ -1335,7 +1345,7 @@ struct RatedDay {
 #[derive(Clone)]
 enum DailyUndo {
     Increment { ts: u64, previous: u32 },
-    History(HashMap<String, u32>, u32, Option<StreakPrefix>),
+    History(HashMap<String, u32>, u32, Option<StreakPrefix>, check_ins::GoalDays),
 }
 
 // Keep only the fields owned by a rating. A later note, sighting or goal edit
@@ -1402,6 +1412,9 @@ pub struct Lexicon {
     dictations: Vec<dictation::Session>,
     spelling_races: spelling_race::History,
     race_run: Option<spelling_race::Run>,
+    collocation_scores: collocations::Scores,
+    collocation_run: Option<collocations::Run>,
+    check_ins: check_ins::Ledger,
     grade_revision: u64,
     last_grade: Option<GradeUndo>,
     study_plans: StudyPlans,
@@ -1442,6 +1455,9 @@ impl Default for Lexicon {
             dictations: Vec::new(),
             spelling_races: Default::default(),
             race_run: None,
+            collocation_scores: Default::default(),
+            collocation_run: None,
+            check_ins: Default::default(),
             grade_revision: 0,
             last_grade: None,
             study_plans: StudyPlans::default(),
@@ -1589,6 +1605,9 @@ impl Lexicon {
             dictations: data.dictations.unwrap_or_default(),
             spelling_races: data.spelling_races,
             race_run: None,
+            collocation_scores: data.collocation_scores,
+            collocation_run: None,
+            check_ins: data.check_ins,
             backlog_preview: None,
             backlog_undo: data.backlog_undo,
             word_revision: 0,
@@ -1828,6 +1847,8 @@ impl Lexicon {
             import_batches: (!self.import_batches.is_empty()).then_some(&self.import_batches),
             dictations: (!self.dictations.is_empty()).then_some(&self.dictations),
             spelling_races: self.spelling_races.clone(),
+            collocation_scores: self.collocation_scores.clone(),
+            check_ins: self.check_ins.clone(),
             backlog_undo: self.backlog_undo.as_ref(),
             streak_prefix: self.streak_prefix,
             best_streak: self.best_streak,
@@ -2718,7 +2739,7 @@ impl Lexicon {
         }
         undo.before.restore(e);
         let saved_plan_day = std::mem::replace(&mut self.study_plans.day, undo.plan_day.clone());
-        let saved_day = DailyUndo::History(self.daily_counts.clone(), self.best_streak, self.streak_prefix);
+        let saved_day = self.daily_snapshot();
         let saved_sessions = undo.dictations_before.as_ref()
             .map(|before| std::mem::replace(&mut self.dictations, before.clone()));
         self.undo_review_day(undo.day.clone());
@@ -2801,6 +2822,13 @@ impl Lexicon {
         self.review_grade(word, if remembered { ReviewGrade::Good } else { ReviewGrade::Again })
     }
 
+    // A grade may archive goal days during pruning. A later goal edit or
+    // make-up is independent of that grade and must survive its undo.
+    fn daily_snapshot(&self) -> DailyUndo {
+        DailyUndo::History(self.daily_counts.clone(), self.best_streak,
+            self.streak_prefix, self.check_ins.archived.clone())
+    }
+
     /// 记录一次复习到当天计数（UTC 日），顺手裁剪 120 天前的记录、刷新 best_streak。
     /// 拆出时间参数是为了让测试能伪造历史日期。
     fn record_review_at(&mut self, ts: u64) -> DailyUndo {
@@ -2819,11 +2847,7 @@ impl Lexicon {
 
         // A first rating, date change or clock rollback can prune imported
         // keys and change both streaks. Restore all three on a failed save.
-        let undo = DailyUndo::History(
-            self.daily_counts.clone(),
-            self.best_streak,
-            self.streak_prefix,
-        );
+        let undo = self.daily_snapshot();
         let today_key = day_key(ts);
         let parsed = day_num(&today_key);
         let today_num = parsed.unwrap_or(0);
@@ -2841,8 +2865,12 @@ impl Lexicon {
                 days: streak - KEEP_DAYS as u32,
             });
         }
-        self.daily_counts
-            .retain(|k, _| day_num(k).is_some_and(|n| n > cutoff));
+        self.daily_counts.retain(|date, &mut count| {
+            let Some(day) = day_num(date) else { return false };
+            if day > cutoff { return true; }
+            self.check_ins.archive(date, day, count, self.daily_goal);
+            false
+        });
         self.rated_day = parsed.map(|_| RatedDay {
             utc_day,
             key: today_key,
@@ -2857,8 +2885,9 @@ impl Lexicon {
                 // Recreate the key only on failure. The streak did not change.
                 self.daily_counts.insert(day_key(ts), previous);
             }
-            DailyUndo::History(counts, best, prefix) => {
+            DailyUndo::History(counts, best, prefix, archived) => {
                 self.daily_counts = counts;
+                self.check_ins.archived = archived;
                 self.streak_prefix = prefix;
                 self.best_streak = best;
                 self.rated_day = None;
@@ -2890,13 +2919,7 @@ impl Lexicon {
 
     /// 设置每日复习目标（收敛 5..=100），原子落盘后返回最新统计
     pub fn set_goal(&mut self, goal: u32) -> std::io::Result<EchoStats> {
-        let previous = self.daily_goal;
-        self.daily_goal = goal.clamp(GOAL_MIN, GOAL_MAX);
-        if let Err(err) = self.save_review(None) {
-            self.daily_goal = previous;
-            return Err(err);
-        }
-        Ok(self.saved_stats_at(now()))
+        self.set_goal_at(goal, now())
     }
 
     pub fn tag_plans(&self) -> Vec<TagPlanProgress> {
@@ -3825,13 +3848,9 @@ fn cloze_key(s: &str) -> String {
     key(s).replace('’', "'")
 }
 
-/// UTF-8 byte ranges and whether each is an exact match, in sentence order.
-fn cloze_matches(sentence: &str, word: &str) -> Vec<(usize, usize, bool)> {
-    let target = cloze_key(word);
-    let size = target.split_whitespace().count();
-    if size == 0 {
-        return Vec::new();
-    }
+/// Keep internal apostrophes and hyphens, but leave surrounding quotes
+/// outside the UTF-8 ranges used by both kinds of cloze.
+fn cloze_word_spans(sentence: &str) -> Vec<(usize, usize)> {
     let is_letter = |c: char| c.is_alphanumeric() || c == '_';
     let mut spans = Vec::new();
     let mut start = None;
@@ -3848,6 +3867,17 @@ fn cloze_matches(sentence: &str, word: &str) -> Vec<(usize, usize, bool)> {
     if let Some(begin) = start {
         spans.push((begin, sentence.len()));
     }
+    spans
+}
+
+/// UTF-8 byte ranges and whether each is an exact match, in sentence order.
+fn cloze_matches(sentence: &str, word: &str) -> Vec<(usize, usize, bool)> {
+    let target = cloze_key(word);
+    let size = target.split_whitespace().count();
+    if size == 0 {
+        return Vec::new();
+    }
+    let spans = cloze_word_spans(sentence);
     let roots = cloze_forms(&target);
     let mut matches = Vec::new();
     for window in spans.windows(size) {
@@ -7934,6 +7964,8 @@ mod tests {
             import_batches: None,
             dictations: None,
             spelling_races: Default::default(),
+            collocation_scores: Default::default(),
+            check_ins: l.check_ins.clone(),
             backlog_undo: None,
             streak_prefix: l.streak_prefix,
             best_streak: l.best_streak,

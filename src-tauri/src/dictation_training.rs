@@ -2,7 +2,7 @@
 //! Answers remain a draft in the webview until the final card is submitted.
 use super::{Completion, Outcome, WeakWord};
 use crate::lexicon::{
-    key, normalize_tags, now, retention::high_risk, DailyUndo, EchoStats, Entry, GradeError,
+    key, normalize_tags, now, retention::high_risk, EchoStats, Entry, GradeError,
     Lexicon, RatingState, ReviewGrade, ReviewRound, DAY,
 };
 use serde::{Deserialize, Serialize};
@@ -132,11 +132,7 @@ impl Lexicon {
         {
             return Err(GradeError::Stale);
         }
-        let counts = DailyUndo::History(
-            self.daily_counts.clone(),
-            self.best_streak,
-            self.streak_prefix,
-        );
+        let counts = self.daily_snapshot();
         let plan = self.study_plans.day.clone();
         let events = self.review_events.as_ref().map(Vec::len);
         let mut before = Vec::new();

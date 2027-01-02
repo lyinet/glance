@@ -390,6 +390,10 @@ impl Lexicon {
             return Ok(report);
         }
         incoming.merge_progress(self, mode);
+        let mut check_ins = self.check_ins.clone();
+        if !Snapshot::fresh(self) {
+            check_ins.change_goal(now(), self.daily_goal, incoming.daily_goal);
+        }
         // Stage all derived state too. A failed atomic write leaves the old
         // in-memory book, pending encounters and undo receipt untouched.
         let mut next = Lexicon {
@@ -407,6 +411,8 @@ impl Lexicon {
             import_batches: self.import_batches.clone(),
             dictations: self.dictations.clone(),
             spelling_races: self.spelling_races.clone(),
+            collocation_scores: self.collocation_scores.clone(),
+            check_ins,
             ..Default::default()
         };
         next.close_import_undo();

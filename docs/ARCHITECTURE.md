@@ -35,7 +35,7 @@ macOS 菜单栏「框选即翻译」工具：Tauri 2 + 纯 Rust 后端 + 零构�
 | 文件 | 内容 | schema_version |
 |---|---|---|
 | `config.json` | `Config`：profiles[]、active_profile_id、OCR/目标语言、快捷键、lens 偏好、history_limit、translation_style、custom_prompt；**无 api_key 明文**（迁移入钥匙串） | 1 |
-| `lexicon.json` | `LexiconData`：entries[]（word/gloss/ease/interval_days/due/sightings/tags/starred/archived/daily_goal/daily_counts/best_streak） | 1 |
+| `lexicon.json` | `LexiconData` 包含词条数组 `entries`，以及顶层的 `daily_goal`、`daily_counts`、`best_streak`、`collocation_scores` 和 `check_ins` 等字段 | 1 |
 | `history.json` | `HistoryEnvelope`：items[]（id/source/result/mode/app/ts/pinned） | 1 |
 | `glance.log*` | 轮转日志，0600；崩溃/错误均有脱敏记录 | — |
 
@@ -638,6 +638,52 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 同负载对照优化前的 `4d645db954f5`，单核每种顺序三次，交换后还原版本方向。1,000 词密集转义组建缓存 p50/p95 正向 1,091.29/1,292.61 → 1,037.43/1,345.69 µs，交换后 1,085.11/1,141.31 → 907.73/942.09 µs。复测 p50 下降 12.2% 和 18.5%。九组建缓存首批 p50、p95 下降 31/54、36/54 次，复测 29/54、36/54 次。首批 5,000 词标准组 p50 正向上升 14.6%，交换后下降 5.1%，同版上升 23.1%。1,000 词连续评分总耗时 p50 上升 1.2% 和 17.1%，同版上升 6.6%。密集转义的收益不能外推到整次评分。
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
+
+<a id="wordbook-practice"></a>
+
+### Collocation cloze and check-ins · 搭配填空与打卡 · 搭配填空與打卡
+
+| Command / 命令 / 指令 | Input / 输入 / 輸入 | Output / 输出 / 輸出 |
+| --- | --- | --- |
+| `collocation_round` | `level` = `easy`, `normal`, `hard` | `id`, `level`, `score`, `questions` |
+| `answer_collocation` | `id`, `index` ≥ 0, `choice` = 0, 1, 2 | `index`, `choice`, `correct`, `expected`, `surface`, `word`, `score` |
+| `check_in_calendar` | `month` = `YYYY-MM` / `null` | `today`, `month`, `days`, `current`, `best`, `met`, `made_up`, `missed`, `limit`, `remaining` |
+| `make_up_check_in` | `date`, `today` = `YYYY-MM-DD` (UTC) | `Calendar` |
+
+#### English
+
+**Wordbook → Collocation cloze** uses `#lex-collocation` and `ui/lib/collocations.js`. Under the lexicon lock, `src-tauri/src/collocations.rs` matches saved examples against `collocations/patterns.rs`. The cue stays visible. Two active words of the same part of speech complete the choices. A round has at most 10 questions. The app keeps the answer key in memory and saves per-level totals in `collocation_scores`. On a miss, the source entry becomes due immediately. One atomic write saves both changes. Retrying the same last answer returns the saved receipt. No Echo rating is created.
+
+**Wordbook → Check-in calendar** opens `#view-check-in` from `#lex-check-in`. The controller in `ui/lib/check-ins.js` validates UTC dates and totals before enabling a make-up. Its `reloadMonth` sends `null` for the current month and an explicit month for history. This keeps Refresh correct across midnight even if the timer runs late.
+
+In `src-tauri/src/check_ins.rs`, the server supplies the UTC clock. A null month selects the current month. The daily count is the larger of the saved count and the event count. Goal changes apply from that day. Older books use their stored goal until the first recorded change. The `check_ins` ledger stores goal changes, make-up dates and completed dates that outlive the 120-day count window. A missing exact count can appear as `reviewed: null`. Both completed and made-up dates extend the goal streak. Today has until midnight. Echo keeps its one-rating streak separately.
+
+Only a past missed date in the current UTC month is eligible, up to 2 per month. Send the displayed `today` back with the selected date. A stale day is rejected. Replaying a saved make-up on the same day uses no further credit. A failed save restores the allowance. The focused checks below use synthetic entries and dates.
+
+#### 简体中文
+
+**遇见本 → 单词搭配填空**由 `#lex-collocation` 和 `ui/lib/collocations.js` 接入。`src-tauri/src/collocations.rs` 持有词库锁，按 `collocations/patterns.rs` 匹配已有例句，保留提示词，从在学词中选两个同词性干扰项。每轮最多 10 题。答案只驻内存，分档成绩写入 `collocation_scores`。答错时原例句所属词条立即到期，排程和成绩一次原子写入。重复提交上一题的相同选项返回原回执，不产生回响评分。
+
+**遇见本 → 学习打卡日历**从 `#lex-check-in` 打开 `#view-check-in`。`ui/lib/check-ins.js` 校验 UTC 日期和统计后才允许补卡。`reloadMonth` 刷新当前月时传 `null`，仅历史月份传具体月份，避免跨月定时器延迟时刷新仍停在旧月份。
+
+`src-tauri/src/check_ins.rs` 使用后端 UTC 时间。月份传 `null` 取本月。每天取保存的当日计数和评分事件数的较大值。改目标从当天生效，旧库在首次记录目标变更前使用原有目标。`check_ins` 保存目标变更、补卡日期和超过 120 天计数窗口的达标日期。无法还原确切次数时可返回 `reviewed: null`。达标和补卡均可接续连续天数，今天尚未达标时从昨天往前算。回响的每日一次评分连续记录单独计算。
+
+每个 UTC 月限补 2 次，仅限当月已过且未达标的日期。请求需带回页面显示的 `today` 和所选日期。跨日旧请求会被拒绝，同日重发已成功的补卡请求不再扣次，保存失败恢复额度。下方定向检查使用合成词条和日期。
+
+#### 繁體中文
+
+**遇見本 → 單字搭配填空**由 `#lex-collocation` 和 `ui/lib/collocations.js` 接入。`src-tauri/src/collocations.rs` 在詞庫鎖內依 `collocations/patterns.rs` 比對既有例句，保留提示詞，從學習中的單字選出兩個同詞性干擾選項。每輪最多 10 題。答案只保留在記憶體中，各級成績寫入 `collocation_scores`。答錯時原例句所屬詞條立即到期，排程和成績以一次原子寫入儲存。重送上一題的相同選項會傳回原結果，不產生回響評分。
+
+**遇見本 → 學習打卡日曆**從 `#lex-check-in` 開啟 `#view-check-in`。`ui/lib/check-ins.js` 驗證 UTC 日期和統計後才允許補卡。`reloadMonth` 重新整理本月時傳入 `null`，只有歷史月份才傳入指定月份，避免跨月計時器延遲時仍停在舊月份。
+
+`src-tauri/src/check_ins.rs` 使用後端 UTC 時間。月份傳入 `null` 代表本月。每天取已儲存的當日計數和評分事件數的較大值。變更目標從當天生效，舊詞庫在首次記錄目標變更前使用原有目標。`check_ins` 儲存目標變更、補卡日期和超過 120 天計數範圍的達標日期。無法還原確切次數時可傳回 `reviewed: null`。達標和補卡均可延續連續天數，今天尚未達標時從昨天往回算。回響的每日一次評分連續記錄另行計算。
+
+每個 UTC 月限補 2 次，僅限當月已過且未達標的日期。請求需帶回頁面顯示的 `today` 和所選日期。跨日舊請求會被拒絕，同日重送已成功的補卡請求不再扣次，儲存失敗會恢復額度。下方定向檢查使用合成詞條和日期。
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml -j 1 -- lexicon::collocations:: lexicon::check_ins:: --test-threads=1
+node --single-threaded --test --test-concurrency=1 --test-isolation=none --test-name-pattern='collocation cloze|check-in calendar|wordbook practice|three complete locales|all three pages' tests/readme.test.js tests/collocations.test.js tests/check-ins.test.js tests/i18n.test.js
+```
 
 ### 遇见本独立导入导出
 

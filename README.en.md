@@ -205,6 +205,14 @@ A correct answer counts as **Good** and keeps the original due date when you pra
 
 If saving fails, your input stays in place for another try. If the entry or example changes, choose **Refresh** to start a new round.
 
+### Collocation cloze
+
+**Wordbook → Collocation cloze** tests which word goes with the underlined cue. With “We ___ a decision.”, choose `make` from the three base forms. The feedback restores the original phrase, for example `made a decision`. Use the mouse or keys 1–3, then choose **Next question** or **New round**.
+
+Each round uses up to 10 examples from active, unmastered entries, with due words first. Glance looks for known verb–noun, adjective–noun and adverb–adjective pairs in saved encounters and dictionary examples. Both distractors must come from the wordbook and have the same part of speech as the missing word. If no questions qualify, try saving `attention` with “Please pay attention.” and two other verbs such as `swim` and `print` with meanings starting with `v.`, then choose **Refresh**.
+
+**Easy** shows the phrase pattern and first letter. **Standard** shows only the pattern. **Expert** hides both hints and favors similar spellings. Glance saves the correct and total answer counts for each level after every answer. A correct choice keeps the schedule. A miss makes the entry that supplied the example due in **Today’s queue**, keeping any earlier due date. Daily tag limits still apply. Practice adds no Echo rating or check-in credit. If saving fails, **Retry** resubmits the same choice.
+
 ### Spelling race
 
 Open **Wordbook → Spelling race**. A round draws up to 10 active, unmastered words. Each needs 3–24 English letters and a definition that still gives a clue after the word itself is hidden. If no words qualify, add a word and its meaning, then choose **Refresh**.
@@ -444,6 +452,14 @@ The five shades mark zero reviews, then four ranges starting at one review, half
 
 **Vocabulary trend (UTC)** switches between **Last 7 days** and **Last 30 days**. Each row shows words first added, first mastered and saved ratings on that UTC date. If the selected range has no events, Glance shows an empty-data message.
 
+### Check-in calendar
+
+Open **Wordbook → Check-in calendar**. Choose **Previous month**, **Next month** or **This month** to browse. Select a day with the mouse or arrow keys to see its saved review count and target. Check the date on the button before using a credit. For example, on February 29, 2024, selecting a missed February 28 would show **Use a make-up for 2024-02-28**. **Refresh** follows the new UTC month when viewing the current month and keeps a historical month open.
+
+A day counts when saved ratings reach the daily review goal by midnight UTC. The goal defaults to 15 and can be set to 5–100 under **Wordbook → Stats → Edit goal**. Changes apply from the current UTC day. Earlier targets stay in effect for past days. Until today reaches its target, the check-in streak runs through yesterday. Echo separately tracks days with at least one saved rating.
+
+The monthly totals separate **Goal met**, **Made up** and **Missed**. An unfinished current day and future dates do not count as misses. Each UTC month allows 2 make-ups for past missed dates in that same month. Unused credits expire at month-end. A make-up joins consecutive days without adding reviews or changing the schedule. For example, on January 31 you can make up January 30. On February 1, January is closed.
+
 ### Read the two weekly reports
 
 **Weekly review report (UTC)** compares **This week** (the last 7 UTC days including today) with **Last week** (the preceding 7 days). It shows **Reviews completed** and **Days at goal** using the current goal. **Change** subtracts last week from this week, for example +7 reviews, -1 goal day or 0 for no change.
@@ -527,6 +543,8 @@ In **Shortcuts**, record or clear the three global shortcuts. Click **Save** to 
 - **Wordbook import** accepts up to 20 MiB and 20,000 entries per file. Anki TSV is export-only. Use **Restore** for a full backup.
 
 ## Development and license
+
+See the [developer notes on collocations and check-ins](docs/ARCHITECTURE.md#wordbook-practice) for command inputs, storage and focused tests.
 
 The Rust backend lives in [src-tauri](src-tauri/). Tauri 2 loads the static frontend from [ui](ui/). To start development mode from the repository root, run the following.
 

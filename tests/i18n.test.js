@@ -587,6 +587,8 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'sentenceBlank', 'sentenceChanged', 'sentenceSaveFailed', 'sentenceReturnFailed',
     'partsLoadFailed', 'partsChanged',
     'raceLoadFailed', 'raceChanged', 'raceInterrupted', 'raceSaveFailed',
+    'collocationLoadFailed', 'collocationChanged', 'collocationInterrupted', 'collocationSaveFailed',
+    'checkInLoadFailed', 'checkInSaveFailed', 'checkInChanged', 'checkInLimit', 'checkInUnconfirmed',
     'weakReviewTitle', 'overdueReviewTitle', 'overdueReturning', 'overdueReturnFailed',
     'clipboardEmpty', 'missingProfile', 'keepProfile', 'missingRecord', 'emptyWord', 'longWord', 'invalidBackup',
     'badRequest', 'authError', 'notFound', 'rateLimit', 'serviceError', 'canceled',
