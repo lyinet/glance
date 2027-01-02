@@ -3406,6 +3406,9 @@ const masteredGroupsTsv = groups => masteredTsv(masteredRows(groups));
 const masteredExportActions = [
   { button: $('#mastered-copy'), serialize: masteredGroupsMarkdown,
     success: 'reviewReceiptCopied', failed: 'reviewReceiptCopyFailed' },
+  { button: $('#mastered-markdown-list-download'), serialize: masteredGroupsMarkdown,
+    download: { command: 'export_mastered_markdown_list', field: 'markdown' },
+    pending: 'masteredMarkdownListDownloading', success: 'masteredMarkdownListDownloaded', failed: 'masteredMarkdownListDownloadFailed' },
   { button: $('#mastered-markdown-table-copy'), serialize: groups => masteredMarkdownTable(masteredRows(groups)),
     pending: 'masteredMarkdownTableCopying', success: 'masteredMarkdownTableCopied', failed: 'masteredMarkdownTableCopyFailed' },
   { button: $('#mastered-markdown-table-download'), serialize: groups => masteredMarkdownTable(masteredRows(groups)),
@@ -3509,6 +3512,10 @@ function masteredGroupTitle({ date, relative }) {
 }
 
 function masteredGroupsMarkdown(groups) {
+  // The native writer rejects empty bullets. Check the same escaped text for
+  // both actions so even a control-only word blocks the whole visible list.
+  if (groups.some(({ entries }) => entries.some(({ word }) =>
+    typeof word !== 'string' || !markdownText(word)))) return '';
   return groups.map(group => {
     const heading = group.hideTitle ? '' : '## ' + masteredGroupTitle(group) + '\n\n';
     return heading + masteredMarkdown(group.entries);

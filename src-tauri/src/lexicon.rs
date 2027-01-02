@@ -2968,6 +2968,50 @@ pub fn export_mastered_tsv(path: &std::path::Path, tsv: &str) -> std::io::Result
     crate::storage::atomic_write_unique(path, tsv.as_bytes(), true)
 }
 
+/// A–Z is a flat list. Date sorts add localized headings and a blank line
+/// before each group of words. Keep the exact bytes produced by Copy Markdown.
+pub fn export_mastered_markdown_list(
+    path: &std::path::Path,
+    markdown: &str,
+) -> std::io::Result<PathBuf> {
+    fn valid_list(rows: &str) -> bool {
+        rows.starts_with("- **")
+            && rows.split('\n').all(|line| {
+                if let Some(detail) = line.strip_prefix("  - ") {
+                    return !detail.trim().is_empty();
+                }
+                let Some(item) = line.strip_prefix("- **") else {
+                    return false;
+                };
+                match item.split_once("** — ") {
+                    Some((word, meaning)) => {
+                        !blank_mastered_word(word) && !meaning.trim().is_empty()
+                    }
+                    None => item
+                        .strip_suffix("**")
+                        .is_some_and(|word| !blank_mastered_word(word)),
+                }
+            })
+    }
+
+    let Some(body) = markdown.strip_suffix('\n') else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let valid = if let Some(groups) = body.strip_prefix("## ") {
+        groups.split("\n\n## ").all(|group| {
+            group.split_once("\n\n").is_some_and(|(title, rows)| {
+                !title.trim().is_empty() && !title.contains('\n') && valid_list(rows)
+            })
+        })
+    } else {
+        valid_list(body)
+    };
+    if !valid || body.contains('\r') {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    crate::storage::atomic_write_unique(path, markdown.as_bytes(), true)
+}
+
 /// Preserve the visible Markdown table snapshot and never replace an existing file.
 pub fn export_mastered_markdown(path: &std::path::Path, markdown: &str) -> std::io::Result<PathBuf> {
     const HEADER: &str = "| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n";
@@ -5627,6 +5671,58 @@ mod tests {
             format!("{header}apple\t\t\tmemo\r\n"),
         ] {
             let error = export_mastered_tsv(&path, &invalid).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+            assert!(!path.exists());
+        }
+    }
+
+    #[test]
+    fn mastered_markdown_list_preserves_grouped_and_flat_bytes_without_overwriting() {
+        let path = tmp_markdown("mastered-list");
+        let grouped = "## 今天 · 2025-01-04\n\n- **a\\*b** — 紅果\n  - A &amp; B\\.\n- **ant**\n\n## 掌握日期不詳\n\n- **🍑**\n";
+        let flat = "- **a\\*b** — 紅果\n  - A &amp; B\\.\n- **ant**\n- **🍑**\n";
+        let stem = path.file_stem().unwrap().to_str().unwrap();
+        let second = path.with_file_name(format!("{stem}-2.md"));
+        let third = path.with_file_name(format!("{stem}-3.md"));
+        let files = [(&path, grouped), (&second, flat), (&third, "- **solo**\n")];
+        for (expected, text) in files {
+            assert_eq!(
+                export_mastered_markdown_list(&path, text).unwrap(),
+                *expected
+            );
+        }
+        for (file, text) in files {
+            assert_eq!(std::fs::read(file).unwrap(), text.as_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    std::fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+
+    #[test]
+    fn mastered_markdown_list_rejects_empty_or_malformed_snapshots_before_writing() {
+        let path = tmp_markdown("mastered-list-invalid");
+        for invalid in [
+            "",
+            "\n",
+            "- **word**",
+            "- ** **\n",
+            "- **word** — \n",
+            "- **word**\r\n",
+            "  - orphan\n",
+            "- **word**\n  - \n",
+            "## Today\n\n",
+            "## \n\n- **word**\n",
+            "## Today\n\n- **word**\n\n## Yesterday\n\n  - orphan\n",
+            "| word | masteredAtUtc | meaning | note |\n| --- | --- | --- | --- |\n",
+        ] {
+            let error = export_mastered_markdown_list(&path, invalid).unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
             assert!(!path.exists());
         }

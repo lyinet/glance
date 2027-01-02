@@ -192,9 +192,11 @@ By default, groups use the first recorded local mastery date, newest first. **Ea
 
 The ranges update at local midnight. **Refresh** keeps your filters and sort. These choices are temporary. Leaving and reopening **Mastered** restores the defaults. After a time zone change or an overnight sleep, check the updated list when prompted before retrying the copy or download.
 
-The summary shows the visible count. All six copy buttons and the four download buttons use only the words shown after filtering and searching, in the order shown. Glance tells you whether the list is empty or no words match your filters. In either case, it creates no file and leaves the clipboard unchanged.
+The summary shows the visible count. All six copy buttons and the five download buttons use only the words shown after filtering and searching, in the order shown. Glance tells you whether the list is empty or no words match your filters. In either case, it creates no file and leaves the clipboard unchanged.
 
-- **Copy Markdown** keeps the date groups, meanings and examples. **Word A–Z** omits date headings.
+- **Copy Markdown** creates a bulleted list with meanings and saved examples. Date sorts keep the date headings. **Word A–Z** omits them.
+  If a visible word is blank after formatting, Glance won’t copy or download a partial list. Filter out that entry and try again.
+- **Download Markdown list** saves `Glance-mastered-list.md` in Downloads without changing the clipboard. The UTF-8 file has no BOM and matches **Copy Markdown** byte for byte, including the final newline. If the name is taken, Glance uses `Glance-mastered-list-2.md`, then `Glance-mastered-list-3.md`, and so on.
 - **Copy Markdown table** puts one word per row under four headers (`word`, `masteredAtUtc`, `meaning`, `note`). Dates use ISO 8601 UTC. Missing values leave cells blank. Glance escapes pipes as `\|` and replaces line breaks with spaces.
 - **Download Markdown table** saves `Glance-mastered.md` in Downloads without changing the clipboard. Its contents exactly match **Copy Markdown table**. If the name is taken, Glance adds a number such as `-2`.
 - **Copy Anki TSV** includes meanings, latest examples and tags as UTF-8 importable notes.

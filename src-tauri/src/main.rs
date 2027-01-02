@@ -1458,6 +1458,13 @@ async fn export_mastered_tsv(tsv: String) -> Result<String, wordbook::Error> {
 }
 
 #[tauri::command]
+async fn export_mastered_markdown_list(markdown: String) -> Result<String, wordbook::Error> {
+    write_download("Glance-mastered-list.md", |path| {
+        lexicon::export_mastered_markdown_list(path, &markdown).map_err(|_| wordbook::Error::Export)
+    })
+}
+
+#[tauri::command]
 async fn export_mastered_markdown(markdown: String) -> Result<String, wordbook::Error> {
     write_download("Glance-mastered.md", |path| {
         lexicon::export_mastered_markdown(path, &markdown).map_err(|_| wordbook::Error::Export)
@@ -2100,6 +2107,7 @@ fn main() {
             export_mastered_json,
             export_mastered_csv,
             export_mastered_tsv,
+            export_mastered_markdown_list,
             export_mastered_markdown,
             export_review_stats,
             export_review_calendar,
