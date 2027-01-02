@@ -767,3 +767,47 @@ test('article reader and reminder developer notes match storage, routes and Taur
   assert.ok(read('ui/lib/reader.js').includes('glance.reader.v1'));
   assert.ok(read('src-tauri/src/review_reminder.rs').includes('review-reminders.json'));
 });
+
+test('quiz and badge guides match all three routes, controls and native thresholds', () => {
+  const labels = require('../ui/lib/messages.js');
+  const html = read('ui/index.html');
+  assert.match(html, /id="reader-quiz"[^>]*data-i18n="quizTitle"[^>]*aria-controls="quiz-panel"/);
+  const native = read('src-tauri/src/achievements.rs');
+  const levels = [...native.matchAll(/Self::\w+ => \[([0-9, ]+)\]/g)].map(m => m[1].split(', '));
+  assert.equal(levels.length, 4);
+  for (const [i, file] of practiceGuides.entries()) {
+    const quiz = read(file).split('### ' + labels.quizTitle[i] + '\n')[1]?.split('\n### ')[0];
+    const path = ['book', 'readerTitle', 'quizTitle'].map(k => labels[k][i]).join(' → ');
+    assert.ok(quiz?.includes('**' + path + '**'), file);
+    for (const key of ['queueTitle', 'quizTitle', 'quizRetry', 'quizReturn', 'quizResults']) {
+      assert.ok(quiz.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const value of ['Two lanterns lit the path.', '128', '220', '6']) assert.ok(quiz.includes(value), file);
+    const wall = practiceSection(file, i, 'achievementTitle', 'lex-achievements', 'view-achievements');
+    for (const key of ['achievementAll', 'achievementEarned', 'achievementLocked', 'readerFinish', 'queueRefresh']) {
+      assert.ok(wall.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const goals of levels) assert.ok(wall.includes(goals.join(' / ')), file + ' ' + goals);
+    assert.ok(wall.includes('UTC') && wall.includes('9 / 50'), file);
+  }
+});
+
+test('quiz and badge developer notes cover native commands, persistence and source flags', () => {
+  const path = 'docs/ARCHITECTURE.md';
+  const notes = read(path).split('<a id="quiz-and-achievements"></a>')[1].split('<a id="reading-and-reminders"></a>')[0];
+  const sections = notes.split('\n#### ').slice(1, 4);
+  for (const [i, file] of practiceGuides.entries()) {
+    assert.ok(read(file).includes('](' + path + '#quiz-and-achievements)'), file);
+    for (const field of ['#reader-quiz', '#lex-achievements', 'glance.reader.v1', 'reading_quiz', 'min(due, now)',
+      'SHA-256', 'glance.achievements.pending.v1', 'achievements.json', 'fresh']) {
+      assert.ok(sections[i].includes(field), file + ' ' + field);
+    }
+  }
+  const main = read('src-tauri/src/main.rs');
+  for (const [command, script] of [['reading_quiz_glosses', 'reader-quiz'], ['queue_reading_miss', 'reader'],
+    ['achievement_wall', 'achievements']]) {
+    assert.ok(notes.includes('| `' + command + '` |'), command);
+    assert.ok(main.includes('\n            ' + command + ','), command);
+    assert.ok(read('ui/lib/' + script + '.js').includes("invoke('" + command + "'"), command);
+  }
+});

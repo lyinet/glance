@@ -584,7 +584,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'planNewReached', 'planReviewReached', 'focusSaveFailed', 'trainingSaveFailed',
     'deckDuplicate', 'deckInvalidFilter', 'deckChanged', 'deckSaveFailed', 'deckCardChanged',
     'deckSessionChanged', 'deckReturnFailed',
-    'sentenceBlank', 'sentenceChanged', 'sentenceSaveFailed', 'sentenceReturnFailed',
+    'sentenceBlank', 'sentenceChanged', 'sentenceSaveFailed',
     'partsLoadFailed', 'partsChanged',
     'raceLoadFailed', 'raceChanged', 'raceInterrupted', 'raceSaveFailed',
     'collocationLoadFailed', 'collocationChanged', 'collocationInterrupted', 'collocationSaveFailed',

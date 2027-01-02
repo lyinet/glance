@@ -29,12 +29,22 @@
     const scroll = Number.isFinite(saved?.scroll) && saved.scroll > 0 ? saved.scroll : 0;
     const restore = list => new Set(Array.isArray(list) ? list.filter(word => forms.has(word)) : []);
     const looked = restore(saved?.looked), added = restore(saved?.added);
+    const meanings = new Map();
+    if (Array.isArray(saved?.meanings)) {
+      for (const pair of saved.meanings.slice(-128)) {
+        if (!Array.isArray(pair)) continue;
+        const [word, meaning] = pair;
+        if (looked.has(word) && typeof meaning === 'string' && meaning.length <= 500 && meaning.trim()) {
+          meanings.set(word, meaning.trim());
+        }
+      }
+    }
     const article = {
-      text, tokens, index, scroll, pages, looked, added, finished: saved?.finished === true,
+      text, tokens, index, scroll, pages, looked, added, meanings, finished: saved?.finished === true,
       get page() { return Math.floor(this.index / pageSize); },
       snapshot() {
         return { text, index: this.index, scroll: this.scroll, finished: this.finished,
-          looked: [...looked], added: [...added], counts: this.counts };
+          looked: [...looked], added: [...added], meanings: [...meanings].slice(-128), counts: this.counts };
       },
       include(entry) {
         book.set(normalize(entry.word), entry);

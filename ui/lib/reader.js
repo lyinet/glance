@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rememberWord }) {
+window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rememberWord, queue, onFinished }) {
   const { create, context, limit, pageSize } = window.GlanceArticle;
   const storageKey = 'glance.reader.v1';
   const get = key => $('#reader-' + key);
@@ -10,6 +10,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
   let returning = false, saving = false, importing = false, confirming = false, fileRequest = 0, scrollTimer;
   const busy = () => saving || returning;
   const reading = () => article && !get('page').hidden;
+  const quiz = window.GlanceReaderQuiz({ $, elem, msg, invoke, save: saveMiss, resume, queue });
   const stateLabel = state => state === 'fresh' ? msg('readerFresh') : state === 'learning' ? msg('learning')
     : state === 'archived' ? msg('archived') : msg('mastered');
 
@@ -34,7 +35,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
     get('clear').textContent = confirming ? msg('readerConfirm') : msg('readerClear');
     get('cancel').hidden = !article;
     get('start').disabled = input.disabled = importing || busy();
-    for (const key of ['new', 'clear', 'next', 'finish', 'open']) get(key).disabled = busy();
+    for (const key of ['new', 'clear', 'next', 'finish', 'open', 'quiz']) get(key).disabled = busy();
     get('prev').disabled = busy() || !article?.page;
     get('back').disabled = busy();
     manual.disabled = busy();
@@ -100,6 +101,11 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
         if (selected !== request) return;
         if (typeof result !== 'string' || !result.trim()) throw 'readerLookupFailed';
         request.definition = result.trim();
+        if (!entry) {
+          const meaning = window.GlanceReadingQuiz.gloss(request.definition, word);
+          article.meanings.delete(token.form.key);
+          if (meaning) article.meanings.set(token.form.key, meaning);
+        }
       }
       article.looked.add(token.form.key);
       persist();
@@ -149,6 +155,35 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
     confirming = false;
     card.hidden = true;
     manual.value = get('meaning').textContent = get('word').textContent = '';
+  }
+
+  async function saveMiss(miss) {
+    if (busy() || !quiz.active) throw 'quizChanged';
+    saving = true;
+    controls();
+    try {
+      const result = await invoke('queue_reading_miss', { miss });
+      if (result?.entry?.word !== miss.word || result.entry.reading_quiz !== true ||
+          typeof result.added !== 'boolean') throw 'quizFailed';
+      article.include(result.entry);
+      if (!miss.marker) {
+        article.added.add(miss.word);
+        rememberWord(miss.word);
+      }
+      persist();
+    } finally {
+      saving = false;
+      if (reading()) { markWords(); summary(); }
+      else if (!quiz.active) article = null;
+      controls();
+    }
+  }
+
+  function resume() {
+    if (busy() || !quiz.active) return;
+    quiz.close();
+    drawPage();
+    get('quiz').focus({ preventScroll: true });
   }
 
   function drawPage() {
@@ -234,7 +269,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
     edit();
   };
   get('new').onclick = () => {
-    if (busy()) return;
+    if (busy() || !reading()) return;
     persist();
     warning = '';
     edit();
@@ -295,12 +330,22 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
   };
   get('prev').onclick = () => go(article.page - 1);
   get('next').onclick = () => go(article.page + 1);
+  get('quiz').onclick = () => {
+    if (busy() || !reading()) return;
+    resetSelection();
+    warning = '';
+    persist();
+    get('page').hidden = true;
+    controls();
+    return quiz.start(article);
+  };
   get('finish').onclick = () => {
     if (busy() || !reading() || get('finish').hidden) return;
     article.finished = !article.finished;
     if (!article.finished) return go(0);
     summary();
     persist();
+    return onFinished(article.text);
   };
   manual.oninput = controls;
   add.onclick = collect;
@@ -313,12 +358,21 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
   window.addEventListener('pagehide', () => { if (reading()) persist(); });
   const exit = () => {
     if (busy()) return;
+    if (quiz.active) return resume();
     if (article && !reading()) return cancel();
     return back();
   };
   get('back').onclick = exit;
   return {
     back: exit,
+    // A pre-badge bookmark can prove completion of the latest article only.
+    finishedText() {
+      try {
+        const saved = JSON.parse(window.localStorage.getItem(storageKey));
+        if (saved?.finished === true) return create(saved.text, []).text;
+      } catch { /* The reader reports invalid bookmarks when opened. */ }
+      return null;
+    },
     beginReturn() {
       if (busy()) return false;
       returning = true;
@@ -333,6 +387,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
     },
     leave() {
       if (article) persist();
+      quiz.close();
       stopImport();
       resetSelection();
       get('page').hidden = true;
@@ -343,6 +398,7 @@ window.GlanceReader = function ({ $, elem, msg, invoke, entries, show, back, rem
       text.replaceChildren();
     },
     relabel() {
+      quiz.relabel();
       if (reading()) { markWords(); summary(); showCard(); }
       controls();
     },

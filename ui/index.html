@@ -36,6 +36,14 @@
     </button>
   </header>
 
+  <aside id="achievement-alert" hidden aria-labelledby="achievement-title">
+    <div role="status" aria-atomic="true">
+      <strong id="achievement-title" data-i18n="achievementTitle">Badge wall</strong>
+      <div id="achievement-news"></div>
+    </div>
+    <button id="achievement-dismiss" class="ghost" data-i18n="reminderDismiss">Dismiss</button>
+  </aside>
+
   <aside id="reminder-alert" hidden aria-labelledby="reminder-title">
     <div role="status" aria-atomic="true">
       <strong id="reminder-title" data-i18n="reminderTitle">Glance · Review reminder</strong>
@@ -199,6 +207,7 @@
       <button id="lex-mastered" class="ghost" data-i18n="mastered" aria-controls="view-mastered">Mastered</button>
       <button id="lex-stats-open" class="ghost" title="Vocabulary stats" data-i18n-title="statsTitle" data-i18n="statsButton" aria-controls="view-stats">Stats</button>
       <button id="lex-check-in" class="ghost" data-i18n="checkInTitle" aria-controls="view-check-in">Check-in calendar</button>
+      <button id="lex-achievements" class="ghost" data-i18n="achievementTitle" aria-controls="view-achievements">Badge wall</button>
       <button id="lex-report" class="ghost" title="See weekly progress, dictation and suggested goals" data-i18n-title="weeklyTip" data-i18n="weekly" aria-controls="view-report">Weekly</button>
     </div>
     <section id="review-decks" aria-labelledby="deck-heading" hidden>
@@ -612,6 +621,30 @@
     </div>
   </section>
 
+  <section id="view-achievements" class="view wrong-book" aria-label="Badge wall" data-i18n-aria-label="achievementTitle" hidden>
+    <div class="rv-top">
+      <button id="achievement-back" class="ghost" data-i18n="back">Back</button>
+      <h2 id="achievement-heading" data-i18n="achievementTitle">Badge wall</h2>
+      <button id="achievement-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div class="achievement-body">
+      <p id="achievement-status" role="status" aria-atomic="true"></p>
+      <div id="achievement-data" hidden>
+        <div class="achievement-summary">
+          <strong id="achievement-count" aria-live="polite"></strong>
+          <div role="group" aria-label="Badge status" data-i18n-aria-label="achievementFilter">
+            <button id="achievement-all" class="ghost" data-i18n="achievementAll" aria-pressed="true">All</button>
+            <button id="achievement-earned" class="ghost" data-i18n="achievementEarned" aria-pressed="false">Unlocked</button>
+            <button id="achievement-locked" class="ghost" data-i18n="achievementLocked" aria-pressed="false">Locked</button>
+          </div>
+        </div>
+        <p id="achievement-rule" data-i18n="achievementRule">Earned badges stay on this device even if your totals fall. Dates show when Glance first recorded each milestone (UTC).</p>
+        <div id="achievement-groups"></div>
+        <p id="achievement-empty" role="status" hidden></p>
+      </div>
+    </div>
+  </section>
+
   <section id="view-check-in" class="view wrong-book" aria-label="Check-in calendar" data-i18n-aria-label="checkInTitle" hidden>
     <div class="rv-top">
       <button id="check-in-back" class="ghost" data-i18n="back">Back</button>
@@ -675,6 +708,7 @@
           <strong id="reader-progress" aria-live="polite"></strong>
           <button id="reader-next" class="ghost" data-i18n="nextPage">Next page</button>
           <button id="reader-finish" class="ghost primary" hidden></button>
+          <button id="reader-quiz" class="pill primary" data-i18n="quizTitle" aria-controls="quiz-panel">Reading quiz</button>
         </div>
         <div id="reader-stats" aria-live="polite"></div>
         <p id="reader-help" data-i18n="readerHelp">Highlighted words are new. Dotted underlines mark words in progress. Select a word to see its meaning or use the arrow keys and Enter.</p>
@@ -688,7 +722,31 @@
           <div id="reader-meaning" dir="auto" role="status"></div>
           <input id="reader-manual" type="text" maxlength="500" placeholder="Enter a meaning" data-i18n-placeholder="readerManual" aria-label="Enter a meaning" data-i18n-aria-label="readerManual" hidden />
         </div>
-        <p id="reader-privacy" data-i18n="readerPrivacy">The latest article and progress stay on this device. If allowed, your translation service may receive the selected word only. Saving a word includes up to 220 characters of context.</p>
+        <p id="reader-privacy" data-i18n="readerPrivacy">The latest article, progress and up to 128 short lookup meanings stay on this device. If allowed, your translation service may receive the selected word only. Saving a word includes up to 220 characters of context.</p>
+      </div>
+      <div id="quiz-panel" role="group" aria-labelledby="quiz-title" hidden>
+        <div class="reader-actions">
+          <h3 id="quiz-title" data-i18n="quizTitle">Reading quiz</h3>
+          <button id="quiz-return" class="ghost" data-i18n="quizReturn">Return to article</button>
+        </div>
+        <p id="quiz-info" role="status" tabindex="-1"></p>
+        <div id="quiz-card" hidden>
+          <strong id="quiz-task" tabindex="-1" aria-describedby="quiz-clue quiz-info"></strong>
+          <blockquote id="quiz-clue" dir="auto"></blockquote>
+          <div id="quiz-choices" role="group" aria-labelledby="quiz-task"></div>
+          <div id="quiz-feedback" aria-live="polite" aria-atomic="true">
+            <strong id="quiz-result"></strong>
+            <p id="quiz-explain"></p>
+            <blockquote id="quiz-source" dir="auto"></blockquote>
+            <p id="quiz-status"></p>
+          </div>
+        </div>
+        <div class="reader-actions">
+          <button id="quiz-retry" class="ghost" data-i18n="quizRetry" hidden>Retry saving</button>
+          <button id="quiz-queue" class="ghost" data-i18n="queueTitle" hidden>Today’s queue</button>
+          <button id="quiz-next" class="pill primary" data-i18n="collocationNext" hidden>Next question</button>
+        </div>
+        <p id="quiz-rule" data-i18n="quizRule">Questions use this article and local meanings. Missed words are saved with their sentence and added to today’s queue. Quiz answers do not count as review grades.</p>
       </div>
     </div>
   </section>
@@ -1129,6 +1187,7 @@
     <div id="rv-card" class="rv-card">
       <div class="rv-where-row">
         <span id="rv-where" class="rv-where"></span>
+        <span id="rv-quiz" data-i18n="quizTitle" hidden>Reading quiz</span>
         <span id="rv-nav" class="rv-nav" hidden>
           <button id="rv-prev" class="rv-step" data-i18n="previous">‹ Previous</button><span id="rv-pos" class="rv-pos">1/1</span><button id="rv-next" class="rv-step" data-i18n="next">Next ›</button>
         </span>
@@ -1852,7 +1911,10 @@
 <script src="lib/collocations.js"></script>
 <script src="lib/listening.js"></script>
 <script src="lib/reader-article.js"></script>
+<script src="lib/reading-quiz.js"></script>
+<script src="lib/reader-quiz.js"></script>
 <script src="lib/reader.js"></script>
+<script src="lib/achievements.js"></script>
 <script src="lib/check-ins.js"></script>
 <script src="lib/sentence-practice.js"></script>
 <script src="lib/review-load.js"></script>

@@ -213,6 +213,14 @@ Highlighted words are missing from your full Wordbook. Dotted underlines mark wo
 
 The reader saves the latest article on this device, 100 words per page. Reopen it to restore your position, lookup and addition counts, and highlights based on current mastery. Choose **Mark as read** on the last page. Starting a new article replaces the previous one. Confirm **Clear article** to remove the article and its progress. Saved words stay in Wordbook.
 
+### Reading quiz
+
+Open **Wordbook → Article reader → Reading quiz** with an article open. A round has up to 6 questions with 2 or 3 choices each. If Glance needs more material, select a new word to look it up and try again. The quiz uses the latest article, in-progress Wordbook entries, up to 128 saved lookup meanings and the local dictionary. Generating questions makes no online requests.
+
+For example, read “Two lanterns lit the path. Maya crossed the frozen bridge. The boat carried a compass.” A meaning question can ask what `lanterns` means. A detail question can ask which sentence comes just before Maya crosses the bridge. Shorter passages can ask you to match the start and end of a sentence. After each answer, check the explanation and the highlighted word in the original text. Choose **See results** for your score or **Return to article** to resume reading.
+
+A miss saves the tested word with up to 220 characters of context and makes it due in **Today’s queue**. The queue and review card show **Reading quiz** until your next rating. A word that was already overdue keeps its earlier due time. Quiz answers do not change review grades or count toward your daily goal. If saving fails, choose **Retry saving**.
+
 ### Sentence listening
 
 Open **Wordbook → Sentence listening** and choose a question type. With “At dawn, we reached the harbor.”, **Choose the meaning** asks what `harbor` means in context. **Find the missing word** plays the full sentence, then shows “At dawn, we reached the ____.” Select one of three answers with the mouse or keys 1–3. No typing is needed.
@@ -496,6 +504,19 @@ A day counts when saved ratings reach the daily review goal by midnight UTC. The
 
 The monthly totals separate **Goal met**, **Made up** and **Missed**. An unfinished current day and future dates do not count as misses. Each UTC month allows 2 make-ups for past missed dates in that same month. Unused credits expire at month-end. A make-up joins consecutive days without adding reviews or changing the schedule. For example, on January 31 you can make up January 30. On February 1, January is closed.
 
+### Badge wall
+
+Open **Wordbook → Badge wall**. Switch between **All**, **Unlocked** and **Locked** to see your progress toward each target. Glance announces new badges in the app and keeps earned badges on this device across restarts. The date is the first time Glance recorded that milestone (UTC).
+
+| Milestone | Bronze / Silver / Gold / Platinum |
+| --- | --- |
+| Longest streak on the UTC check-in calendar, including make-ups | 1 / 3 / 7 / 30 days |
+| Mastered words outside the archive | 1 / 10 / 50 / 100 words |
+| Most correct words in one of the last 50 completed dictations, including training | 1 / 5 / 10 / 20 words |
+| Distinct articles finished | 1 / 5 / 10 / 25 articles |
+
+Choose **Mark as read** on the last page of the reader. Reading again or changing only whitespace counts once. Clearing the article keeps your credit. If you used the reader before badges were added, only the latest saved article marked as read can be credited retroactively. For example, archiving a word may lower the current total from 10 to 9. You keep the silver badge and progress toward gold shows 9 / 50. Choose **Refresh** to retry a failed save.
+
 ### Read the two weekly reports
 
 **Weekly review report (UTC)** compares **This week** (the last 7 UTC days including today) with **Last week** (the preceding 7 days). It shows **Reviews completed** and **Days at goal** using the current goal. **Change** subtracts last week from this week, for example +7 reviews, -1 goal day or 0 for no change.
@@ -579,6 +600,8 @@ In **Shortcuts**, record or clear the three global shortcuts. Click **Save** to 
 - **Wordbook import** accepts up to 20 MiB and 20,000 entries per file. Anki TSV is export-only. Use **Restore** for a full backup.
 
 ## Development and license
+
+See [reading quiz and badge wall](docs/ARCHITECTURE.md#quiz-and-achievements) for question sources, progress calculations and focused tests.
 
 See [article reading and review reminders](docs/ARCHITECTURE.md#reading-and-reminders) for the local data formats and scheduling rules.
 

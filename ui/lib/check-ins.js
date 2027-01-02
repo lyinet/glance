@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceCheckIns = function ({ $, elem, msg, invoke, show, back, locale }) {
+window.GlanceCheckIns = function ({ $, elem, msg, invoke, show, back, locale, onChange }) {
   const exit = $('#check-in-back'), refresh = $('#check-in-refresh'), status = $('#check-in-status');
   const previous = $('#check-in-prev'), next = $('#check-in-next'), latest = $('#check-in-latest');
   const grid = $('#check-in-days'), apply = $('#check-in-apply'), body = $('#check-in-data');
@@ -188,6 +188,7 @@ window.GlanceCheckIns = function ({ $, elem, msg, invoke, show, back, locale }) 
     render();
     try {
       const page = await invoke('make_up_check_in', { date, today });
+      onChange();
       if (id !== request) return;
       if (!valid(page, data.month) || page.today !== today || page.days[selection].status !== 'makeup') {
         throw 'checkInUnconfirmed';

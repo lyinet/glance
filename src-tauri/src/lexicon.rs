@@ -14,6 +14,8 @@ pub mod review_load;
 pub mod review_planner;
 #[path = "review_reminder.rs"]
 pub mod review_reminder;
+#[path = "achievements.rs"]
+pub mod achievements;
 #[path = "review_decks.rs"]
 pub mod review_decks;
 #[path = "review_focus.rs"]
@@ -118,6 +120,8 @@ pub struct Entry {
     /// Explicitly selected for practice from dictation history. Never invent lapses.
     #[serde(default)]
     pub dictation_drill: bool,
+    /// A reading quiz brought this word into the queue. Cleared by the next rating.
+    pub reading_quiz: bool,
     /// 最近一次评分，供错题本显示。
     #[serde(default)]
     pub last_grade: String,
@@ -363,6 +367,7 @@ struct RankedQueue<'a> {
 #[derive(Debug, Serialize)]
 pub struct QueueItem {
     pub word: String,
+    pub reading_quiz: bool,
     pub due: u64,
     pub interval_days: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -381,6 +386,7 @@ pub struct OverdueCheck {
 #[derive(Debug, Serialize)]
 pub struct ReviewCard {
     pub word: String,
+    pub reading_quiz: bool,
     pub gloss: String,
     pub definition: String,
     pub encounters: u32,
@@ -1232,6 +1238,7 @@ impl ReviewRows {
                 correct_streak: write_uint,
                 miss_streak: write_uint,
                 dictation_drill: write_bool,
+                reading_quiz: write_bool,
                 last_grade: write_text,
             }
         );
@@ -1373,6 +1380,7 @@ struct RatingState {
     correct_streak: u8,
     miss_streak: u32,
     dictation_drill: bool,
+    reading_quiz: bool,
     last_grade: String,
     mastered_at: u64,
 }
@@ -1385,6 +1393,7 @@ impl RatingState {
             correct_streak: e.correct_streak, last_grade: e.last_grade.clone(),
             miss_streak: e.miss_streak,
             dictation_drill: e.dictation_drill,
+            reading_quiz: e.reading_quiz,
             mastered_at: e.mastered_at,
         }
     }
@@ -1400,6 +1409,7 @@ impl RatingState {
         e.correct_streak = self.correct_streak;
         e.miss_streak = self.miss_streak;
         e.dictation_drill = self.dictation_drill;
+        e.reading_quiz = self.reading_quiz;
         e.last_grade.clone_from(&self.last_grade);
         e.mastered_at = self.mastered_at;
     }
@@ -2506,6 +2516,7 @@ impl Lexicon {
             .into_iter()
             .map(|(_, e, interval_days)| QueueItem {
                 word: e.word.clone(),
+                reading_quiz: e.reading_quiz,
                 due: e.due,
                 interval_days,
                 plan_blocked: (!self.study_plans.limits.is_empty()).then(|| {
@@ -2557,6 +2568,7 @@ impl Lexicon {
         let cards = batch.into_iter()
             .map(|e| ReviewCard {
                 word: e.word.clone(),
+                reading_quiz: e.reading_quiz,
                 gloss: e.gloss.clone(),
                 definition: e.definition.clone(),
                 encounters: e.encounters,
@@ -2665,6 +2677,7 @@ impl Lexicon {
                 e.correct_streak = 0;
             }
         }
+        e.reading_quiz = false;
         e.last_grade = grade.as_str().to_string();
         ReviewEvent { ts: t, correct: grade != ReviewGrade::Again, new_word: Some(new) }
     }
@@ -5856,6 +5869,7 @@ mod tests {
             correct_streak: 2,
             miss_streak: 4,
             dictation_drill: true,
+            reading_quiz: true,
             last_grade: "again".into(),
         };
         let mut bytes = vec![b'['];

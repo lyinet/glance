@@ -2099,6 +2099,14 @@ fn echo_preview(state: State<AppState>, word: String) -> Result<lexicon::Interva
 }
 
 /// 每日复习目标（收敛 5..=100），返回最新学习统计
+/// Serialize the snapshot and the sidecar update with other Wordbook changes.
+#[tauri::command]
+fn achievement_wall(
+    state: State<AppState>, articles: Vec<String>,
+) -> Result<lexicon::achievements::Wall, &'static str> {
+    state.lexicon.lock().achievement_wall(articles, lexicon::now())
+}
+
 #[tauri::command]
 fn check_in_calendar(
     state: State<AppState>, month: Option<String>,
@@ -2194,6 +2202,31 @@ async fn reading_lookup(state: State<'_, AppState>, word: String) -> Result<Stri
     }).await;
     translate::completed(end, &result).map_err(|_| "readerLookupFailed")?;
     state.cache.lock().put_borrowed(tag, &word, &result);
+    Ok(result)
+}
+
+/// The quiz can consult the local pack, never a translation provider or history.
+#[tauri::command]
+async fn reading_quiz_glosses(
+    state: State<'_, AppState>, words: Vec<String>,
+) -> Vec<(String, String)> {
+    let cfg = Arc::clone(&state.config.lock());
+    let pack = state.dictionary_pack(false).await;
+    let Ok(pack) = pack.as_ref() else { return Vec::new() };
+    words.into_iter().take(512).filter_map(|raw| {
+        let word = lexicon::reading::term(&raw).ok()?;
+        let target = textproc::resolve_target_lang(&word, &cfg.target_lang);
+        let definition = pack.lookup(target, &word)?;
+        Some((word, definition.chars().take(500).collect()))
+    }).collect()
+}
+
+#[tauri::command]
+fn queue_reading_miss(
+    handle: AppHandle, state: State<AppState>, miss: lexicon::reading::QuizMiss,
+) -> Result<lexicon::reading::Addition, &'static str> {
+    let result = state.lexicon.lock().queue_reading_miss(miss)?;
+    refresh_review_badge(&handle);
     Ok(result)
 }
 
@@ -2723,6 +2756,7 @@ fn main() {
             echo_preview,
             echo_set_goal,
             check_in_calendar,
+            achievement_wall,
             make_up_check_in,
             weekly_stats,
             review_count,
@@ -2731,6 +2765,8 @@ fn main() {
             history_batch,
             lexicon_add_manual,
             reading_lookup,
+            reading_quiz_glosses,
+            queue_reading_miss,
             add_reading_word,
             save_report,
             get_diagnostics,

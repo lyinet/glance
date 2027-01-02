@@ -639,6 +639,64 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+<a id="quiz-and-achievements"></a>
+
+### Reading quiz and badge wall · 阅读理解小测与学习成就徽章墙 · 閱讀理解小測與學習成就徽章牆
+
+| Tauri command / 命令 / 指令 | Input / 输入 / 輸入 | Output / 输出 / 輸出 |
+| --- | --- | --- |
+| `reading_quiz_glosses` | `{words: string[]}` | `[word, definition][]` |
+| `queue_reading_miss` | `{miss: {word, sentence, meaning, marker}}` | `{entry, added}` |
+| `achievement_wall` | `{articles: string[]}` | `{current_streak, groups}` |
+
+`marker = null | {word, added, due, reviews}`
+
+`Group = {kind: streak | mastery | dictation | reading, value, badges: [{target, progress, unlocked_at, fresh}]}`
+
+| `kind` | Bronze / 铜 / 銅 | Silver / 银 / 銀 | Gold / 金 | Platinum / 铂金 / 鉑金 |
+| --- | ---: | ---: | ---: | ---: |
+| `streak` | 1 | 3 | 7 | 30 |
+| `mastery` | 1 | 10 | 50 | 100 |
+| `dictation` | 1 | 5 | 10 | 20 |
+| `reading` | 1 | 5 | 10 | 25 |
+
+#### English
+
+**Reading quiz.** The reader opens `#quiz-panel` from `#reader-quiz`. `ui/lib/reading-quiz.js` uses the latest article’s tokens and offsets. It prioritizes looked-up and added words, skips archived and mastered targets and keeps up to 128 short lookup meanings in `glance.reader.v1`. The local pack can supply up to 512 distinct candidate words per request. Quiz generation never calls a translation service. A round alternates sentence order or sentence halves with meaning questions, up to six when the material allows. `ui/lib/reader-quiz.js` reveals the source and explanation after an answer.
+
+**Queue.** Only misses invoke the write. `src-tauri/src/reading.rs` checks that the target occurs in the source excerpt (up to 220 Unicode characters). It verifies an existing card’s marker and meaning, or creates a card for a fresh word with a known meaning. The atomic write sets `reading_quiz` and uses `min(due, now)` without recording a grade. The next rating clears the source flag and undo restores it. A failed write rolls back the card and permits a retry. A stale card requires reopening the article from Wordbook.
+
+**Badge wall.** `#lex-achievements` opens `#view-achievements`. Under the Wordbook lock, `src-tauri/src/achievements.rs` reads the UTC check-in calendar’s best streak including make-ups, unarchived entries at stage ≥ 8, the most correct answers in any of the last 50 completed dictations including training, and distinct finished articles. A locked badge follows the current value. An earned badge keeps full progress and its first recorded Unix timestamp, even if the group total falls.
+
+**Local storage.** On the last page, marking an article as read triggers `ui/lib/achievements.js`. At startup it also checks the latest saved completion. Web Crypto hashes the trimmed UTF-8 text after collapsing whitespace to single spaces (SHA-256, case preserved). Only lowercase hexadecimal IDs go to the badge command. `glance.achievements.pending.v1` holds unconfirmed IDs for replay. The native code saves IDs and unlock times together in `achievements.json` beside the Wordbook. Serialized refreshes preserve one-time `fresh` notices. Save failures can be retried and unreadable or newer files are left intact.
+
+#### 简体中文
+
+**阅读理解小测。** 阅读器通过 `#reader-quiz` 打开 `#quiz-panel`。`ui/lib/reading-quiz.js` 使用最近一篇文章的词和偏移，优先选择已查、已收词，排除已归档和已掌握的目标词。`glance.reader.v1` 最多保存 128 条查词简释。每次可向本机词典查询最多 512 个不同的候选词，出题不调用翻译服务。按材料交替生成原句顺序或前后句段配对题和语境词义题，每轮最多 6 题。`ui/lib/reader-quiz.js` 在作答后展示出处与讲解。
+
+**复习队列。** 仅答错时请求写入。`src-tauri/src/reading.rs` 核对目标词是否出现在最多 220 个 Unicode 字符的原文片段中。已有词核对排程快照和释义，有释义的未收词则新建卡片。原子保存时设置 `reading_quiz`，到期时间取 `min(due, now)`，不产生评分。下次评分清除来源标记，撤销评分可恢复标记。写入失败时回滚并允许重试。词条已变化时需从遇见本重新打开文章。
+
+**学习成就徽章墙。** `#lex-achievements` 打开 `#view-achievements`。`src-tauri/src/achievements.rs` 在词库锁内读取 UTC 打卡日历的最长连续天数（含补卡）、未归档且阶段 ≥ 8 的词数、最近 50 轮已完成听写中的单轮最高答对词数（含专项训练）和去重读完篇数。未解锁进度跟随当前值。已解锁的徽章保持满进度和首次记录的 Unix 时间戳，分类总数可以回落。
+
+**本机存储。** 在末页标记读完时触发 `ui/lib/achievements.js`，启动时也检查最近一篇已存文章的完成标记。去除正文首尾空白、连续空白合并为一个空格，保留大小写。Web Crypto 对 UTF-8 内容计算 SHA-256，徽章命令只接收小写十六进制标识。`glance.achievements.pending.v1` 暂存待确认标识供重试。原生端将标识和解锁时间一起原子保存到词库旁的 `achievements.json`。串行刷新保留一次性 `fresh` 提示。保存失败可重试，无法读取或版本更新的文件保留原样。
+
+#### 繁體中文
+
+**閱讀理解小測。** 閱讀器透過 `#reader-quiz` 開啟 `#quiz-panel`。`ui/lib/reading-quiz.js` 使用最近一篇文章的單字和位置，優先選擇已查、已收詞，排除已封存和已掌握的目標詞。`glance.reader.v1` 最多儲存 128 筆查詞簡釋。每次可向本機詞典查詢最多 512 個不同的候選詞，出題不呼叫翻譯服務。依材料交替產生原句順序或前後句段配對題和語境詞義題，每輪最多 6 題。`ui/lib/reader-quiz.js` 在作答後顯示出處與講解。
+
+**複習佇列。** 僅答錯時請求寫入。`src-tauri/src/reading.rs` 核對目標詞是否出現在最多 220 個 Unicode 字元的原文片段中。既有詞核對排程快照和釋義，有釋義的未收詞則建立卡片。原子儲存時設定 `reading_quiz`，到期時間取 `min(due, now)`，不產生評分。下次評分清除來源標記，復原評分可恢復標記。寫入失敗時還原並允許重試。詞條已變更時需從遇見本重新開啟文章。
+
+**學習成就徽章牆。** `#lex-achievements` 開啟 `#view-achievements`。`src-tauri/src/achievements.rs` 在詞庫鎖內讀取 UTC 打卡日曆的最長連續天數（含補卡）、未封存且階段 ≥ 8 的詞數、最近 50 輪已完成聽寫中的單輪最高答對詞數（含專項訓練）和去重讀完篇數。未解鎖進度跟隨目前值。已解鎖的徽章保持滿進度和首次記錄的 Unix 時間戳，分類總數可以回落。
+
+**本機儲存。** 在末頁標記讀完時觸發 `ui/lib/achievements.js`，啟動時也檢查最近一篇已存文章的完成標記。去除內文首尾空白、連續空白合併為一個空格，保留大小寫。Web Crypto 對 UTF-8 內容計算 SHA-256，徽章指令只接收小寫十六進位識別碼。`glance.achievements.pending.v1` 暫存待確認識別碼供重試。原生端將識別碼和解鎖時間一起原子儲存到詞庫旁的 `achievements.json`。依序重新整理保留一次性 `fresh` 提示。儲存失敗可重試，無法讀取或版本較新的檔案保留原樣。
+
+#### Focused tests · 定向测试 · 定向測試
+
+```bash
+node --single-threaded --test --test-concurrency=1 --test-isolation=none tests/reading-quiz.test.js tests/achievements.test.js
+cargo test --manifest-path src-tauri/Cargo.toml -j 1 -- --test-threads=1 lexicon::reading::tests::quiz_ lexicon::achievements::
+```
+
 <a id="reading-and-reminders"></a>
 
 ### Article reading and review reminders · 阅读标生词与复习提醒计划 · 閱讀標生詞與複習提醒計畫

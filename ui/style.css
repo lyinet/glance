@@ -443,10 +443,27 @@ button.solid:hover { filter: brightness(1.15); }
 #reader-add { margin-inline-start: auto; }
 #reader-manual, #reader-meaning { margin-top: 6px; }
 #reader-meaning { white-space: pre-wrap; max-height: 20vh; overflow: auto; user-select: text; }
+#quiz-panel { width: min(100%, 540px); margin: 0 auto; }
+#quiz-title { margin: 0 auto 0 0; font-size: 16px; }
+#quiz-info { font-variant-numeric: tabular-nums; }
+#quiz-task { display: block; font-size: 15px; }
+#quiz-panel blockquote { margin: 8px 0; padding: 10px 14px; background: var(--chip); border-radius: 12px;
+  white-space: pre-wrap; user-select: text; font-size: 15px; }
+#quiz-choices { display: grid; gap: 6px; margin: 12px 0; }
+#quiz-choices button { text-align: start; white-space: normal; overflow-wrap: anywhere; line-height: 1.45;
+  border: 1px solid var(--line); padding: 8px 12px; border-radius: 12px; }
+#quiz-choices button:enabled:hover { border-color: var(--ink); background: var(--chip); }
+#quiz-panel .correct, #quiz-panel .missed { opacity: 1; border-color: currentColor; font-weight: 650; }
+#quiz-panel .correct { color: var(--ok); }
+#quiz-panel .missed { color: var(--danger); }
+#quiz-source:empty, #quiz-feedback p:empty { display: none; }
+#quiz-source mark { color: var(--hot); background: var(--hot-soft); border-radius: 4px; font-weight: 650; }
+#quiz-rule { font-size: 12px; margin-top: 14px; }
+#rv-quiz { font-size: 12px; color: var(--hot); }
 #planner-range { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
-#reminder-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 8px;
+#reminder-alert, #achievement-alert { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 16px 8px;
   padding: 10px 14px; border-radius: 14px; background: var(--chip-2); font-size: 12px; line-height: 1.45; }
-#reminder-alert > div { flex: 1 1 235px; }
+#reminder-alert > div, #achievement-alert > div { flex: 1 1 235px; }
 #reminder-alert strong, #reminder-preview strong { color: var(--ok); }
 #reminder-panel { background: var(--chip); border-radius: 16px; margin-bottom: 14px; padding: 12px 16px; }
 .reminder-line, .reminder-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -496,7 +513,39 @@ button.solid:hover { filter: brightness(1.15); }
 .planner-scroll .over .forecast-track span { background: var(--hot); }
 .planner-scroll td.carry { background: var(--hot-soft); color: var(--hot); font-weight: 650; }
 .planner-scroll tr:last-child > * { border-bottom: none; }
-#check-in-refresh { margin-inline-start: auto; }
+#achievement-alert strong { color: var(--ok); }
+#achievement-refresh, #check-in-refresh { margin-inline-start: auto; }
+.achievement-body { width: min(100%, 640px); margin: 0 auto; font-size: 13px; line-height: 1.45;
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.achievement-body p { font-size: 12px; color: var(--fg-2); margin: 4px 0 10px; }
+#achievement-status:empty { display: none; }
+.achievement-summary, .achievement-group h3 { display: flex; align-items: center; justify-content: space-between;
+  gap: 6px; flex-wrap: wrap; }
+.achievement-summary [aria-pressed="true"] { background: var(--ink); color: var(--on-ink); }
+.achievement-group { margin: 14px 0; padding: 12px; background: var(--chip); border-radius: 16px; }
+.achievement-group h3 { margin: 0; font-size: 14px; }
+.achievement-value { padding: 2px 10px; background: var(--ink); color: var(--on-ink); border-radius: 20px; }
+.achievement-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px;
+  margin: 0; padding: 0; list-style: none; }
+.achievement-tile { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 10px 5px;
+  border-radius: 12px; border: 1px solid var(--line); color: var(--fg-2); font-size: 12px; text-align: center; }
+.achievement-tile.earned { color: var(--fg); background: var(--chip-2); }
+.achievement-tile.earned .achievement-state { color: var(--ok); font-weight: 600; }
+.achievement-tile small, .achievement-tile time { font-size: 11px; }
+.achievement-tile time { color: var(--fg-2); }
+.achievement-tile progress { width: 88%; height: 7px; accent-color: var(--ink); margin: 3px 0; }
+.achievement-tile.earned progress { accent-color: var(--ok); }
+.achievement-seal { display: grid; place-items: center; width: 42px; height: 42px; margin: 2px auto 5px;
+  border-radius: 50%; border: 2px dashed var(--line); font-size: 16px; font-weight: 700; }
+.tier-0 { --medal: #d79262; }
+.tier-1 { --medal: #b4bcc8; }
+.tier-2 { --medal: #f1c559; }
+.tier-3 { --medal: #93d7cf; }
+.earned .achievement-seal { border: 4px double rgba(34,29,25,.46); color: #211e1a;
+  background: linear-gradient(135deg, #fff9, transparent 60%), var(--medal); box-shadow: 0 3px 0 var(--line); }
+@media (max-width: 440px) {
+  .achievement-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .check-in-body { width: min(100%, 510px); margin: 0 auto; font-size: 13px; text-align: center;
   line-height: 1.45; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .check-in-body p { margin: 6px 0; }

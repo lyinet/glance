@@ -1,6 +1,6 @@
 'use strict';
 
-window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, listen, queue, show, back, validReviewDays, midnight, locale }) {
+window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, listen, queue, show, back, validReviewDays, midnight, locale, onGoal }) {
   const get = name => $('#planner-' + name);
   const exit = get('back'), input = get('minutes'), preview = get('preview'), apply = get('apply');
   const status = get('status'), rows = get('days');
@@ -172,6 +172,7 @@ window.GlanceReviewPlanner = function ({ $, elem, msg, invoke, listen, queue, sh
     render();
     try {
       const stats = await invoke('apply_review_goal', { preview: data });
+      onGoal();
       if (id !== request) return;
       if (stats?.daily_goal !== expected) throw 'plannerUnconfirmed';
       // The native write verifies every bucket. With no change to due dates,

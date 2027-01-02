@@ -159,6 +159,19 @@ struct WeeklyAnswer {
 }
 
 impl Lexicon {
+    /// Same completed sessions as dictation history, including training.
+    /// Partial drafts, wrong answers and skips never contribute correct words.
+    pub(super) fn best_dictation_round(&self, ts: u64) -> usize {
+        self.dictations
+            .iter()
+            .rev()
+            .take(HISTORY_LIMIT)
+            .filter(|s| s.ts <= ts && s.answers.len() <= ROUND_LIMIT)
+            .map(|s| s.answers.iter().filter(|a| a.outcome == Outcome::Good).count())
+            .max()
+            .unwrap_or(0)
+    }
+
     pub(super) fn weekly_dictations(&self) -> Vec<WeeklyRound> {
         self.dictations
             .iter()

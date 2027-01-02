@@ -38,7 +38,7 @@ const el = {
   review: $('#view-review'), wrong: $('#view-wrong'), report: $('#view-report'), stats: $('#view-stats'),
   sentence: $('#view-sentence'), parts: $('#view-parts'), race: $('#view-race'),
   collocation: $('#view-collocation'), listening: $('#view-listening'), checkIn: $('#view-check-in'),
-  planner: $('#view-planner'), reader: $('#view-reader'),
+  planner: $('#view-planner'), reader: $('#view-reader'), achievements: $('#view-achievements'),
   mastered: $('#view-mastered'), tomorrow: $('#view-tomorrow'),
   form: $('#settings-form'), msg: $('#settings-msg'),
   uiLang: $('#ui-lang'), profileSelect: $('#profile-select'), keyHint: $('#key-hint'),
@@ -1162,7 +1162,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (!e.repeat) (curView === 'listening' ? listening : collocations).choose(Number(k) - 1);
     return;
   }
-  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
+  if (['parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'achievements'].includes(curView) && e.repeat && (k === 'enter' || k === ' ')) {
     e.preventDefault();
     return;
   }
@@ -1196,7 +1196,7 @@ function handleViewKey(e, active, activeTag, meta) {
     if (curView === 'parts') return wordParts.back();
     if (curView === 'race') return spellingRace.back();
     if (curView === 'reader') return reader.back();
-    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'collocation', 'listening', 'checkIn', 'planner'].includes(curView)) {
+    if (['wrong', 'mastered', 'tomorrow', 'sentence', 'collocation', 'listening', 'checkIn', 'planner', 'achievements'].includes(curView)) {
       openLexicon();
       return;
     }
@@ -1329,6 +1329,7 @@ function showView(v) {
   if (previous === 'listening' && v !== previous) listening.leave();
   if (previous === 'reader' && v !== previous) reader.leave();
   if (previous === 'checkIn' && v !== previous) checkIns.leave();
+  if (previous === 'achievements' && v !== previous) achievements.leave();
   if (previous === 'planner' && v !== previous) reviewPlanner.leave();
   if (previous === 'tomorrow' && v !== previous) {
     tomorrowBook = null;
@@ -1351,7 +1352,7 @@ function showView(v) {
   }
   if (v !== 'main') speech.stop();
   curView = v;
-  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader'];
+  const bookViews = ['lexicon', 'wrong', 'mastered', 'tomorrow', 'sentence', 'parts', 'race', 'collocation', 'listening', 'checkIn', 'planner', 'reader', 'achievements'];
   for (const k of ['main', 'settings', ...bookViews, 'review', 'report', 'stats']) el[k].hidden = v !== k;
   const inBook = bookViews.includes(v);
   $('#btn-book').classList.toggle('on', inBook);
@@ -3260,7 +3261,7 @@ function createWordDetails(e) {
 
 async function openLexicon({ retryReturn = false, statsTag = null, page = null } = {}) {
   const lesson = { race: spellingRace, parts: wordParts, sentence: sentencePractice, collocation: collocations,
-    listening, checkIn: checkIns, planner: reviewPlanner, reader }[curView];
+    listening, checkIn: checkIns, planner: reviewPlanner, reader, achievements }[curView];
   if (lesson && !lesson.beginReturn()) return;
   const fromOverdue = curView === 'review' && rvOverdue;
   const fromDeck = curView === 'review' && rvDeck;
@@ -3342,6 +3343,7 @@ async function openLexicon({ retryReturn = false, statsTag = null, page = null }
   else if (from === 'listening') $('#lex-listening').focus();
   else if (from === 'reader') $('#lex-reader').focus();
   else if (from === 'checkIn') $('#lex-check-in').focus();
+  else if (from === 'achievements') $('#lex-achievements').focus();
   else if (from === 'planner') $('#lex-planner').focus();
   else if (from === 'sentence') $('#lex-sentence').focus();
   else if (from === 'report') $('#lex-report').focus();
@@ -3980,6 +3982,7 @@ async function saveStatsGoal(goal) {
   $('#stats-refresh').disabled = true;
   try {
     await invoke('echo_set_goal', { goal });
+    achievements.refresh();
   } catch {
     if (request === statsRequest && curView === 'stats') statsGoal.showError(msg('reviewGoalFailed'));
     return;
@@ -4854,6 +4857,7 @@ async function exportTagTsv(tag, sourceButton = null, inReview = false) {
 // A list can be read between submitting a write and receiving its reply.
 function refreshVisibleStats() {
   lexMutationRevision++;
+  achievements.refresh();
   if (curView === 'stats') loadVocabularyStats({ keepEditor: statsGoal.open });
 }
 
@@ -5002,15 +5006,21 @@ const listening = window.GlanceListening({
   $, elem, msg, invoke, speech, show: () => showView('listening'), back: openLexicon,
   queue: () => openReview({ today: true }), refresh: refreshRatingViews,
 });
+const achievements = window.GlanceAchievements({
+  $, elem, msg, invoke, show: () => showView('achievements'), back: openLexicon,
+});
 const reader = window.GlanceReader({
   $, elem, msg, invoke, show: () => showView('reader'), back: openLexicon,
-  entries: () => lexEntries, rememberWord,
+  entries: () => lexEntries, rememberWord, queue: () => openReview({ today: true }),
+  onFinished: achievements.finish,
 });
 const checkIns = window.GlanceCheckIns({
   $, elem, msg, invoke, show: () => showView('checkIn'), back: openLexicon, locale: () => i18n.locale,
+  onChange: achievements.refresh,
 });
 const reviewPlanner = window.GlanceReviewPlanner({
   $, elem, msg, invoke, listen, show: () => showView('planner'), back: openLexicon,
+  onGoal: achievements.refresh,
   queue: () => openReview({ today: true }),
   validReviewDays, midnight: reviewMidnight, locale: () => i18n.locale,
 });
@@ -5166,6 +5176,7 @@ function renderQueuePage(page, keepScroll = false) {
     const row = elem('tr', later ? 'queue-later' : '');
     const word = elem('td');
     if (later) word.append(elem('small', '', msg('queueLater')));
+    if (item.reading_quiz) word.append(elem('small', '', msg('quizTitle')));
     word.append(item.word);
     row.append(word, elem('td', '', formatIntervalDays(item.interval_days)), elem('td', '', queueTime(item.due)));
     return row;
@@ -5958,6 +5969,7 @@ function renderDictationPrompt() {
 // 只重画题干：翻页遇见记录时不动答案区（揭晓后换句也保持揭晓状态）
 function renderPrompt() {
   const prompt = $('#rv-prompt');
+  $('#rv-quiz').hidden = !rvCur.reading_quiz;
   prompt.classList.toggle('dictation-hidden', rvDictation);
   if (rvDictation) return renderDictationPrompt();
   prompt.textContent = '';
@@ -6555,6 +6567,7 @@ async function skipDictation() {
     reviewStatus();
     try {
       await invoke('finish_skipped_dictation', { dictation });
+      achievements.refresh();
     } catch (err) {
       if (session !== rvSession) return;
       rvGrading = false;
@@ -6631,6 +6644,7 @@ async function saveGoal(goal) {
   let stats;
   try {
     stats = await invoke('echo_set_goal', { goal });
+    achievements.refresh();
   } catch {
     if (session !== rvSession) return;
     reviewBusy(false);
@@ -7864,6 +7878,7 @@ function applyLanguage(code) {
   if (curView === 'listening') listening.relabel();
   if (curView === 'reader') reader.relabel();
   if (curView === 'checkIn') checkIns.relabel();
+  achievements.relabel();
   reviewPlanner.relabelReminder();
   if (curView === 'planner') reviewPlanner.relabel();
   if (rvPlan) renderQueueContent(rvPage);
@@ -8567,6 +8582,7 @@ async function initWindowStatus() {
 }
 
 initWindowStatus();
+achievements.start(reader.finishedText());
 invoke('get_config').then((c) => {
   if (needsSetup !== null) return; // A more recent settings read already completed.
   applyLanguage(c.ui_lang);
@@ -8581,4 +8597,9 @@ refreshPermission();
 refreshWindow();
 studyPlans.refreshHome();
 // 窗口重获焦点（如从系统设置切回来）→ 刷新权限状态、遇见本与待复习数
-window.addEventListener('focus', () => { refreshPermission(); refreshWindow(); studyPlans.refreshHome(); });
+window.addEventListener('focus', () => {
+  refreshPermission();
+  refreshWindow();
+  studyPlans.refreshHome();
+  achievements.refresh();
+});
