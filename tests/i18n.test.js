@@ -574,6 +574,12 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   // choices a name so deleting a row also fails.
   const table = require('../ui/lib/root-table.js');
   const indirect = [
+    'familyNew',
+    'clinicEmpty', 'clinicLength', 'clinicClear',
+    ...Object.values(require('../ui/lib/grammar-diagnosis.js').types).flat()
+      .filter(key => key.startsWith('clinic')),
+    ...Object.values(require('../ui/lib/clinic-practice.js').pools).flat()
+      .map(q => q.line).filter(key => key.startsWith('clinic')),
     ...new Set([...table.roots.flatMap(item => [item.meaning, item.hint]),
       ...Object.values(table.prefixes), ...Object.values(table.suffixes)].filter(key => key.startsWith('story'))),
     ...require('../ui/lib/grammar.js').topics,
@@ -636,6 +642,17 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
   ];
   const scripts = [...files].map(read).join('\n');
   auditCalls(scripts, used);
+  // Word-specific keys are built from the spelling. Audit the actual cards
+  // reachable from the loaded module, independently of the message catalog.
+  assert.ok(files.has('lib/word-family.js'));
+  for (const { nodes } of require('../ui/lib/word-family.js').buildFamilies([])) {
+    for (const { card } of nodes.values()) {
+      for (const key of [card.gloss, card.example]) {
+        assert.ok(Object.hasOwn(messages, key), key);
+        used.add(key);
+      }
+    }
+  }
   for (const key of indirect) {
     assert.ok(!used.has(key), key + ' already has a direct reference');
     assert.match(scripts, new RegExp('\\b' + key + '\\b'), key);

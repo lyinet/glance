@@ -1790,3 +1790,56 @@ test('a late backup cannot replace newer selected-export feedback', async () => 
     }
   }
 });
+
+for (const lesson of ['families', 'clinic']) {
+  test('wordbook drafts · ' + lesson + ' return keeps edits, refreshes untouched fields and rejects a replacement', async () => {
+    const data = entries(2);
+    const due = Math.floor(Date.now() / 1000) + 86400;
+    Object.assign(data[0], { word: 'play', added: 10, reviews: 1, due, archived: false, note: 'saved' });
+    Object.assign(data[1], { word: 'player', added: 20, reviews: 0, note: 'previous' });
+    const writes = [];
+    const { id, document } = await openBook(data, undefined, {
+      queue_writing_miss({ marker }) {
+        writes.push(marker.word);
+        data[0].due = 100;
+        return { ...marker, due: 100 };
+      },
+    });
+    function editor(word) {
+      const row = id('lex-list').children.find(item => item.dataset.word === word);
+      if (!row.classList.contains('open')) row.click();
+      return row;
+    }
+    for (const word of ['play', 'player']) {
+      const note = editor(word).querySelector('.e-note');
+      note.value = 'draft for ' + word;
+      note.oninput();
+    }
+    const launch = id('lex-' + lesson);
+    launch.click();
+    function queueButton() {
+      id('families-list').children.find(button => button.dataset.root === 'play').click();
+      return id('families-tree').querySelector('.family-add');
+    }
+    if (lesson === 'families') await queueButton().click();
+    else {
+      id('clinic-input').value = 'She go home.';
+      id('clinic-check').click();
+    }
+    Object.assign(data[0], { gloss: 'updated gloss', tags: ['fresh'] });
+    Object.assign(data[1], { added: 30, note: 'new occurrence' });
+    await id(lesson + '-back').click();
+    assert.equal(document.activeElement, launch);
+    const play = editor('play');
+    assert.equal(play.querySelector('.e-note').value, 'draft for play');
+    assert.equal(play.querySelector('.e-gloss').value, 'updated gloss');
+    assert.equal(play.querySelector('.e-tags').value, 'fresh');
+    assert.equal(editor('player').querySelector('.e-note').value, 'new occurrence');
+    assert.equal(data[0].note, 'saved');
+    if (lesson === 'families') {
+      launch.click();
+      assert.equal(queueButton().disabled, true);
+      assert.deepEqual(writes, ['play']);
+    } else assert.equal(id('clinic-input').value, '');
+  });
+}

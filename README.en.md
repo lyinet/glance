@@ -300,6 +300,18 @@ For example, read “Two lanterns lit the path. Maya crossed the frozen bridge. 
 
 A miss saves the tested word with up to 220 characters of context and makes it due in **Today’s queue**. The queue and review card show **Reading quiz** until your next rating. A word that was already overdue keeps its earlier due time. Quiz answers do not change review grades or count toward your daily goal. If saving fails, choose **Retry saving**.
 
+### Word family explorer
+
+Open **Wordbook → Word family explorer** and search for `happy`. Expand a branch and choose **Example** to see the word in context. **Queue** adds one word. **Queue family** includes collapsed branches and shows how many new words will be saved. Select **Only include saved words in the batch** to limit the batch to your Wordbook. Archived, mastered and already due cards keep their schedules.
+
+[How it works](docs/ARCHITECTURE.md#word-family-en) · [Verification steps](docs/QA.md#word-family-en)
+
+### Grammar clinic
+
+Open **Wordbook → Grammar clinic** and enter up to 1,000 characters of English. **Check grammar** marks possible errors and shows a proposed revision. Choose **Practice this type** for three questions or use **Apply** or **Apply all** to revise the text. Rules can miss errors or flag valid wording. Leaving clears the text.
+
+[How it works](docs/ARCHITECTURE.md#grammar-clinic-en) · [Verification steps](docs/QA.md#grammar-clinic-en)
+
 ### Grammar practice
 
 Open **Wordbook → Grammar practice**, even with an empty Wordbook. Try 24 original sentences on verb tenses, prepositions, articles and subject–verb agreement. Choose an option or select **Type an answer** and **Check answer**. Each answer reveals the completed sentence and an English explanation. The Chinese interfaces also show a translation and a localized explanation.

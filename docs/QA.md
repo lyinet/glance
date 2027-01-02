@@ -4,6 +4,22 @@
 
 Use an isolated profile with synthetic cards and a local dictionary. Start without a language preference and verify English. Save Simplified Chinese, then Traditional Chinese, reopening after each save to check persistence. Cancel a language change and confirm the previous choice remains.
 
+<a id="word-family-en"></a>
+
+### Word family explorer
+
+Open **Wordbook → Word family explorer** with an empty book. Find `happy`, expand `unhappy`, open **Example** for `unhappiness` and select **Queue**. Collapse the branch. Expect five remaining new words. Select **Queue family**, then **Today’s queue**. Start the review and reveal a card. Check that no word was added twice.
+
+`tests/word-family.test.js`
+
+<a id="grammar-clinic-en"></a>
+
+### Grammar clinic
+
+Open **Wordbook → Grammar clinic**. Check `She go to school in Monday. I ate a apple.` Expect three suggestions and `She goes to school on Monday. I ate an apple.` Practice the time preposition, answer three questions and check feedback and score. Return, apply one suggestion, then apply all. Expect no matches. Leave and reopen to verify the input is empty.
+
+`tests/grammar-clinic.test.js`
+
 <a id="grammar-practice-en"></a>
 
 ### Grammar practice
@@ -71,6 +87,22 @@ Use an isolated profile with synthetic cards and a local dictionary. Start witho
 
 使用隔离的测试配置、合成词卡和本地词典。无语言偏好时首次启动应为英文。依次保存简体中文、繁体中文，每次重开核对语言。取消更改后应保留上次选择。
 
+<a id="word-family-zh-cn"></a>
+
+### 词族树探索器
+
+从空词本打开 **遇见本 → 词族树探索器**。搜索 `happy`，展开 `unhappy`，查看 `unhappiness` 的 **例句** 并点 **入队**。折叠分支后应剩 5 个新词。点 **整族入队**，打开 **今日队列**，开始复习并翻卡，确认没有重复收词。
+
+`tests/word-family.test.js`
+
+<a id="grammar-clinic-zh-cn"></a>
+
+### 语法错误诊所
+
+打开 **遇见本 → 语法错误诊所**，检查 `She go to school in Monday. I ate a apple.`。应有三条建议，预览为 `She goes to school on Monday. I ate an apple.`。选时间介词练习，答完三题核对反馈与成绩。返回后应用一条，再全部应用，应无命中。离开重开后输入为空。
+
+`tests/grammar-clinic.test.js`
+
 <a id="grammar-practice-zh-cn"></a>
 
 ### 语法专项训练
@@ -137,6 +169,22 @@ Use an isolated profile with synthetic cards and a local dictionary. Start witho
 ## 繁體中文
 
 使用隔離的測試設定、合成詞卡與本機辭典。無語言偏好時首次啟動應為英文。依序儲存簡體中文、繁體中文，每次重開核對語言。取消變更後應保留上次選擇。
+
+<a id="word-family-zh-tw"></a>
+
+### 詞族樹探索器
+
+從空詞本開啟 **遇見本 → 詞族樹探索器**。搜尋 `happy`，展開 `unhappy`，查看 `unhappiness` 的 **例句** 並按 **加入佇列**。摺疊分支後應剩 5 個新詞。按 **整族加入佇列**，開啟 **今日佇列**，開始複習並翻卡，確認沒有重複收詞。
+
+`tests/word-family.test.js`
+
+<a id="grammar-clinic-zh-tw"></a>
+
+### 語法錯誤診所
+
+開啟 **遇見本 → 語法錯誤診所**，檢查 `She go to school in Monday. I ate a apple.`。應有三項建議，預覽為 `She goes to school on Monday. I ate an apple.`。選時間介系詞練習，答完三題核對回饋與成績。返回後套用一項，再全部套用，應無命中。離開重開後輸入為空。
+
+`tests/grammar-clinic.test.js`
 
 <a id="grammar-practice-zh-tw"></a>
 

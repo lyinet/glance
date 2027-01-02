@@ -191,8 +191,10 @@
       </div>
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
+      <button id="lex-clinic" class="ghost" data-i18n="clinicTitle" aria-controls="view-clinic">Grammar clinic</button>
       <button id="lex-grammar" class="ghost" data-i18n="grammarTitle" aria-controls="view-grammar">Grammar practice</button>
       <button id="lex-stories" class="ghost" data-i18n="storyTitle" aria-controls="view-stories">Etymology cards</button>
+      <button id="lex-families" class="ghost" data-i18n="familyTitle" aria-controls="view-families">Word family explorer</button>
       <button id="lex-reader" class="ghost" data-i18n="readerTitle" aria-controls="view-reader">Article reader</button>
       <button id="lex-timed" class="ghost" data-i18n="timedTitle" aria-controls="view-timed">Timed reading</button>
       <button id="lex-article" class="ghost" data-i18n="articleTitle" aria-controls="view-article">Article preview</button>
@@ -486,6 +488,38 @@
     <div id="lex-empty" class="empty" hidden>
       <p data-i18n="emptyBook">Your wordbook is empty</p>
       <p class="sub" data-i18n="emptyBookHint">Look up a word to save it here. Glance remembers each time it appears and the sentence you saw it in.</p>
+    </div>
+  </section>
+
+  <section id="view-families" class="view wrong-book" aria-labelledby="families-title" hidden>
+    <div class="rv-top">
+      <button id="families-back" class="ghost" data-i18n="back">Back</button>
+      <h2 id="families-title" data-i18n="familyTitle">Word family explorer</h2>
+      <button id="families-all" class="ghost" data-i18n="storyBrowse" hidden>All roots</button>
+    </div>
+    <div class="stories-body">
+      <p id="families-error" role="alert"></p>
+      <div id="families-index">
+        <p id="families-guide" data-i18n="familyGuide">Choose a root or stem to explore how words are built. Search by root or by word.</p>
+        <input id="families-search" type="search" spellcheck="false" autocomplete="off" aria-controls="families-list"
+          aria-label="Find a root or word" data-i18n-aria-label="familySearch" placeholder="Find a root or word" data-i18n-placeholder="familySearch" />
+        <p id="families-empty" role="status" data-i18n="familyNone" hidden>No matching families. Try “help” or “predict”.</p>
+        <div id="families-list" class="part-grid"></div>
+      </div>
+      <div id="families-detail" hidden>
+        <h3 id="families-heading" tabindex="-1"></h3>
+        <p id="families-summary"></p>
+        <p id="families-rule" data-i18n="familyRule">New words are saved to your Wordbook with an example. Adding words makes them due now without grading. Archived, mastered and due words stay unchanged.</p>
+        <label id="families-filter"><input type="checkbox" id="families-saved" />
+          <span data-i18n="familySavedOnly">Only include saved words in the batch</span>
+        </label>
+        <div class="sentence-actions">
+          <button id="families-add" class="pill primary" aria-describedby="families-rule"></button>
+          <button id="families-queue" class="ghost" data-i18n="queueTitle" aria-controls="view-review">Today’s queue</button>
+        </div>
+        <p id="families-status" role="status" aria-atomic="true"></p>
+        <ul id="families-tree" aria-labelledby="families-heading"></ul>
+      </div>
     </div>
   </section>
 
@@ -1170,6 +1204,45 @@
       <p id="role-status" class="rv-status" role="status"></p>
       <p id="role-storage" role="status"></p>
       <p id="role-private" data-i18n="rolePrivate">Progress is saved on this device after each turn. Written replies are kept only while the scene is open.</p>
+    </div>
+  </section>
+
+  <section id="view-clinic" class="view wrong-book" aria-labelledby="clinic-title" hidden>
+    <div class="rv-top">
+      <button id="clinic-back" class="ghost" data-i18n="back">Back</button>
+      <h2 id="clinic-title" data-i18n="clinicTitle">Grammar clinic</h2>
+    </div>
+    <div class="listening-body">
+      <p id="clinic-error" role="alert"></p>
+      <div id="clinic-editor">
+        <label for="clinic-input" data-i18n="clinicLabel">English text (up to 1,000 characters)</label>
+        <textarea id="clinic-input" lang="en" rows="4" maxlength="1000" spellcheck="false" autocorrect="off" autocomplete="off" aria-describedby="clinic-guide"></textarea>
+        <p id="clinic-guide" data-i18n="clinicGuide">Local rules check common English patterns and can miss errors. Text is cleared when you leave.</p>
+        <button id="clinic-check" class="pill primary" data-i18n="clinicCheck">Check grammar</button>
+        <p id="clinic-status" role="status"></p>
+        <div id="clinic-report" hidden>
+          <p id="clinic-source" lang="en"></p>
+          <ol id="clinic-list"></ol>
+          <h3 data-i18n="clinicPreview">Suggested revision</h3>
+          <p id="clinic-preview" lang="en"></p>
+          <button id="clinic-all" class="pill primary" data-i18n="clinicAll">Apply all</button>
+        </div>
+      </div>
+      <div id="clinic-drill" class="listening-player" hidden>
+        <strong id="clinic-topic"></strong>
+        <p id="clinic-progress" role="status"></p>
+        <p id="clinic-prompt" lang="en" aria-live="polite"></p>
+        <div id="clinic-choices" class="listening-choices" lang="en" role="group" aria-labelledby="clinic-prompt"></div>
+        <div role="status" aria-atomic="true">
+          <p id="clinic-feedback"></p>
+          <p id="clinic-translation"></p>
+          <p id="clinic-why"></p>
+        </div>
+        <div class="sentence-actions">
+          <button id="clinic-next" class="pill primary" data-i18n="clinicNext" hidden>Next question</button>
+          <button id="clinic-return" class="ghost" data-i18n="clinicReturn">Back to suggestions</button>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -2585,6 +2658,8 @@
 <script src="lib/root-table.js"></script>
 <script src="lib/root-analysis.js"></script>
 <script src="lib/root-stories.js"></script>
+<script src="lib/word-family.js"></script>
+<script src="lib/family-explorer.js"></script>
 <script src="lib/spelling-race.js"></script>
 <script src="lib/collocations.js"></script>
 <script src="lib/listening.js"></script>
@@ -2599,6 +2674,9 @@
 <script src="lib/quiz-tools.js"></script>
 <script src="lib/grammar.js"></script>
 <script src="lib/grammar-practice.js"></script>
+<script src="lib/grammar-diagnosis.js"></script>
+<script src="lib/clinic-practice.js"></script>
+<script src="lib/grammar-clinic.js"></script>
 <script src="lib/reading-quiz.js"></script>
 <script src="lib/reader-quiz.js"></script>
 <script src="lib/timed-passages.js"></script>

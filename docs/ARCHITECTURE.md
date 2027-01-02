@@ -639,6 +639,54 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+<a id="word-family-en"></a>
+
+### Word family explorer
+
+`ui/lib/word-family.js` · `ui/lib/family-explorer.js` · `add_reading_word` → `queue_writing_miss`
+
+The explorer builds 28 trees from 276 listed words and recognized Wordbook inflections. A word can sit under two roots but shares one review state. A new card keeps the English example and a gloss in the selected language. Saving and scheduling are separate writes. Retry a scheduling failure without creating another card. If a word changed elsewhere, reopen the explorer.
+
+<a id="grammar-clinic-en"></a>
+
+### Grammar clinic
+
+`ui/lib/grammar-diagnosis.js` · `ui/lib/clinic-practice.js` · `ui/lib/grammar-clinic.js`
+
+Local rules cover agreement, simple past, base verbs, participles, articles, time prepositions, preposition combinations, plurals and comparisons. Each finding has source offsets, a replacement and an explanation. Edits invalidate earlier findings. Practice masks one error while correcting the others, then draws two distinct questions on the same topic. Scores are session-only and leave Grammar practice history unchanged.
+
+<a id="word-family-zh-cn"></a>
+
+### 词族树探索器
+
+`ui/lib/word-family.js` · `ui/lib/family-explorer.js` · `add_reading_word` → `queue_writing_miss`
+
+根据 276 个内置词和能识别的词本屈折词形构建 28 棵树。双词根词共享复习状态。新词保存英文例句与当前界面语言的释义。收词与排期分开写入，排期失败可重试，不重复收词。词条在别处变动后需重新打开。
+
+<a id="grammar-clinic-zh-cn"></a>
+
+### 语法错误诊所
+
+`ui/lib/grammar-diagnosis.js` · `ui/lib/clinic-practice.js` · `ui/lib/grammar-clinic.js`
+
+规则覆盖主谓一致、一般过去时、动词原形、过去分词、冠词、时间介词、介词搭配、名词复数和比较级与最高级。每条建议包含原文位置、替换文字和解释。编辑后旧建议失效。练习首题将所选错误挖空并修正其他错误，再抽两道不同的同类题。仅本轮计分，不改变语法专项训练记录。
+
+<a id="word-family-zh-tw"></a>
+
+### 詞族樹探索器
+
+`ui/lib/word-family.js` · `ui/lib/family-explorer.js` · `add_reading_word` → `queue_writing_miss`
+
+根據 276 個內建單字和能辨識的詞本屈折詞形建立 28 棵樹。雙詞根詞共用複習狀態。新詞儲存英文例句與目前介面語言的釋義。收詞與排程分開寫入，排程失敗可重試，不重複收詞。詞條在別處變動後需重新開啟。
+
+<a id="grammar-clinic-zh-tw"></a>
+
+### 語法錯誤診所
+
+`ui/lib/grammar-diagnosis.js` · `ui/lib/clinic-practice.js` · `ui/lib/grammar-clinic.js`
+
+規則涵蓋主詞與動詞一致、過去簡單式、原形動詞、過去分詞、冠詞、時間介系詞、介系詞搭配、名詞複數和比較級與最高級。每項建議包含原文位置、替換文字和解釋。編輯後舊建議失效。練習首題將所選錯誤挖空並修正其他錯誤，再抽兩道不同的同類題。僅本輪計分，不改變語法專項訓練紀錄。
+
 ### Grammar practice · 语法专项训练 · 語法專項訓練
 
 <a id="grammar-practice-en"></a>
