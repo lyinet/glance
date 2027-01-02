@@ -195,6 +195,14 @@ Open **Wordbook → Roots and affixes**. Glance uses a built-in word list and sp
 
 Choose **Practice this group** for up to 30 unmastered words, due words first, within daily tag limits. Recall the highlighted part and the whole word, then choose **Show answer**. **Good** keeps the original due date for early practice. **Again** makes the word due immediately in **Today’s queue**. **Skip** leaves progress unchanged. Use **Undo last rating** before moving on. If a save fails, retry the rating. If a word or group changed, choose **Refresh**.
 
+### Sentence writing
+
+Open **Wordbook → Sentence writing**. Choose **From today’s queue** or **Wordbook** to practice active English words. If the queue has no targets, Glance uses the wordbook. **Next word** skips the current target without saving a sentence.
+
+Write 5–30 words (up to 500 characters) and choose **Check and save**. For `run`, try `We ran through the park.` Glance recognizes `ran` and checks length, initial capitalization, final punctuation and obvious typos. Try `we ran through teh park` to see what to revise. The checks run locally and cover common forms and spelling errors. They cannot judge meaning or grammar.
+
+If Glance cannot match the target, it makes that word due in **Today’s queue** without recording a grade. The other suggestions leave the schedule alone. Expand an entry in **Writing history** to revisit the sentence and feedback. This device keeps the last 100 entries.
+
 ### Sentence practice
 
 Open **Wordbook → Sentence practice**. Each round uses up to 30 active words with usable examples, starting with due words and respecting daily tag limits. Glance picks the latest example with a single clear answer. If none qualify, add a sentence containing the word to an active entry and choose **Refresh**.
@@ -395,6 +403,16 @@ The plan keeps high-risk words first, using the rule in the forgetting forecast.
 Choose **Confirm new dates** to move only the overflow to 00:00 UTC on the listed dates. **Cancel** leaves all dates unchanged. If the preview expires, choose **Refresh** and preview again. Ratings, review intervals, tag limits and goals stay unchanged.
 
 **Undo last plan** restores eligible dates once, even after restarting. Check the counts first. Words reviewed, rescheduled, archived, mastered or removed since confirmation are protected. Saving another plan replaces this undo record. The record stays on this device and is excluded from exported backups.
+
+### Exam countdown
+
+Open **Wordbook → Exam countdown**. Set **Exam date (UTC)** to today or a date up to 365 days ahead. Enter a whole number from 1 to 1,000,000 in **Target words**, then choose **Save plan**. The countdown excludes today. Quotas include today and exam day. An expired plan stops offering cards.
+
+The daily total adds **New words** and **Review words**. **Scheduled reviews** are already part of the review count. Overdue reviews appear today. Glance keeps the existing SRS dates, fills lighter days first and reserves slots if you need to add words. Each distinct word counts once toward the target, even when it comes due again.
+
+For example, with 12 new words, 4 days and no scheduled reviews, start with 3 per day. Skip the first day and the remaining quotas become `4 / 4 / 4`. Cover 7 words on day two and they become `0 / 3 / 2`. The plan explains how far you are ahead or behind. **Refresh** reads the latest progress.
+
+Choose **Show answer**. For early reviews, **Good** keeps the due date. **Again** sends the word to **Today’s queue**. Both ratings count and respect tag limits. **Undo last rating** recalculates progress. Editing an active plan keeps progress. **Clear plan** followed by **Confirm clear** removes the plan and keeps review records.
 
 ### Review planner
 
@@ -600,6 +618,8 @@ In **Shortcuts**, record or clear the three global shortcuts. Click **Save** to 
 - **Wordbook import** accepts up to 20 MiB and 20,000 entries per file. Anki TSV is export-only. Use **Restore** for a full backup.
 
 ## Development and license
+
+See [sentence writing and exam countdown](docs/ARCHITECTURE.md#writing-and-exams) for the local checks, quota calculation and focused tests.
 
 See [reading quiz and badge wall](docs/ARCHITECTURE.md#quiz-and-achievements) for question sources, progress calculations and focused tests.
 

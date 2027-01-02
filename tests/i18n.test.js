@@ -579,7 +579,7 @@ test('all three pages mark visible copy and use English fallbacks and valid mess
     'settingsInvalid', 'settingsConflict', 'settingsSaveFailed', 'settingsReadFailed',
     'settingsFontSize', 'settingsSource', 'hide', 'localHint', 'flatList',
     'dict', 'noSpeech', 'speechFailed', 'noSource', 'pinFailed',
-    'reviewLoading', 'reviewLoadFailed', 'reviewChanged', 'reviewSaveFailed', 'wrongChanged', 'stubbornChanged', 'wrongReview', 'dictationReview',
+    'reviewLoadFailed', 'reviewChanged', 'reviewSaveFailed', 'wrongChanged', 'stubbornChanged', 'wrongReview', 'dictationReview',
     'reviewUndoFailed', 'reviewUndoStale', 'repeatChanged', 'dictationChanged', 'dictationHistorySaveFailed', 'dictationGradeSaveFailed',
     'planNewReached', 'planReviewReached', 'focusSaveFailed', 'trainingSaveFailed',
     'deckDuplicate', 'deckInvalidFilter', 'deckChanged', 'deckSaveFailed', 'deckCardChanged',

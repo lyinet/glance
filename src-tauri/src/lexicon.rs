@@ -12,10 +12,14 @@ pub mod wordbook;
 pub mod review_load;
 #[path = "review_planner.rs"]
 pub mod review_planner;
+#[path = "exam_plan.rs"]
+pub mod exam_plan;
 #[path = "review_reminder.rs"]
 pub mod review_reminder;
 #[path = "achievements.rs"]
 pub mod achievements;
+#[path = "writing.rs"]
+mod writing;
 #[path = "review_decks.rs"]
 pub mod review_decks;
 #[path = "review_focus.rs"]

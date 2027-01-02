@@ -192,9 +192,11 @@
       <span class="spacer"></span>
       <button id="lex-today" class="ghost primary" data-i18n="queueTitle">Today’s queue</button>
       <button id="lex-reader" class="ghost" data-i18n="readerTitle" aria-controls="view-reader">Article reader</button>
+      <button id="lex-exam" class="ghost" data-i18n="examTitle" aria-controls="view-exam">Exam countdown</button>
       <button id="lex-planner" class="ghost" data-i18n="plannerTitle" aria-controls="view-planner">Review planner</button>
       <button id="lex-decks" class="ghost" data-i18n="deckTitle" aria-expanded="false" aria-controls="review-decks">Review decks</button>
       <button id="lex-parts" class="ghost" data-i18n="partsTitle" aria-controls="view-parts">Roots and affixes</button>
+      <button id="lex-writing" class="ghost" data-i18n="writingTitle" aria-controls="view-writing">Sentence writing</button>
       <button id="lex-sentence" class="ghost" data-i18n="sentenceTitle" aria-controls="view-sentence">Sentence practice</button>
       <button id="lex-listening" class="ghost" data-i18n="listeningTitle" aria-controls="view-listening">Sentence listening</button>
       <button id="lex-collocation" class="ghost" data-i18n="collocationTitle" aria-controls="view-collocation">Collocation cloze</button>
@@ -618,6 +620,97 @@
         </div>
         <p id="planner-rules" data-i18n="plannerRules">Each active word counts once at its next due date. Today includes overdue words. At-risk words have repeated misses or a high lapse rate. Estimates assume you reach the goal when enough words are due.</p>
       </div>
+    </div>
+  </section>
+
+  <section id="view-exam" class="view wrong-book" aria-label="Exam countdown" data-i18n-aria-label="examTitle" hidden>
+    <div class="rv-top">
+      <button id="exam-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="examTitle">Exam countdown</h2>
+      <button id="exam-refresh" class="ghost" data-i18n="queueRefresh">Refresh</button>
+    </div>
+    <div class="planner-body">
+      <div class="planner-budget">
+        <label for="exam-date" data-i18n="examDate">Exam date (UTC)</label>
+        <input id="exam-date" type="date" aria-describedby="exam-rule exam-status" required />
+        <label for="exam-target" data-i18n="examTarget">Target words</label>
+        <input id="exam-target" type="number" min="1" max="1000000" step="1" inputmode="numeric" aria-describedby="exam-rule exam-status" required />
+        <button id="exam-save" class="pill primary" data-i18n="examSave">Save plan</button>
+        <button id="exam-clear" class="ghost" hidden></button>
+      </div>
+      <p id="exam-rule" data-i18n="examRule">Choose today or a date up to 365 days ahead (UTC). Each word counts once through exam day. Scheduled reviews keep their dates. Editing an active plan keeps your progress.</p>
+      <p id="exam-status" class="rv-status" role="status" tabindex="-1" aria-atomic="true"></p>
+      <div id="exam-data" hidden>
+        <div class="planner-advice">
+          <strong id="exam-countdown"></strong>
+          <p id="exam-progress"></p>
+          <progress id="exam-meter" aria-labelledby="exam-progress"></progress>
+          <p id="exam-quota" aria-live="polite"></p>
+          <p id="exam-adjustment" role="status"></p>
+          <p id="exam-shortfall"></p>
+        </div>
+        <div id="exam-card" hidden>
+          <strong id="exam-word"></strong>
+          <p id="exam-meaning" hidden></p>
+          <div class="sentence-actions">
+            <button id="exam-show" class="pill primary" data-i18n="showAnswer">Show answer</button>
+            <button id="exam-again" class="pill" data-i18n="again" hidden>Again</button>
+            <button id="exam-good" class="pill primary" data-i18n="good" hidden>Good</button>
+          </div>
+        </div>
+        <p id="exam-effect" data-i18n="examEffect">Both ratings count toward your target. For early reviews, Good keeps the original due date. Again puts the word in today’s queue. Tag limits apply.</p>
+        <div class="sentence-actions">
+          <button id="exam-undo" class="ghost" data-i18n="reviewUndo" hidden>Undo last rating</button>
+          <button id="exam-queue" class="ghost" data-i18n="queueTitle">Today’s queue</button>
+        </div>
+        <div id="exam-calendar" hidden>
+          <h3 id="exam-heading" data-i18n="examHeading">Remaining daily quotas</h3>
+          <div class="planner-scroll" role="region" aria-labelledby="exam-heading" tabindex="0">
+            <table aria-labelledby="exam-heading">
+              <thead><tr>
+                <th scope="col" data-i18n="statsDate">Date (UTC)</th>
+                <th scope="col" data-i18n="examNew">New words</th>
+                <th scope="col" data-i18n="examReview">Review words</th>
+                <th scope="col" data-i18n="examScheduled">Scheduled reviews</th>
+                <th scope="col" data-i18n="statsTotal">Total words</th>
+              </tr></thead>
+              <tbody id="exam-days"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="view-writing" class="view wrong-book" aria-label="Sentence writing" data-i18n-aria-label="writingTitle" hidden>
+    <div class="rv-top">
+      <button id="writing-back" class="ghost" data-i18n="back">Back</button>
+      <h2 data-i18n="writingTitle">Sentence writing</h2>
+      <button id="writing-queue" class="ghost" data-i18n="queueTitle">Today’s queue</button>
+    </div>
+    <div class="writing-body">
+      <div class="sentence-actions" role="group" aria-label="Choose words from" data-i18n-aria-label="writingSource">
+        <button id="writing-today" class="pill" aria-pressed="true" data-i18n="writingToday">From today’s queue</button>
+        <button id="writing-book" class="pill" aria-pressed="false" data-i18n="book">Wordbook</button>
+      </div>
+      <p id="writing-info" role="status"></p>
+      <div id="writing-card" hidden>
+        <div class="writing-prompt">
+          <strong id="writing-word" lang="en"></strong>
+          <span id="writing-meaning"></span>
+        </div>
+        <label for="writing-input" data-i18n="writingLabel">Write an English sentence of 5–30 words using the target word (500 characters max).</label>
+        <textarea id="writing-input" lang="en" rows="3" maxlength="500" spellcheck="false" autocorrect="off" aria-describedby="writing-rule"></textarea>
+        <div class="sentence-actions">
+          <button id="writing-check" class="pill primary" data-i18n="writingCheck">Check and save</button>
+          <button id="writing-next" class="ghost" data-i18n="practiceNext">Next word</button>
+        </div>
+        <ul id="writing-feedback" aria-live="polite" aria-atomic="true"></ul>
+      </div>
+      <p id="writing-status" role="status" aria-atomic="true"></p>
+      <p id="writing-rule" data-i18n="writingRule">Glance checks common word forms and typos on this device. If it can’t match the target, the word returns to today’s queue without a grade. Expand any of your last 100 sentences to see feedback.</p>
+      <h3 data-i18n="writingHistory">Writing history</h3>
+      <div id="writing-history"></div>
     </div>
   </section>
 
@@ -1916,9 +2009,12 @@
 <script src="lib/reader.js"></script>
 <script src="lib/achievements.js"></script>
 <script src="lib/check-ins.js"></script>
+<script src="lib/writing-checks.js"></script>
+<script src="lib/writing.js"></script>
 <script src="lib/sentence-practice.js"></script>
 <script src="lib/review-load.js"></script>
 <script src="lib/review-reminder.js"></script>
+<script src="lib/exam-plan.js"></script>
 <script src="lib/review-planner.js"></script>
 <script src="lib/retention.js"></script>
 <script src="lib/backlog.js"></script>

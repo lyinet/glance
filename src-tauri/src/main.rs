@@ -1844,6 +1844,29 @@ async fn check_review_reminder(app: &AppHandle) {
 }
 
 #[tauri::command]
+fn exam_plan(state: State<AppState>) -> Result<Option<lexicon::exam_plan::Schedule>, &'static str> {
+    state.lexicon.lock().exam_plan(lexicon::now())
+}
+
+#[tauri::command]
+fn set_exam_date(
+    state: State<AppState>, date: Option<String>, target: usize,
+) -> Result<Option<lexicon::exam_plan::Schedule>, &'static str> {
+    state.lexicon.lock().set_exam_date(date, target, lexicon::now())
+}
+
+#[tauri::command]
+fn grade_exam(
+    app: AppHandle, state: State<AppState>, date: String, today: String, target: usize,
+    marker: lexicon::ReviewMarker, remembered: bool,
+) -> Result<lexicon::EchoStats, &'static str> {
+    let stats = state.lexicon.lock().grade_exam(&date, &today, target, marker, remembered)
+        .map_err(|err| grade_error(err, "examChanged"))?;
+    publish_review_badge(&app, stats.due_count);
+    Ok(stats)
+}
+
+#[tauri::command]
 fn review_goal_forecast(
     state: State<AppState>, minutes: u32,
 ) -> Result<lexicon::review_planner::Forecast, &'static str> {
@@ -2219,6 +2242,15 @@ async fn reading_quiz_glosses(
         let definition = pack.lookup(target, &word)?;
         Some((word, definition.chars().take(500).collect()))
     }).collect()
+}
+
+#[tauri::command]
+fn queue_writing_miss(
+    handle: AppHandle, state: State<AppState>, marker: lexicon::ReviewMarker,
+) -> Result<lexicon::ReviewMarker, &'static str> {
+    let result = state.lexicon.lock().queue_writing_miss(marker)?;
+    refresh_review_badge(&handle);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -2724,6 +2756,9 @@ fn main() {
             tag_plans,
             review_workload,
             review_goal_forecast,
+            exam_plan,
+            set_exam_date,
+            grade_exam,
             review_reminder,
             save_review_reminder,
             apply_review_goal,
@@ -2767,6 +2802,7 @@ fn main() {
             reading_lookup,
             reading_quiz_glosses,
             queue_reading_miss,
+            queue_writing_miss,
             add_reading_word,
             save_report,
             get_diagnostics,

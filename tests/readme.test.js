@@ -811,3 +811,48 @@ test('quiz and badge developer notes cover native commands, persistence and sour
     assert.ok(read('ui/lib/' + script + '.js').includes("invoke('" + command + "'"), command);
   }
 });
+
+test('writing and exam guides match the controls, examples and limits in each locale', () => {
+  const labels = require('../ui/lib/messages.js');
+  const html = read('ui/index.html');
+  const maxLength = html.match(/<textarea id="writing-input"[^>]*maxlength="(\d+)"/)[1];
+  const maxTarget = html.match(/<input id="exam-target"[^>]*max="(\d+)"/)[1];
+  for (const [i, file] of practiceGuides.entries()) {
+    const writing = practiceSection(file, i, 'writingTitle', 'lex-writing', 'view-writing');
+    const exam = practiceSection(file, i, 'examTitle', 'lex-exam', 'view-exam');
+    for (const key of ['writingToday', 'book', 'practiceNext', 'writingCheck', 'queueTitle', 'writingHistory']) {
+      assert.ok(writing.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const key of ['examDate', 'examTarget', 'examSave', 'examNew', 'examReview', 'examScheduled',
+      'queueRefresh', 'showAnswer', 'good', 'again', 'queueTitle', 'reviewUndo', 'examClear', 'examConfirm']) {
+      assert.ok(exam.includes('**' + labels[key][i] + '**'), file + ' ' + key);
+    }
+    for (const text of ['5–30', maxLength, '100', 'We ran through the park.', 'we ran through teh park']) {
+      assert.ok(writing.includes(text), file + ' ' + text);
+    }
+    for (const text of ['UTC', '365', Number(maxTarget).toLocaleString('en-US'), 'SRS', '4 / 4 / 4', '0 / 3 / 2']) {
+      assert.ok(exam.includes(text), file + ' ' + text);
+    }
+  }
+});
+
+test('writing and exam developer notes link each translation to persisted data and native commands', () => {
+  const path = 'docs/ARCHITECTURE.md';
+  const notes = read(path).split('<a id="writing-and-exams"></a>')[1].split('<a id="quiz-and-achievements"></a>')[0];
+  const translations = notes.split('\n#### ').slice(1);
+  assert.equal(translations.length, 3);
+  for (const [i, file] of practiceGuides.entries()) {
+    assert.ok(read(file).includes('](' + path + '#writing-and-exams)'), file);
+    for (const text of ['#lex-writing', '#lex-exam', 'glance.writing.v1', 'exam-plan.json', 'Plan::schedule',
+      'spread', 'adjustment', 'GradeMode::Practice', 'UTC', 'SRS']) {
+      assert.ok(translations[i].includes(text), file + ' ' + text);
+    }
+  }
+  const native = read('src-tauri/src/main.rs');
+  for (const name of ['queue_writing_miss', 'exam_plan', 'set_exam_date', 'grade_exam', 'echo_undo_grade']) {
+    const script = name === 'queue_writing_miss' ? 'writing' : 'exam-plan';
+    assert.ok(notes.includes('| `' + name + '` |'), name);
+    assert.ok(native.includes('\n            ' + name + ','), name);
+    assert.ok(read('ui/lib/' + script + '.js').includes("invoke('" + name + "'"), name);
+  }
+});

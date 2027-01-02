@@ -639,6 +639,50 @@ Node 每对预热 100 次、计时 101 次。该模式用访问器模拟 `classN
 - 第十四轮尝试让 `write_text` 直接写出 `\b`、`\f` 和小写 `\u00xx`，避免触发整字段重写。以 `404c81fb6898` 为基线，沿用九组 `--build` 合成词库。每种顺序各跑 5 轮，每轮预热 5 对、计时 21 对，取各分位数的五轮中位数。下列每对变化均为正向、交换后还原的结果。
 - 首版在循环内处理长转义，1,000 词控制字符组 p50 下降 49.1%、51.6%，密集转义组却上升 13.4%、8.5%（同版 +3.5%）。将长转义移到 `#[cold]` 函数后，控制字符组 p50 下降 40.9%、39.0%，密集转义组仍上升 19.5%、14.2%（同版 −3.7%）。密集转义组 20 次跨版本对照全部变慢。第二版 5,000 词标准组 p95 正向从 7,989.08 增至 31,159.20 µs，交换后从 33,703.52 降至 32,339.10 µs。两版均已撤回，仍按第十三轮方式回退到 serde_json。本轮只测缓存构建。
 
+<a id="writing-and-exams"></a>
+
+### Sentence writing and exam countdown · 造句写作练习与考试倒计时 · 造句寫作練習與考試倒數
+
+| Tauri command / 命令 / 指令 | Input / 输入 / 輸入 | Output / 输出 / 輸出 |
+| --- | --- | --- |
+| `queue_writing_miss` | `{marker}` | `ReviewMarker` |
+| `exam_plan` | `{}` | `Schedule` or `null` |
+| `set_exam_date` | `{date, target}` | `Schedule` or `null` |
+| `grade_exam` | `{date, today, target, marker, remembered}` | `EchoStats` |
+| `echo_undo_grade` | `{word, undoId}` | `EchoStats` |
+
+`ReviewMarker = {word, added, due, reviews}`
+
+`Schedule = {date, today, total, completed, shortfall, adjustment, days, card}`
+
+`days[] = {date, new_words, review, scheduled, repeats}`
+
+#### English
+
+**Writing.** `#lex-writing` loads `echo_today` and uses the wordbook entries already in memory. `ui/lib/writing-checks.js` matches whole tokens and common inflections. It scores length, capitalization, punctuation and common typos independently. `ui/lib/writing.js` keeps up to 100 rows of `{word, sentence, at}` in `glance.writing.v1`. Expanding a row runs the checks again in the current language. Only a missing target sends a marker to `src-tauri/src/writing.rs`. The sentence stays in the webview. The Rust command validates the entry, advances a future due time to now and rolls back failed writes. History and queue retries are independent.
+
+**Exam.** `#lex-exam` opens `ui/lib/exam-plan.js`. `src-tauri/src/exam_plan.rs` atomically stores the date, target, word baselines and cumulative daily goals in `exam-plan.json`. Rating counters determine distinct coverage across exercises and undo. Each UTC bucket includes all scheduled reviews, including repeats. A repeat consumes review capacity without increasing coverage. `Plan::schedule` subtracts covered words and pending distinct scheduled words from the target. `spread` fills the lightest days first, accounting for ratings already made today. Unfilled slots are reserved after available words. A negative `adjustment` measures the gap to yesterday’s goal. A positive value measures the lead over today’s goal. The plan never rewrites SRS dates. Explicit ratings use `GradeMode::Practice`. Clearing sends `{date: null, target: 0}` and preserves review history.
+
+#### 简体中文
+
+**造句。** `#lex-writing` 读取 `echo_today` 和内存中的遇见本词条。`ui/lib/writing-checks.js` 匹配完整词和常见变形，分别检查长度、首字母、句末标点和常见拼写错误。`ui/lib/writing.js` 在 `glance.writing.v1` 保留最多 100 条 `{word, sentence, at}`，展开时用当前语言重新检查。只有目标词未匹配时才向 `src-tauri/src/writing.rs` 发送词卡快照，原句留在网页视图中。Rust 校验词条后把未来到期时间提前到现在，写盘失败则回滚。历史保存和入队可独立重试。
+
+**考试。** `#lex-exam` 打开 `ui/lib/exam-plan.js`。`src-tauri/src/exam_plan.rs` 将日期、目标词量、词条基线和逐日累计目标原子写入 `exam-plan.json`。各练习的评分及撤销通过词条复习次数反映到去重进度。按 UTC 分日保留所有已排定复习，重复复习占用配额，进度只计一次。`Plan::schedule` 从目标中扣除已覆盖词和已排定但尚未覆盖的不同词。`spread` 计入今天已完成的评分，先填负载较低的日期，先安排已有词再预留缺口。`adjustment` 为负表示落后于昨日累计目标，为正表示超前于今日累计目标。计划本身不改 SRS 到期日，主动评分走 `GradeMode::Practice`。清除计划发送 `{date: null, target: 0}`，保留复习记录。
+
+#### 繁體中文
+
+**造句。** `#lex-writing` 讀取 `echo_today` 和記憶體中的遇見本詞條。`ui/lib/writing-checks.js` 比對完整詞和常見變化形式，分別檢查長度、首字母、句末標點和常見拼字錯誤。`ui/lib/writing.js` 在 `glance.writing.v1` 保留最多 100 筆 `{word, sentence, at}`，展開時用目前的語言重新檢查。只有未比對到目標詞時才向 `src-tauri/src/writing.rs` 傳送詞卡快照，原句留在網頁檢視中。Rust 驗證詞條後把未來到期時間提前至現在，寫入失敗時還原。儲存紀錄和加入佇列可各自重試。
+
+**考試。** `#lex-exam` 開啟 `ui/lib/exam-plan.js`。`src-tauri/src/exam_plan.rs` 將日期、目標詞量、詞條基準和逐日累計目標以原子方式寫入 `exam-plan.json`。各練習的評分及復原透過詞條複習次數反映到去除重複後的進度。按 UTC 分日保留所有已排定的複習，重複複習占用配額，進度只計一次。`Plan::schedule` 從目標扣除已涵蓋的詞和已排定但尚未涵蓋的不同詞。`spread` 計入今天已完成的評分，先填負載較低的日期，先安排已有詞再預留缺口。`adjustment` 為負表示落後於昨日累計目標，為正表示超前於今日累計目標。計畫本身不改 SRS 到期日，主動評分使用 `GradeMode::Practice`。清除計畫傳送 `{date: null, target: 0}`，保留複習紀錄。
+
+**Focused checks · 定向验证 · 定向驗證**
+
+```bash
+node --single-threaded --test --test-concurrency=1 --test-isolation=none tests/writing.test.js tests/exam-plan.test.js
+node --single-threaded --test --test-concurrency=1 --test-isolation=none --test-name-pattern='^writing and exam|^three complete locales|^all three pages' tests/readme.test.js tests/i18n.test.js
+cargo test --manifest-path src-tauri/Cargo.toml -j 1 -- --test-threads=1 lexicon::writing:: lexicon::exam_plan::
+```
+
 <a id="quiz-and-achievements"></a>
 
 ### Reading quiz and badge wall · 阅读理解小测与学习成就徽章墙 · 閱讀理解小測與學習成就徽章牆
