@@ -638,9 +638,13 @@
     return rows;
   }
 
-  function masteredJson(entries) {
+  function masteredJson(entries, { compact = false } = {}) {
     const rows = masteredExportRows(entries);
-    return rows.length ? JSON.stringify(rows, null, 2) + '\n' : '';
+    if (!rows.length) return '';
+    if (!compact) return JSON.stringify(rows, null, 2) + '\n';
+    // JSON.stringify leaves these Unicode line breaks literal. Keep a single line on paste.
+    return JSON.stringify(rows).replace(/[\u0085\u2028\u2029]/g,
+      c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
   }
 
   function masteredMarkdownTable(entries) {
@@ -658,19 +662,19 @@
     return /^'*(?:[\t\r\n]|\s*[=+\-@])/.test(text) ? "'" + text : text;
   }
 
-  function masteredDelimited(entries, separator, newline, formatCell) {
+  function masteredDelimited(entries, separator, newline, formatCell, { includeHeader = true } = {}) {
     const rows = masteredExportRows(entries);
     if (!rows.length) return '';
-    const lines = [MASTERED_COLUMNS.join(separator)];
+    const lines = includeHeader ? [MASTERED_COLUMNS.join(separator)] : [];
     for (const row of rows) {
       lines.push(MASTERED_COLUMNS.map(key => formatCell(row[key] ?? '')).join(separator));
     }
     return lines.join(newline) + newline;
   }
 
-  function masteredCsv(entries) {
+  function masteredCsv(entries, options) {
     return masteredDelimited(entries, ',', '\r\n',
-      text => '"' + masteredSpreadsheetText(text).replace(/"/g, '""') + '"');
+      text => '"' + masteredSpreadsheetText(text).replace(/"/g, '""') + '"', options);
   }
 
   // Escape backslashes too, so literal "\t" stays distinct from an actual tab.
